@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {ConstructionJurisdictionBatch} from './ConstructionJurisdictionBatch';
 import {buttonStyles,space} from '@/lib/design-tokens';
 type Requirement={label:string;reference:string};
 type Template={id:string;version:number;title:string;authority:string;labels:string[];digest:string};
@@ -40,6 +41,7 @@ export function ConstructionJurisdictionLibrary({tenantId,projectId,permitId,dra
  <button type="button" style={button} disabled={working} onClick={reload}>Reload jurisdiction library</button>
  {library&&<><p>Recorded jurisdiction: {library.authority}</p><label>Checklist template edition<select style={inputStyle} value={selected} disabled={working} onChange={e=>{setSelected(e.target.value);setRevise(false);setConfirmApply(false);}}><option value="">Select reviewed edition</option>{library.templates.map(t=><option key={t.id+':'+t.version} value={t.id+':'+t.version}>{t.title} · V{t.version}</option>)}</select></label>
  {template&&<><ul>{template.labels.map(label=><li key={label}>{label}</li>)}</ul>{canWrite&&<><label><input type="checkbox" checked={confirmApply} disabled={working||dirty} onChange={e=>setConfirmApply(e.target.checked)}/> I reviewed the exact jurisdiction edition and want to merge its requirements into this saved permit checklist.</label><button type="button" style={button} disabled={working||dirty||!confirmApply||current?.template?.digest===template.digest} onClick={apply}>Apply reviewed template edition</button></>}</>}
+ {template&&canWrite&&<ConstructionJurisdictionBatch key={template.id+':'+template.version} tenantId={tenantId} projectId={projectId} permitId={permitId} template={template} disabled={working||dirty} onRefresh={async()=>{await onRefresh();reload();}}/>}
  {canWrite&&<details><summary>Create or revise internal jurisdiction template</summary>{template&&<button type="button" style={button} disabled={working||library.templates.some(t=>t.id===template.id&&t.version>template.version)} onClick={()=>{setRevise(true);setTitle(template.title);setLabels(template.labels.join('\n'));}}>Draft successor of selected latest edition</button>}
  <label>Template title<input style={inputStyle} value={title} disabled={working||revise} maxLength={160} onChange={e=>setTitle(e.target.value)}/></label>
  <label>Required document labels (one per line)<textarea style={inputStyle} value={labels} disabled={working} onChange={e=>setLabels(e.target.value)}/></label>
