@@ -1,0 +1,64 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import type {IndustryRecord} from './useIndustryRecords';
+const path='/api/modules/church-ops/industry-operations/room-reconciliation';
+const panel={...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} as const;
+const field={width:'100%',minHeight:44,color:semantic.text,background:semantic.bg,border:'1px solid '+semantic.border,borderRadius:6,padding:7,boxSizing:'border-box'} as const;
+const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
+type Selection={serviceId:string;serviceVersion:number;roomId:string|null;roomVersion:number|null};
+type Draft={selections:Selection[];setupMinutes:number;resetMinutes:number};
+type Window={date:string;setupStart:string;useDate:string;useStart:string;useEndDate:string;useEnd:string;resetDate:string;resetEnd:string};
+type Reviewed=Selection&{title:string;campus:string;campusId:string;zone:string;date:string;time:string;room:string|null;links:{id:string;version:number;room:string;state:string;status:string}[];reason:string|null;window:Window|null};
+type Review=Draft&{digest:string;entries:Reviewed[]};
+type Entry=Selection&{reservationId:string;title:string;room:string;campus:string;zone:string;window:Window;currentStatus:string};
+type Receipt={id:string;requestId:string;digest:string;entries:Entry[]};
+const isDigest=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+const key=(s:Selection)=>[s.serviceId,s.serviceVersion,s.roomId,s.roomVersion].join(':');
+const keys=(x:Selection[])=>x.map(key).sort().join('|');
+const windowKey=(w:Window)=>[w.date,w.setupStart,w.useDate,w.useStart,w.useEndDate,w.useEnd,w.resetDate,w.resetEnd].join('|');
+const windowOk=(w:Window|null)=>!!w&&[w.date,w.useDate,w.useEndDate,w.resetDate].every(d=>/^\d{4}-\d{2}-\d{2}$/.test(d))&&[w.setupStart,w.useStart,w.useEnd,w.resetEnd].every(t=>/^\d{2}:\d{2}$/.test(t));
+function validReceipt(v:Receipt){return !!v&&uuid(v.id)&&uuid(v.requestId)&&isDigest(v.digest)&&Array.isArray(v.entries)&&v.entries.length>0&&v.entries.length<=8&&v.entries.every(e=>uuid(e.reservationId)&&uuid(e.serviceId)&&uuid(e.roomId)&&windowOk(e.window)&&typeof e.currentStatus==='string');}
+function matches(v:Receipt,cmd:{review:Review;requestId:string;selectedServiceIds:string[]}){return validReceipt(v)&&v.requestId===cmd.requestId&&v.digest===cmd.review.digest&&v.entries.map(e=>e.serviceId).sort().join()===cmd.selectedServiceIds.slice().sort().join()&&v.entries.every(e=>{const r=cmd.review.entries.find(x=>key(x)===key(e));return r&&r.window&&windowKey(r.window)===windowKey(e.window)&&r.room===e.room&&r.zone===e.zone;});}
+class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
+export default function ChurchRoomReconciliation({tenantId,records,disabled,reload}:{tenantId:string;records:readonly IndustryRecord[];disabled:boolean;reload:()=>void}){
+ const [choices,setChoices]=useState<Selection[]>([]),[setup,setSetup]=useState('15'),[reset,setReset]=useState('15'),[review,setReview]=useState<Review|null>(null),[selected,setSelected]=useState<string[]>([]),[confirmed,setConfirmed]=useState(false),[history,setHistory]=useState<Receipt[]>([]),[pending,setPending]=useState<{review:Review;requestId:string;selectedServiceIds:string[]}|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ const inflight=useRef<AbortController|null>(null);
+ const services=records.filter(s=>s.tenantId===tenantId&&s.kind==='service'&&s.status==='planned'&&s.data.recurringCampusId&&s.data.recurringSeriesId&&s.data.recurringVersionId&&s.data.recurringDate).sort((a,b)=>String(a.data.date).localeCompare(String(b.data.date))||a.title.localeCompare(b.title));
+ const rooms=records.filter(s=>s.tenantId===tenantId&&s.kind==='church_resource'&&s.status==='active'&&s.data.category==='room');
+ const campuses=records.filter(s=>s.tenantId===tenantId&&s.kind==='church_campus'&&s.status==='active');
+ const safeBuffer=(v:string)=>/^\d{1,3}$/.test(v)&&Number(v)<=120;
+ const clear=()=>{setReview(null);setSelected([]);setConfirmed(false);setNotice('');};
+ useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setReview(null);setSelected([]);setConfirmed(false);setHistory([]);setNotice('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};window.addEventListener('storage',wipe);window.addEventListener('offline',wipe);document.addEventListener('visibilitychange',hide);return()=>{inflight.current?.abort();window.removeEventListener('storage',wipe);window.removeEventListener('offline',wipe);document.removeEventListener('visibilitychange',hide);};},[]);
+ async function run(task:(api:<T>(suffix:string,body?:unknown)=>Promise<T>,current:()=>boolean)=>Promise<void>){
+  if(disabled||inflight.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;
+  const c=new AbortController();inflight.current=c;setBusy(true);setNotice('');
+  const current=()=>!c.signal.aborted&&navigator.onLine&&document.visibilityState==='visible'&&getActiveTenantId()===tenantId;
+  async function api<T>(suffix:string,body?:unknown):Promise<T>{if(!current())throw Error('Organization changed.');const r=await fetch(path+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});if(!current()||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Signed room response could not be verified.');const v=await r.json();if(!r.ok)throw new Refusal(r.status,typeof v.error==='string'?v.error:'Could not verify room action.');return v;}
+  try{await task(api,current);}catch(e){if(current())setNotice(e instanceof Error?e.message:'Room reconciliation could not be verified.');}finally{if(inflight.current===c){inflight.current=null;setBusy(false);}}
+ }
+ function prepare(){clear();const d={selections:choices,setupMinutes:Number(setup),resetMinutes:Number(reset)};void run(async(api,current)=>{const {review:r}=await api<{review:Review}>('/review',d);if(!r||!isDigest(r.digest)||!Array.isArray(r.selections)||keys(r.selections)!==keys(d.selections)||r.setupMinutes!==d.setupMinutes||r.resetMinutes!==d.resetMinutes||!Array.isArray(r.entries)||keys(r.entries)!==keys(d.selections)||r.entries.some(e=>!Array.isArray(e.links)||e.window&&!windowOk(e.window)))throw Error('Room review did not match the exact selected services.');if(current()){setReview(r);setSelected(r.entries.filter(e=>!e.reason&&e.window&&e.roomId).map(e=>e.serviceId));}});}
+ function save(receiptOnly=false){const cmd=pending??(review&&confirmed&&selected.length?{review,requestId:crypto.randomUUID(),selectedServiceIds:selected}:null);if(!cmd)return;setPending(cmd);void run(async(api,current)=>{const r=cmd.review;let receipt:Receipt|undefined;
+  try{if(!receiptOnly)receipt=(await api<{receipt:Receipt}>('/confirm',{selections:r.selections,setupMinutes:r.setupMinutes,resetMinutes:r.resetMinutes,requestId:cmd.requestId,digest:r.digest,selectedServiceIds:cmd.selectedServiceIds,confirmed:true})).receipt;}catch(e){if(e instanceof Refusal&&e.status===409&&current()){setPending(null);clear();setNotice(e.message);return;}}
+  if(!receipt||!matches(receipt,cmd))try{receipt=(await api<{receipt:Receipt}>('/receipt/'+cmd.requestId)).receipt;}catch{/* unconfirmed */}
+  if(!receipt||!matches(receipt,cmd)){if(current())setNotice('Original room batch unconfirmed. Reopen the receipt before another request.');return;}
+  if(current()){setPending(null);clear();setHistory(prev=>[receipt!,...prev.filter(x=>x.id!==receipt!.id)]);setNotice(`${receipt.entries.length} room requests recorded. They are not approved holds.`);reload();}
+ });}
+ function reopen(){void run(async(api,current)=>{const v=await api<{receipts:Receipt[];truncated:boolean}>('/history');if(!Array.isArray(v.receipts)||v.receipts.some(r=>!validReceipt(r)))throw Error('Room reconciliation history could not be verified.');if(current()){setHistory(v.receipts);if(v.truncated)setNotice('Showing the newest 20 room batches.');if(pending&&v.receipts.some(r=>matches(r,pending))){setPending(null);clear();setNotice('Original room request receipt recovered.');reload();}}});}
+ const ready=choices.length>0&&safeBuffer(setup)&&safeBuffer(reset)&&choices.every(c=>services.some(s=>s.id===c.serviceId&&s.version===c.serviceVersion)&&(!c.roomId||rooms.some(r=>r.id===c.roomId&&r.version===c.roomVersion)));
+ const blocked=disabled||busy;
+ const displayWindow=(w:Window)=>`${w.date} ${w.setupStart} setup; ${w.useDate} ${w.useStart} through ${w.useEndDate} ${w.useEnd} use; reset by ${w.resetDate} ${w.resetEnd}`;
+ return <details><summary>Reconcile rooms for materialized services</summary><section aria-label="Service room reconciliation" style={panel}>
+ <p>Select up to eight actual planned campus services. Review whether a linked room is already held or needs attention. Choose a room only for a new request. Existing links are never changed and requests require separate approval.</p>
+ {!pending&&<><fieldset disabled={blocked} style={{border:0,padding:0,minWidth:0}}><legend>Exact planned services</legend>{!services.length&&<p>No materialized services loaded.</p>}{services.map(s=>{const c=choices.find(x=>x.serviceId===s.id);const campus=campuses.find(x=>x.id===s.data.recurringCampusId);return <article key={s.id} style={panel}><label><input type="checkbox" checked={!!c} disabled={!c&&choices.length>=8} onChange={e=>{clear();setChoices(prev=>e.target.checked?[...prev,{serviceId:s.id,serviceVersion:s.version,roomId:null,roomVersion:null}]:prev.filter(x=>x.serviceId!==s.id));}}/> {s.title} - {String(s.data.date)} {String(s.data.time)} - {campus?.title??'Campus unavailable'}</label>{c&&<label>Room for {s.title} <select style={field} value={c.roomId??''} onChange={e=>{clear();const r=rooms.find(r=>r.id===e.target.value);setChoices(prev=>prev.map(x=>x.serviceId===s.id?{...x,roomId:r?.id??null,roomVersion:r?.version??null}:x));}}><option value="">Review existing links only</option>{rooms.filter(r=>r.data.campusId===s.data.recurringCampusId).map(r=><option key={r.id} value={r.id}>{r.title} - {String(r.data.code)}</option>)}</select></label>}</article>;})}</fieldset>
+ <label>Setup buffer minutes <input style={field} type="number" min={0} max={120} value={setup} disabled={blocked} onChange={e=>{clear();setSetup(e.target.value);}}/></label>
+ <label>Reset buffer minutes <input style={field} type="number" min={0} max={120} value={reset} disabled={blocked} onChange={e=>{clear();setReset(e.target.value);}}/></label><button type="button" style={button} disabled={blocked||!ready} onClick={prepare}>Review exact room reconciliation</button>
+ {review&&<section aria-label="Reviewed service room choices" style={panel}>{review.entries.map(e=><article style={panel} key={e.serviceId}><strong>{e.title} - {e.campus} - {e.date} {e.time}</strong>{e.links.map(l=><p key={l.id}>{l.room}: {l.state==='verified-hold'?'Verified current hold':l.state==='pending-review'?'Pending approval':'Link needs review'} ({l.status})</p>)}{e.reason?<p>{e.reason}</p>:e.room&&e.window&&<><p>{e.room} ({e.zone}) - {displayWindow(e.window)}</p><label><input type="checkbox" disabled={blocked} checked={selected.includes(e.serviceId)} onChange={event=>{setConfirmed(false);setSelected(prev=>event.target.checked?[...prev,e.serviceId]:prev.filter(x=>x!==e.serviceId));}}/> Request room for {e.title}</label></>}</article>)}
+ <label><input type="checkbox" disabled={blocked||!selected.length} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed all {selected.length} selected room requests. No holds will be approved.</label><button type="button" style={buttonStyles.primary} disabled={blocked||!confirmed||!selected.length} onClick={()=>save()}>Record selected room requests</button></section>}</>}
+ {pending&&<><p>Original room batch awaits verification: {pending.requestId}</p><button type="button" disabled={blocked} style={button} onClick={()=>save(true)}>Check original room receipt</button></>}
+ <button type="button" disabled={blocked} style={button} onClick={reopen}>Open saved room reconciliation batches</button>{notice&&<p role="status">{notice}</p>}
+ {history.map(r=><article key={r.id} style={panel}><strong>Room batch receipt {r.id}</strong>{r.entries.map(e=><div key={e.reservationId}>{e.title} - {e.campus} - {e.room}: {e.currentStatus==='requested'?'Pending approval':e.currentStatus}. {displayWindow(e.window)} ({e.zone})</div>)}</article>)}
+ </section></details>;
+}
