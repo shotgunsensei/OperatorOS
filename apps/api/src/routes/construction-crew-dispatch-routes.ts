@@ -16,9 +16,9 @@ const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const reason=z.string().trim().min(1).max(750);
 const appointment=z.object({requestId:uuid,milestoneId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,
   assignmentNote:z.string().trim().max(750)}).strict();
-const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version}).strict().optional()});
+const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version,expectedMilestoneVersion:version.optional()}).strict().optional()});
 const replacement=appointment.extend({expectedVersion:version,reason});
-const recovery=replacement.extend({expectedMilestoneVersion:version});
+const recovery=replacement.extend({expectedMilestoneVersion:version,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()});
 const stage=z.discriminatedUnion('action',[
   z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
   z.object({action:z.literal('report_blocker'),expectedVersion:version,expectedMilestoneVersion:version,
@@ -225,8 +225,8 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     const p=path.safeParse(r.params),c=recovery.safeParse(r.body);
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{
-      const {expectedVersion,expectedMilestoneVersion,reason,...data}=c.data;
-      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,expectedMilestoneVersion,reason});
+      const {expectedVersion,expectedMilestoneVersion,reason,reviewSha256,...data}=c.data;
+      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,expectedMilestoneVersion,reason,...(reviewSha256?{reviewSha256}:{})});
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){
       if(e instanceof DispatchError)return failure(reply,e);

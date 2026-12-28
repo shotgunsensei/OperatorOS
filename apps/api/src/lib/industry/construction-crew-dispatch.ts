@@ -12,7 +12,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 export type Appointment={requestId:string;milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;assignmentNote:string};
-type Replacement={id:string;expectedVersion:number;reason:string;expectedMilestoneVersion?:number};
+type Replacement={id:string;expectedVersion:number;reason:string;expectedMilestoneVersion?:number;reviewSha256?:string};
 export const crewFieldBlockReasons=['access_unavailable','materials_required','unsafe_to_continue','prior_work_incomplete'] as const;
 type Action={action:'report_blocker';expectedVersion:number;expectedMilestoneVersion:number;reasonCode:typeof crewFieldBlockReasons[number];reason:string}|{action:'acknowledge';expectedVersion:number}|{action:'cancel';expectedVersion:number;reason:string};
 export class DispatchError extends Error{
@@ -93,6 +93,12 @@ async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replace
       throw blocked('This appointment changed. Reload before replacing it.');
     if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
       throw blocked('Choose a future successor visit.');
+    if(replacing?.reviewSha256){
+      await eligibleParticipant(tx,s,s.actorId,true);await eligibleParticipant(tx,s,c.assigneeId,false);
+      const reviewed=await reviewCrewWindowLocked(tx,s,{milestoneId:c.milestoneId,assigneeId:c.assigneeId,startsAt:c.startsAt,endsAt:c.endsAt,
+        replacing:{id:replacing.id,expectedVersion:replacing.expectedVersion,expectedMilestoneVersion:replacing.expectedMilestoneVersion}});
+      if(reviewed.recoverySha256!==replacing.reviewSha256||!reviewed.recoveryReady)throw blocked('The exact reviewed blocker, worker window or prerequisite changed. Review the successor again.');
+    }
     {
       const [warranty]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_warranty_service_v1'),
         sql`${items.status} in ('assigned','arrived','proof_submitted')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
@@ -113,7 +119,7 @@ async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replace
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:m.title,status:'scheduled',
       createdByUserId:s.actorId,data:{...c,projectId:s.projectId,workArea:String(m.data.workArea),crew:String(m.data.crew),
         scheduledBy:s.actorId,scheduledAt:new Date().toISOString(),replacesId:old?.id??null,recoveredFromBlocker:old?.status==='field_blocked',
-        reviewedMilestoneVersion:replacing?.expectedMilestoneVersion??null,inputDigest}}).returning();
+        reviewedMilestoneVersion:replacing?.expectedMilestoneVersion??null,...(replacing?.reviewSha256?{recoveryReviewSha256:replacing.reviewSha256}:{}),inputDigest}}).returning();
     if(old&&replacing){
       const [replaced]=await tx.update(items).set({status:'replaced',version:old.version+1,updatedAt:new Date(),data:{...old.data,
         replacedBy:s.actorId,replacedAt:new Date().toISOString(),replacementId:saved.id,replacementReason:replacing.reason}})
@@ -246,7 +252,7 @@ export async function changeCrew(s:Scope,id:string,c:Action){
   });
 }
 
-type Preflight={milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;replacing?:{id:string;expectedVersion:number}};
+type Preflight={milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;replacing?:{id:string;expectedVersion:number;expectedMilestoneVersion?:number}};
 type PreflightRow={id:string;version:number;kind:'crew'|'warranty_service';status:string;projectId:string|null;projectTitle:string|null;
   workTitle:string|null;startsAt:string|null;endsAt:string|null};
 const actualInstant=(v:unknown):v is string=>{
@@ -374,10 +380,13 @@ async function reviewCrewWindowLocked(tx:Tx,s:Scope,c:Preflight){
       AND worker.status='active' AND worker.deleted_at IS NULL`);
     if(!present.rows.length)throw blocked('Choose an active and eligible Permit team member.');
     const replacing=c.replacing?await getAppointment(tx,s,c.replacing.id):undefined;
-    if(replacing&&(!active(replacing.status)||replacing.version!==c.replacing?.expectedVersion||replacing.data.milestoneId!==source.id))
+    const recovery=c.replacing?.expectedMilestoneVersion!==undefined;
+    if(replacing&&(replacing.version!==c.replacing?.expectedVersion||replacing.data.milestoneId!==source.id||
+      (recovery?(replacing.status!=='field_blocked'||source.version!==c.replacing?.expectedMilestoneVersion||
+        replacing.data.fieldBlockedBy===s.actorId||replacing.data.assigneeId===s.actorId):!active(replacing.status))))
       throw blocked('The exact appointment being replaced changed. Reload the current dispatch.');
     const [occupied]=await tx.select({id:items.id}).from(items).where(and(matchDispatch(s),
-      sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'milestoneId'=${source.id}`,
+      sql`${items.status} in ('scheduled','acknowledged','field_blocked')`,sql`${items.data}->>'milestoneId'=${source.id}`,
       replacing?sql`${items.id}<>${replacing.id}`:undefined)).limit(1);
     const rows=await tx.execute<PreflightRow>(sql`
       SELECT assignment.id,assignment.version,assignment.status,job.id AS "projectId",job.title AS "projectTitle",
@@ -409,7 +418,13 @@ async function reviewCrewWindowLocked(tx:Tx,s:Scope,c:Preflight){
     const predecessor=await configuredReadiness(tx,s,source.id,await dependencyGraph(tx,s));
     const {start,due}=source.data;
     const planning=calendar(start)&&calendar(due)&&start<=due?{start,due}:null;
-    return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,
+    const recoveryReady=!!recovery&&!!replacing&&!occupied&&['scheduled','in_progress'].includes(source.status)&&!!planning&&
+      Date.parse(c.startsAt)>Date.now()&&uncertain===0&&overlaps.length===0&&predecessor.ready;
+    const recoverySha256=recovery&&replacing?proofDigest({tenantId:s.tenantId,projectId:s.projectId,actorId:s.actorId,
+      appointmentId:replacing.id,appointmentVersion:replacing.version,blockerCode:replacing.data.fieldBlockCode,blockerReason:replacing.data.fieldBlockReason,
+      fieldBlockedAt:replacing.data.fieldBlockedAt,sourceId:source.id,sourceVersion:source.version,sourceState:source.status,planning,
+      assigneeId:c.assigneeId,startsAt:c.startsAt,endsAt:c.endsAt,predecessor,overlaps,uncertain,occupied:!!occupied}):null;
+    return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,...(recovery?{recoveryReady,recoverySha256}:{}),
       windowStatus:overlaps.length?'recorded_overlap':uncertain?'unknown':'no_recorded_overlap',
       overlaps,unverifiedSources:uncertain,limited,predecessorReady:predecessor.ready,
       milestone:{id:source.id,title:source.title,version:source.version,planning,

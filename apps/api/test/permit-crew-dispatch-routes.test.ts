@@ -359,10 +359,18 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     expectStatus(await call(owner,'POST',target+'/replace',{...normal,expectedVersion,reason}),409);
     expectStatus(await call(staff,'POST',target+'/recover',successorInput),403);
     expectStatus(await call(owner,'POST',target+'/recover',{...successorInput,expectedMilestoneVersion:expectedMilestoneVersion+1}),409);
-    const successor=expectStatus(await call(owner,'POST',target+'/recover',successorInput),201).appointment;
+    const recoveryWindow={milestoneId:successorInput.milestoneId,assigneeId:successorInput.assigneeId,startsAt:successorInput.startsAt,endsAt:successorInput.endsAt,
+      replacing:{id:stopped.id,expectedVersion:stopped.version,expectedMilestoneVersion:replacementSource.version}};
+    const preview=expectStatus(await call(owner,'POST',winningPath+'/preflight',recoveryWindow),200);
+    assert.equal(preview.recoveryReady,true);assert.match(preview.recoverySha256,/^[a-f0-9]{64}$/);
+    expectStatus(await call(owner,'POST',target+'/recover',{...successorInput,reviewSha256:'f'.repeat(64)}),409);
+    expectStatus(await call(owner,'POST',winningPath+'/preflight',{...recoveryWindow,replacing:{...recoveryWindow.replacing,expectedMilestoneVersion:replacementSource.version+1}}),409);
+    const reviewedRecovery={...successorInput,reviewSha256:preview.recoverySha256};
+    const successor=expectStatus(await call(owner,'POST',target+'/recover',reviewedRecovery),201).appointment;
+    assert.equal(successor.data.recoveryReviewSha256,preview.recoverySha256);
     assert.equal(successor.status,'scheduled');assert.equal(successor.data.replacesId,stopped.id);
     assert.equal(successor.data.recoveredFromBlocker,true);
-    assert.equal(expectStatus(await call(owner,'POST',target+'/recover',successorInput),200).appointment.id,successor.id);
+    assert.equal(expectStatus(await call(owner,'POST',target+'/recover',reviewedRecovery),200).appointment.id,successor.id);
     const preserved=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===stopped.id);
     assert.equal(preserved.data.fieldBlockReason,reportBlock.reason);assert.equal(preserved.data.replacementId,successor.id);
     {

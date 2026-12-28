@@ -13,7 +13,7 @@ type Fields=Record<string,string|number|boolean|null>;
 type Milestone=DependencyMilestone;
 type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean};
 type Team={id:string;name:string};
-type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;
+type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;recoveryReady?:boolean;recoverySha256?:string|null;
   overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
   milestone:{title:string;stage:string;planning:{start:string;due:string}|null}};
 const windowStatus={
@@ -109,6 +109,20 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         if(lastRequest.current?.key!==key)lastRequest.current={key,id:crypto.randomUUID()};
         payload={...payload,requestId:lastRequest.current.id};
       }
+      if(suffix.endsWith('/recover')&&payload.reviewSha256){
+        const originalId=suffix.slice(1,-'/recover'.length);
+        let response:Appointment|undefined;
+        try{response=(await api<{appointment:Appointment}>('/crew-dispatch'+suffix,{signal,method,body:JSON.stringify(payload)})).appointment;}catch{/* Verify the native successor before retrying. */}
+        const current=await api<{appointments:Appointment[]}>('/crew-dispatch',{signal});
+        if(signal.aborted)return;
+        const old=current.appointments.find(r=>r.id===originalId&&r.status==='replaced'&&r.version===Number(payload.expectedVersion)+1&&r.data.replacementReason===payload.reason);
+        const successor=current.appointments.find(r=>r.id===old?.data.replacementId&&r.data.replacesId===originalId&&r.status==='scheduled'&&r.data.recoveredFromBlocker===true&&
+          r.data.recoveryReviewSha256===payload.reviewSha256&&r.data.milestoneId===payload.milestoneId&&r.data.assigneeId===payload.assigneeId&&r.data.startsAt===payload.startsAt&&
+          r.data.endsAt===payload.endsAt&&r.data.assignmentNote===payload.assignmentNote&&r.data.reviewedMilestoneVersion===payload.expectedMilestoneVersion);
+        if(!successor||(response&&response.id!==successor.id))throw Error('Exact successor not confirmed. Reload or retry the original reviewed recovery.');
+        setAppointments(focus?current.appointments.filter(r=>r.id===originalId||r.id===successor.id):current.appointments);
+        lastRequest.current=undefined;setWindowResult(undefined);reset?.reset();setNotice(message);return;
+      }
       await api('/crew-dispatch'+suffix,{signal,method,body:JSON.stringify(payload)});
       if(signal.aborted)return;
       lastRequest.current=undefined;reset?.reset();setNotice(message);await refresh();
@@ -131,7 +145,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       if(!milestoneId||!assigneeId)throw new Error('Select the exact milestone and named worker first.');
       const report=await api<WindowReview>('/crew-dispatch/preflight',{signal,method:'POST',body:JSON.stringify({milestoneId,assigneeId,
         startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),
-        ...(prior?{replacing:{id:prior.id,expectedVersion:prior.version}}:{})})});
+        ...(prior?{replacing:{id:prior.id,expectedVersion:prior.version,...(prior.status==='field_blocked'?{expectedMilestoneVersion:milestones.find(m=>m.id===prior.data.milestoneId)?.version}:{})}}:{})})});
       if(!signal.aborted&&attempt===checkGeneration.current)setWindowResult({key,report});
     }catch(e){if(!signal.aborted&&attempt===checkGeneration.current)setWindowError({key,message:e instanceof Error?e.message:'Could not verify this window.'});}
     finally{if(!signal.aborted&&attempt===checkGeneration.current)setChecking(undefined);}
@@ -139,15 +153,16 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   function schedule(e:FormEvent<HTMLFormElement>,prior?:Appointment){
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
-    clearPreflight(prior?.id??'new');
+    const recoveryReview=windowResult&&windowResult.key===prior?.id?windowResult.report:undefined;
     const recovering=prior?.status==='field_blocked';
     const reviewed=prior?milestones.find(m=>m.id===prior.data.milestoneId):undefined;
-    if(recovering&&!reviewed)return;
+    if(recovering&&(!reviewed||!recoveryReview?.recoveryReady||!recoveryReview.recoverySha256||!/^[a-f0-9]{64}$/.test(recoveryReview.recoverySha256)))return;
+    if(!recovering)clearPreflight(prior?.id??'new');
     void write(prior?'/'+prior.id+(recovering?'/recover':'/replace'):'','POST',()=>({
       milestoneId:prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId:field(f,'assignee'),
       startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),assignmentNote:field(f,'note'),
       ...(prior?{expectedVersion:prior.version,reason:field(f,'reason')}:{}),
-      ...(recovering&&reviewed?{expectedMilestoneVersion:reviewed.version}:{}),
+      ...(recovering&&reviewed&&recoveryReview?.recoverySha256?{expectedMilestoneVersion:reviewed.version,reviewSha256:recoveryReview.recoverySha256}:{}),
     }),recovering?'Follow-up assigned. The original field blocker was preserved.':prior?'Appointment replaced; prior assignment kept in history.':'Crew appointment scheduled. No notifications sent.',target);
   }
   function cancel(e:FormEvent<HTMLFormElement>,r:Appointment){
@@ -177,8 +192,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       <label>{prior?'New local end time':'Local end time'} <input type="datetime-local" name="end" required/></label>
       <label>Assignment note <textarea name="note" defaultValue={String(prior?.data.assignmentNote??'')} maxLength={750}/></label>
       {prior&&<label>{prior.status==='field_blocked'?'Manager review and remediation plan':'Reason for rescheduling'} <textarea name="reason" required maxLength={750}/></label>}
-      {prior?.status!=='field_blocked'&&<button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
-        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work…':'Check worker and window'}</button>}
+      <button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
+        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work.':prior?.status==='field_blocked'?'Review exact blocker recovery window':'Check worker and window'}</button>
       {windowError?.key===key&&<p role="alert">{windowError.message}</p>}
       {review&&<section aria-label="Crew window preflight" style={panel}>
         <strong>{windowStatus[review.windowStatus]}</strong>
@@ -189,9 +204,10 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {review.unverifiedSources>0&&<p>{review.limited?'Some recorded assignments were outside this bounded check. ':'Some source records could not be verified. '}Do not treat this as availability.</p>}
         {review.predecessorReady===false&&<p>The current recorded predecessor is incomplete. Worker confirmation remains blocked.</p>}
         <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
+        {prior?.status==='field_blocked'&&<p role="status" style={{border:'1px solid currentColor',padding:space.sm,fontWeight:600}}>{review.recoveryReady?'Ready for internal successor assignment. Original blocker and crew acknowledgment history remain intact.':'Successor withheld until the exact blocker, worker window, and recorded prerequisite are ready.'}</p>}
         <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
       </section>}
-      <button type="submit" disabled={working} style={buttonStyles.secondary}>{prior?.status==='field_blocked'?'Assign reviewed successor':prior?'Replace appointment':'Schedule crew appointment'}</button>
+      <button type="submit" disabled={working||(prior?.status==='field_blocked'&&(!review?.recoveryReady||!review.recoverySha256))} style={buttonStyles.secondary}>{prior?.status==='field_blocked'?'Assign reviewed successor':prior?'Replace appointment':'Schedule crew appointment'}</button>
     </form>;
   }
   if(!canManage&&appointments?.length===0&&!error)return null;
