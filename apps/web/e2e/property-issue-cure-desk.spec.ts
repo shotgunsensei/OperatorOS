@@ -348,3 +348,21 @@ test('390px reviewer relinquishes exact issue assignment and private evidence di
   expect(writes).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px author replaces unavailable investigator while preserving exact private evidence and independent reviewer',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unit={id:randomUUID(),name:'Fixture unit'},old={id:randomUUID(),name:'Prior investigator'},reviewer={id:randomUUID(),name:'Independent reviewer'},replacement={id:randomUUID(),name:'Available investigator'};
+ const id=randomUUID(),row={id,unitId:unit.id,title:'Correction visit',dueOn:'2027-01-01',revision:3,status:'routed',summary:'Actual issue requiring a visit',investigatorId:old.id,reviewerId:reviewer.id,digest:'a'.repeat(64),evidence:[{id:randomUUID(),order:1,kind:'observation',sourceRef:'ORIGINAL-1',notes:'Original immutable evidence'}]};
+ let history:unknown[]=[],writes=0;const reason='Prior investigator unavailable for scheduled correction.';
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[old,reviewer,replacement]}};
+  if(path==='')return {status:200,body:{issues:[row]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{current:row,canRoute:false,canAdd:true,canResolve:false,canReplaceInvestigator:true,investigatorReplacements:history}};
+  if(path==='/'+id+'/replace-investigator'&&method==='PUT'){writes++;expect(body).toEqual({revision:3,digest:'a'.repeat(64),oldInvestigatorId:old.id,newInvestigatorId:replacement.id,reason,confirmed:true});const receipt={issueId:id,unitId:unit.id,oldInvestigatorId:old.id,newInvestigatorId:replacement.id,reviewerId:reviewer.id,fromRevision:3,revision:4,sourceDigest:'a'.repeat(64),reason};history=[receipt];row.revision=4;row.investigatorId=replacement.id;return {status:200,body:{issue:row,investigatorReplacement:receipt}};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open existing issue'}).selectOption(id);
+ await page.getByLabel('Replacement investigator').selectOption(replacement.id);await page.getByLabel('Reason for investigator replacement').fill(reason);await page.getByLabel('Replace this exact investigator without changing the evidence or independent reviewer.').check();await page.getByRole('button',{name:'Assign replacement investigator'}).click();
+ await expect(page.getByText(/Replacement investigator assigned/)).toBeVisible();await expect(page.getByText('Original immutable evidence')).toBeVisible();await expect(page.getByText('Prior investigator replacement at revision 4: '+reason)).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
