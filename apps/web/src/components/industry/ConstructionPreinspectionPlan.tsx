@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {ConstructionReturnedPreparation} from './ConstructionReturnedPreparation';
 import {buttonStyles,space} from '@/lib/design-tokens';
 type Requirement={label:string;category:string};
 type Template={id:string;version:number;title:string;trade:string;requirements:Requirement[];sha256:string};
@@ -53,6 +54,7 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
  {prep&&<><h5>Prepared native references</h5><ul>{prep.facts.evidence.map(e=><li key={e.requirementIndex}>{e.label} · {e.source.reference} · {e.source.observed}</li>)}</ul><p>{prep.facts.note}</p></>}
  {prep&&current?.current&&!current.decision&&!current.canReview&&<p>Another authorized manager who did not prepare or author this evidence must review.</p>}
  {prep&&current?.canReview&&canWrite&&<><label>Independent readiness decision<select style={input} value={decision} disabled={working} onChange={e=>{setDecision(e.target.value as 'accept'|'return');setConfirmed(false);}}><option value="accept">Accept internal preparation</option><option value="return">Return for corrected preparation</option></select></label><label>Independent review findings<textarea style={input} value={decisionNote} disabled={working} maxLength={750} onChange={e=>{setDecisionNote(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={working} onChange={e=>setConfirmed(e.target.checked)}/> I independently reviewed each required reference and acknowledge this is not an authority inspection result.</label><button type="button" style={buttonStyles.primary} disabled={working||!confirmed||decisionNote.trim().length<6} onClick={decide}>Record independent preparation decision</button></>}
+ {canWrite&&report.head.canPrepare&&prep&&current?.decision?.facts.decision==='return'&&<ConstructionReturnedPreparation key={current.decision.id} tenantId={tenantId} projectId={projectId} inspectionId={inspectionId} basis={{planId:plan.id,planSha256:plan.sha256,preparationId:prep.id,preparationSha256:prep.sha256,returnId:current.decision.id,returnSha256:current.decision.sha256}} requirements={plan.facts.template.requirements} evidence={report.evidence} previous={prep.facts.evidence} returnNote={current.decision.facts.note} onRefresh={load}/>}
  {current?.decision&&<p role="status">{current.decision.facts.decision==='accept'?'Internal preparation accepted':'Preparation returned'} · {current.decision.facts.note}{!current.current?' (historical evidence, not current readiness)':''}</p>}
  </section>}
  {report.plans.length>0&&<details><summary>Preparation history ({report.plans.length} plans)</summary><ul>{report.plans.map(p=>{const prep=report.preparations.find(r=>r.facts.planId===p.id);const d=prep&&report.decisions.find(x=>x.facts.preparationId===prep.id);return <li key={p.id}>{p.facts.template.title} · {p.facts.head.scheduledDate} · {d?.facts.decision??(prep?'prepared':'planned')}{d&&<> · {d.facts.note}</>}</li>;})}</ul></details>}

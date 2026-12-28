@@ -312,6 +312,29 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const realNative=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
     assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyOne.native.id),dailyOne.native);assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyTwo.native.id),dailyTwo.native);
 
+    const returnedDaily=expectStatus(await call(owner,'GET',dailyTwo.path),200).current.decision;
+    const originalChoices=dailyTwo.prepared.facts.evidence.map((e:{requirementIndex:number;source:{id:string;version:number}})=>source(e.requirementIndex,e.source));
+    const correctionInput={planId:dailyTwo.plan.id,planSha256:dailyTwo.plan.sha256,preparationId:dailyTwo.prepared.id,preparationSha256:dailyTwo.prepared.sha256,returnId:returnedDaily.id,returnSha256:returnedDaily.sha256,evidence:originalChoices,note:'Corrected actual source after manager return'};
+    const correctedReview=dailyTwo.path+'/corrected-review',correctedSubmit=dailyTwo.path+'/corrected-submit';
+    expectStatus(await call(staff,'POST',correctedReview,correctionInput),404);
+    expectStatus(await call(owner,'POST',correctedReview,correctionInput),409);
+    const correctedPhoto=expectStatus(await add('inspection_evidence','Post-return actual corrected panel photo',{inspectionId:dailyTwo.native.id,observed:scheduledDay,category:'photo_reference',observation:'Corrected photo recorded after review',reference:'SYN-CORRECTED-DAILY-PANEL'}),201);
+    const exactCorrection={...correctionInput,evidence:[source(0,correctedPhoto),originalChoices[1]]};
+    const preparedCorrection=expectStatus(await call(owner,'POST',correctedReview,exactCorrection),200).review;
+    const correctedRequest={input:exactCorrection,requestId:randomUUID(),expectedSha256:preparedCorrection.sha256,confirmedCorrectedEvidence:true};
+    expectStatus(await call(owner,'POST',correctedSubmit,{...correctedRequest,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',dailyTwo.path),200).plans.length,1);
+    const correctedRace=await Promise.all([call(owner,'POST',correctedSubmit,correctedRequest),call(owner,'POST',correctedSubmit,correctedRequest)]);
+    assert.deepEqual(correctedRace.map(r=>r.statusCode).sort(),[200,201]);
+    const correctedReceipt=correctedRace[0].json().receipt;assert.deepEqual(correctedRace[1].json().receipt,correctedReceipt);
+    assert.deepEqual(expectStatus(await call(owner,'GET',dailyTwo.path+'/corrected-receipts/'+correctedRequest.requestId),200).receipt,correctedReceipt);
+    expectStatus(await call(nextWorker,'GET',dailyTwo.path+'/corrected-receipts/'+correctedRequest.requestId),404);
+    const afterCorrection=expectStatus(await call(owner,'GET',dailyTwo.path),200);
+    assert.equal(afterCorrection.plans.length,2);assert.equal(afterCorrection.preparations.length,2);assert.equal(afterCorrection.current.plan.facts.previousPlanId,dailyTwo.plan.id);assert.equal(afterCorrection.current.preparation.id,correctedReceipt.preparationId);assert.equal(afterCorrection.current.decision,null);
+    assert.equal(afterCorrection.current.canReview,false);assert.equal(expectStatus(await call(nextWorker,'GET',dailyTwo.path),200).current.canReview,true);
+    assert.deepEqual(afterCorrection.decisions[0],returnedDaily);
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===dailyTwo.native.id),dailyTwo.native);
+
   }finally{
     await app.close();
     if(membership){
