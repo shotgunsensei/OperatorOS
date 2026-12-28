@@ -1018,6 +1018,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(hotQueue.tickets[0].lines[0].name,'Taco combo');
     assert.deepEqual(Object.keys(hotQueue.tickets[0]).sort(),['drawerId','lines','orderId','queuedAt','readyAt','revision']);
     assert.equal(check(await call('GET',cold,coworker),200).tickets[0].lines[0].name,'Cold salsa');
+    const suffix=orderId.slice(-6).toUpperCase();
+    assert.deepEqual(check(await call('GET',hot+'?ticketSuffix='+suffix,cashier),200),{tickets:liveHotQueue.tickets,next:null});
+    assert.deepEqual(check(await call('GET',hot+'?state=ready&ticketSuffix='+suffix,cashier),200),{tickets:[],next:null});
+    check(await call('GET',hot+'?ticketSuffix='+suffix,coworker),404);
+    check(await call('GET',hot+'?ticketSuffix='+suffix+'&drawerId='+d+'&orderId='+orderId,cashier),400);
     const validAnchor='?drawerId='+d+'&orderId='+orderId;
     assert.deepEqual(check(await call('GET',hot+validAnchor,cashier),200),{tickets:[],next:null});
     check(await call('GET',hot+'?drawerId='+d+'&orderId='+randomUUID(),cashier),404);

@@ -38,8 +38,8 @@ const stationBody = z.object({ label: z.string().trim().min(1).max(100), cashier
 const drawerBody = z.object({ floatCents: z.number().int().min(0).max(999_999_999) }).strict();
 const pageQuery = z.object({ after: identifier.optional() }).strict();
 const kitchenPath=stationPath.extend({lane:z.enum(['hot','cold'])});
-const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
-  .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId));
+const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional(),ticketSuffix:z.string().regex(/^[0-9A-F]{6}$/).optional()})
+  .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId)&&!(value.ticketSuffix&&value.drawerId));
 const actionPath=kitchenPath.extend({drawerId:identifier,orderId:identifier});
 const actionBody=z.object({action:z.enum(['ready','recall','send-offline-to-prep','mark-offline-fulfilled']),revision:z.number().int().min(0).max(2147483646),commandId:identifier,expectedActorId:identifier.optional()}).strict();
 const actionReceiptQuery=actionBody.extend({revision:z.string().regex(/^(0|[1-9][0-9]{0,9})$/).transform(Number).pipe(z.number().int().min(0).max(2147483646))});
@@ -140,7 +140,7 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     const path=kitchenPath.safeParse(request.params),query=ticketPage.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
     try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
-      query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined);}
+      query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined,query.data.ticketSuffix);}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action-receipt',write,async(request,reply)=>{
