@@ -499,3 +499,38 @@ test('390px manager routes two exact unassigned cases together and recovers the 
  expect(writes).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px assigned reviewer begins two exact reviews without closing either and recovers the same request',async({page,context})=>{
+ const ids=[randomUUID(),randomUUID()];
+ const rows=ids.map(id=>({id,status:'received',version:2,update:null}));
+ let first:{path:string;body:unknown}|null=null,writes=0;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true}};
+  if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+  if(path==='/assigned')return {status:200,body:{assigned:rows}};
+  if(path.startsWith('/review-start-batch/')&&method==='PUT'){
+   writes++;
+   expect(body).toEqual({entries:ids.map(id=>({id,expectedVersion:2})),confirmed:true});
+   if(!first){first={path,body};return {status:200,abort:true};}
+   expect({path,body}).toEqual(first);
+   return {status:200,body:{requestId:path.split('/').at(-1),reviews:ids.map(id=>({id,version:3,status:'under_review',update:'A reviewer has begun reviewing your report.'}))}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByRole('button',{name:'Assigned reviews'}).click();
+ const batch=page.getByRole('form',{name:'Begin selected private reviews'});
+ await batch.getByRole('checkbox',{name:new RegExp(ids[0])}).check();
+ await batch.getByRole('checkbox',{name:new RegExp(ids[1])}).check();
+ await batch.getByLabel('Confirm starting these exact reviews.').check();
+ await batch.getByRole('button',{name:'Begin 2 selected reviews'}).click();
+ await expect(batch.getByRole('button',{name:'Recheck same review batch'})).toBeVisible();
+ await batch.getByRole('button',{name:'Recheck same review batch'}).click();
+ await expect(page.getByText('Review started for 2 reports. No notices were sent.',{exact:true})).toBeVisible();
+ await expect(batch).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Assigned reports'}).getByRole('button',{name:/Under review/})).toHaveCount(2);
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

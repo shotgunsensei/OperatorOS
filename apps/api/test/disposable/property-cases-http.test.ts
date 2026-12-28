@@ -337,7 +337,25 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.deepEqual(Object.keys(batchMarkers.rows[0].data).sort(),['digest','requestId']);
     assert.ok(!(await readGeneric(manager,'industry-operations')).body.includes(batchMarkers.rows[0].id));
     assert.equal((await call('PUT',batchPath,manager,{...batch,reviewerId:reviewer.id})).statusCode,409);
-    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:2,reviewerId:null})).statusCode,200);
+    const startId=randomUUID(),startPath='/review-start-batch/'+startId;
+    const startBatch={entries:batchIds.map(id=>({id,expectedVersion:2})),confirmed:true};
+    assert.equal((await call('PUT',startPath,reviewer,startBatch)).statusCode,404);
+    assert.equal((await call('PUT',startPath,resident,startBatch)).statusCode,404);
+    assert.equal((await call('PUT',startPath,backupReviewer,{...startBatch,entries:[startBatch.entries[0],{...startBatch.entries[1],expectedVersion:1}]})).statusCode,409);
+    for(const caseId of batchIds)assert.equal((await call('GET','/'+caseId,resident)).json().status,'received');
+    const startResults=await Promise.all([call('PUT',startPath,backupReviewer,startBatch),call('PUT',startPath,backupReviewer,startBatch)]);
+    const startedUpdate='A reviewer has begun reviewing your report.';
+    const expectedStart={requestId:startId,reviews:[...batchIds].sort().map(id=>({id,version:3,status:'under_review',update:startedUpdate}))};
+    for(const response of startResults){assert.equal(response.statusCode,200,response.body);assert.deepEqual(response.json(),expectedStart);}
+    for(const caseId of batchIds){
+      assert.deepEqual((await call('GET','/'+caseId,resident)).json(),{id:caseId,status:'under_review',version:3,update:startedUpdate});
+      assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).json().internalNote,null);
+    }
+    const startAudit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit WHERE tenant_id=$1
+      AND actor_id=$2 AND case_id=ANY($3::uuid[]) AND event='review_updated' AND case_version=3`,[tenant,backupReviewer.id,batchIds]);
+    assert.equal(startAudit.rows[0].n,2);
+    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:3,reviewerId:null})).statusCode,200);
+    assert.equal((await call('PUT',startPath,backupReviewer,startBatch)).statusCode,404);
     assert.equal((await call('PUT',batchPath,manager,batch)).statusCode,409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
