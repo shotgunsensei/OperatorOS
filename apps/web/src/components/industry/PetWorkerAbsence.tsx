@@ -8,7 +8,7 @@ const endpoint='/api/modules/pet-service-manager/industry-operations/worker-abse
 const panel={...cardStyle,padding:'clamp(10px,3vw,16px)',display:'grid',gap:9,minWidth:0,overflowWrap:'anywhere'} as const;
 const button={...buttonStyles.secondary,minHeight:44};
 const field={width:'100%',minHeight:44,maxWidth:'100%',boxSizing:'border-box'} as const;
-type Request={id:string;version:number;commandId:string;workerId:string;from:string;through:string;fromTime:string|null;throughTime:string|null;status:string;nativeStatus:string|null;nativeDraftId:string|null;canReview:boolean;canWithdraw:boolean};
+type Request={id:string;version:number;commandId:string;workerId:string;from:string;through:string;fromTime:string|null;throughTime:string|null;status:string;nativeStatus:string|null;nativeDraftId:string|null;nativeVersion:number|null;acknowledgedAt:string|null;acknowledgedNativeVersion:number|null;canAcknowledge:boolean;canReview:boolean;canWithdraw:boolean};
 type Listing={tenantId:string;canSubmit:boolean;today:string|null;requests:Request[];more:boolean};
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(x);
 const date=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
@@ -18,7 +18,10 @@ function checkRow(r:Request,manager:boolean,actor:string){
  r.version!==(r.status==='pending'?1:2)||!date(r.from)||!date(r.through)||r.from>r.through||
  !((r.fromTime===null&&r.throughTime===null)||(hours(r.fromTime)&&hours(r.throughTime)&&r.from===r.through&&r.fromTime!==null&&r.throughTime!==null&&r.fromTime<r.throughTime))||
  (r.status==='prepared'?!['draft','active','withdrawn'].includes(r.nativeStatus??''):r.nativeStatus!==null)||
- (!manager&&r.nativeDraftId!==null)||typeof r.canReview!=='boolean'||typeof r.canWithdraw!=='boolean'||
+ (!manager&&r.nativeDraftId!==null)||typeof r.canReview!=='boolean'||typeof r.canWithdraw!=='boolean'||typeof r.canAcknowledge!=='boolean'||
+ (r.nativeStatus===null?r.nativeVersion!==null:!Number.isSafeInteger(r.nativeVersion)||Number(r.nativeVersion)<1)||
+ (r.acknowledgedAt===null?r.acknowledgedNativeVersion!==null:!Number.isFinite(Date.parse(r.acknowledgedAt))||!Number.isSafeInteger(r.acknowledgedNativeVersion)||Number(r.acknowledgedNativeVersion)<1)||
+ (r.canAcknowledge&&(r.workerId!==actor||r.nativeStatus!=='active'||r.acknowledgedAt!==null))||
  r.canReview!==(manager&&r.workerId!==actor&&r.status==='pending')||r.canWithdraw!==(r.workerId===actor&&r.status==='pending'))throw Error('Scheduling request evidence did not match the current account.');
  return r;
 }
@@ -26,7 +29,7 @@ export function PetWorkerAbsence({tenantId,manager,ready,reload,workers}:{tenant
  const {user,loading,captureIdentity}=useAuth(),scope=JSON.stringify([tenantId,user?.id,manager]),latest=useRef(scope);latest.current=scope;
  const ctlRef=useRef<AbortController|null>(null),[listing,setListing]=useState<{v:Listing;valid:()=>boolean;expires:number}|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [from,setFrom]=useState(''),[through,setThrough]=useState(''),[partial,setPartial]=useState(false),[fromTime,setFromTime]=useState(''),[throughTime,setThroughTime]=useState(''),[confirm,setConfirm]=useState(false);
- const [decision,setDecision]=useState<{id:string;version:number;action:'withdraw'|'decline'|'prepare'}|null>(null);
+ const [decision,setDecision]=useState<{id:string;version:number;action:'withdraw'|'decline'|'prepare'|'acknowledge'}|null>(null);
  const intent=useRef<{commandId:string;from:string;through:string;fromTime:string|null;throughTime:string|null}|null>(null);
  const visible=!!user&&!loading&&getActiveTenantId()===tenantId;
  const current=visible&&listing?.valid()&&listing.expires>Date.now()?listing.v:null;
@@ -56,10 +59,12 @@ export function PetWorkerAbsence({tenantId,manager,ready,reload,workers}:{tenant
    const v=await call('?commandId='+p.commandId) as Listing,r=v.requests?.[0];if(v.requests.length!==1||r.commandId!==p.commandId||r.from!==p.from||r.through!==p.through||r.fromTime!==p.fromTime||r.throughTime!==p.throughTime)throw Error('Request not confirmed. Reopen before retrying.');
    publish(v);intent.current=null;setFrom('');setThrough('');setFromTime('');setThroughTime('');setMessage('Exact request recorded. Assignments have not been blocked.');});
  }
- function apply(){const d=decision;if(!d||!current)return;const r=current.requests.find(x=>x.id===d.id&&x.version===d.version);if(!r||!(d.action==='withdraw'?r.canWithdraw:r.canReview))return;
-  void run(async(call,publish)=>{try{await call('',{action:d.action,requestId:d.id,expectedVersion:d.version,confirmed:true});}catch{/* Read exact disposition. */}
+ function apply(){const d=decision;if(!d||!current)return;const r=current.requests.find(x=>x.id===d.id&&x.version===d.version);if(!r||!(d.action==='withdraw'?r.canWithdraw:d.action==='acknowledge'?r.canAcknowledge:r.canReview))return;
+  void run(async(call,publish)=>{try{await call('',{action:d.action,requestId:d.id,expectedVersion:d.version,...(d.action==='acknowledge'?{nativeVersion:r.nativeVersion}:{}),confirmed:true});}catch{/* Read exact disposition. */}
    const v=await call('?requestId='+d.id) as Listing,s=v.requests?.[0],expected=d.action==='prepare'?'prepared':d.action==='decline'?'declined':'withdrawn';
-   if(v.requests.length!==1||s.id!==r.id||s.version!==r.version+1||s.status!==expected)throw Error('Decision not confirmed; reopen the exact request.');
+   if(v.requests.length!==1||s.id!==r.id)throw Error('Decision not confirmed; reopen the exact request.');
+   if(d.action==='acknowledge'){if(s.version!==r.version||s.nativeStatus!=='active'||s.acknowledgedNativeVersion!==r.nativeVersion||!s.acknowledgedAt)throw Error('Acknowledgment not confirmed; reopen the exact request.');publish(v);setMessage('Active time off acknowledged; no assignments or payroll changed.');return;}
+   if(s.version!==r.version+1||s.status!==expected)throw Error('Decision not confirmed; reopen the exact request.');
    publish(v);setMessage(expected==='prepared'?'Native draft prepared. Review conflicts and activate in Worker time off; no schedule has changed.':'Exact decision recorded.');if(expected==='prepared')reload();});
  }
  if(!visible)return null;
@@ -78,9 +83,11 @@ export function PetWorkerAbsence({tenantId,manager,ready,reload,workers}:{tenant
   {current&&!current.requests.length&&<p>No matching requests.</p>}
   {current?.requests.map(r=><article key={r.id} style={panel} aria-label={'Time-off request '+r.from}><strong>{manager?label(r.workerId)+' | ':''}{r.from} {r.fromTime?r.fromTime+' to '+r.throughTime+' local':r.from===r.through?'all day':'through '+r.through}</strong>
    <p>{r.status==='prepared'?'Native time-off '+r.nativeStatus:r.status==='pending'?'Awaiting manager review':r.status}</p>
+   {r.acknowledgedAt&&<p>Worker acknowledged approved time off on {new Date(r.acknowledgedAt).toLocaleString()}.</p>}
+   {r.canAcknowledge&&<button type="button" style={button} disabled={busy||!ready} onClick={()=>setDecision({id:r.id,version:r.version,action:'acknowledge'})}>Acknowledge active time off</button>}
    {r.canWithdraw&&<button type="button" style={button} disabled={busy||!ready} onClick={()=>setDecision({id:r.id,version:r.version,action:'withdraw'})}>Withdraw my pending request</button>}
    {r.canReview&&<div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" style={button} disabled={busy||!ready} onClick={()=>setDecision({id:r.id,version:r.version,action:'prepare'})}>Prepare native time-off draft</button><button type="button" style={button} disabled={busy||!ready} onClick={()=>setDecision({id:r.id,version:r.version,action:'decline'})}>Decline request</button></div>}
-   {decision?.id===r.id&&decision.version===r.version&&<div role="group" aria-label="Confirm exact request decision"><p>{decision.action==='prepare'?'Create one native manager scheduling draft only. Existing assignments remain unchanged.':decision.action==='withdraw'?'Withdraw this pending request; no schedule changes.':'Decline this exact request; no schedule changes.'}</p><button type="button" style={button} disabled={busy||!ready} onClick={apply}>Confirm {decision.action}</button> <button type="button" style={button} onClick={()=>setDecision(null)}>Cancel</button></div>}
+   {decision?.id===r.id&&decision.version===r.version&&<div role="group" aria-label="Confirm exact request decision"><p>{decision.action==='prepare'?'Create one native manager scheduling draft only. Existing assignments remain unchanged.':decision.action==='withdraw'?'Withdraw this pending request; no schedule changes.':decision.action==='acknowledge'?'Confirm that you saw the exact active approved time-off period. This does not change assignments or payroll.':'Decline this exact request; no schedule changes.'}</p><button type="button" style={button} disabled={busy||!ready} onClick={apply}>Confirm {decision.action}</button> <button type="button" style={button} onClick={()=>setDecision(null)}>Cancel</button></div>}
   </article>)}
   {message&&<p role="status">{message}</p>}
  </details>;
