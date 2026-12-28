@@ -91,6 +91,18 @@ async function batchReceipt(tx:CampusTx,t:string,r:BatchRow){
  return {id:r.id,...d,entries:d.entries.map(e=>{const c=current.find(row=>row.id===e.serviceId&&row.data.recurringSeriesId===e.seriesId&&row.data.recurringDate===e.date&&row.data.recurringVersionId===e.versionId);return {...e,currentStatus:c?.status??'unavailable',currentVersion:c?.version??null};})};
 }
 async function findBatch(tx:CampusTx,t:string,requestId:string){const rows=await tx.select().from(items).where(and(...campusScope(t,batchKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw conflict('Batch receipt reference is ambiguous. Contact the coordinator.');return rows[0];}
+const closureKind='church_campus_closure_receipt';
+const storedClosure=z.object({requestId:z.string().uuid(),actorId:z.string().uuid(),digest:z.string(),seriesIds:z.array(z.string().uuid()),from:date,through:date,recordedAt:z.string().datetime(),entries:z.array(z.object({exceptionId:z.string().uuid(),seriesId:z.string().uuid(),campusId:z.string().uuid(),versionId:z.string().uuid(),date,time:z.string(),digest:z.string(),title:z.string(),campus:z.string(),timeZone:z.string()}).strict()).min(1).max(24)}).strict();
+async function closureReceipt(tx:CampusTx,t:string,r:BatchRow){
+ const d=storedClosure.parse(JSON.parse(String(r.data.receipt)));
+ const current=await tx.select({id:items.id,status:items.status,data:items.data}).from(items).where(and(...campusScope(t,'church_series_exception'),inArray(items.id,d.entries.map(e=>e.exceptionId))));
+ return {id:r.id,...d,entries:d.entries.map(e=>{const row=current.find(row=>row.id===e.exceptionId&&row.data.seriesId===e.seriesId&&row.data.date===e.date&&row.data.mode==='skip');return {...e,currentStatus:row?.status??'unavailable'};})};
+}
+async function findClosure(tx:CampusTx,t:string,requestId:string){
+ const rows=await tx.select().from(items).where(and(...campusScope(t,closureKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+ if(rows.length>1)throw conflict('Closure receipt reference is ambiguous. Contact the coordinator.');
+ return rows[0];
+}
 export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
@@ -124,6 +136,7 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
   app.post(base+'/batch/review',opts,async(req,reply)=>{try{const actor=batchActor(req),input=batchDraft.parse(req.body);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);return {review:await batchReview(tx,actor,input)};});}catch(e){return fail(reply,e);}});
   app.post(base+'/batch/confirm',opts,async(req,reply)=>{try{const actor=batchActor(req),input=batchConfirm.parse(req.body),d=batchDraft.parse({seriesIds:input.seriesIds,from:input.from,through:input.through});return await db.transaction(async tx=>{await lock(tx,actor.tenantId);
    const prior=await findBatch(tx,actor.tenantId,input.requestId);if(prior){const saved=await batchReceipt(tx,actor.tenantId,prior);if(saved.actorId!==actor.userId||saved.digest!==input.digest||saved.from!==d.from||saved.through!==d.through||saved.seriesIds.join()!==sorted(d.seriesIds).join()||sorted(saved.entries.map(pairKey)).join()!==sorted(input.selected.map(pairKey)).join())throw conflict('This batch reference was already used for a different exact review.');return {receipt:saved};}
+   if(await findClosure(tx,actor.tenantId,input.requestId))throw conflict('This request reference belongs to a closure batch.');
    const checked=await batchReview(tx,actor,d);if(checked.digest!==input.digest)throw conflict('The campus, series, exception or existing service changed. Review all dates again. No services were created.');
    const keys=new Set(input.selected.map(pairKey)),chosen=checked.occurrences.filter(o=>keys.has(pairKey(o)));
    if(chosen.length!==input.selected.length||chosen.some(o=>!o.review||o.reason))throw conflict('Only exact available reviewed occurrences may be created.');
@@ -134,5 +147,35 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
   });}catch(e){return fail(reply,e);}});
   app.get(base+'/batch/receipt/:requestId',opts,async(req,reply)=>{try{const actor=batchActor(req),p=z.object({requestId:z.string().uuid()}).parse(req.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const row=await findBatch(tx,actor.tenantId,p.requestId);if(!row)throw missing();return {receipt:await batchReceipt(tx,actor.tenantId,row)};});}catch(e){return fail(reply,e);}});
   app.get(base+'/batch/history',opts,async(req,reply)=>{try{const actor=batchActor(req);return await db.transaction(async tx=>{const rows=await tx.select().from(items).where(and(...campusScope(actor.tenantId,batchKind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>batchReceipt(tx,actor.tenantId,row))),truncated:rows.length>20};});}catch(e){return fail(reply,e);}});
+
+  // Explicit closure action: all selected occurrences become normal one-date skip exceptions together.
+  // Existing overrides, previously materialized services and unavailable dates are never changed.
+  app.post(base+'/batch/closure/confirm',opts,async(req,reply)=>{try{
+   const actor=batchActor(req),input=batchConfirm.parse(req.body),d=batchDraft.parse({seriesIds:input.seriesIds,from:input.from,through:input.through});
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);
+    const prior=await findClosure(tx,actor.tenantId,input.requestId);
+    if(prior){const saved=await closureReceipt(tx,actor.tenantId,prior);
+     if(saved.actorId!==actor.userId||saved.digest!==input.digest||saved.from!==d.from||saved.through!==d.through||saved.seriesIds.join()!==sorted(d.seriesIds).join()||sorted(saved.entries.map(pairKey)).join()!==sorted(input.selected.map(pairKey)).join())throw conflict('This closure reference was already used for a different exact review.');
+     return {receipt:saved};
+    }
+    if(await findBatch(tx,actor.tenantId,input.requestId))throw conflict('This request reference belongs to a service creation batch.');
+    const checked=await batchReview(tx,actor,d);
+    if(checked.digest!==input.digest)throw conflict('Schedule evidence changed. Review the closure dates again. No exceptions were created.');
+    const keys=new Set(input.selected.map(pairKey)),chosen=checked.occurrences.filter(o=>keys.has(pairKey(o)));
+    if(chosen.length!==input.selected.length||chosen.some(o=>!o.review||o.reason||o.review.exceptionId))throw conflict('Only reviewed ordinary unmaterialized occurrences without an existing exception may be skipped.');
+    const entries=[];
+    for(const o of chosen){const v=o.review!;
+     const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:church_series_exception',title:'Reviewed campus closure',status:'recorded',data:{seriesId:v.seriesId,date:v.date,mode:'skip',time:'',location:''}}).returning();
+     await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_closure_recorded',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,seriesId:v.seriesId,versionId:v.versionId}});
+     entries.push({exceptionId:saved.id,seriesId:v.seriesId,campusId:v.campusId,versionId:v.versionId,date:v.date,time:v.time,digest:v.digest,title:v.title,campus:v.campus,timeZone:v.timeZone});
+    }
+    const savedData=storedClosure.parse({requestId:input.requestId,actorId:actor.userId,digest:input.digest,seriesIds:checked.seriesIds,from:d.from,through:d.through,recordedAt:new Date().toISOString(),entries});
+    const [row]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:'industry_v1:'+closureKind,title:'Reviewed multi-campus closure batch',createdByUserId:actor.userId,status:'recorded',data:{requestId:input.requestId,receipt:JSON.stringify(savedData)}}).returning();
+    return {receipt:await closureReceipt(tx,actor.tenantId,row)};
+   });
+  }catch(e){return fail(reply,e);}});
+  app.get(base+'/batch/closure/receipt/:requestId',opts,async(req,reply)=>{try{const actor=batchActor(req),p=z.object({requestId:z.string().uuid()}).parse(req.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const row=await findClosure(tx,actor.tenantId,p.requestId);if(!row)throw missing();return {receipt:await closureReceipt(tx,actor.tenantId,row)};});}catch(e){return fail(reply,e);}});
+  app.get(base+'/batch/closure/history',opts,async(req,reply)=>{try{const actor=batchActor(req);return await db.transaction(async tx=>{const rows=await tx.select().from(items).where(and(...campusScope(actor.tenantId,closureKind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>closureReceipt(tx,actor.tenantId,row))),truncated:rows.length>20};});}catch(e){return fail(reply,e);}});
 
 }

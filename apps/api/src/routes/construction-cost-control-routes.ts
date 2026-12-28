@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {inspectApprovedTurnover,applyApprovedTurnover,inspectApprovedCrewImpact,listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
+import {applyApprovedCrewShift,readApprovedCrewShiftReceipt,inspectApprovedTurnover,applyApprovedTurnover,inspectApprovedCrewImpact,listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -80,6 +80,16 @@ export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:un
     if(!path.success||!command.success)return invalid(reply);
     const {approvalId,...selected}=path.data;
     try{return reply.send(await inspectApprovedCrewImpact(scope(r,selected),approvalId,command.data));}catch(e){return failure(r,reply,e);}
+  });
+  const crewApplyPath=base+'/approvals/:approvalId/crew-impact/apply';
+  app.get(crewApplyPath,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hide(reply);const p=turnoverIds.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    const {approvalId,...selected}=p.data;try{return reply.send(await readApprovedCrewShiftReceipt(scope(r,selected),approvalId));}catch(e){return failure(r,reply,e);}
+  });
+  app.post(crewApplyPath,{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    if(!manager(r))return hide(reply);const p=turnoverIds.safeParse(r.params),c=z.object({approvalVersion:version,appointmentId:uuid,appointmentVersion:version,requestId:uuid,expectedReviewSha256:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(6).max(550),confirmed:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    const {approvalId,...selected}=p.data;try{const result=await applyApprovedCrewShift(scope(r,selected),approvalId,c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(r,reply,e);}
   });
   app.get(base+'/changes/:planId/comparison',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!manager(r))return hide(reply);

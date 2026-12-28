@@ -12,7 +12,7 @@ type Doc={id:string;title:string;revision:number;sourceRef:string;note:string;di
 type State='open'|'working'|'closed'|'withdrawn';
 type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number;canWithdraw?:boolean};
 type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean};
-type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;canRecallPrepared?:true;canDownloadRecallReceipt?:true;
+type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;canRecallPrepared?:true;canDownloadRecallReceipt?:true;transferCurrentOfficerId?:string|null;
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
 type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>;
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
@@ -21,21 +21,25 @@ type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';req
 type RecallReceipt={schemaVersion:1;state:'internal-preparation-recalled';requestId:string;requestVersion:number;documentId:string;
   documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string;recallEventId:string;recalledAt:string};
 type RecallCommand={expectedVersion:number;documentDigest:string;closedEventId:string;reason:string;recallConfirmed:true};
+type TransferCommand={expectedVersion:number;documentDigest:string;officerId:string;reason:string;transferConfirmed:true};
+type TransferReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;revision:number;digest:string;
+ officerId:string;reason:string;purpose:string;transferredAt:string};
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
 type Draft={path:string;body:PolicyVersionInput;type:'save';id:string;versionId:string;target:'document'}|
  {path:string;body:PolicyRequestInput;type:'request';id:string;target:'request'}|
  {path:string;body:PolicyBatchInput;type:'batch';id:string;target:'batch'}|
  {path:string;body:PreparationCommand;type:'status';id:string;target:'request';source:Entry;eventId:string}|
  {path:string;body:RecallCommand;type:'recall';id:string;target:'request';source:Entry;eventId:string;closedAt:string}|
+ {path:string;body:TransferCommand;type:'transfer';id:string;target:'request';source:Entry;eventId:string}|
  {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
   401:'Sign in again.',403:'Current HOA manager access is required.',404:'The document or request is not available.',
   409:'This version or status changed. Reload the record before trying again.'};
 class RecordError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
-async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown,method:'PUT'|'POST'='PUT'):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new RecordError(403);
-  const response=await fetch(root+path,{method:body===undefined?'GET':'PUT',cache:'no-store',signal,credentials:'same-origin',redirect:'error',
+  const response=await fetch(root+path,{method:body===undefined?'GET':method,cache:'no-store',signal,credentials:'same-origin',redirect:'error',
     headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new RecordError(403);
@@ -163,6 +167,44 @@ function Desk({tenantId}:{tenantId:string}){
     save({id:source.id,path:'/requests'+ref(source.id)+'/recalls'+ref(eventId),type:'recall',target:'request',source,eventId,closedAt:closed[0].occurredAt,
       body:{expectedVersion:source.version,documentDigest:source.requestedDigest,closedEventId:closed[0].id,reason:String(form.get('reason')??'').trim(),recallConfirmed:true}});
   }
+  async function exactTransfer(receipt:TransferReceipt,draft:Extract<Draft,{type:'transfer'}>){
+    const {source,body,eventId}=draft;
+    const data=new TextEncoder().encode(JSON.stringify(['hoa-policy-request-transfer-v1',tenantId,source.id,eventId]));
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
+    const successor=`${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+    return receipt?.oldRequestId===source.id&&receipt.oldVersion===body.expectedVersion+1&&receipt.eventId===eventId&&receipt.newRequestId===successor&&
+      receipt.documentId===source.documentId&&receipt.revision===source.requestedRevision&&receipt.digest===source.requestedDigest&&
+      receipt.officerId===body.officerId&&receipt.reason===body.reason&&receipt.purpose===source.purpose&&
+      typeof receipt.transferredAt==='string'&&Number.isFinite(Date.parse(receipt.transferredAt));
+  }
+  function transferRequest(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!detail?.canWithdraw||detail.transferCurrentOfficerId===undefined||pending.current||active.current)return;
+    const form=new FormData(event.currentTarget),officerId=String(form.get('officer')??'');
+    if(form.get('confirm')!=='on'||!officerId||officerId===detail.transferCurrentOfficerId||!globalThis.crypto?.subtle)return;
+    const source=detail.request,eventId=crypto.randomUUID();
+    save({id:source.id,path:'/requests'+ref(source.id)+'/transfers'+ref(eventId),type:'transfer',target:'request',source,eventId,
+      body:{expectedVersion:source.version,documentDigest:source.requestedDigest,officerId,reason:String(form.get('reason')??'').trim(),transferConfirmed:true}});
+  }
+  async function showTransfer(receipt:TransferReceipt,signal:AbortSignal){
+    pending.current=null;setRetry(null);setDetail(null);setDoc(null);
+    setNote('Preparation transferred. The old request is withdrawn and the new officer has the same frozen document version. No document was released.');
+    await load(signal);if(!signal.aborted)await readRequest(receipt.newRequestId,signal);
+  }
+  function checkTransfer(draft:Extract<Draft,{type:'transfer'}>){
+    if(active.current||pending.current!==draft)return;
+    void run(async signal=>{
+      let receipt:TransferReceipt;
+      try{
+        receipt=await request<TransferReceipt>(tenantId,draft.path+'/recover',signal,draft.body,'POST');
+        if(!await exactTransfer(receipt,draft))throw Error('Unverified transfer receipt');
+      }catch(cause){
+        if(signal.aborted)return;
+        if(cause instanceof RecordError&&[401,403].includes(cause.status))throw cause;
+        setDetail(null);setError('Could not confirm the original transfer. No request was transferred again.');return;
+      }
+      if(!signal.aborted)await showTransfer(receipt,signal);
+    });
+  }
   function downloadRecallReceipt(){
     if(active.current||pending.current||!detail?.canDownloadRecallReceipt||detail.request.state!=='withdrawn')return;
     const selected=detail.request,closed=detail.events.filter(row=>row.state==='closed'),withdrawn=detail.events.filter(row=>row.state==='withdrawn');
@@ -181,6 +223,7 @@ function Desk({tenantId}:{tenantId:string}){
   function save(draft:Draft){
     pending.current=draft;
     void run(async signal=>{
+      let transferReceipt:TransferReceipt|undefined;
       try{
         const result=await request<{request?:Entry;event?:Detail['events'][number]&{version:number}}>(tenantId,draft.path,signal,draft.body);
         if(draft.type==='save'&&!matchesIndexedPolicyVersion(result,draft.id,draft.versionId,draft.body))
@@ -200,6 +243,11 @@ function Desk({tenantId}:{tenantId:string}){
         if(draft.type==='recall'&&!exactRecall(result as unknown as RecallReceipt,draft.source,
           {id:draft.body.closedEventId,occurredAt:draft.closedAt},draft.eventId,draft.body.expectedVersion+1))
           throw new Error('Could not confirm the exact prepared request recall.');
+        if(draft.type==='transfer'){
+          const receipt=result as unknown as TransferReceipt;
+          if(!await exactTransfer(receipt,draft))throw Error('Could not confirm the exact transfer receipt.');
+          transferReceipt=receipt;
+        }
         if(draft.type==='withdrawal'&&(!result?.request||result.request.id!==draft.id||
           result.request.state!=='withdrawn'||result.request.version!==draft.expectedVersion+1)){
           throw new Error('Could not confirm the exact withdrawal receipt.');
@@ -214,6 +262,7 @@ function Desk({tenantId}:{tenantId:string}){
         throw cause;
       }
       if(signal.aborted)return;
+      if(draft.type==='transfer'&&transferReceipt){await showTransfer(transferReceipt,signal);return;}
       pending.current=null;setRetry(null);setDrafting(null);setDoc(null);setDetail(null);
       if(draft.type==='batch'){
         setBatchSelection([]);setBatchFormKey(key=>key+1);
@@ -297,6 +346,7 @@ function Desk({tenantId}:{tenantId:string}){
     <h2 style={{margin:0}}>Policy index and private records requests</h2>
     <p>Internal references only. No uploads, links, records delivery, notices, or legal determination.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
+    {retry?.type==='transfer'&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>checkTransfer(retry)}>Check saved transfer without resubmitting</button>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same operation</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh private index</button>
     <button type="button" style={buttonStyles.secondary} disabled={locked}
@@ -387,6 +437,16 @@ function Desk({tenantId}:{tenantId:string}){
       {detail.canStart&&stateForm('working','Start preparation')}
       {detail.canClose&&stateForm('closed','Record internal closure')}
       {detail.canWithdraw&&stateForm('withdrawn','Withdraw my request')}
+      {detail.canWithdraw&&detail.transferCurrentOfficerId!==undefined&&<form style={field} onSubmit={transferRequest}>
+        <h3>Transfer internal preparation</h3>
+        <p>Withdraw this request and open a separate request for the same frozen version and purpose, assigned to another eligible officer. The old officer loses this request; its history is retained.</p>
+        <label style={field}>Replacement preparation officer<select name="officer" required defaultValue="" disabled={locked}>
+          <option value="">Select another eligible officer</option>{overview?.officers.filter(person=>person.id!==detail.transferCurrentOfficerId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <label style={field}>Transfer reason<textarea name="reason" minLength={8} maxLength={600} rows={3} required disabled={locked}/></label>
+        <label><input type="checkbox" name="confirm" required disabled={locked}/> I authorize transfer of this exact private preparation request, not release of a document.</label>
+        <button style={buttonStyles.primary} disabled={locked||!overview?.officers.some(person=>person.id!==detail.transferCurrentOfficerId)}>Transfer exact preparation request</button>
+      </form>}
       {detail.canRecallPrepared&&detail.request.state==='closed'&&<form style={field} onSubmit={recallPrepared}>
         <h3>Recall prepared request access</h3>
         <p>The original closure stays in your history. The assigned officer loses this request and its preparation receipt. This cannot recall copies already downloaded, or change the shared manager policy index.</p>

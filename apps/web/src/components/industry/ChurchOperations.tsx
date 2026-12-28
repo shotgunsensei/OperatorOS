@@ -25,8 +25,10 @@ import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
 import { ManagerSubstitutionOffer,ReplacementRequestQueue } from './ChurchSubstitutionOffer';
 import ChurchCoverageShortlist from './ChurchCoverageShortlist';
+import ChurchCoverageReconciliation from './ChurchCoverageReconciliation';
 import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
+import {ChurchProducerResourceManager} from './ChurchProducerResources';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
@@ -339,7 +341,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         </button>
       </div>
       {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
-        create={create} update={update} run={handle} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+        create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+      {canWrite&&canManage&&<ChurchCoverageReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
@@ -473,6 +476,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
             records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
             service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
             disabled={disabled||!!error} reload={reload}/>}

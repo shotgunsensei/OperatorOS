@@ -145,7 +145,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
         {typeof row.version==='number'&&<ConstructionApprovedTurnover key={'turnover:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}
-          tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version}/>}
+          tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
       </li>)}</ul>
       {ledger.unapprovedPlans.length>0&&<details><summary>Compare and record written change approval</summary>
         <label>Exact change-order proposal <select value={planId} onChange={e=>{setPlanId(e.target.value);setConfirmed(false);setComparison(undefined);}} required>

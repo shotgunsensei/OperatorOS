@@ -3,10 +3,10 @@ import type {FastifyInstance} from 'fastify';
 import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
-import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import {originalUntaxedReturnLine} from './consignment-checkout-line-return.js';
-import {matchesExistingPosReceipt} from './consignment-pos-association.js';
+import {matchesExistingPosReceipt,parseConsignmentPosAssociation,recordConsignmentPosAssociation} from './consignment-pos-association.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
 const slug='consignment',sourceType='industry_v1:pos_evidence_review',stockType='industry_v1:stock_item',returnType='industry_v1:checkout_line_return',checkoutType='industry_v1:recorded_cart',positiveLink='industry_v1:pos_sale_association',negativeLink='industry_v1:pos_refund_association',snapshotType='industry_v1:pos_reconciliation_receipt';
@@ -92,3 +92,32 @@ export function registerPosReconciliation(app:FastifyInstance,manager:(r:unknown
  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});const sourceId=(request.params as {sourceId:string}).sourceId;if(!id(sourceId))return reply.code(404).send({error:'Source unavailable.'});const tenant=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
  try{const result=await db.transaction(tx=>readPosReconciliation(tx,tenant,sourceId),{isolationLevel:'repeatable read',accessMode:'read only'});return result?{...result,writeEnabled:consignmentPosReconciliationEnabled()}:reply.code(404).send({error:'Source unavailable.'});}catch{return reply.code(409).send({error:'Retained POS evidence is incomplete. No reconciliation is inferred.'});}
 });}
+
+/** Atomic evidence-only association of a reviewed bounded group. Every native line is checked by the existing authority. */
+export function registerPosSaleBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
+ for(const refund of [false,true]){
+ const path='/v1/modules/consignment/industry-operations/'+(refund?'pos-refund-batch':'pos-sale-batch');
+ app.post(path,{preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:16000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
+  let commands:Data[];
+  try{
+   const body=exact(request.body,['sourceId','sourceSha256','sourceVersion','selection','reason','reviewed']);
+   if(!id(body.sourceId)||typeof body.sourceSha256!=='string'||!sha.test(body.sourceSha256)||!num(body.sourceVersion,1,2147483647)||body.reviewed!==true||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>20)return reply.code(400).send({error:'Review two to twenty exact sales from one original file.'});
+   commands=body.selection.map(raw=>{const row=exact(raw,refund?['rowNumber','returnId','expectedReturnVersion','sourceSku','sourceRefundOn','refundReference','originalReference']:['rowNumber','stockId','expectedVersion','sourceSku','sourceSaleOn','externalReference']);const command={...row,sourceId:body.sourceId,sourceSha256:body.sourceSha256,reason:body.reason,reviewed:true};return refund?parsePosRefundAssociation(command):parseConsignmentPosAssociation(command);});
+   if(new Set(commands.map(c=>refund?c.returnId:c.stockId)).size!==commands.length||new Set(commands.map(c=>c.rowNumber)).size!==commands.length)return reply.code(400).send({error:'Choose distinct source rows and stock items.'});
+   const result=await db.transaction(async tx=>{
+    await lock(tx,tenantId);
+    const [source]=await tx.select().from(items).where(and(...lane(tenantId),eq(items.itemType,sourceType),eq(items.id,String(body.sourceId)),eq(items.status,'recorded'))).limit(1);
+    if(!source||source.version!==body.sourceVersion||source.data.sourceSha256!==body.sourceSha256)throw Error('SOURCE_CHANGED');
+    const results=[];
+    for(const command of commands){const record=refund?recordPosRefundAssociation:recordConsignmentPosAssociation;const result=await record(tx,{tenantId,actorId},command,()=>Error('NATIVE_LINE_CHANGED'),()=>Error('NATIVE_LINE_CHANGED'));results.push(result);}
+    if(results.some(r=>r.replay)!==results.every(r=>r.replay))throw Error('PARTIAL_REPLAY');
+    if(!results.every(r=>r.replay)&&!consignmentPosReconciliationEnabled())throw Error('WRITE_DISABLED');
+    return {sourceId:source.id,sourceSha256:source.data.sourceSha256,sourceVersion:source.version,replay:results.every(r=>r.replay),links:results.map(r=>({id:r.record.id,rowNumber:r.record.data.rowNumber,stockId:r.record.data.stockId,...(refund?{returnId:r.record.data.returnId}:{}),basisCents:r.record.data.basisCents}))};
+   });
+   return reply.code(result.replay?200:201).send(result);
+  }catch(e){const message=e instanceof Error?e.message:'';return reply.code(message==='CONSIGNMENT_POS_ASSOCIATION_INVALID'||message==='CONSIGNMENT_POS_RECONCILIATION_INVALID'?400:409).send({error:'The reviewed file, existing links or native sale evidence did not match. No new batch associations were recorded.'});}
+ });
+ }
+}

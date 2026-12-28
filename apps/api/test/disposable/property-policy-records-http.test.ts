@@ -65,7 +65,7 @@ test('HOA private policy index supersedes versions and distinct people control r
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -222,6 +222,38 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(revokedBadSource.json().request.requestedDigest,'f'.repeat(64));
     assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,404);
     assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===corrupt));
+    const oldRequest=randomUUID(),transferKey=randomUUID(),transferPath=req(oldRequest)+'/transfers/'+transferKey;
+    assert.equal((await call('PUT',req(oldRequest),manager,open)).statusCode,201);
+    assert.equal((await state(oldRequest,randomUUID(),reviewer,start)).statusCode,201);
+    const source=(await call('GET',req(oldRequest),manager)).json();
+    assert.equal(source.transferCurrentOfficerId,reviewer.id);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).json().transferCurrentOfficerId,undefined);
+    const transfer={expectedVersion:2,documentDigest:open.digest,officerId:resident.id,reason:'Original preparation officer unavailable.',transferConfirmed:true};
+    assert.equal((await call('PUT',transferPath,reviewer,transfer)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,outsider,transfer,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,officerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,officerId:vendor.id})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,documentDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,expectedVersion:1})).statusCode,409);
+    assert.equal((await call('POST',transferPath+'/recover',manager,transfer)).statusCode,409);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).json().request.state,'working');
+    const both=await Promise.all([call('PUT',transferPath,manager,transfer),call('PUT',transferPath,manager,transfer)]);
+    assert.deepEqual(both.map(r=>r.statusCode).sort(),[200,201],both.map(r=>r.body).join('\n'));
+    assert.deepEqual(both[0].json(),both[1].json());
+    const transferReceipt=both[0].json(),replacement=transferReceipt.newRequestId;
+    assert.equal(transferReceipt.oldRequestId,oldRequest);assert.equal(transferReceipt.oldVersion,3);assert.equal(transferReceipt.eventId,transferKey);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).statusCode,404);
+    assert.equal((await state(oldRequest,randomUUID(),reviewer,close)).statusCode,404);
+    const replacementDetail=(await call('GET',req(replacement),resident)).json();
+    assert.equal(replacementDetail.request.state,'open');assert.equal(replacementDetail.request.requestedRevision,1);
+    assert.equal(replacementDetail.request.requestedDigest,open.digest);assert.equal(replacementDetail.request.purpose,open.purpose);
+    assert.equal(replacementDetail.requestedVersionSuperseded,true);
+    assert.deepEqual((await call('GET',req(oldRequest),manager)).json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
+    assert.deepEqual((await call('POST',transferPath+'/recover',manager,transfer)).json(),transferReceipt);
+    assert.equal((await call('POST',transferPath+'/recover',resident,transfer)).statusCode,404);
+    assert.equal((await call('POST',transferPath+'/recover',manager,{...transfer,reason:'Changed transfer reason.'})).statusCode,409);
+    assert.equal((await state(replacement,randomUUID(),resident,start)).statusCode,201);
+    assert.deepEqual((await call('POST',transferPath+'/recover',manager,transfer)).json(),transferReceipt);
   } finally {
     await app?.close();
     if(tenants.length){
