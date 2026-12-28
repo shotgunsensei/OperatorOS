@@ -33,7 +33,7 @@ export function TicketRoutingSettings({flows,lines,canAdmin}:{flows:Flow[];lines
   </>}
  </section>;
 }
-function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flowId:string;flowVersion:number}){
+export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flowId:string;flowVersion:number}){
  const [config,setConfig]=useState<Config|null>(null),[saved,setSaved]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const ctl=useRef<AbortController|null>(null),path='/flows/'+encodeURIComponent(flowId)+'/'+flowVersion;
  const load=useCallback(async()=>{

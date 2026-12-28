@@ -20,6 +20,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
+import CallCommandExistingLine from './CallCommandExistingLine';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { buildCallCommandWorkflowFocus } from '@/lib/companion-workflow';
 
@@ -277,14 +278,14 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const numberVerified = Boolean(selectedCommercialNumber?.providerNumberStatus === 'active' && selectedCommercialNumber?.providerVerifiedAt);
   const routingVerified = Boolean(selectedCommercialNumber?.healthStatus === 'healthy' && selectedCommercialNumber?.healthCheckedAt);
   const voiceChecksPassed = telephonyConfigured && providerReady && numberVerified && routingVerified;
-  const numberBillingReady = !selectedCommercialNumber || ['included','active'].includes(String(selectedCommercialNumber.billingStatus ?? ''))
-    || (selectedCommercialNumber.billingStatus === 'grace_period' && selectedCommercialNumber.billingGraceExpiresAt
-      && new Date(selectedCommercialNumber.billingGraceExpiresAt).getTime() > Date.now());
+  const numberBillingReady = !!selectedCommercialNumber && (['included','active'].includes(String(selectedCommercialNumber.billingStatus ?? ''))
+    || (selectedCommercialNumber.billingStatus === 'grace_period' && !!selectedCommercialNumber.billingGraceExpiresAt
+      && new Date(selectedCommercialNumber.billingGraceExpiresAt).getTime() > Date.now()));
   const realtimeConfigured = firstBoolean(commercial, ['readiness.realtimeConfigured', 'realtime.configured']);
   const realtimeModel = firstText(commercial, ['realtime.model', 'readiness.realtimeModel']);
   const runtimeSettings = (firstValue(commercial, ['runtime']) as Row | undefined) ?? {};
   const realtimeEvidence=callCommandRealtimeHealth({verified:!!commercial&&!commercialUnavailable,configured:realtimeConfigured,realtime:firstValue(commercial,['realtime']),runtime:runtimeSettings,calls:generalCalls});
-  const goLiveReady = providerReady && numberVerified && routingVerified && numberBillingReady && realtimeConfigured
+  const goLiveReady = !commercialUnavailable && providerReady && numberVerified && routingVerified && numberBillingReady && realtimeConfigured
     && Boolean(activeChannel && assignedProfile && activeFlow);
   const lanePrice = firstNumber(commercial, ['pricing.additionalLaneMonthly', 'pricing.laneMonthly', 'capacity.additionalLanePrice', 'lanePrice']);
 
@@ -672,6 +673,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {view === 'overview' && <section style={{ ...panel, marginBottom: space.lg, padding: 0, overflow: 'hidden' }}>
       <div style={{ padding: '22px 24px', background: 'radial-gradient(circle at 88% 0,rgba(16,185,129,.22),transparent 38%),linear-gradient(135deg,rgba(6,78,59,.3),rgba(5,15,22,.2))' }}>
         <Heading icon={<Sparkles/>} title={goLiveReady ? 'CallCommand setup checks passed' : 'Finish setting up your receptionist'} subtitle={goLiveReady ? 'Saved phone and workflow checks passed. Make a live call to confirm the connection works.' : 'Complete the checklist below. CallCommand will not claim live readiness until Twilio confirms the number and incoming route.'}/>
+        {generalChannels.length>0&&<a style={{...quiet,display:'inline-flex',marginBottom:12}} href={hrefFor('/setup')}>Finish setup for an existing number</a>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{readiness.map(item => <Badge key={item.label} tone={item.ready ? 'good' : 'warn'}>{item.ready ? 'Ready' : 'Next'} · {item.label}</Badge>)}</div>
       </div>
     </section>}
@@ -696,6 +698,9 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       </section>
     </>}
 
+    {view === 'setup' && product && <CallCommandExistingLine lines={generalChannels} profiles={generalProfiles} flows={generalFlows}
+      numbers={commercialNumbers} canAdmin={canAdmin&&!commercialUnavailable} disabled={!!busy||commercialUnavailable}
+      runtimeConfigured={realtimeConfigured} isSavedReady={savedInboundRouteReady} onSave={saveLineAssignment} hrefFor={hrefFor}/>}
     {view === 'setup' && product && <CallCommandSetup actorId={actorId} product={product} commercial={commercial} canAdmin={canAdmin} refresh={refresh} hrefFor={hrefFor}/>}
     {view === 'setup' && <details style={{ marginTop: 24 }}><summary style={{ cursor: 'pointer', padding: 14 }}>Advanced setup, existing numbers, and custom routing</summary><div style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}><Heading icon={<PhoneCall/>} title="1. Choose your business number" subtitle="Get a new number, forward an existing line, or connect an existing provider account. Twilio purchases remain blocked until phone-number billing is active."/>
