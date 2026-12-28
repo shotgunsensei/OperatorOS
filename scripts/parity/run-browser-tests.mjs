@@ -446,6 +446,7 @@ try {
       'e2e/permit-crew-native-completion.spec.ts',
       'e2e/permit-cross-job-crew-agenda.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',
+      'e2e/permit-homeowner-viewed-receipt.spec.ts',
       'e2e/permit-estimate-revision-compare.spec.ts',
       'e2e/permit-estimate-proposal-document.spec.ts',
       'e2e/permit-change-proposal-preview.spec.ts',
