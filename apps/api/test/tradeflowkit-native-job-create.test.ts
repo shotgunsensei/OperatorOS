@@ -174,4 +174,17 @@ test('native exact sent quote follow-up creates one internal self-assigned task 
  const native=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:headers(ownerA,tenant)});assert.equal(native.statusCode,200,native.body);assert.equal(native.json().tasks.length,1);assert.equal(native.json().tasks[0].id,receipt.taskId);assert.equal(native.json().tasks[0].status,'todo');
  const quoteState=await db.execute(sql`select status,version,total_cents from tradeflowkit_quotes where id=${q.id}`);assert.deepEqual(quoteState.rows,[{status:'sent',version:current.version,total_cents:5000}]);
  const billed=await db.execute(sql`select count(*)::int count from tradeflowkit_invoices where tenant_id=${tenant} and source_quote_id=${q.id}`);assert.equal(billed.rows[0].count,0);
+ const outcomePath=base+'/tasks/'+receipt.taskId+'/quote-followup-outcome',review=async(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:outcomePath,headers:headers(actor,scope)}),outcome=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:outcomePath,headers:headers(actor,scope),payload});
+ const firstReview=await review();assert.equal(firstReview.statusCode,200,firstReview.body);const firstBasis=firstReview.json();assert.equal(firstBasis.canReschedule,true);assert.equal(firstBasis.canComplete,false);
+ assert.equal((await review(ownerB,tenant)).statusCode,404);assert.equal((await review(ownerB,ownerB.currentTenantId)).statusCode,404);assert.equal((await review(viewer)).statusCode,403);
+ const actionId='00000000-0000-4000-8000-000000004603',rescheduledDue=new Date(Date.now()+2*86400000).toISOString().slice(0,10),reschedule={requestId:actionId,digest:firstBasis.digest,action:'reschedule',dueOn:rescheduledDue,observation:'Reviewed current sent quote; decision not recorded.',reviewed:true};
+ assert.equal((await outcome({...reschedule,action:'complete',dueOn:null})).statusCode,409);const moved=await outcome(reschedule);assert.equal(moved.statusCode,201,moved.body);assert.equal(moved.json().dueOn,rescheduledDue);assert.equal(moved.json().newVersion,2);
+ assert.deepEqual((await outcome(reschedule)).json(),moved.json());const movedRead=await app.inject({method:'GET',url:outcomePath+'?requestId='+actionId,headers:headers(ownerA,tenant)});assert.deepEqual(movedRead.json(),moved.json());
+ const accepted=await app.inject({method:'POST',url:base+'/quotes/'+q.id+'/transition',headers:headers(ownerA,tenant),payload:{expectedVersion:current.version,status:'accepted'}});assert.equal(accepted.statusCode,200,accepted.body);
+ const lastBasis=(await review()).json();assert.equal(lastBasis.canReschedule,false);assert.equal(lastBasis.canComplete,true);
+ assert.equal((await outcome({...reschedule,requestId:'00000000-0000-4000-8000-000000004604'})).statusCode,409);
+ const completion={requestId:'00000000-0000-4000-8000-000000004605',digest:lastBasis.digest,action:'complete',dueOn:null,observation:'Reviewed independently recorded accepted quote; close internal review.',reviewed:true};
+ const done=await outcome(completion);assert.equal(done.statusCode,201,done.body);assert.equal(done.json().status,'completed');assert.equal(done.json().newVersion,3);
+ const taskDetail=await app.inject({method:'GET',url:base+'/tasks/'+receipt.taskId,headers:headers(ownerA,tenant)});assert.equal(taskDetail.json().status,'completed');assert.equal(taskDetail.json().version,3);
+
 });

@@ -2,6 +2,7 @@
 
 import { useAuth } from '@/components/AuthProvider';
 import TradeFlowKitRecordPicker from './TradeFlowKitRecordPicker';
+import TradeFlowKitFollowupOutcome from './TradeFlowKitFollowupOutcome';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -77,6 +78,7 @@ type WorkManagementProps = {
   canManage: boolean;
   view?: TradeFlowKitWorkView;
   recordId?: string;
+  routePrefix?: string;
 };
 
 export default function TradeFlowKitWorkManagement(props: WorkManagementProps) {
@@ -86,11 +88,11 @@ export default function TradeFlowKitWorkManagement(props: WorkManagementProps) {
     return () => ownsIdentity() && getActiveTenantId() === props.tenantKey;
   }, [captureIdentity, user, props.tenantKey]);
   if (loading || !user || !current()) return <p role="status">Waiting for the current account and workspace.</p>;
-  return <WorkManagementWorkspace key={`${user.id}:${props.tenantKey}`} {...props} current={current} />;
+  return <WorkManagementWorkspace key={`${user.id}:${props.tenantKey}:${props.view??"all"}:${props.recordId??""}`} {...props} current={current} />;
 }
 
 function WorkManagementWorkspace({
-  tenantKey, canWrite, canManage, view = 'all', recordId, current,
+  tenantKey, canWrite, canManage, view = 'all', recordId, routePrefix='',current,
 }: WorkManagementProps & { current: () => boolean }) {
   const [workflows, setWorkflows] = useState<TradeFlowKitWorkflow[]>([]);
   const [tasks, setTasks] = useState<TradeFlowKitTask[]>([]);
@@ -122,7 +124,14 @@ function WorkManagementWorkspace({
     if (!current()) return;
     setLoading(true);
     setError(null);
+    if(view==='tasks'&&recordId)setTasks([]);
     try {
+      if(view==='tasks'&&recordId){
+        const task=await moduleShellApi.tradeflowkit.task(recordId) as TradeFlowKitTask;
+        if(!current())return;
+        if(!task||task.id!==recordId||!task.jobId||!Number.isSafeInteger(task.version)){setTasks([]);throw Error('Exact task could not be verified.');}
+        setTasks([task]);return;
+      }
       const [workflowRows, taskRows, activityRows, operations, recurring] = await Promise.all([
         moduleShellApi.tradeflowkit.workflows(),
         moduleShellApi.tradeflowkit.tasks({
@@ -146,7 +155,7 @@ function WorkManagementWorkspace({
     } finally {
       if (current()) setLoading(false);
     }
-  }, [taskSearch, taskStatus, current]);
+  }, [taskSearch, taskStatus, current,view,recordId]);
 
   useEffect(() => {
     void load();
@@ -402,10 +411,10 @@ function WorkManagementWorkspace({
           <section id="tradeflowkit-tasks" className="tfk-work-section tfk-tasks-route" aria-labelledby="tfk-team-task-heading" data-testid="tradeflowkit-tasks-route" tabIndex={-1}>
             <div className="tfk-work-section-heading">
               <div><CheckCircle2 size={18} /><div><h3 id="tfk-team-task-heading">Team tasks</h3><p>Search, assign, and manage job tasks across the current workspace.</p></div></div>
-              <div className="tfk-task-filters">
+              {!(view==='tasks'&&recordId)&&<div className="tfk-task-filters">
                 <label><Search size={14} /><input value={taskSearch} onChange={event => setTaskSearch(event.target.value)} placeholder="Search tasks" /></label>
                 <select aria-label="Filter team tasks by status" value={taskStatus} onChange={event => setTaskStatus(event.target.value)}><option value="">All statuses</option>{taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}</select>
-              </div>
+              </div>}
             </div>
             {tasks.length === 0 ? <div className="tfk-work-state">No job tasks match this view. Create a task from the operations board.</div> : (
               <div className="tfk-team-tasks">
@@ -423,6 +432,8 @@ function WorkManagementWorkspace({
                     >
                       {taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
                     </select>
+                    {recordId!==task.id&&<a href={routePrefix+'/tasks/'+encodeURIComponent(task.id)}>Open exact task</a>}
+                    {recordId===task.id&&<div style={{gridColumn:'1 / -1',minWidth:0,display:'grid',gap:8}}><a href={routePrefix+'/jobs/'+encodeURIComponent(task.jobId)}>Open original job</a>{task.dueAt&&<small>Task due {new Date(task.dueAt).toLocaleDateString()}</small>}{typeof (task as TradeFlowKitTask&{sourceId?:unknown}).sourceId==='string'&&String((task as TradeFlowKitTask&{sourceId?:unknown}).sourceId).startsWith('tfk_quote_followup_v1:')&&<TradeFlowKitFollowupOutcome key={task.id+':'+task.version} tenantKey={tenantKey} task={task} current={current} canWrite={canWrite} pending={pending} routePrefix={routePrefix} onSaved={()=>void load()}/>}</div>}
                     {canWrite && <button type="button" className="icon danger" title="Archive task" disabled={pending} onClick={() => void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version))}><Archive size={14} /><span className="sr-only">Archive {task.title}</span></button>}
                   </article>
                 ))}
