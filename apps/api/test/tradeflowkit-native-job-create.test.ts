@@ -157,3 +157,21 @@ test('native reviewed closeout records exact completed work checklist and actor-
  const native=await app.inject({method:'GET',url:base+'/'+id,headers:headers(ownerA,tenant)});assert.equal(native.json().job.status,'done');
  const count=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${id} and action='reviewed_closeout'`);assert.equal(count.rows[0].count,1);
 });
+
+test('native exact sent quote follow-up creates one internal self-assigned task without delivery or billing',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Internal Quote Client'),base='/v1/modules/tradeflowkit';
+ const jobResponse=await app.inject({method:'POST',url:base+'/jobs',headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Quote follow-up work',priority:'normal'}});assert.equal(jobResponse.statusCode,201,jobResponse.body);const job=jobResponse.json();
+ const draft=await app.inject({method:'POST',url:base+'/quotes',headers:headers(ownerA,tenant),payload:{customerId:customer.id,jobId:job.id,lineItems:[{description:'Service quote',quantity:1,unitPriceCents:5000}]}});assert.equal(draft.statusCode,201,draft.body);const q=draft.json();
+ const path=base+'/quotes/'+q.id+'/internal-followup',requestId='00000000-0000-4000-8000-000000004601',dueOn=new Date(Date.now()+86400000).toISOString().slice(0,10);
+ const post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});const get=(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:path+'?requestId='+requestId,headers:headers(actor,scope)});
+ const initial={requestId,version:q.version,customerId:customer.id,jobId:job.id,totalCents:q.totalCents,dueOn,reviewed:true};assert.equal((await post(initial)).statusCode,409);
+ const sent=await app.inject({method:'POST',url:base+'/quotes/'+q.id+'/transition',headers:headers(ownerA,tenant),payload:{expectedVersion:q.version,status:'sent'}});assert.equal(sent.statusCode,200,sent.body);
+ const current=sent.json(),command={...initial,version:current.version};
+ assert.equal((await post(command,viewer)).statusCode,403);assert.equal((await post(command,ownerB,ownerB.currentTenantId)).statusCode,404);assert.equal((await post({...command,totalCents:1})).statusCode,409);
+ const created=await post(command);assert.equal(created.statusCode,201,created.body);const receipt=created.json();assert.equal(receipt.assignedToUserId,ownerA.id);assert.equal(receipt.jobId,job.id);assert.equal(receipt.quoteId,q.id);
+ const replay=await post(command);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),receipt);assert.deepEqual((await get()).json(),receipt);assert.equal((await get(ownerB,tenant)).statusCode,404);
+ const duplicate=await post({...command,requestId:'00000000-0000-4000-8000-000000004602'});assert.equal(duplicate.statusCode,409,duplicate.body);assert.equal(duplicate.json().taskId,receipt.taskId);
+ const native=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:headers(ownerA,tenant)});assert.equal(native.statusCode,200,native.body);assert.equal(native.json().tasks.length,1);assert.equal(native.json().tasks[0].id,receipt.taskId);assert.equal(native.json().tasks[0].status,'todo');
+ const quoteState=await db.execute(sql`select status,version,total_cents from tradeflowkit_quotes where id=${q.id}`);assert.deepEqual(quoteState.rows,[{status:'sent',version:current.version,total_cents:5000}]);
+ const billed=await db.execute(sql`select count(*)::int count from tradeflowkit_invoices where tenant_id=${tenant} and source_quote_id=${q.id}`);assert.equal(billed.rows[0].count,0);
+});
