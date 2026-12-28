@@ -3,6 +3,7 @@ import {useId,useRef,useState,type FormEvent,type RefObject} from 'react';
 import {findHandoffTag,nextMatchedIntakeStock} from './consignment-handoff-tag';
 import {buttonStyles} from '@/lib/design-tokens';
 import ConsignmentIntakeFloorBatch from './ConsignmentIntakeFloorBatch';
+import ConsignmentIntakeResolutionCohort from './ConsignmentIntakeResolutionCohort';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
 import type {useIndustryRecords} from './useIndustryRecords';
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -42,7 +43,7 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
   ops:Ops;batch:Ops['records'][number];canEdit:boolean;
   onOpenMatched?:(batch:Ops['records'][number],review:Ops['records'][number],exact:Ops['records'][number])=>void;
 }){
-  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[cohortBusy,setCohortBusy]=useState(false);
   const [progress,setProgress]=useState<{key:string;count:number}|null>(null);
   const handoffForm=useRef<HTMLFormElement>(null),nextHint=useId();
   const original=lines(batch.data.receiptRows),review=ops.records.find(row=>row.kind==='intake_review'&&row.data.batchId===batch.id);
@@ -90,9 +91,10 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
         onClick={()=>onOpenMatched(batch,review,next)}>Open next matched item: {String(next.data.sku)}</button>:
         <p>No exact unchanged matched item without a bin is available. Use the original findings for exceptions.</p>}
     </section>}
-    {canEdit&&<ConsignmentIntakeFloorBatch key={batch.tenantId+':'+batch.id+':'+review.id} batch={batch} review={review} records={ops.records} disabled={ops.loading||ops.working||ops.refreshRequired} onReload={ops.reload}/>}
+    {canEdit&&<ConsignmentIntakeFloorBatch key={batch.tenantId+':'+batch.id+':'+review.id} batch={batch} review={review} records={ops.records} disabled={cohortBusy||ops.loading||ops.working||ops.refreshRequired} onReload={ops.reload}/>}
+    <ConsignmentIntakeResolutionCohort key={batch.id+':'+review.id} batch={batch} review={review} records={ops.records} canEdit={canEdit&&!ops.loading&&!ops.working&&!ops.refreshRequired} onRecorded={ops.reload} onBusy={setCohortBusy}/>
     <ul>{lines(review.data.recordedRows).map(row=><li key={row.id}>{row.sku}: {outcomes[row.result as keyof typeof outcomes]??'Unclassified'}
-      <ConsignmentIntakeFloorResolution ops={ops} review={review} canEdit={canEdit} line={row}/>
+      <ConsignmentIntakeFloorResolution ops={ops} review={review} canEdit={canEdit&&!cohortBusy} line={row}/>
     </li>)}</ul>
   </section>;
   return <details style={{overflowWrap:'anywhere'}}>
