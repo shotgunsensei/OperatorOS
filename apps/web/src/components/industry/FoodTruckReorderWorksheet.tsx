@@ -5,6 +5,7 @@ import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodR
 import {compareSupplierPackEstimates,supplierPackEstimate} from './food-supplier-pack-cost';
 import {previousReviewedReorderTarget} from './food-reorder-target-reuse';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckReorderDelivery from './FoodTruckReorderDelivery';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -251,6 +252,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           {row.reviewedAt&&<p>Reviewed {local(row.reviewedAt)} · {row.reviewReason}</p>}
           {row.status==='reviewed'&&<button type="button" style={button} disabled={disabled}
             onClick={()=>downloadPlan(row)}>Download reviewed reorder plan</button>}
+          {row.reviewId&&<FoodTruckReorderDelivery key={row.worksheetId+':delivery'} tenant={tenant} station={station} ingredient={ingredient} worksheet={row} refresh={load}/>}
           {row.status==='draft'&&<form aria-label="Mark reorder worksheet reviewed" style={panel} onSubmit={e=>review(e,row)}>
             <label>Review note<input name="reason" style={input} maxLength={120} required disabled={disabled}/></label>
             <label><input name="reviewed" type="checkbox" required disabled={disabled}/> I checked the counted stock, units, target and source.</label>
