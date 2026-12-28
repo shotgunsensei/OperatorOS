@@ -15,7 +15,7 @@ const toCents=(value:string,min:number)=>{
   const result=Number(d)*100+Number(f.padEnd(2,'0'));
   return Number.isInteger(result)&&result>=min&&result<=100000000?result:null;
 };
-type Job={id:string;state:'dispatched'|'proof_submitted'|'accepted'};
+type Job={id:string;state:'dispatched'|'proof_submitted'|'accepted';assignmentPin?:string};
 type Review={id:string;jobId:string;quoteReference:string;quoteCents:number;quoteAt:string;invoiceReference:string|null;
   invoiceCents:number|null;invoiceAt:string|null;varianceReason:string|null;varianceCents:number|null;approvedAt:string|null;digest:string;
   state:'quoted'|'invoice_recorded'|'reviewed'};
@@ -23,7 +23,7 @@ type Snapshot={review:Review;workAccepted:boolean;canReview:boolean;internalCost
 type ConfirmDraft={id:string;path:string;jobId:string;body:{digest:string;internalOnlyConfirmed:true};kind:'confirm'};
 type InvoiceDraft={id:string;path:string;kind:'invoice';prior:Review;
   body:{invoiceReference:string;invoiceCents:number;varianceReason:string|null}};
-type QuoteDraft={id:string;path:string;kind:'quote';body:{jobId:string;quoteReference:string;quoteCents:number}};
+type QuoteDraft={id:string;path:string;kind:'quote';body:{jobId:string;quoteReference:string;quoteCents:number;assignmentPin?:string}};
 type Draft=ConfirmDraft|InvoiceDraft|QuoteDraft;
 const validDigest=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const validClock=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value));
@@ -193,8 +193,8 @@ function Desk({tenantId}:{tenantId:string}){
     event.preventDefault();if(pending.current)return;
     const fields=new FormData(event.currentTarget),amount=toCents(String(fields.get('quoteAmount')??'').trim(),1);
     if(amount===null){setError('Enter a quote from $0.01 to $1,000,000.00 with no more than two decimal places.');return;}
-    const id=crypto.randomUUID();
-    save({id,path:ref(id),kind:'quote',body:{jobId:String(fields.get('job')??''),quoteReference:String(fields.get('quoteRef')??'').trim(),quoteCents:amount}});
+    const id=crypto.randomUUID(),jobId=String(fields.get('job')??''),assignmentPin=jobs.find(job=>job.id===jobId)?.assignmentPin;
+    save({id,path:ref(id),kind:'quote',body:{jobId,quoteReference:String(fields.get('quoteRef')??'').trim(),quoteCents:amount,...(assignmentPin?{assignmentPin}:{})}});
   }
   function invoice(event:FormEvent<HTMLFormElement>,review:Review){
     event.preventDefault();if(pending.current||!snapshot?.workAccepted)return;

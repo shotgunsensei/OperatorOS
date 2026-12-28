@@ -10,7 +10,7 @@ type Work={job_id:string;unit_id:string|null;vendor_id:string|null;instructions:
 type Event={event_id:string;revision:number;kind:'acknowledged'|'declined'|'reassigned';actor_key:string;vendor_key:string;
   next_vendor_key:string|null;reason:string|null;input_digest:string;receipt_hash:string;recorded_at:Date};
 type Response={revision:number;offerDigest:string;decision:'acknowledged'|'declined';reason:string|null};
-type Reassign={revision:number;declineHash:string;nextVendorId:string;reason:string};
+type Reassign={revision:number;nextVendorId:string;reason:string}&({declineHash:string}|{activeOfferDigest:string});
 const workFields='job_id,unit_id,vendor_id,instructions,state,dispatched_at,revoked_at,revoked_by';
 const eventFields='event_id,revision,kind,actor_key,vendor_key,next_vendor_key,reason,input_digest,receipt_hash,recorded_at';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
@@ -87,6 +87,12 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
       if(lane==='manager'){
         const role=await membership(db,actor.tenantId,actor.userId);
         if(!actor.manager||!role||role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+        if(!['owner','admin'].includes(role)){
+          const grant=await db.query(`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+            WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.access_level IN ('manager','module_admin')
+            AND mod.slug='hoa-property-management' AND mod.archived_at IS NULL FOR SHARE OF a`,[actor.tenantId,actor.userId]);
+          if(!grant.rows.length)throw noManager();
+        }
       }else if(!await vendor(db,actor.tenantId,actor.userId))throw missing();
       const result=await op(db);await db.query('COMMIT');return result;
     }catch(error){await db.query('ROLLBACK');throw error;}
@@ -107,6 +113,12 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     if(!result.rows.length)throw conflict();
   }
+  async function hasQuote(db:Query,tenant:string,id:string){
+    return (await db.query('SELECT 1 FROM hoa_vendor_closeout_reviews WHERE tenant_id=$1 AND job_id=$2',[tenant,id])).rows.length>0;
+  }
+  const activeOffer=(r:Work,e:Event|null)=>r.state==='dispatched'&&!r.revoked_at&&!!r.vendor_id&&
+    (!e||e.kind==='acknowledged'&&e.vendor_key===r.vendor_id||e.kind==='reassigned'&&e.next_vendor_key===r.vendor_id);
+  const activeDigest=(r:Work,e:Event|null)=>hash(['hoa-manager-live-reassignment-v1',offerDigest(r,e),r.state,r.revoked_at]);
   async function last(db:Query,tenant:string,id:string){
     const rows=await db.query<Event>(`
       SELECT ${eventFields} FROM hoa_vendor_offer_events WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1
@@ -185,8 +197,12 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           SELECT ${eventFields} FROM hoa_vendor_offer_events WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC
         `,[actor.tenantId,id]);
         const current=history.rows[0]??null;
+        const quoted=await hasQuote(db,actor.tenantId,id);
+        const eligible=!quoted&&(current?.revision??0)<100;
         return {id:r.job_id,vendorId:r.vendor_id,instructions:r.instructions,state:r.state,history:history.rows.map(e=>managedEvent(r,e)),
-          canReassign:wasDeclined(r,current),revision:current?.revision??0,declineHash:wasDeclined(r,current)?current?.receipt_hash:null};
+          canReassign:eligible&&wasDeclined(r,current),revision:current?.revision??0,declineHash:eligible&&wasDeclined(r,current)?current?.receipt_hash:null,
+          activeReassignDigest:eligible&&activeOffer(r,current)?activeDigest(r,current):null,
+          reassignmentBlockedByQuote:quoted&&r.state==='dispatched'};
       });
     },
     respond(actor:PropertyActor,id:string,key:string,input:Response){
@@ -219,15 +235,20 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
     reassign(actor:PropertyActor,id:string,key:string,input:Reassign){
       return asActor(actor,'manager',async db=>{
         const r=await work(db,actor.tenantId,id,true);
-        const inputDigest=hash([input.revision,input.declineHash,input.nextVendorId,input.reason]);
+        const inputDigest='declineHash' in input
+          ?hash([input.revision,input.declineHash,input.nextVendorId,input.reason])
+          :hash(['manager-live-reassignment-v1',input.revision,input.activeOfferDigest,input.nextVendorId,input.reason]);
         const before=await prior(db,actor.tenantId,id,key);
         if(before){
           if(before.actor_key!==actor.userId||before.kind!=='reassigned'||before.input_digest!==inputDigest)throw conflict();
           return {created:false,receipt:managedEvent(r,before)};
         }
         const current=await last(db,actor.tenantId,id);
-        if(!current||!wasDeclined(r,current)||current.revision!==input.revision||current.receipt_hash!==input.declineHash
-          ||input.revision>=100||input.nextVendorId===r.vendor_id||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
+        const matches='declineHash' in input
+          ?!!current&&wasDeclined(r,current)&&current.receipt_hash===input.declineHash
+          :activeOffer(r,current)&&activeDigest(r,current)===input.activeOfferDigest;
+        if(!matches||(current?.revision??0)!==input.revision||input.revision>=100||input.nextVendorId===r.vendor_id
+          ||await hasQuote(db,actor.tenantId,id)||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
         await liveUnit(db,actor.tenantId,r.unit_id);
         const event=await append(db,actor,r,key,input.revision+1,'reassigned',input.nextVendorId,input.reason,inputDigest);
         await db.query(`

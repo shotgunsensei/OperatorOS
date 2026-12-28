@@ -148,6 +148,38 @@ test('disabled vendor offers trigger no named or manager work lookup',async({pag
   expect(unexpected).toBe(0);
 });
 
+test('390px manager replaces acknowledged open work with exact receipt and no false decline',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const jobId=randomUUID(),old={id:randomUUID(),name:'Vendor A'},next={id:randomUUID(),name:'Vendor B'};
+  const pin='a'.repeat(64),receiptHash='b'.repeat(64),reason='Confirmed prior vendor unavailable.';
+  const paths:string[]=[]; let retained:Record<string,unknown>|null=null;
+  await installBundle(context,'manager',({path,method,body})=>{
+    if(path==='/management')return {status:200,body:{jobs:[{id:jobId,offerStatus:retained?'reassigned':'acknowledged',state:'dispatched'}],vendors:[old,next]}};
+    if(path==='/management/'+jobId)return {status:200,body:{id:jobId,vendorId:retained?next.id:old.id,instructions:'Synthetic active exterior work.',state:'dispatched',
+      history:retained?[retained]:[],canReassign:false,revision:retained?2:1,declineHash:null,activeReassignDigest:retained?null:pin}};
+    if(method==='PUT'&&path.includes('/reassign/')){
+      expect(body).toEqual({revision:1,activeOfferDigest:pin,nextVendorId:next.id,reason,internalOnlyConfirmed:true});
+      paths.push(path);
+      retained={jobId,eventId:path.split('/').at(-1),revision:2,kind:'reassigned',receiptHash,recordedAt:'2026-12-28T19:59:00Z',vendorId:old.id,nextVendorId:next.id,reason};
+      return paths.length===1?{status:503,abort:true}:{status:200,body:retained};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open offer routing record'}).selectOption(jobId);
+  await expect(page.getByRole('button',{name:'Reassign declined work'})).toHaveCount(0);
+  await page.getByRole('combobox',{name:'Replacement vendor'}).selectOption(next.id);
+  await page.getByLabel('Reassignment reason').fill(reason);
+  await page.getByRole('checkbox',{name:/I verified the current open assignment/}).check();
+  await page.getByRole('button',{name:'Replace current vendor'}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await page.getByRole('button',{name:'Retry the same offer operation'}).click();
+  await expect(page.getByRole('region',{name:'Vendor offer history'})).toContainText(reason);
+  await expect(page.getByRole('region',{name:'Vendor offer history'})).toContainText('Current vendor record: Vendor B');
+  expect(paths).toHaveLength(2); expect(paths[0]).toEqual(paths[1]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px manager refuses a different vendor offer detail and can reopen the exact record',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   const jobId=randomUUID(),otherJob=randomUUID(),old={id:randomUUID(),name:'Synthetic Original Vendor'},
