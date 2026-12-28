@@ -411,7 +411,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
       {canManage&&<ChurchReadinessQueue key={tenantId+':readiness-blockers'} tenantId={tenantId} records={records} today={today}
-        disabled={disabled||!!error} onOpen={target=>{
+        disabled={disabled||!!error} reload={reload} onOpen={target=>{
           if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
           const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&
             row.status==='planned'&&row.version===target.serviceVersion);

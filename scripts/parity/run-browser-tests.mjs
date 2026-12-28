@@ -350,6 +350,7 @@ try {
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-blocker-work.spec.ts',
+      'e2e/church-blocker-handoff.spec.ts',
       'e2e/church-resource-turnover.spec.ts',
       'e2e/church-resource-series.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
