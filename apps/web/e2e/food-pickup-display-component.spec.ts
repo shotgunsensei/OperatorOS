@@ -9,8 +9,8 @@ import { build } from 'esbuild';
 const origin='http://127.0.0.1:55787';
 const station='3b729de0-2161-4ddd-8bd2-b2caf6ceb537';
 const tenant='bbeb5ced-55f2-4059-b8b1-5ac38a422045';
+const actor='a8f1cdbc-6eb0-4a9a-b0e5-4fefb18412ab';
 const receipt='499c4d0e-07be-41ef-b84b-6d3779a4428e';
-const actorId='e4d1ca0d-eec2-4ce1-9ffe-9500fb0d4123';
 const privateName='Synthetic Private Order Name';
 const privateLink='https://private.example.test/not-for-pickup';
 const code='JX6G9R';
@@ -61,8 +61,8 @@ test.beforeAll(async()=>{
           pickupStatus:(tenant,station,code,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'GET',undefined,signal),
           admitCurrentPickup:(tenant,station,receipt,signal)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
-          pickupDisposition:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command),'GET',undefined,signal),
           endPickup:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command,signal),
+          pickupDisposition:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command),'GET',undefined,signal),
         };
       `}));
     }}],
@@ -70,7 +70,7 @@ test.beforeAll(async()=>{
   bundle=result.outputFiles[0].text;
 });
 
-type Disposition={action:string;commandId:string;expectedActorId?:string};
+type Disposition={action:string;commandId:string};
 
 async function mount(page:Page) {
   let mode:'good'|'malformed'|'failed'='good';
@@ -102,20 +102,22 @@ async function mount(page:Page) {
       if(lookupState==='missing')return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND',error:privateName}});
       return route.fulfill({json:{state:lookupState,name:privateName,receiptId:receipt}});
     }
+    if(request.method()==='GET'&&url.pathname===base+'/entries/'+code+'/disposition'){
+      const commandId=url.searchParams.get('commandId'),action=url.searchParams.get('action');
+      const expectedActor=url.searchParams.get('expectedActorId');
+      expect(commandId).toMatch(/^[a-f0-9-]{36}$/);expect(action).toBe('collected');
+      if(expectedActor&&expectedActor!==actor)return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
+      if(committed&&(committed.action!==action||committed.commandId!==commandId))return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
+      const mismatch=mismatchedDisposition;mismatchedDisposition=false;
+      return route.fulfill({json:{tenantId:tenant,stationId:station,actorId:actor,code:mismatch?'JX6G9S':code,
+        commandId,action,state:committed?'recorded':'not_recorded',retryAllowed:!committed}});
+    }
     if(request.method()==='PUT'&&url.pathname===base+'/receipts/'+receipt){
       admissions.push(receipt);return route.fulfill({status:201,json:{code}});
     }
-    if(request.method()==='GET'&&url.pathname===base+'/entries/'+code+'/disposition'){
-      const action=url.searchParams.get('action'),commandId=url.searchParams.get('commandId'),expected=url.searchParams.get('expectedActorId');
-      expect(commandId).toMatch(/^[a-f0-9-]{36}$/);expect(action).toBe('collected');
-      if(expected&&expected!==actorId)return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
-      if(committed&&(committed.action!==action||committed.commandId!==commandId))
-        return route.fulfill({status:409,json:{code:'REGISTER_PICKUP_CONFLICT'}});
-      return route.fulfill({json:{state:committed?'recorded':'not_recorded',code,action,commandId,actorId}});
-    }
     if(request.method()==='PUT'&&url.pathname===base+'/entries/'+code){
       const command=request.postDataJSON() as Disposition;
-      expect(command.expectedActorId).toBe(actorId);
+      expect(command).toMatchObject({expectedActorId:actor});
       dispositions.push(command);
       if(committed===null){
         committed=command;
@@ -171,7 +173,7 @@ test('390px staff popup exposes anonymous ready codes only and clears malformed 
   await closed;
 });
 
-test('390px disposition retries the exact server-accepted reference after a lost response',async({page})=>{
+test('390px disposition reads the exact server-accepted reference after a lost response and reload',async({page})=>{
   const boundary=await mount(page);
   const form=page.getByRole('form',{name:'Remove pickup code'});
   await page.evaluate(()=>{
@@ -191,11 +193,11 @@ test('390px disposition retries the exact server-accepted reference after a lost
   await form.getByRole('button',{name:'Record disposition'}).click();
   await expect(form.getByRole('button',{name:'Retry saved pickup action'})).toBeVisible();
   await expect(form.getByText('Saved action: '+code+' · collected.',{exact:false})).toBeVisible();
-  await form.getByRole('button',{name:'Retry saved pickup action'}).click();
-  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected.');
-  expect(boundary.dispositions).toHaveLength(2);
-  expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/),expectedActorId:actorId});
-  expect(boundary.dispositions[1]).toEqual(boundary.dispositions[0]);
+  await page.reload();await page.addScriptTag({content:bundle});
+  await form.getByRole('button',{name:'Check saved pickup action'}).click();
+  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected. Original disposition verified.');
+  expect(boundary.dispositions).toHaveLength(1);
+  expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/)});
   expect(boundary.denied).toEqual([]);
 });
 
@@ -346,19 +348,19 @@ test('390px checked pickup code transfers only on staff selection and wrong rece
   await expect(handoff.getByLabel('Disposition')).toHaveValue('collected');
   expect(boundary.dispositions).toEqual([]);
   await handoff.getByRole('button',{name:'Record disposition'}).click();
-  const retry=handoff.getByRole('button',{name:'Retry saved pickup action'});
+  const retry=handoff.getByRole('button',{name:'Check saved pickup action'});
   await expect(retry).toBeVisible();
   boundary.wrongNextDisposition();
   await retry.click();
-  await expect(page.getByRole('alert')).toContainText('Could not verify the original pickup action.');
+  await expect(page.getByRole('alert')).toHaveText('Mismatched pickup action evidence.');
   await expect(retry).toBeVisible();
   await expect(page.getByText('Pickup JX6G9S collected.')).toHaveCount(0);
   await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
   await expect(retry).toBeDisabled();
   await page.evaluate(()=>window.dispatchEvent(new Event('online')));
   await retry.click();
-  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected.');
-  expect(boundary.dispositions).toHaveLength(3);
+  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected. Original disposition verified.');
+  expect(boundary.dispositions).toHaveLength(1);
   expect(boundary.dispositions.every(value=>JSON.stringify(value)===JSON.stringify(boundary.dispositions[0]))).toBe(true);
   expect(boundary.denied).toEqual([]);
 });

@@ -19,6 +19,9 @@ const receiptQuery=z.object({expectedVersion:z.string().regex(/^[1-9]\d{0,3}$/).
 const record=z.object({title:z.string().trim().min(4).max(120),expectedRevision:revision.nullable(),sourceRef:reference,
   note:z.string().trim().min(8).max(300)}).strict();
 const open=z.object({documentId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/),officerId:uuid,purpose:z.string().trim().min(10).max(600)}).strict();
+const batchPath=z.object({batchId:uuid}).strict();
+const batch=z.object({documents:z.array(z.object({documentId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(2).max(5),
+  officerId:uuid,purpose:z.string().trim().min(10).max(600)}).strict();
 const move=z.object({expectedVersion:revision,state:z.enum(['working','closed','withdrawn']),note:z.string().trim().min(5).max(600),
   responseRef:reference.nullable()}).strict();
 function actor(request:FastifyRequest):PropertyActor{
@@ -68,6 +71,12 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{
       const {expectedVersion}=receiptQuery.parse(request.query);
       return await service.preparationReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/request-batches/:batchId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params);
+      const result=await service.openBatch(actor(request),batchId,batch.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/requests/:requestId',write,async(request,reply)=>{

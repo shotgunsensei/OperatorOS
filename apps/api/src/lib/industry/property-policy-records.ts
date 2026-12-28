@@ -10,6 +10,12 @@ type State='open'|'working'|'closed'|'withdrawn';
 type Move=Exclude<State,'open'>;
 type Req={request_id:string;document_id:string;requested_revision:number;requested_digest:string;requester_id:string|null;officer_id:string|null;
   purpose:string;state:State;version:number;opened_at:Date};
+type BatchSource={documentId:string;revision:number;digest:string};
+type BatchInput={documents:BatchSource[];officerId:string;purpose:string};
+function batchSlot(actor:PropertyActor,key:string,index:number){
+  const hash=createHash('sha256').update(JSON.stringify(['hoa-policy-batch-v1',actor.tenantId,actor.userId,key,index])).digest('hex');
+  return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+}
 type Event={event_id:string;to_state:Move;expected_version:number;actor_id:string|null;note:string;response_ref:string|null;occurred_at:Date};
 const reqFields='request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose,state,version,opened_at';
 const versionFields='revision,version_id,source_ref,note,created_at';
@@ -257,6 +263,48 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const raced=await getReq(db,actor.tenantId,id,'plain');
         if(!raced||!exact(raced))throw conflict();
         return {created:false,request:requestView(raced)};
+      });
+    },
+    openBatch(actor:PropertyActor,key:string,input:BatchInput){
+      return managed(actor,async db=>{
+        const sources=[...input.documents].sort((a,b)=>a.documentId.localeCompare(b.documentId));
+        if(sources.length<2||sources.length>5||new Set(sources.map(d=>d.documentId)).size!==sources.length||input.officerId===actor.userId)throw conflict();
+        // The full five-slot namespace checks subset/superset retries, not just the submitted rows.
+        // Deterministic request IDs bind retries to this actor, tenant and batch key; no new storage or grants.
+        const ids=Array.from({length:5},(_,i)=>batchSlot(actor,key,i));
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`hoa-policy-batch:${actor.tenantId}:${actor.userId}:${key}`]);
+        const rows=await db.query<Req>(`SELECT ${reqFields} FROM hoa_internal_record_requests
+          WHERE tenant_id=$1 AND request_id=ANY($2::uuid[]) ORDER BY request_id FOR SHARE`,[actor.tenantId,ids]);
+        const receipt=()=>({batchId:key,officerId:input.officerId,purpose:input.purpose,requests:sources.map((source,i)=>({
+          requestId:ids[i],documentId:source.documentId,revision:source.revision,digest:source.digest,
+        }))});
+        if(rows.rows.length){
+          const same=rows.rows.length===sources.length&&sources.every((source,i)=>rows.rows.some(r=>r.request_id===ids[i]&&
+            r.requester_id===actor.userId&&r.officer_id===input.officerId&&r.purpose===input.purpose&&r.document_id===source.documentId&&
+            r.requested_revision===source.revision&&r.requested_digest===source.digest&&r.opened_at.getTime()===rows.rows[0].opened_at.getTime()));
+          if(!same)throw conflict();
+          for(const source of sources)await verifiedRequestSource(db,actor.tenantId,rows.rows.find(r=>r.document_id===source.documentId)!);
+          return {created:false,receipt:receipt()};
+        }
+        if(!await officer(db,actor.tenantId,input.officerId))throw conflict();
+        // Lock in document ID order and recheck every current source before any insert.
+        for(const source of sources){
+          const d=await document(db,actor.tenantId,source.documentId,true);
+          const v=await version(db,actor.tenantId,d.document_id);
+          if(!v||v.revision!==source.revision||digest(d,v)!==source.digest)throw conflict();
+          const overlap=await db.query(`SELECT 1 FROM hoa_internal_record_requests WHERE tenant_id=$1 AND document_id=$2
+            AND requested_revision=$3 AND requester_id=$4 AND officer_id=$5 AND purpose=$6 AND state IN ('open','working') LIMIT 1`,
+          [actor.tenantId,source.documentId,source.revision,actor.userId,input.officerId,input.purpose]);
+          if(overlap.rows.length)throw conflict();
+        }
+        for(const [i,source] of sources.entries()){
+          const saved=await db.query(`INSERT INTO hoa_internal_record_requests
+            (tenant_id,request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING request_id`,
+          [actor.tenantId,ids[i],source.documentId,source.revision,source.digest,actor.userId,input.officerId,input.purpose]);
+          if(saved.rows.length!==1)throw conflict();
+        }
+        return {created:true,receipt:receipt()};
       });
     },
     readRequest(actor:PropertyActor,id:string){

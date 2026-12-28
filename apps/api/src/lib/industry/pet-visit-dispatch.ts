@@ -111,5 +111,6 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
   next.data.replacementStaff=backup.name.trim();
   next.data.reassignedBookingVersion=updated.version;
   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:slug+'_industry_updated',
-    entityType:'industry_v1:service_booking',entityId:visitId,metadata:{moduleSlug:slug,status:'booked',source:'backup_dispatch',incidentId:current.id}});
+    entityType:'industry_v1:service_booking',entityId:visitId,metadata:{moduleSlug:slug,from:booking.status,status:'booked',
+      version:updated.version,source:'backup_dispatch',incidentId:current.id}});
 }
