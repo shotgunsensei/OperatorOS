@@ -75,10 +75,19 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).state,'proof_required');
     const proofData={inspectionId:inspection.id,observed:'2026-12-02',category:'correction',observation:'Synthetic repair complete',reference:'SYN-PROOF'};
     const falseProof=expectStatus(await add('inspection_evidence','Evidence by wrong actor',proofData),201);
+    const ownDesk='/my-correction-work',deskBefore=await call(staff,'GET',ownDesk);
+    assert.equal(deskBefore.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(deskBefore,200).work.map((r:any)=>[r.id,r.status,r.proof.length]),[[created.id,'assigned',0]]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',ownDesk),200).work,[]);
+    assert.deepEqual(expectStatus(await call(other,'GET',ownDesk),200).work,[]);
     const action=(evidenceId:string)=>({action:'submit',expectedVersion:created.version,evidenceId});
     expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(falseProof.id)),409);
     const proof=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof',data:proofData}),201);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof.map((p:any)=>p.id),[proof.id]);
     const submitted=expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(proof.id)),200).record;
+    const deskSubmitted=expectStatus(await call(staff,'GET',ownDesk),200).work[0];
+    assert.equal(deskSubmitted.version,submitted.version);assert.equal(deskSubmitted.submittedEvidenceId,proof.id);assert.equal(deskSubmitted.submittedByMe,true);
+
     assert.equal(submitted.data.submittedBy,staff.id);
     const preview=expectStatus(await call(owner,'GET',readiness),200);
     assert.equal(preview.state,'reviewable');
@@ -146,8 +155,10 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(afterReturn.state,'proof_required');assert.equal(afterReturn.current,null);assert.equal(afterReturn.history[0].id,receipt.id);
     expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:proof.id}),409);
     expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:earlierAlternative.id}),409);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof,[]);
     const replacement=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof revision',
       data:{...proofData,reference:'SYN-REVISED-PROOF'}}),201);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof.map((p:any)=>p.id),[replacement.id]);
     const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
     assert.equal(reconsider.data.evidenceId,replacement.id);
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).proof.reference,'SYN-REVISED-PROOF');
