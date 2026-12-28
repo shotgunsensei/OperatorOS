@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
@@ -283,8 +284,8 @@ export async function readReceiptCostEstimate(s:ReceiptCostScope){
     components:complete?components:components.map(row=>({...row,estimatedCents:null}))};
 }
 
-export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:string,input:CostInput){
-  return db.transaction(async tx=>{
+type CostTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function recordReceiptCostEvidenceInTx(tx:CostTx,s:ReceiptCostScope,ingredient:string,input:CostInput){
     await authorize(tx,s,true);
     const usage=await findUsage(tx,s);
     if(usage.status!=='deducted')throw notFound();
@@ -309,6 +310,55 @@ export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:st
       ON CONFLICT DO NOTHING RETURNING ${costColumns}`)).rows[0];
     if(!saved)throw new RegisterStockError('REGISTER_COST_CONFLICT');
     return {created:true,value:costValue(saved)};
+}
+export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:string,input:CostInput){
+  return db.transaction(tx=>recordReceiptCostEvidenceInTx(tx,s,ingredient,input));
+}
+const batchKind='private_food_receipt_cost_batch_v1';
+const costEntry=registerCostEvidenceInput.omit({commandId:true}).extend({ingredientId:stockId,consumedQuantity:z.number().int().min(1).max(max)});
+export const receiptCostBatchInput=z.object({reviewedSource:z.literal(true),entries:z.array(costEntry).min(2).max(12)
+  .refine(rows=>new Set(rows.map(r=>r.ingredientId)).size===rows.length).transform(rows=>[...rows].sort((a,b)=>a.ingredientId.localeCompare(b.ingredientId)))}).strict();
+type ReceiptBatchInput=z.infer<typeof receiptCostBatchInput>;
+const batchEvidence=registerCostEvidenceInput.extend({recordedBy:stockId,recordedAt:z.string().datetime()});
+const costBatchDocument=z.object({stationId:stockId,drawerId:stockId,receiptId:stockId,actorId:stockId,input:receiptCostBatchInput,
+  components:z.array(z.object({ingredientId:stockId,evidence:batchEvidence}).strict()).min(2).max(12)}).strict();
+const batchScope=(s:ReceiptCostScope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL`;
+const batchConflict=()=>new RegisterStockError('REGISTER_COST_CONFLICT');
+function costChildId(s:ReceiptCostScope,id:string,ingredient:string){
+  const h=createHash('sha256').update(JSON.stringify([batchKind,s.tenant,s.station,s.drawer,s.receipt,id,ingredient])).digest('hex');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-8'+h.slice(17,20)+'-'+h.slice(20,32);
+}
+/** Manager-reviewed purchase evidence for multiple actual frozen recipe components; never a stock or accounting movement. */
+export async function recordReceiptCostBatch(s:ReceiptCostScope,id:string,input:ReceiptBatchInput){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const usage=await findUsage(tx,s);if(usage.status!=='deducted')throw notFound();
+    const prior=(await tx.execute<{actorId:string;status:string;version:number;data:unknown}>(sql`SELECT created_by_user_id AS "actorId",status,version,data
+      FROM module_workflow_items WHERE ${batchScope(s)} AND id=${id}`)).rows[0];
+    const parsed=prior?costBatchDocument.safeParse(prior.data):null;
+    if(prior&&(!parsed?.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||parsed.data.actorId!==s.actor||
+      parsed.data.stationId!==s.station||parsed.data.drawerId!==s.drawer||parsed.data.receiptId!==s.receipt||
+      JSON.stringify(parsed.data.input)!==JSON.stringify(input)||parsed.data.components.length!==input.entries.length))throw batchConflict();
+    const components=[];
+    for(const entry of input.entries){
+      const {ingredientId,consumedQuantity,...body}=entry;
+      const component=(await tx.execute<{unit:Ingredient['unit'];quantity:number}>(sql`SELECT unit,quantity FROM food_register_sale_stock_components
+        WHERE ${costScope(s)} AND ingredient_id=${ingredientId}::uuid`)).rows[0];
+      if(!component||component.quantity!==consumedQuantity||component.unit!==body.unit)throw new RegisterStockError('REGISTER_COST_SOURCE_MISMATCH');
+      const result=await recordReceiptCostEvidenceInTx(tx,s,ingredientId,{...body,commandId:costChildId(s,id,ingredientId)});
+      if(result.created===!!prior)throw batchConflict();
+      components.push({ingredientId,evidence:result.value});
+    }
+    const data=costBatchDocument.parse({stationId:s.station,drawerId:s.drawer,receiptId:s.receipt,actorId:s.actor,input,components});
+    if(parsed?.success){
+      if(JSON.stringify(data)!==JSON.stringify(parsed.data))throw batchConflict();
+      return {created:false,value:{commandId:id,...data}};
+    }
+    const stored=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private receipt purchase evidence batch','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(stored.rows.length!==1)throw batchConflict();
+    return {created:true,value:{commandId:id,...data}};
   });
 }
 
