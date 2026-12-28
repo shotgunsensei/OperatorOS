@@ -30,7 +30,7 @@ const evidence=z.object({revision:revision.optional(),kind:z.enum(['observation'
 const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
   reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
 const reinspection=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),resolutionHash:z.string().regex(/^[a-f0-9]{64}$/),
-  dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),confirmed:z.literal(true)}).strict();
+  dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),routing:z.object({investigatorId:uuid,reviewerId:uuid}).strict().optional(),confirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&

@@ -221,6 +221,21 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const genericEdit=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+links.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not alter private lineage'}});
     assert.equal(genericEdit.statusCode,404,genericEdit.body);
+    const readyPath='/'+randomUUID();assert.equal((await call('PUT',readyPath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',readyPath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',readyPath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const readyBasis=(await call('GET',readyPath,reviewer)).json().current;
+    const readyOutcome=await call('PUT',readyPath+'/resolve',reviewer,{...fresh,revision:readyBasis.revision,digest:readyBasis.digest,outcome:'insufficient_evidence'});
+    assert.equal(readyOutcome.statusCode,200,readyOutcome.body);
+    const direct={...plan,revision:readyOutcome.json().revision,digest:readyOutcome.json().digest,resolutionHash:readyOutcome.json().resolutionHash,routing:{investigatorId:alternate.id,reviewerId:reviewer.id}};
+    assert.equal((await call('PUT',readyPath+'/reinspection',manager,{...direct,routing:{investigatorId:resident.id,reviewerId:reviewer.id}})).statusCode,409);
+    assert.equal((await call('GET',readyPath,manager)).json().reinspection.canOpen,true);
+    const assignedDirect=await Promise.all([1,2].map(()=>call('PUT',readyPath+'/reinspection',manager,direct)));
+    assert.deepEqual(assignedDirect.map(r=>r.statusCode).sort(),[200,201],assignedDirect.map(r=>r.body).join('\n'));
+    const directly=assignedDirect[0].json().issue;assert.equal(directly.status,'routed');assert.equal(directly.investigatorId,alternate.id);assert.equal(directly.reviewerId,reviewer.id);
+    const nativeDirect=(await call('GET','/'+directly.id,manager)).json();assert.equal(nativeDirect.current.revision,2);assert.deepEqual(nativeDirect.current.evidence,[]);assert.equal(nativeDirect.predecessor.id,readyPath.slice(1));
+    assert.equal((await call('GET','/'+directly.id,reviewer)).json().canResolve,false);assert.equal((await call('GET','/'+directly.id,alternate)).json().canAdd,true);
+    assert.equal((await call('PUT',readyPath+'/reinspection',manager,{...direct,routing:{investigatorId:reviewer.id,reviewerId:alternate.id}})).statusCode,409);
     const active='/'+randomUUID();
     assert.equal((await call('PUT',active,manager,body)).statusCode,201);
     assert.equal((await call('PUT',active+'/route',manager,route)).statusCode,200);

@@ -31,7 +31,7 @@ const appealEvidenceDigest=(e:Evidence)=>hash([e.evidence_id,e.ordinal,e.kind,e.
 const lineageData=z.object({priorIssueId:z.string().uuid(),successorId:z.string().uuid(),unitId:z.string().uuid(),actorId:z.string().uuid(),
   receiptHash:seal,reviewDigest:seal,requestDigest:seal}).strict();
 type Lineage=z.infer<typeof lineageData>;
-type Reinspection={revision:number;digest:string;resolutionHash:string;dueOn:string;plan:string};
+type Reinspection={revision:number;digest:string;resolutionHash:string;dueOn:string;plan:string;routing?:{investigatorId:string;reviewerId:string}};
 const markerId=(tenantId:string,issueId:string)=>{
   const key=hash(['hoa-issue-reinspection-marker-v1',tenantId,issueId]);
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
@@ -346,14 +346,15 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const records=await history(db,actor.tenantId,id);
         if(digest(source,records)!==input.digest||hash([input.digest,source.outcome,source.resolution_reason])!==input.resolutionHash)throw conflict();
         const requestDigest=hash(['hoa-issue-reinspection-v1',actor.tenantId,actor.userId,id,source.unit_id,input.revision,
-          input.digest,input.resolutionHash,input.dueOn,input.plan]);
+          input.digest,input.resolutionHash,input.dueOn,input.plan,...(input.routing?[input.routing.investigatorId,input.routing.reviewerId]:[])]);
         const existing=await lineage(db,actor.tenantId,id);
         if(existing.hasOutgoing){
           const link=existing.outgoing;
           if(!link||link.requestDigest!==requestDigest||!matchesPrior(source,link,records))throw conflict();
           const saved=await issue(db,actor.tenantId,link.successorId,'plain');
           if(!matchesSuccessor(saved,link)||saved.due_on!==input.dueOn||saved.summary!==input.plan)throw conflict();
-          return {created:false,issue:small(saved)};
+          if(input.routing&&(saved.investigator_id!==input.routing.investigatorId||saved.reviewer_id!==input.routing.reviewerId))throw conflict();
+          return {created:false,issue:{...small(saved),...(input.routing?{investigatorId:saved.investigator_id,reviewerId:saved.reviewer_id}:{})}};
         }
         if(input.dueOn<await utcToday(db))throw conflict();
         const successorId=randomUUID();
@@ -361,12 +362,22 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           INSERT INTO hoa_internal_issues(tenant_id,issue_id,unit_id,title,summary,due_on,author_id)
           VALUES($1,$2,$3,$4,$5,$6::date,$7) RETURNING ${fields}
         `,[actor.tenantId,successorId,source.unit_id,source.title,input.plan,input.dueOn,actor.userId]);
+        let successor=next.rows[0];
+        if(input.routing){
+          const {investigatorId,reviewerId}=input.routing;
+          if(investigatorId===reviewerId||investigatorId===actor.userId||reviewerId===actor.userId||investigatorId===source.owner_account_id||reviewerId===source.owner_account_id||
+            !await officer(db,actor.tenantId,investigatorId)||await recused(db,actor.tenantId,id,investigatorId)||await recused(db,actor.tenantId,id,reviewerId))throw conflict();
+          const conflicts=await db.query(`SELECT 1 WHERE EXISTS(SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active)
+             OR (SELECT owner_user_id FROM hoa_unit_ownership_events WHERE tenant_id=$1 AND unit_key=$2 AND effective_on<=(now() AT TIME ZONE 'UTC')::date ORDER BY effective_on DESC LIMIT 1)=$3`,[actor.tenantId,source.unit_id,investigatorId]);
+          if(conflicts.rows.length||!await reviewerEligible(db,actor.tenantId,{...successor,investigator_id:investigatorId},reviewerId))throw conflict();
+          successor=(await db.query<Row>(`UPDATE hoa_internal_issues SET investigator_id=$3,reviewer_id=$4,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,successorId,investigatorId,reviewerId])).rows[0];
+        }
         const newLine:Lineage={priorIssueId:id,successorId,unitId:source.unit_id,actorId:actor.userId,receiptHash:input.resolutionHash,
           reviewDigest:input.digest,requestDigest};
         await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
           VALUES($1,$2,$3,$4,$5,'Private issue reinspection linkage','recorded',$6::jsonb)`,
           [markerId(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,reinspectionKind,JSON.stringify(newLine)]);
-        return {created:true,issue:small(next.rows[0])};
+        return {created:true,issue:{...small(successor),...(input.routing?{investigatorId:successor.investigator_id,reviewerId:successor.reviewer_id}:{})}};
       });
     },
     route(actor:PropertyActor,id:string,revision:number,investigatorId:string,reviewerId:string){
