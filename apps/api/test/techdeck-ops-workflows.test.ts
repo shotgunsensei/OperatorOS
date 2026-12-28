@@ -256,3 +256,33 @@ test('native TechDeck reviewed dispatch assigns exact eligible technician withou
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${ticket.id}`);
  }
 });
+
+test('native TechDeck completed work records exact non-billable time and internal note once',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await call('POST','/tickets',ownerA,{title:'Synthetic completed work',priority:'high',assignedToUserId:member.id}),201);
+ const command=randomUUID(),path='/tickets/'+initial.id+'/work-log/'+command;
+ const work={expectedVersion:initial.version,workedAt:new Date(Date.now()-3600000).toISOString(),minutes:25,note:'Inspected synthetic device and validated local outcome.',reviewed:true};
+ try{
+  check(await call('PUT',path,viewer,work),403);check(await call('PUT',path,ownerB,work),404);
+  check(await call('PUT',path,ownerA,work),409);check(await call('PUT',path,member,{...work,expectedVersion:initial.version+1}),409);
+  const saved=check(await call('PUT',path,member,work),201);
+  assert.equal(saved.actorId,member.id);assert.equal(saved.ticketId,initial.id);assert.equal(saved.commandId,command);
+  const rows=(await db.execute(sql`SELECT c.body,e.minutes,e.billable FROM techdeck_ticket_comments c JOIN techdeck_time_entries e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id
+   WHERE c.tenant_id=${tenant} AND c.id=${saved.commentId} AND e.id=${saved.timeEntryId}`)).rows;
+  assert.deepEqual(rows,[{body:work.note,minutes:25,billable:false}]);
+  const current=check(await call('GET','/tickets/'+initial.id,member),200);
+  assert.equal(current.version,initial.version);assert.equal(current.status,initial.status);
+  check(await call('PATCH','/tickets/'+initial.id+'/status',member,{status:'in_progress'}),200);
+  assert.deepEqual(check(await call('PUT',path,member,work),200),saved);
+  check(await call('PUT',path,member,{...work,minutes:26}),409);
+  const copies=(await db.execute(sql`SELECT (SELECT count(*)::int FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS time,
+    (SELECT count(*)::int FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS notes`)).rows[0];
+  assert.deepEqual(copies,{time:1,notes:1});
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_work_log_v1' AND data->>'ticketId'=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
+ }
+});
