@@ -131,6 +131,46 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
       assert.deepEqual(hidden.json().result,{suppressed:true,counts:null});
       assert.equal(hidden.json().result.turnout,undefined);
     }
+    const draftId=randomUUID(),draftPath='/drafts/'+draftId;
+    const proposal={...input,question:'What internal service review should we explore?',reviewerId:reviewer.id,expectedVersion:0};
+    assert.equal((await call('PUT',draftPath,manager,{...proposal,reviewerId:manager.id})).statusCode,409);
+    const saved=await call('PUT',draftPath,manager,proposal);
+    assert.equal(saved.statusCode,200,saved.body);
+    const firstDraft=saved.json();assert.equal(firstDraft.version,1);assert.equal(firstDraft.status,'draft');
+    assert.deepEqual((await call('PUT',draftPath,manager,proposal)).json(),firstDraft);
+    assert.equal((await call('GET','/'+draftId,manager)).statusCode,404);
+    assert.equal((await vote(draftId,manager,choices[0].id)).statusCode,404);
+    assert.equal((await call('PUT','/'+draftId,manager,input)).statusCode,409);
+    assert.deepEqual((await call('GET','/drafts',alsoUnlisted)).json(),{drafts:[]});
+    assert.deepEqual((await call('GET','/drafts',outsider,undefined,outsider.currentTenantId)).json(),{drafts:[]});
+    assert.equal((await call('GET','/drafts',vendor)).statusCode,403);
+    const firstReview={expectedVersion:1,digest:firstDraft.digest,advisoryOnlyConfirmed:true};
+    assert.equal((await call('PUT',draftPath+'/review',manager,firstReview)).statusCode,404);
+    assert.equal((await call('PUT',draftPath+'/freeze',manager,firstReview)).statusCode,409);
+    const reviewed=await call('PUT',draftPath+'/review',reviewer,firstReview);
+    assert.equal(reviewed.statusCode,200,reviewed.body);assert.equal(reviewed.json().version,2);assert.equal(reviewed.json().status,'reviewed');
+    assert.deepEqual((await call('PUT',draftPath+'/review',reviewer,firstReview)).json(),reviewed.json());
+    const revised=await call('PUT',draftPath,manager,{...proposal,expectedVersion:2,question:'Revised internal service review proposal?'});
+    assert.equal(revised.statusCode,200,revised.body);assert.equal(revised.json().status,'draft');assert.equal(revised.json().version,3);
+    assert.equal((await call('PUT',draftPath+'/freeze',manager,{...firstReview,expectedVersion:2})).statusCode,409);
+    const secondReview={expectedVersion:3,digest:revised.json().digest,advisoryOnlyConfirmed:true};
+    assert.equal((await call('PUT',draftPath+'/review',reviewer,secondReview)).json().status,'reviewed');
+    const freeze={...secondReview,expectedVersion:4};
+    await db.update(tenantUsers).set({role:'viewer'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,officerB.id)));
+    assert.equal((await call('PUT',draftPath+'/freeze',manager,freeze)).statusCode,409);
+    assert.equal((await call('GET','/'+draftId,manager)).statusCode,404);
+    await db.update(tenantUsers).set({role:'admin'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,officerB.id)));
+    const frozen=await call('PUT',draftPath+'/freeze',manager,freeze);
+    assert.equal(frozen.statusCode,200,frozen.body);assert.equal(frozen.json().draft.status,'frozen');
+    assert.equal(frozen.json().poll.id,draftId);assert.equal(frozen.json().poll.result,null);
+    assert.deepEqual((await call('PUT',draftPath+'/freeze',manager,freeze)).json(),frozen.json());
+    assert.equal((await call('PUT',draftPath,manager,{...proposal,expectedVersion:5})).statusCode,409);
+    assert.equal((await vote(draftId,alsoUnlisted,choices[0].id)).statusCode,404);
+    for(const [i,u] of picked.entries())assert.equal((await vote(draftId,u,choices[i<2?0:1].id)).statusCode,201);
+    assert.equal((await call('GET','/'+draftId,reviewer)).json().poll.result,null);
+    const closedDraftPoll=await close(draftId,manager);
+    assert.deepEqual(closedDraftPoll.json().result,{suppressed:false,counts:[{choiceId:choices[0].id,count:2},{choiceId:choices[1].id,count:3}]});
+    assert.doesNotMatch(closedDraftPoll.body,/officerIds|accountId|officer_key|reviewerId/);
   } finally {
     await app?.close();
     if(tenants.length){
