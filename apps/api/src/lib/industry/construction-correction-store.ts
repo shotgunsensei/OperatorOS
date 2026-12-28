@@ -356,6 +356,47 @@ export async function listMyCorrectionWork(tenantId:string,actorId:string){
   return {work,truncated:rows.rows.length>100,unverified};
  });
 }
+/** Independent manager's actual submitted correction review work; protected private files stay in the exact native job. */
+export async function listManagerCorrectionReviewWork(tenantId:string,actorId:string){
+ const scope={tenantId,actorId,projectId:'',manager:true};
+ return db.transaction(async tx=>{
+  await lockCorrectionTenant(tx,scope);
+  const rows=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT c.id,p.id AS "projectId",p.title AS "projectTitle" FROM module_workflow_items c
+   JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug
+    AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type=${type} AND c.deleted_at IS NULL
+    AND c.status='submitted' AND c.data->>'assigneeId'<>${actorId}
+   ORDER BY c.data->>'due',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const x of rows.rows.slice(0,100)){
+   const s={...scope,projectId:x.projectId};
+   try{
+    const [r]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,x.id),eq(items.status,'submitted'))).limit(1);
+    if(!r||r.data.assigneeId===actorId||r.data.submittedBy!==r.data.assigneeId)throw missing();
+    const f=await source(tx,s,String(r.data.failureId)),e=await source(tx,s,String(r.data.evidenceId)),worker=String(r.data.assigneeId);
+    if(f.kind!=='inspection_attempt'||f.data.outcome!=='corrections_required')throw missing();
+    await requireCurrentWorkerProof(tx,s,r,f,e,worker);
+    const privateProof=r.data.privateFile!=null;
+    const candidates=privateProof?[]:await tx.select({id:items.id}).from(items).where(and(scoped(s),eq(items.itemType,'industry_v1:inspection_attempt'),
+     sql`${items.data}->>'inspectionId'=${String(f.data.inspectionId)}`,sql`${items.data}->>'outcome'='passed'`)).orderBy(desc(items.createdAt),items.id).limit(51);
+    const passes=[];
+    for(const c of candidates.slice(0,50)){
+     try{
+      const p=await source(tx,s,c.id);
+      try{assertReinspection(f,e,p,worker,actorId);}catch{throw missing();}
+      if(p.createdAt<=e.createdAt)throw missing();
+      passes.push({id:p.id,version:p.version,reference:p.data.reference,occurred:p.data.occurred});
+     }catch(e){if(!(e instanceof CorrectionError))throw e;}
+    }
+    work.push({id:r.id,projectId:s.projectId,projectTitle:x.projectTitle,inspectionId:f.data.inspectionId,version:r.version,failureId:f.id,
+     due:r.data.due,findings:f.data.findings,instructions:r.data.instructions,proof:{id:e.id,version:e.version,reference:e.data.reference,observed:e.data.observed},
+     privateProof,passes,passesTruncated:candidates.length>50});
+   }catch(e){if(!(e instanceof CorrectionError))throw e;unverified++;}
+  }
+  return {work,truncated:rows.rows.length>100,unverified};
+ });
+}
 /** Shares the permit tenant lock with source recording and closeout attestation. */
 export async function commandConstructionCorrection(s:Scope,id:string|undefined,c:Command,options:{privateFilesAvailable?:boolean}={}) {
   if(c.action!=='submit'&&!s.manager)throw new CorrectionError(403,'A manager must perform this correction action.');

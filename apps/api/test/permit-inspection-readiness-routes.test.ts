@@ -89,6 +89,12 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(deskSubmitted.version,submitted.version);assert.equal(deskSubmitted.submittedEvidenceId,proof.id);assert.equal(deskSubmitted.submittedByMe,true);
 
     assert.equal(submitted.data.submittedBy,staff.id);
+    const managerDesk='/correction-review-work',managerQueue=await call(owner,'GET',managerDesk);
+    assert.equal(managerQueue.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(managerQueue,200).work.map((r:any)=>[r.id,r.proof.id,r.passes.length]),[[created.id,proof.id,0]]);
+    expectStatus(await call(staff,'GET',managerDesk),404);
+    assert.deepEqual(expectStatus(await call(other,'GET',managerDesk),200).work,[]);
+
     const preview=expectStatus(await call(owner,'GET',readiness),200);
     assert.equal(preview.state,'reviewable');
     assert.equal(preview.proof.reference,'SYN-PROOF');
@@ -145,6 +151,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const current=raced[0].json().record;
     assert.equal(current.returned.id,raced[1].json().record.returned.id);
     assert.equal(current.status,'assigned');assert.equal(current.data.evidenceId,undefined);
+    assert.deepEqual(expectStatus(await call(owner,'GET',managerDesk),200).work,[]);
+
     assert.equal(current.data.due,created.data.due);
     const returned=expectStatus(await call(staff,'GET',correctionPath),200).records[0];
     assert.equal(returned.returns[0].evidenceId,proof.id);
@@ -161,6 +169,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof.map((p:any)=>p.id),[replacement.id]);
     const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
     assert.equal(reconsider.data.evidenceId,replacement.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',managerDesk),200).work.map((r:any)=>r.proof.id),[replacement.id]);
+
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).proof.reference,'SYN-REVISED-PROOF');
     const readyAgain=expectStatus(await call(owner,'GET',readiness),200);
     const reverified=expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID(),expectedSha256:readyAgain.sha256}),201).receipt;
