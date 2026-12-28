@@ -5,6 +5,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
 import PosImportReconciliation,{PosRefundAssociation} from './PosImportReconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
+import PosSaleBatch from './PosSaleBatch';
 import PosExceptionDisposition from './PosExceptionDisposition';
 import PosUnknownResolution from './PosUnknownResolution';
 import PosHeaderMapping from './PosHeaderMapping';
@@ -24,6 +25,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   const rows=parsed.lines.filter(row=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(row.flag):row.flag===filter));
   return <div style={box}>
     <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit}/>
+    <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit}/>
     <p>Reviewed mapping: {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?
       (data.sourceProfile==='item_detail'?'Item detail, transaction + SKU':'Item detail, exact line references'):'Normalized POS CSV v1'} (USD).
       Match the source SHA-256 before locating these row numbers in the export. Raw keys, SKUs and the source file are not stored.</p>

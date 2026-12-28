@@ -111,3 +111,8 @@ export function evidenceReceiptData(p:Review,sourceSha256:string){
 export function receiptData(p:Review,sourceSha256:string){
   return {sourceSha256,totalRows:p.lines.length,reviewed:p.reviewed,duplicates:p.duplicate,conflicts:p.conflict,invalid:p.invalid,unresolved:p.unresolved,saleBasisCents:p.saleBasisCents,refundBasisCents:p.refundBasisCents};
 }
+/** Read exact positive-row identifiers after rechecking the unchanged normalized input. No raw file is uploaded. */
+export function positivePosReferences(bytes:Uint8Array,inventorySkus:readonly string[]){
+ const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis>0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceSaleOn:input[line.line-2][3],externalReference:input[line.line-2][0]}));
+}
