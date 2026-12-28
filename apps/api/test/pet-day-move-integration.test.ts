@@ -107,6 +107,26 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     const actual=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[morning.id,afternoon.id]));
     for(const r of actual){const orig=r.id===morning.id?morning:afternoon;assert.deepEqual(r.data,{...orig.data,startTime:r.id===morning.id?'10:00':'14:00'});assert.equal(r.version,2);}
 
+    const backup=await post('worker_qualification',manager.name,{workerId:manager.id,effectiveFrom:day(0),validThrough:day(30)});
+    const coverageOne=await booking(pet,day(10),'09:00'),coverageTwo=await booking(pet2,day(10),'10:00'),coverageCredit=await booking(pet,day(10),'11:00',pack.id);
+    const coverage={from:day(10),to:day(10),timeZone:range.timeZone,sourceQualificationId:worker.id,replacementQualificationId:backup.id,replacementQualificationVersion:backup.version};
+    const coverageQuery='?'+new URLSearchParams({...coverage,replacementQualificationVersion:String(backup.version)});
+    const originalCoverage=check(await req('GET',endpoint+coverageQuery),200);assert.equal(originalCoverage.entries.length,2);assert.equal(originalCoverage.excluded,1);
+    const coverageCommand={...coverage,commandId:randomUUID(),selected:choose(originalCoverage),confirmed:true};
+    const thirdPet=await post('pet_profile','Synthetic third pet',{householdId:house.id,species:'Dog',handling:''});
+    const backupConflict=await post('service_booking','Other backup assignment',{petId:thirdPet.id,date:day(10),startTime:'10:00',duration:30,staff:manager.name,workerQualificationId:backup.id,serviceType:'walking',location:'Different location',instruction:'',followUp:''});
+    check(await req('POST',endpoint,manager,coverageCommand),409);
+    const beforeReplacement=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[coverageOne.id,coverageTwo.id,coverageCredit.id]));
+    assert.ok(beforeReplacement.every(r=>r.version===1));
+    await patch(backupConflict,{status:'cancelled'});
+    const freshCoverage=check(await req('GET',endpoint+coverageQuery),200),replacementCommand={...coverageCommand,commandId:randomUUID(),selected:choose(freshCoverage)};
+    const coverageReceipt=check(await req('POST',endpoint,manager,replacementCommand),200).receipt;assert.equal(coverageReceipt.entries.length,2);
+    assert.equal(coverageReceipt.sourceQualificationId,worker.id);assert.equal(coverageReceipt.replacementQualificationId,backup.id);
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+replacementCommand.commandId),200).receipt,coverageReceipt);
+    assert.deepEqual(check(await req('POST',endpoint,manager,replacementCommand),200).receipt,coverageReceipt);
+    const afterReplacement=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[coverageOne.id,coverageTwo.id,coverageCredit.id]));
+    for(const r of afterReplacement){const original=beforeReplacement.find(v=>v.id===r.id)!;if(r.id===coverageCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,workerQualificationId:backup.id,staff:manager.name});}
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
