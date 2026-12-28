@@ -10,6 +10,7 @@ const base='/api/modules/church-ops/industry-operations/producer-control';
 type HoldReason='technical-check'|'crew-not-ready'|'safety-check';
 type ResumeReason='checks-complete'|'crew-ready';
 type ReopenReason='accidental-completion'|'cue-still-in-progress';
+type SkipReason='program-item-cancelled'|'planned-segment-omitted'|'duplicate-program-item';
 type ClearReason='manager-verified-safe'|'operator-unavailable';
 type Hold={cueId:string;cueVersion:number;reason:HoldReason};
 const holdLabels:Record<HoldReason,string>={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'};
@@ -17,9 +18,10 @@ type Control={version:number;status:'offered'|'active'|'released';operatorUserId
 type Event={id:string;action:string;actorId:string;operatorUserId?:string;previousOperatorUserId?:string;cueTitle?:string;reason?:string|null;controlVersion:number;at:string;planChanges?:{title:string;priorTime:string;priorDurationMinutes:number|null;time:string;durationMinutes:number;resultVersion:number}[]};
 type Service={id:string;title:string;date:string;time:string};
 type Cue={id:string;title:string;version:number;time:string;lead:string;instruction:string;durationMinutes?:number};
-type View={service:Service&{version:number};control:Pick<Control,'status'|'version'|'hold'>&{holdReceipt?:{id:string;recordedAt:string}|null};total:number;complete:number;current:Cue|null;next:Cue|null;reopen?:{cueId:string;cueVersion:number;title:string;completionReceiptId:string}};
+type View={service:Service&{version:number};control:Pick<Control,'status'|'version'|'hold'>&{holdReceipt?:{id:string;recordedAt:string}|null};total:number;complete:number;skipped?:number;canSkip?:boolean;current:Cue|null;next:Cue|null;reopen?:{cueId:string;cueVersion:number;title:string;completionReceiptId:string}};
 type Step={serviceVersion:number;controlVersion:number;requestKey:string}&(
   {action:'acknowledge'}|{action:'advance';cueId:string;cueVersion:number}|
+  {action:'skip';cueId:string;cueVersion:number;reason:SkipReason;confirmed:true}|
   {action:'reopen';cueId:string;cueVersion:number;completionReceiptId:string;reason:ReopenReason;confirmed:true}|
   {action:'hold';cueId:string;cueVersion:number;reason:HoldReason}|{action:'resume';cueId:string;cueVersion:number;reason:ResumeReason}
 );
@@ -120,6 +122,7 @@ export default function ChurchProducer(){
   const [holdReason,setHoldReason]=useState<HoldReason|' '>(' ');
   const [resumeReason,setResumeReason]=useState<ResumeReason|' '>(' ');
   const [reopenReason,setReopenReason]=useState<ReopenReason|''>('');
+  const [skipReason,setSkipReason]=useState<SkipReason|''>('');
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
@@ -135,7 +138,7 @@ export default function ChurchProducer(){
     const result=await api<{services:Service[]}>(active,'/mine');setTenant(active);setServices(result.services);
   }
   async function open(id:string){
-    setView(null);setMonitorService(null);setHoldReason(' ');setResumeReason(' ');setReopenReason('');setView(await api<View>(tenant,'/mine/'+id));
+    setView(null);setMonitorService(null);setHoldReason(' ');setResumeReason(' ');setReopenReason('');setSkipReason('');setView(await api<View>(tenant,'/mine/'+id));
   }
   function choose(action:'acknowledge'|'advance'|'hold'|'resume'){
     if(!view||(action!=='acknowledge'&&!view.current))return;
@@ -158,7 +161,7 @@ export default function ChurchProducer(){
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);}
       throw e;
     });
-    if(!receipt.receiptId||pending.step.action==='reopen'&&receipt.action!=='reopen')throw new Error('The receipt could not be verified. Retry the same action.');
+    if(!receipt.receiptId||['reopen','skip'].includes(pending.step.action)&&receipt.action!==pending.step.action)throw new Error('The receipt could not be verified. Retry the same action.');
     setNotice('Producer '+receipt.action+' recorded. Receipt '+receipt.receiptId+'.');setPending(null);await open(pending.serviceId);
   }
   return <main style={{maxWidth:'42rem',margin:'auto',padding:'1rem'}}>
@@ -174,7 +177,7 @@ export default function ChurchProducer(){
     {monitorService&&<ChurchProducerCueMonitor key={tenant+':'+monitorService} tenantId={tenant} serviceId={monitorService}
       exit={()=>{serviceButtons.current.get(monitorService)?.focus();setMonitorService(null);setView(null);}}/>}
     {view&&<section aria-label="Assigned run sheet">
-      <h2>{view.service.title}</h2><p>{view.complete} of {view.total} cues completed · Control v{view.control.version}</p>
+      <h2>{view.service.title}</h2><p>{view.complete} of {view.total} cues completed{view.skipped?'; '+view.skipped+' skipped (not completed)':''} · Control v{view.control.version}</p>
       {view.control.status==='active'&&view.current&&<button type="button" disabled={working||!!pending} onClick={()=>{
         setMonitorService(view.service.id);setView(null);setNotice('');
       }}>Open private Now/Next monitor</button>}
@@ -210,6 +213,20 @@ export default function ChurchProducer(){
             </>}
           </div>:<>
             <button type="button" disabled={working||!!pending} onClick={()=>choose('advance')}>Review completion of current cue</button>
+            {view.canSkip&&<details>
+              <summary>Omit this program item</summary>
+              <p>Only omit a program item deliberately not taking place. Do not use this to clear any safety hold or resource requirement.</p>
+              <label>Recorded omission reason <select value={skipReason} disabled={working||!!pending} onChange={e=>setSkipReason(e.target.value as SkipReason|'')}>
+                <option value="">Choose reason</option><option value="program-item-cancelled">Program item cancelled</option>
+                <option value="planned-segment-omitted">Planned segment intentionally omitted</option><option value="duplicate-program-item">Duplicate program item</option>
+              </select></label>
+              <button type="button" style={{minHeight:44}} disabled={!skipReason||working||!!pending} onClick={()=>{
+                if(!view.current||!skipReason)return;
+                setPending({serviceId:view.service.id,step:{action:'skip',cueId:view.current.id,cueVersion:view.current.version,reason:skipReason,
+                  confirmed:true,controlVersion:view.control.version,serviceVersion:view.service.version,requestKey:crypto.randomUUID()}});
+              }}>Review omission of current cue</button>
+            </details>}
+
             <label>Recorded hold reason <select value={holdReason} onChange={e=>setHoldReason(e.target.value as HoldReason|' ')}>
               <option value=" ">Choose a reason</option><option value="technical-check">Technical check</option>
               <option value="crew-not-ready">Crew not ready</option><option value="safety-check">Safety check</option>
@@ -222,6 +239,7 @@ export default function ChurchProducer(){
     </section>}
     {pending&&<section aria-label="Confirm producer action">
       <p>{pending.step.action==='acknowledge'?'Acknowledge named control before moving the first cue.':pending.step.action==='advance'?'Only the current exact cue is completed. Earlier evidence remains unchanged.':
+        pending.step.action==='skip'?'Record this exact item as skipped, not completed, and move to the next unfinished cue. No playback or device operation.':
         pending.step.action==='reopen'?'Restore only the incorrectly completed cue to the current unfinished position; keep original completion history. This does not replay anything.':
         pending.step.action==='hold'?'Pause this exact cue without completing or skipping it.':'Resume this exact held cue without changing its completion.'}</p>
       <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry exact action':'Confirm '+pending.step.action}</button>
