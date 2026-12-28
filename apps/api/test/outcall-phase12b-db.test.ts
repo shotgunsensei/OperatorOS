@@ -730,6 +730,7 @@ test('OutCall pages older pending calls and binds cursors, detail and cancellati
     assert.equal(result.json().providerContacted,false);assert.equal(result.json().tenantId,ownerA.currentTenantId);assert.equal(result.json().userId,ownerA.id);
     assert.doesNotMatch(result.body,/destination|profileId|providerCallSid|idempotencyKey|failureCode/);
     const denied=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(denied.statusCode,404);
+    const sameTenantDenied=await app.inject({method:'GET',url:outcomeUrl,headers:headers(viewer,ownerA.currentTenantId)});assert.equal(sameTenantDenied.statusCode,404);
     const unknown=await db.execute(sql`UPDATE outcall_call_requests SET status='processing',failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId} RETURNING id`);
     assert.equal(unknown.rows.length,1);
     const withheld=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(withheld.json().call.category,'unconfirmed');
