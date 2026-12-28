@@ -10,17 +10,20 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
     import React from 'react';import {createRoot} from 'react-dom/client';
     import {ConstructionExceptionDesk} from './src/components/industry/ConstructionExceptionDesk';
     localStorage.setItem('activeTenantId','${tenant}');
-    createRoot(document.getElementById('root')).render(<ConstructionExceptionDesk tenantId="${tenant}" canManage={true}
+    createRoot(document.getElementById('root')).render(<ConstructionExceptionDesk tenantId="${tenant}" canManage={true} canWrite={true}
       open={row=>document.body.dataset.opened=row.id}/>);
   `},write:false,bundle:true,format:'iife',platform:'browser',outdir:'permit-exception-window-fixture',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
   const script=built.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
   let manager=true,all=0,paged=0,today=0,permitChecks=0,repairChecks=0,warrantyVersion=3,lastReportDate='';
+  let receipt:Record<string,unknown>|undefined,posted=0;
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname===endpoint+'/triage/claim')return route.fulfill({json:{receipts:receipt?[receipt]:[]}});
+    if(url.pathname===endpoint+'/triage'&&request.method()==='POST'){posted++;receipt={...request.postDataJSON(),id:'receipt-one',recordedAt:'2026-12-28T00:00:00Z'};return route.fulfill({status:503,json:{error:'Response lost'}});}
     if(url.pathname===endpoint+'/permit/job/permit-a'){
       expect(request.method()).toBe('GET');
       expect(url.searchParams.get('version')).toBe('7');
@@ -71,6 +74,13 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await page.addScriptTag({content:script});
   const desk=page.getByRole('region',{name:'Cross-job exception desk'});
   const window=desk.getByLabel('Deadline window');
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
+  await desk.getByText('Internal triage and saved history').click();
+  await expect(desk.getByText('No saved follow-through.')).toBeVisible();
+  await desk.getByLabel('Next action notes').fill('Confirm exact callback owner today');
+  await desk.getByRole('button',{name:'Record internal action plan'}).click();
+  await expect(desk.getByText('Confirm exact callback owner today')).toBeVisible();
+  expect(posted).toBe(1);
   await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
   await desk.getByLabel('Show exceptions').selectOption('permit');
   await expect(desk.getByText(/Internal follow-up needed after recorded denial/)).toBeVisible();

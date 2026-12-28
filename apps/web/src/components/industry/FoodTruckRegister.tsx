@@ -3,7 +3,7 @@
 import {quickPickPreview} from './food-quick-pick-preview';
 import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
 import {foodDraftEntry,changeFoodDraftQuantity,type FoodDraftEntry} from './food-draft-line';
-import {quoteRegisterMenuSelection} from '@operatoros/sdk/food-register-pricing';
+import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
@@ -1469,7 +1469,16 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
     return [];
   });
   if(!validQuantity)restrictions.unshift('Enter a whole quantity from 1 to 100.');
-  const valid=restrictions.length===0;
+  let linePrice:{unitCents:number;lineCents:number}|undefined;
+  if(!restrictions.length){
+    try{
+      const price=item.variants.find(option=>option.id===variant)?.priceCents;
+      if(price===undefined)throw new Error('Missing variant');
+      linePrice=quoteOrder([{name:item.name,unitCents:price,quantity,modifierGroups:item.modifierGroups,
+        selectedModifierIds:selected}],{discountCents:0,tipCents:0,taxBasisPoints:0}).lines[0];
+    }catch{restrictions.push('The selected item price or quantity exceeds the allowed amount.');}
+  }
+  const valid=restrictions.length===0&&!!linePrice;
   const unavailable=blocked||!valid;
   const hint=blocked?'This choice cannot be added right now.':restrictions.join(' ');
   return <form style={section} onSubmit={e=>{e.preventDefault();if(valid&&!blocked)add({itemId:item.id,variantId:variant,quantity,modifierIds:selected});}}>
@@ -1503,6 +1512,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
         });}}/>{option.name} {option.cents>0&&'+'+usd(option.cents)}
       </label>)}
     </fieldset>)}
+    {linePrice&&<p aria-live="polite" style={{margin:0}}>Selected line before tax: {usd(linePrice.unitCents)} each · {usd(linePrice.lineCents)} total.</p>}
     {unavailable&&<p id={hintId} role="status" style={{margin:0,overflowWrap:'anywhere'}}>{hint}</p>}
     <div style={row}><button style={unavailable?{...button,color:semantic.textMuted,cursor:'not-allowed'}:primary}
       disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>Add to ticket</button>

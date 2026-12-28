@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyUnitTimeZoneEntry from './PropertyUnitTimeZoneEntry';
 import PropertyOwnershipEvidenceDelta from './PropertyOwnershipEvidenceDelta';
+import PropertyOwnershipImport from './PropertyOwnershipImport';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -54,6 +55,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [error,setError]=useState('');
   const [receipt,setReceipt]=useState<Receipt|null>(null);
   const [retry,setRetry]=useState<Draft|null>(null);
+  const [importLocked,setImportLocked]=useState(false);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Draft|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -77,7 +79,7 @@ function Desk({tenantId}:{tenantId:string}){
     if(!signal.aborted)setSnapshot({...timeline,unitId:unit});
   }
   function lookup(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!unitId||pending.current)return;
+    event.preventDefault();if(!unitId||pending.current||importLocked)return;
     setSnapshot(null);setReceipt(null);
     void run(signal=>read(unitId,requestDay,signal));
   }
@@ -104,7 +106,7 @@ function Desk({tenantId}:{tenantId:string}){
   }
   function transfer(event:FormEvent<HTMLFormElement>,base:Snapshot){
     event.preventDefault();
-    if(pending.current)return;
+    if(pending.current||importLocked)return;
     const data=new FormData(event.currentTarget);
     if(data.get('source')!=='on')return;
     setReceipt(null);
@@ -115,6 +117,7 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const newest=snapshot?.timeline[0];
   const name=(id:string|null)=>id?(directory?.principals.find(item=>item.id===id)?.name??'Previously assigned account'):'No account retained';
+  const singleLocked=busy||Boolean(retry)||importLocked;
   return <section aria-label="Private property ownership desk" style={card}>
     <h2 style={{margin:0}}>Unit ownership designations</h2>
     <p>This is an internal designation, not proof of title. It does not change residency, account access or charges. No messages are sent.</p>
@@ -123,14 +126,14 @@ function Desk({tenantId}:{tenantId:string}){
     {retry&&<div style={card}><p>The original transfer may have been recorded. Retry it before making another entry.</p>
       <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>append(retry)}>Retry the same transfer</button></div>}
     {directory&&<form style={card} onSubmit={lookup}>
-      <label style={field}>Property unit<select required value={unitId} disabled={busy||Boolean(retry)}
+      <label style={field}>Property unit<select required value={unitId} disabled={singleLocked}
         onChange={event=>{setUnitId(event.target.value);setSnapshot(null);setReceipt(null);}}>
         <option value="">Select a unit</option>
         {directory.units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
       </select></label>
       <label style={field}>Ownership as of<input required type="date" min="2000-01-01" max={maxDate} value={requestDay}
-        disabled={busy||Boolean(retry)} onChange={event=>{setRequestDay(event.target.value);setSnapshot(null);setReceipt(null);}}/></label>
-      <button disabled={busy||Boolean(retry)} style={buttonStyles.secondary}>Load ownership timeline</button>
+        disabled={singleLocked} onChange={event=>{setRequestDay(event.target.value);setSnapshot(null);setReceipt(null);}}/></label>
+      <button disabled={singleLocked} style={buttonStyles.secondary}>Load ownership timeline</button>
     </form>}
     {unitId&&directory?.units.some(unit=>unit.id===unitId)&&<PropertyUnitTimeZoneEntry tenantId={tenantId} unitId={unitId}/>}
     {receipt&&<section aria-label="Transfer receipt" style={card} role="status">
@@ -150,15 +153,15 @@ function Desk({tenantId}:{tenantId:string}){
       {newest?.effectiveOn===maxDate?<p>No later date is available on this ledger.</p>:
         <form key={snapshot.unitId+':'+(newest?.id??'new')} style={card} onSubmit={event=>transfer(event,snapshot)}>
           <h3 style={{margin:0}}>{newest?'Record a new effective transfer':'Record initial designation'}</h3>
-          <label style={field}>Verified owner account<select name="principal" defaultValue="" required disabled={busy||Boolean(retry)}>
+          <label style={field}>Verified owner account<select name="principal" defaultValue="" required disabled={singleLocked}>
             <option value="" disabled>Select an active account</option>
             {directory?.principals.filter(person=>person.id!==newest?.ownerAccountId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
           </select></label>
           <label style={field}>Transfer effective date<input name="effective" type="date" min={newest?.effectiveOn??'2000-01-01'}
-            max={maxDate} required disabled={busy||Boolean(retry)}/></label>
+            max={maxDate} required disabled={singleLocked}/></label>
           {newest&&<small>Use a date after {dateText(newest.effectiveOn)}. This does not replace an earlier event.</small>}
-          <label><input type="checkbox" name="source" required disabled={busy||Boolean(retry)}/> I verified the unit, designated owner and effective date against the association’s source records.</label>
-          <button style={buttonStyles.primary} disabled={busy||Boolean(retry)}>Record verified designation</button>
+          <label><input type="checkbox" name="source" required disabled={singleLocked}/> I verified the unit, designated owner and effective date against the association’s source records.</label>
+          <button style={buttonStyles.primary} disabled={singleLocked}>Record verified designation</button>
         </form>}
       {snapshot.ownershipEvidenceDeltaAvailable===true&&<PropertyOwnershipEvidenceDelta
         key={snapshot.unitId+':'+snapshot.asOf+':'+(newest?.id??'none')} tenantId={tenantId} unitId={snapshot.unitId}/>}
@@ -171,5 +174,10 @@ function Desk({tenantId}:{tenantId:string}){
         </ul>}
       </section>
     </div>}
+    {directory&&<PropertyOwnershipImport tenantId={tenantId} directory={directory}
+      disabled={busy||Boolean(retry)} onLocked={setImportLocked}
+      onDenied={()=>{setSnapshot(null);setReceipt(null);setDirectory(null);}}
+      onCommitted={()=>{setSnapshot(null);setReceipt(null);}}
+      onOpen={(unit,day)=>{if(pending.current)return;setUnitId(unit);setRequestDay(day);setSnapshot(null);setReceipt(null);void run(signal=>read(unit,day,signal));}}/>}
   </section>;
 }

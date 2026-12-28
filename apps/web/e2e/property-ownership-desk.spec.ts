@@ -102,3 +102,59 @@ test('manager on a 390px phone sees as-of and future periods, then safely recove
   expect(writes).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('manager imports two reviewed dated designations and reconciles exact receipts on mobile',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const other={id:randomUUID(),name:'Synthetic Pines C-19'};
+  const owner={id:randomUUID(),name:'Synthetic Owner, Example'};
+  const previous=randomUUID();
+  type ImportRow={transferId:string;unitId:string;ownerAccountId:string;effectiveOn:string;expectedPriorId?:string|null};
+  let reviewed:ImportRow[]=[];
+  let saved:unknown=null;
+  let receiptRows:Array<{id:string;unitId:string;ownerAccountId:string;effectiveOn:string;priorId:string|null;recordedAt:string;untilOnExclusive:null}>=[];
+  let actualCommits=0;
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/routing-options')return {status:200,body:{units:[unit,other],principals:[owner]}};
+    if(path==='/imports/preview'&&method==='POST'){
+      const rows=(body as {rows:ImportRow[]}).rows;
+      expect(rows.map(row=>[row.unitId,row.ownerAccountId,row.effectiveOn])).toEqual([
+        [unit.id,owner.id,'2026-10-01'],[other.id,owner.id,'2026-10-02']]);
+      reviewed=rows.map((row,index)=>({...row,expectedPriorId:index?null:previous}));
+      return {status:200,body:{rows:reviewed.map((row,index)=>({...row,unitName:index?other.name:unit.name,
+        ownerName:owner.name,priorEffectiveOn:index?null:'2026-01-01'}))}};
+    }
+    if(path==='/imports'&&method==='PUT'){
+      expect(body).toEqual({rows:reviewed,sourceConfirmed:true});
+      if(!saved){
+        saved=body;actualCommits++;
+        receiptRows=reviewed.map(row=>({id:row.transferId,unitId:row.unitId,ownerAccountId:row.ownerAccountId,
+          effectiveOn:row.effectiveOn,priorId:row.expectedPriorId??null,recordedAt:'2026-09-30T12:00:00Z',untilOnExclusive:null}));
+        return {status:201,abort:true};
+      }
+      expect(body).toEqual(saved);
+      return {status:200,body:{events:receiptRows}};
+    }
+    if(path==='/'+unit.id&&method==='GET')return {status:200,body:{asOf:'2026-10-01',primary:receiptRows[0],timeline:[receiptRows[0]]}};
+    return {status:404};
+  });
+  await openFixture(page);
+  const csv=page.getByRole('textbox',{name:'Ownership CSV',exact:true});
+  await csv.fill('unit,owner,effectiveOn\n'+unit.id+',"Synthetic Owner, Example",2026-10-01\n'+other.id+','+owner.id+',2026-10-02');
+  await page.getByRole('button',{name:'Preview import',exact:true}).click();
+  const review=page.getByRole('region',{name:'Review ownership import'});
+  await expect(review).toContainText(previous);
+  await expect(review).toContainText(other.name);
+  await expect(page.getByRole('button',{name:'Record reviewed import'})).toBeDisabled();
+  await review.getByRole('checkbox').check();
+  await page.getByRole('button',{name:'Record reviewed import'}).click();
+  await expect(page.getByRole('button',{name:'Retry exact import'})).toBeVisible();
+  await expect(csv).toBeDisabled();
+  await page.getByRole('button',{name:'Retry exact import'}).click();
+  const receipts=page.getByRole('region',{name:'Ownership import receipts'});
+  await expect(receipts).toContainText('Confirmed 2 recorded designations');
+  await expect(receipts).toContainText(receiptRows[1].id);
+  await receipts.getByRole('button',{name:'Open designation timeline'}).first().click();
+  await expect(page.getByRole('region',{name:'Ownership on selected date'})).toContainText(owner.name);
+  expect(actualCommits).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

@@ -8,6 +8,8 @@ import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaRe
 const scope='/v1/modules/consignment/industry-operations';
 test('signed native sales and outside returns period journal pins exact evidence without altering registers or inventory',async()=>{
   await ensureSchemaReady();process.env.SESSION_SECRET||='period-journal-disposable-secret';
+  const originalFlag=process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW;
+  delete process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW;
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
   let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;
   try{
@@ -46,9 +48,56 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.match(csv.body,/outside_return,.*external_cash,,,,10001,6001,4000/);assert.doesNotMatch(csv.body,/PRIVATE-|PERIOD-A|Synthetic item/);
     assert.equal((await call('GET',path+'.csv'+query+'&digest='+current.digest,undefined,outsider,outsider.currentTenantId)).statusCode,409);
     assert.deepEqual(await originals(),before);assert.equal(sealed.varianceCents,0);
+    // Manager pricing is an actual held-item sale, not a quote or edited original.
+    const x=await stock('PRICE-A',1001), y=await stock('PRICE-B',875),newShift=randomUUID();
+    const refs=[{id:x.id,version:x.version,askingCents:1001},{id:y.id,version:y.version,askingCents:875}];
+    const pricingReview=JSON.stringify({taxRateBps:725,reason:'approved_promotion',discounts:[{id:x.id,cents:1},{id:y.id,cents:125}]});
+    const command={kind:'recorded_cart',title:'Manager reviewed prices',data:{tenderReference:'SYNTH-MANAGER',tenderMethod:'cash',recordedOn:today,
+      itemRefs:JSON.stringify(refs),pricingReview,externalTaxCents:127,recordedTenderCents:1877}};
+    const noManager=await call('POST',scope,command,staff);
+    assert.equal(noManager.statusCode,409,noManager.body);assert.match(noManager.body,/authorized manager/);
+    assert.equal((await success('GET',scope)).capabilities.consignmentPricingReview,false);
+    const unavailable=await call('POST',scope,command);assert.equal(unavailable.statusCode,409,unavailable.body);assert.match(unavailable.body,/pricing review is unavailable/);
+    process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW='1';
+    assert.equal((await call('POST',scope,command,outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await success('GET',scope)).capabilities.consignmentPricingReview,true);
+    assert.equal((await success('GET',scope,undefined,staff)).capabilities.consignmentPricingReview,false);
+    assert.equal((await call('POST',scope,{...command,data:{...command.data,externalTaxCents:126,recordedTenderCents:1876}})).statusCode,409);
+    await success('POST',scope+'/cash-shift/open',{shiftId:newShift,openingCents:1000,verified:true});
+    const linked={...command,data:{...command.data,drawerShiftId:newShift}};
+    const priced=await success('POST',scope,linked);
+    assert.equal(priced.data.proceedsCents,1750);
+    const lines=JSON.parse(priced.data.receiptLines);
+    assert.deepEqual(lines.find((l:{id:string})=>l.id===x.id),{id:x.id,title:x.title,sku:'PRICE-A',askingCents:1001,discountCents:1,proceedsCents:1000,consignorShareBps:6000});
+    assert.equal(lines.find((l:{id:string})=>l.id===y.id).proceedsCents,750);
+    const sold=(await originals()).find(row=>row.id===y.id)!;
+    assert.equal(sold.data.askingPriceCents,875);assert.equal(sold.data.saleCents,750);assert.equal(sold.data.consignorShareBps,6000);
+    const readback=await call('POST',scope+'/checkout-recovery',linked.data);assert.equal(readback.statusCode,200,readback.body);
+    assert.deepEqual(readback.json(),{id:priced.id,tenderReference:'SYNTH-MANAGER'});
+    assert.equal((await call('POST',scope,linked)).json().id,priced.id);
+    const closed=await success('POST',scope+'/cash-shift/'+newShift+'/close',{countedCents:2877,verified:true,note:'Synthetic net sale blind count'});
+    assert.equal(closed.varianceCents,0);
+    const pricedJournal=await success('GET',path+query);
+    assert.equal(pricedJournal.totals.saleBasisCents,current.totals.saleBasisCents+1750);
+    assert.equal(pricedJournal.totals.externalTaxCents,current.totals.externalTaxCents+127);
+    const untaxed=await stock('PRICE-RETURN',2001);
+    const untaxedReceipt=await success('POST',scope,{kind:'recorded_cart',title:'Reviewed zero tax sale',data:{tenderReference:'SYNTH-UNTAXED',tenderMethod:'external_card',
+      recordedOn:today,itemRefs:JSON.stringify([{id:untaxed.id,version:untaxed.version,askingCents:2001}]),
+      pricingReview:JSON.stringify({taxRateBps:0,reason:'agreed_discount',discounts:[{id:untaxed.id,cents:1001}]}),externalTaxCents:0,recordedTenderCents:1000}});
+    delete process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW;
+    const journal=await success('GET',scope+'/drawer-source-review/'+closed.id+'/journal?version=1&receiptDigest='+closed.receiptDigest);
+    assert.equal(journal.totals.saleBasisCents,1750);assert.equal(journal.totals.externalTaxCents,127);assert.equal(journal.totals.cashTenderCents,1877);
+    const exactReturn=await success('POST',scope,{kind:'checkout_line_return',title:'Synthetic exact net refund',data:{checkoutId:untaxedReceipt.id,stockId:untaxed.id,
+      expectedVersion:untaxed.version+1,originalReference:'SYNTH-UNTAXED',refundReference:'SYNTH-UNTAXED-RETURN',returnDate:today,
+      refundedItemCents:1000,disposition:'quarantine',reason:'Verified exact discounted outside refund.',reviewed:true}});
+    assert.equal(exactReturn.data.consignorShareReversalCents,600);assert.equal(exactReturn.data.shopShareReversalCents,400);
+    assert.equal((await success('GET',path+query)).totals.refundCents,current.totals.refundCents+1000);
+    assert.equal((await call('POST',scope+'/checkout-recovery',linked.data)).statusCode,200);
     await db.update(moduleWorkflowItems).set({data:{...returned.data,consignorShareReversalCents:6000}}).where(eq(moduleWorkflowItems.id,returned.id));
     assert.equal((await call('GET',path+query)).statusCode,409);
   } finally {
+    if(originalFlag===undefined)delete process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW;
+    else process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW=originalFlag;
     await app?.close();const ids=people.map(u=>u.currentTenantId);
     if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));await db.delete(tenantUserModuleAccess).where(inArray(tenantUserModuleAccess.tenantId,ids));await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}
     if(people[0])await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,people[0].currentTenantId),inArray(tenantUsers.userId,people.slice(1).map(u=>u.id))));for(const u of people)await cleanupUser(u.id);if(moduleId)await cleanupModule(moduleId);

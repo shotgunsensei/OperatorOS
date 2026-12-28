@@ -1,3 +1,4 @@
+import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import type {FastifyInstance} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../db.js';
@@ -17,7 +18,7 @@ export function registerConsignmentCheckoutRecovery(app:FastifyInstance){
     let data:Data;
     try{
       data=consignmentContract.recorded_cart.parse(request.body);
-      validateRecordedConsignmentTender(data,readConsignmentCheckoutLines(data.itemRefs).reduce((total,line)=>total+line.askingCents,0));
+      validateRecordedConsignmentTender(data,consignmentCheckoutPricing(readConsignmentCheckoutLines(data.itemRefs),data.pricingReview).proceedsCents);
     }catch{return reply.code(400).send({error:'Original checkout details did not validate. Verify the external tender independently.'});}
     const {tenantContext,user}=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};
     // POST carries the transient reference privately in the body; this action only reads.

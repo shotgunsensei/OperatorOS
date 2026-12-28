@@ -4,7 +4,7 @@ import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('desktop manager deliberately releases and reviews a private class request; 390px owner sees only exact pending and waitlist receipts',async({page,browser})=>{
+test('desktop manager deliberately releases and reviews a private class request; 390px owner accepts a separately released offer and reopens exact native receipt',async({page,browser})=>{
  const origin='http://127.0.0.1:41877',path='/api/modules/pet-service-manager/industry-operations/owner-class';
  const ids=Array.from({length:11},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
  const [tenant,manager,viewer,householdId,petId,classId,membershipId,accessId,grantId,requestId,receiptId]=ids;
@@ -17,13 +17,14 @@ test('desktop manager deliberately releases and reviews a private class request;
   {...base,id:petId,kind:'pet_profile',version:2,title:'Exact pet',data:{householdId,handling:'PRIVATE pet behavior'}},
   {...base,id:'other-house',kind:'household',title:'Other household',data:{}},{...base,id:'other-pet',kind:'pet_profile',title:'Other pet',data:{householdId:'other-house'}}];
  const expiresAt=new Date(Date.now()+86400000).toISOString(),recordedAt=new Date().toISOString();
- let granted=false,request:any=null,receipt:any=null,revoked=false;const writes:any[]=[];
+ let granted=false,request:any=null,receipt:any=null,revoked=false,offered=false,offer:any=null;const writes:any[]=[];
+ const offerId='00000000-0000-4000-8000-000000000097',responseId='00000000-0000-4000-8000-000000000098',offerDigest='c'.repeat(64),offerExpiry=new Date(Date.now()+15*60*1000).toISOString();
  const managerView=()=>({...pair,tenantId:tenant,state:granted&&!revoked?'granted':'available',
   grant:granted&&!revoked?{id:grantId,version:1,expiresAt,classId,recipientId:viewer}:null,
   recipient:{userId:viewer,membershipId,accessId,name:'Exact viewer',email:'synthetic@example.test'},preview,sourceDigest:digest,
-  request:granted&&!revoked&&request?{...request,receipt}:null});
+  request:granted&&!revoked&&request?{...request,receipt}:null,offer:offered?(offer??{state:'available',offerId:null,offerDigest,expiresAt:offerExpiry}):null});
  const ownerView=()=>({tenantId:tenant,recipientId:viewer,grants:granted&&!revoked?[{grantId,expiresAt,preview,request:request?{...request,
-  receipt:receipt?{id:receipt.id,decision:receipt.decision,currentStage:receipt.currentStage,recordedAt:receipt.recordedAt}:null}:null}]:[]});
+  receipt:receipt?{id:receipt.id,decision:receipt.decision,currentStage:receipt.currentStage,recordedAt:receipt.recordedAt}:null}:null,offer}]:[]});
  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:
   "import React from 'react';import {createRoot} from 'react-dom/client';import Portal,{PetOwnerClassDesk} from './src/components/industry/PetOwnerClass';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(location.pathname==='/owner'?<Portal/>:<PetOwnerClassDesk tenantId={"+JSON.stringify(tenant)+"} records={"+JSON.stringify(records)+"} session={"+JSON.stringify(session)+"} ready reload={()=>{}}/>);"},
   bundle:true,write:false,outfile:'pet-owner-class-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
@@ -49,7 +50,13 @@ test('desktop manager deliberately releases and reviews a private class request;
     const command=req.postDataJSON();writes.push(command);
     if(command.action==='grant'){granted=true;return answer({grantId,state:'granted'});}
     if(command.action==='review'){receipt={id:receiptId,decision:command.decision,currentStage:'queued',recordedAt,nativeId};request={...request,state:'reviewed'};return route.abort('failed');}
+    if(command.action==='release_offer'){offer={state:'released',offerId,offerDigest,expiresAt:offerExpiry};return route.abort('failed');}
     if(command.action==='revoke'){revoked=true;return route.abort('failed');}
+   }
+   if(url.pathname===path+'/offer'&&method==='POST'){
+    const command=req.postDataJSON();writes.push(command);
+    offer={state:'accepted',offerId,offerDigest,expiresAt:offerExpiry,receiptId:responseId,recordedAt,enrollmentStage:'reserved'};
+    receipt={...receipt,currentStage:'accepted'};return route.abort('failed');
    }
    if(url.pathname===path&&method==='GET')return answer(ownerView());
    if(url.pathname===path&&method==='POST'){const command=req.postDataJSON();writes.push(command);request={id:requestId,digest:requestDigest,recordedAt,state:'pending',receipt:null};return route.abort('failed');}
@@ -91,10 +98,32 @@ test('desktop manager deliberately releases and reviews a private class request;
   await expect(card).toContainText('Staff recorded a waitlist entry. Current stage: queued. This is not confirmed enrollment.');
   await expect(card).toContainText(receiptId);await expect(card).not.toContainText(nativeId);
   expect(writes).toHaveLength(3);
+  // Native roster has offered a seat, but the household cannot accept until
+  // separately released by staff. Simulate response loss on both writes.
+  offered=true;receipt={...receipt,currentStage:'offered'};
+  await customer.getByRole('button',{name:'Load my class authorizations'}).click();
+  await expect(card).toContainText('Current stage: offered');
+  await expect(card.getByRole('button',{name:'Accept exact seat offer'})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Review exact class and household viewer'}).click();
+  await expect(desk.getByRole('button',{name:'Release exact waitlist offer to this household'})).toBeDisabled();
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact waitlist offer to this household'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact seat offer released privately');
+  expect(writes[3]).toEqual({action:'release_offer',grantId,offerDigest,confirmed:true});
+  await customer.getByRole('button',{name:'Load my class authorizations'}).click();
+  await expect(card.getByRole('button',{name:'Accept exact seat offer'})).toBeDisabled();
+  await card.getByRole('checkbox').check();await card.getByRole('button',{name:'Accept exact seat offer'}).click();
+  await expect(customer.getByRole('status')).toContainText('Exact offer response receipt recorded');
+  await expect(card).toContainText('Native reservation stage: reserved');
+  await expect(card).toContainText(responseId);await expect(card).not.toContainText(nativeId);
+  expect(writes[4]).toEqual({grantId,offerId,offerDigest,decision:'accept',confirmed:true});
+  await customer.getByRole('button',{name:'Load my class authorizations'}).click();
+  await expect(card).toContainText(responseId);await expect(card.getByRole('button',{name:'Accept exact seat offer'})).toHaveCount(0);
+  expect(writes).toHaveLength(5);
+  expect(await customer.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke class request access'}).click();
   await expect(desk.getByRole('status')).toContainText('Exact class request authorization revoked');
   await customer.getByRole('button',{name:'Load my class authorizations'}).click();
   await expect(customer.getByText('No current class authorizations are available for this account.')).toBeVisible();
-  expect(writes).toHaveLength(4);
+  expect(writes).toHaveLength(6);
  }finally{await phone.close();}
 });

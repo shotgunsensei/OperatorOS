@@ -1,0 +1,120 @@
+import {test,expect,type BrowserContext,type Page} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const {build}=req('esbuild') as typeof import('esbuild');
+const origin='https://food-combo.invalid';
+type Fixture={url:string;tenant:string;station:string;session:string;managerSession:string;cookieName:string};
+type Menu={id:string;definition:{favoriteItemIds:string[];items:{id:string;name:string;variants:{priceCents:number}[];modifierGroups:{minimum:number;maximum:number;options:{name:string;cents:number}[]}[]}[]}};
+
+test('manager publishes meal combo, assigned cashier chooses courses and reopens original frozen ticket',async({browser})=>{
+  const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Register from './src/components/industry/FoodTruckRegister';
+    import {setActiveTenantId} from '@/lib/auth';
+    const tenant=document.documentElement.dataset.tenant;setActiveTenantId(tenant);
+    createRoot(document.getElementById('root')).render(<Register tenantId={tenant} canWrite={true} canManage={document.documentElement.dataset.manager==='yes'}/>);
+  `},bundle:true,write:false,outfile:'food-combo.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--cash-readback'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
+  const contexts:BrowserContext[]=[];
+  try{
+    const fixture=await new Promise<Fixture>((ready,reject)=>{
+      let errors='';server.stderr?.on('data',data=>{errors+=String(data);});
+      server.once('error',reject);server.once('exit',code=>reject(new Error('Fixture exited '+code+': '+errors.slice(-2000))));
+      createInterface({input:server.stdout!}).on('line',line=>{
+        if(line.startsWith('register-fixture-ready '))ready(JSON.parse(line.slice('register-fixture-ready '.length)));
+      });
+    });
+    expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
+    async function open(page:Page){await page.goto(origin);await page.addScriptTag({content:compiled.outputFiles[0].text});}
+    async function makePage(manager:boolean,width:number){
+      const ctx=await browser.newContext({viewport:{width,height:844}});contexts.push(ctx);
+      await ctx.addCookies([{name:fixture.cookieName,value:manager?fixture.managerSession:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
+      const page=await ctx.newPage();page.setDefaultTimeout(10_000);
+      await page.route('**/*',async route=>{
+        const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();
+        if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${fixture.tenant}" data-manager="${manager?'yes':'no'}"><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><main id="root"></main></body></html>`});
+        if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
+        return route.fulfill({response:await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0})});
+      });
+      await open(page);return page;
+    }
+    const manager=await makePage(true,1280);
+    await manager.getByRole('button',{name:'Edit station menu'}).click();
+    const editor=manager.getByRole('form',{name:'Station menu editor'});
+    await editor.getByRole('button',{name:'Build a meal combo'}).click();
+    const builder=editor.getByRole('region',{name:'Meal combo builder'});
+    await builder.getByLabel('Combo name').fill('Lunch special');
+    await builder.getByLabel('Combo base price (dollars)').fill('7.00');
+    await builder.getByLabel('Combo kitchen routing').selectOption('hot');
+    await builder.getByRole('combobox',{name:'Course 1 option 1',exact:true}).selectOption({label:'Taco combo / Regular (standalone $5.00)'});
+    await builder.getByRole('combobox',{name:'Course 2 option 1',exact:true}).selectOption({label:'Synthetic tea / Regular (standalone $2.00)'});
+    await builder.getByRole('button',{name:'Add course option'}).nth(1).click();
+    await builder.getByRole('combobox',{name:'Course 2 option 2',exact:true}).selectOption({label:'Taco combo / Regular (standalone $5.00)'});
+    await builder.getByLabel('Course 2 option 2 upgrade (dollars)').fill('1.25');
+    await builder.getByLabel(/I understand this is a separate menu item/).check();
+    await builder.getByRole('button',{name:'Add combo to menu draft'}).click();
+    const combo=editor.locator('details').filter({has:manager.locator('summary',{hasText:'Lunch special'})});
+    await expect(combo.getByLabel('Item name')).toBeFocused();
+    await expect(combo.getByLabel('Allergy notes')).toHaveValue('Contains wheat');
+    await expect(combo.getByLabel('Pin as favorite')).toBeChecked();
+    await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
+    await expect(editor.getByRole('region',{name:'Review exact modifier changes'})).toContainText('Lunch special');
+    await editor.getByRole('button',{name:'Publish reviewed menu'}).click();
+    await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
+    const saved=await manager.evaluate(async({tenant,station})=>{
+      const response=await fetch('/api/modules/food-truck-ops/register/stations/'+station+'/menus/active',{headers:{'X-Tenant-Id':tenant}});
+      return response.json();
+    },{tenant:fixture.tenant,station:fixture.station}) as Menu;
+    const item=saved.definition.items.find(i=>i.name==='Lunch special')!;
+    expect(item.variants[0].priceCents).toBe(700);
+    expect(item.modifierGroups.map(g=>[g.minimum,g.maximum])).toEqual([[1,1],[1,1]]);
+    expect(item.modifierGroups[1].options.map(o=>o.cents)).toEqual([0,125]);
+    expect(saved.definition.favoriteItemIds).toContain(item.id);
+    const cashier=await makePage(false,390);
+    await expect(cashier.getByRole('button',{name:'Edit station menu'})).toHaveCount(0);
+    await cashier.getByLabel('Opening cash').fill('50.00');
+    await cashier.getByRole('button',{name:'Open drawer'}).click();
+    await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Lunch special/}).click();
+    await expect(cashier.getByRole('button',{name:'Add to ticket'})).toBeDisabled();
+    await cashier.getByRole('group',{name:'Main (1)'}).getByLabel(/Taco combo \/ Regular/).check();
+    await expect(cashier.getByRole('button',{name:'Add to ticket'})).toBeDisabled();
+    await cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/).check();
+    await expect(cashier.getByText('Selected line before tax: $7.00 each · $7.00 total.')).toBeVisible();
+    await cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/).check();
+    await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/)).not.toBeChecked();
+    await expect(cashier.getByText('Selected line before tax: $8.25 each · $8.25 total.')).toBeVisible();
+    await cashier.getByRole('button',{name:'Add to ticket'}).click();
+    const held= cashier.waitForResponse(response=>response.request().method()==='PUT'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(new URL(response.url()).pathname));
+    await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();
+    const response=await held;expect(response.status()).toBe(201);
+    const snapshot=await response.json();
+    expect(snapshot.quote).toMatchObject({subtotalCents:825,taxCents:66,totalCents:891,lines:[{name:'Lunch special',unitCents:825,
+      modifiers:[{name:'Main: Taco combo / Regular',cents:0},{name:'Side: Taco combo / Regular',cents:125}]}]});
+    const refused=await cashier.evaluate(async({tenant,url,body})=>{
+      const next=JSON.parse(body);next.lines[0].modifierIds.pop();
+      const copy=url.replace(/[^/]+$/,crypto.randomUUID());
+      const result=await fetch(copy,{method:'PUT',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(next)});
+      return result.status;
+    },{tenant:fixture.tenant,url:new URL(response.url()).pathname,body:response.request().postData()!});
+    expect(refused).toBe(400);
+    await combo.getByLabel('Variant price').fill('8.00');
+    await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
+    await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
+    await open(cashier);
+    await expect(cashier.getByRole('button',{name:/Resume Lunch special.*8.91/})).toBeVisible();
+    await cashier.getByRole('button',{name:/Resume Lunch special.*8.91/}).click();
+    await expect(cashier.getByRole('heading',{name:'Balance due $8.91'})).toBeVisible();
+    await expect(cashier.getByLabel('Cash received')).toBeEmpty();
+    expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  }finally{
+    for(const ctx of contexts)await ctx.close().catch(()=>undefined);
+    if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}
+  }
+});
