@@ -24,14 +24,104 @@ function dateAfter(day:string,days:number){
  const next=new Date(millis+days*86400000).toISOString().slice(0,10);
  return next<=maxFollowup?next:'';
 }
-async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown):Promise<T>{
+async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown,method:'PUT'|'POST'='PUT'):Promise<T>{
  if(getActiveTenantId()!==tenantId)throw 403;
  const response=await fetch(root+path,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',
-  method:body===undefined?'GET':'PUT',headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+  method:body===undefined?'GET':method,headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
   ...(body===undefined?{}:{body:JSON.stringify(body)})});
  if(getActiveTenantId()!==tenantId)throw 403;
  if(!response.ok)throw response.status;
  return await response.json() as T;
+}
+type CohortRow={planId:string;unitId:string;dueOn:string};
+type CohortPin=CohortRow&{sourceDigest:string};
+type CohortReview=CohortPin&{assetLabel:string;unitLabel:string;intervalDays:number;checkScope:string};
+type CohortDraft={asOf:string;reviewDue:string;reason:string;rows:CohortPin[];internalFollowupsConfirmed:true};
+type CohortReceipt=CohortPin&Receipt;
+const sameCohortRow=(a:CohortRow,b:CohortRow)=>a.planId===b.planId&&a.unitId===b.unitId&&a.dueOn===b.dueOn;
+function exactCohortReceipts(rows:CohortReceipt[]|undefined,draft:CohortDraft){
+ return Array.isArray(rows)&&rows.length===draft.rows.length&&new Set(rows.map(row=>row.planId)).size===draft.rows.length&&
+  new Set(rows.map(row=>row.recordedAt)).size===1&&draft.rows.every(pin=>rows.some(row=>sameCohortRow(row,pin)&&row.sourceDigest===pin.sourceDigest&&
+   exactFollowup(row,{originalDue:pin.dueOn,reviewDue:draft.reviewDue,reason:draft.reason})&&row.recordedAt.slice(0,10)===draft.asOf));
+}
+/** Select and schedule multiple current native overdue occurrences in one manager-reviewed transaction. */
+function CohortDesk({tenantId,queue,disabled,onPending,onRecorded}:{tenantId:string;queue:QueueSnapshot;disabled:boolean;
+  onPending:(pending:boolean)=>void;onRecorded:()=>void}){
+ const [open,setOpen]=useState(false),[selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<CohortReview[]>([]);
+ const [date,setDate]=useState(''),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[pending,setPending]=useState<CohortDraft|null>(null);
+ const [saved,setSaved]=useState<CohortReceipt[]>([]);
+ const controller=useRef<AbortController|null>(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const candidates=queue.items.filter(row=>row.reviewDue===null);
+ if(candidates.length<2&&!pending&&!saved.length)return null;
+ const earliest=dateAfter(queue.asOf,1),locked=disabled||busy||!!pending||!!saved.length;
+ function choose(id:string){
+  setSelected(list=>list.includes(id)?list.filter(value=>value!==id):list.length<8?[...list,id]:list);
+  setReviewed([]);setConfirmed(false);setError('');
+ }
+ function begin(){const c=new AbortController();controller.current=c;setBusy(true);setError('');return c;}
+ async function review(){
+  if(locked||selected.length<2)return;
+  const rows=candidates.filter(row=>selected.includes(row.planId)).map(({planId,unitId,dueOn})=>({planId,unitId,dueOn}));
+  if(rows.length!==selected.length)return;
+  const c=begin();setReviewed([]);setConfirmed(false);
+  try{
+   const result=await request<{asOf:string;rows:CohortReview[]}>(tenantId,c.signal,'/missed-exceptions/cohorts/review',{asOf:queue.asOf,rows},'POST');
+   if(result.asOf!==queue.asOf||result.rows.length!==rows.length||new Set(result.rows.map(row=>row.planId)).size!==rows.length||
+     !rows.every(row=>result.rows.some(value=>sameCohortRow(value,row)&&/^[a-f0-9]{64}$/.test(value.sourceDigest))))throw 409;
+   if(!c.signal.aborted)setReviewed(result.rows);
+  }catch{if(!c.signal.aborted)setError('Selected inspections changed. Refresh the overdue reviews before scheduling.');}
+  finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function submit(draft:CohortDraft,readOnly=false){
+  if(busy)return;
+  const c=begin();onPending(true);setPending(draft);
+  try{
+   const result=await request<{created:boolean;receipts:CohortReceipt[]}>(tenantId,c.signal,
+    '/missed-exceptions/cohorts'+(readOnly?'/recover':''),draft,readOnly?'POST':'PUT');
+   if(!exactCohortReceipts(result.receipts,draft))throw Error('Unmatched cohort receipt');
+   if(!c.signal.aborted){setSaved(result.receipts);setPending(null);setReviewed([]);onPending(false);onRecorded();}
+  }catch(status){
+   if(!c.signal.aborted){
+    if(status===401||status===403){setPending(null);setReviewed([]);setConfirmed(false);onPending(false);setError('Current HOA manager access is required.');}
+    else if(!readOnly&&typeof status==='number'&&[400,404,409].includes(status)){setPending(null);setReviewed([]);setConfirmed(false);onPending(false);setError('No matching cohort could be confirmed. Refresh the overdue reviews.');}
+    else setError('Could not verify all selected follow-up receipts. Check saved records before retrying the same request.');
+   }
+  }finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ function schedule(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(locked||!confirmed||reviewed.length<2||!earliest||date<earliest||date>maxFollowup||reason.trim().length<8)return;
+  void submit({asOf:queue.asOf,reviewDue:date,reason:reason.trim(),rows:reviewed.map(({planId,unitId,dueOn,sourceDigest})=>({planId,unitId,dueOn,sourceDigest})),internalFollowupsConfirmed:true});
+ }
+ return <section aria-label="Schedule multiple overdue inspections" style={{display:'grid',gap:8,border:'1px solid currentColor',padding:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <button type="button" aria-expanded={open} disabled={busy||!!pending} onClick={()=>setOpen(value=>!value)}>Schedule a group of overdue reviews</button>
+  {open&&<>
+   <p>Select 2-8 overdue occurrences without a follow-up. Set one internal review date for all selected inspections. No inspection is completed, dispatched, or rescheduled in the original cadence.</p>
+   {error&&<p role="alert">{error}</p>}
+   {pending&&<div style={{display:'grid',gap:8}}><button type="button" disabled={busy} onClick={()=>void submit(pending,true)}>Check saved cohort follow-ups</button>
+    <button type="button" disabled={busy} onClick={()=>void submit(pending)}>Retry the exact cohort</button></div>}
+   {saved.length>0?<div role="status"><strong>Verified {saved.length} retained native follow-ups for {saved[0].reviewDue} UTC.</strong>
+    <ul>{saved.map(row=><li key={row.planId}>Original due {row.originalDue} UTC; plan {row.planId}</li>)}</ul></div>:<>
+    {candidates.map(row=><label key={row.planId} style={{display:'flex',gap:8,alignItems:'start',minHeight:44}}>
+     <input type="checkbox" checked={selected.includes(row.planId)} disabled={locked||selected.length===8&&!selected.includes(row.planId)} onChange={()=>choose(row.planId)}/>
+     <span>{row.assetLabel} / {row.unitLabel}<br/>Original due {row.dueOn} UTC</span></label>)}
+    <p>{selected.length} inspections selected</p>
+    <button type="button" disabled={locked||selected.length<2} onClick={()=>void review()}>Review selected occurrences</button>
+    {reviewed.length>0&&<form onSubmit={schedule} style={{display:'grid',gap:8}}>
+     <h4 style={{margin:0}}>Review exact native sources</h4>
+     <ul style={{paddingInlineStart:20}}>{reviewed.map(row=><li key={row.planId}><strong>{row.assetLabel} / {row.unitLabel}</strong><br/>
+      Due {row.dueOn} UTC; every {row.intervalDays} days. {row.checkScope}</li>)}</ul>
+     <label style={{display:'grid'}}>Group follow-up date<input type="date" min={earliest} max={maxFollowup} required value={date} disabled={locked}
+      onChange={event=>setDate(event.currentTarget.value)}/></label>
+     <label style={{display:'grid'}}>Group follow-up reason<textarea value={reason} minLength={8} maxLength={500} required disabled={locked}
+      onChange={event=>setReason(event.currentTarget.value)}/></label>
+     <label><input type="checkbox" checked={confirmed} disabled={locked} onChange={event=>setConfirmed(event.currentTarget.checked)}/> I reviewed these exact overdue occurrences and selected the internal follow-up date.</label>
+     <button type="submit" disabled={locked||!confirmed||!date||reason.trim().length<8}>Record all selected follow-ups</button>
+    </form>}
+   </>}
+  </>}
+ </section>;
 }
 export default function PropertyPreventiveExceptions(props:Props){
  const expected=props.expected;
@@ -247,6 +337,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
  const [error,setError]=useState('');
  const [needsRefresh,setNeedsRefresh]=useState(false);
  const [receiptPending,setReceiptPending]=useState(false);
+ const [cohortPending,setCohortPending]=useState(false);
  const active=useRef<AbortController|null>(null);
  const refresh=useCallback(async()=>{
   active.current?.abort();
@@ -272,21 +363,23 @@ function QueueDesk({tenantId}:{tenantId:string}){
  return <section aria-label="Cross-unit missed inspection queue" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Cross-unit missed inspection queue</h3>
   <p style={{margin:0}}>Original inspections that are still overdue, with no follow-up set or a follow-up now due. Nothing is completed or dispatched automatically.</p>
-  <div><button type="button" disabled={busy||receiptPending} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
+  <div><button type="button" disabled={busy||receiptPending||cohortPending} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
   {busy&&<p role="status">Checking overdue reviews…</p>}{error&&<p role="alert">{error}</p>}
   {needsRefresh&&<p role="status">The inspection review changed. Refresh to see the current queue.</p>}
   {queue&&<>
    <p>As of {queue.asOf} UTC.</p>
+   <CohortDesk tenantId={tenantId} queue={queue} disabled={receiptPending||needsRefresh||!!selection} onPending={setCohortPending}
+    onRecorded={()=>{setNeedsRefresh(true);setSelection(null);}}/>
    {queue.items.length>0&&<div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:8}}>
     <label style={{display:'grid',gap:4,minWidth:0}}>Search loaded reviews
-     <input type="search" ref={searchInput} placeholder="Unit or asset" value={search} disabled={receiptPending}
+     <input type="search" ref={searchInput} placeholder="Unit or asset" value={search} disabled={receiptPending||cohortPending}
        onChange={event=>setSearch(event.target.value)} style={{minHeight:44,maxWidth:'100%',boxSizing:'border-box'}}/>
     </label>
-    {search&&<button type="button" disabled={receiptPending} style={{minHeight:44}}
+    {search&&<button type="button" disabled={receiptPending||cohortPending} style={{minHeight:44}}
       onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear review search</button>}
    </div>}
    {queue.items.length>0&&<label style={{display:'grid',gap:4,justifyItems:'start'}}>Show overdue reviews
-    <select value={filter} disabled={receiptPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
+    <select value={filter} disabled={receiptPending||cohortPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
      <option value="all">All loaded reviews</option>
      <option value="unset">No follow-up set</option>
      <option value="scheduled">Scheduled follow-up due</option>
@@ -300,7 +393,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
      <div>Original inspection due {item.dueOn} UTC.</div>
      <div>{item.reviewDue?'Internal follow-up due '+item.reviewDue+' UTC.':'No internal follow-up set.'}</div>
      <button type="button" aria-label={'Open review for '+item.assetLabel+', '+item.unitLabel} aria-expanded={selection?.planId===item.planId}
-       disabled={receiptPending} onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
+       disabled={receiptPending||cohortPending||needsRefresh} onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
     </li>)}
    </ul>}
    {queue.hasMore&&<p>Showing the first 50 actionable rows in date order. Refresh after acting to see the remaining rows.</p>}

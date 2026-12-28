@@ -1,8 +1,11 @@
 'use client';
 
 import {useRef,useState,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodStopItemTrace,type FoodStopItemTraceKey,type FoodStopItemEvidence} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodStopItemTrace,type FoodStopItemTraceKey,type FoodStopItemEvidence} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
+import {verifyOriginalReceipt} from '@/lib/food-receipt-print';
+import type {FoodStopItemReceiptDetail} from '@/lib/auth';
 import {matchesFoodStopItemScope} from './food-stop-item-scope';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -22,6 +25,55 @@ const labels:Record<FoodStopItemTrace['state'],string>={
 
 const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 const sameKey=(a:FoodStopItemTraceKey,b:FoodStopItemTraceKey)=>a.stationId===b.stationId&&a.menuId===b.menuId&&a.itemId===b.itemId&&a.variantId===b.variantId;
+const exactCents=(v:unknown):v is string=>typeof v==='string'&&/^\d{1,32}$/.test(v);
+function OriginalReceiptDetail({tenant,stop,traceKey,line}:{tenant:string;stop:string;traceKey:FoodStopItemTraceKey;line:NonNullable<FoodStopItemEvidence['evidence']>['rows'][number]}){
+  const [detail,setDetail]=useState<FoodStopItemReceiptDetail|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const active=useRef(false);
+  async function load(){
+    if(active.current)return;active.current=true;setBusy(true);setError('');setDetail(null);
+    try{
+      if(getActiveTenantId()!==tenant)throw Error();
+      const d=await api.stopItemReceiptDetail(tenant,stop,traceKey,line.receiptId);
+      if(getActiveTenantId()!==tenant||d.stopId!==stop||!sameKey(d.key,traceKey)||d.receipt.id!==line.receiptId||d.receipt.stationId!==traceKey.stationId||
+        d.receipt.menuId!==traceKey.menuId||d.item.quantity!==line.quantity||!Array.isArray(d.refunds)||
+        (line.beforeTaxTipsCents!==null&&d.item.originalCents!==line.beforeTaxTipsCents)||(line.ingredientCents!==null&&d.item.ingredientCents!==line.ingredientCents))throw Error();
+      verifyOriginalReceipt(d.receipt);
+      const item=d.item,parts=item.components;
+      if(parts&&(parts.some(p=>!exactCents(p.costCents)||!p.sourceRef||!p.purchaseDate||!Number.isSafeInteger(p.quantity)||p.quantity<1)||
+        !exactCents(item.ingredientCents)||parts.reduce((n,p)=>n+BigInt(p.costCents),0n)!==BigInt(item.ingredientCents)))throw Error();
+      if(item.netCents!==null&&(!exactCents(item.netCents)||!exactCents(item.originalCents)||item.itemRefundCents===null||
+        !Number.isSafeInteger(item.itemRefundCents)||item.itemRefundCents<0||BigInt(item.originalCents)-BigInt(item.itemRefundCents)!==BigInt(item.netCents)))throw Error();
+      if(item.contributionCents!==null&&(!d.reviewed||!exactCents(item.netCents)||!exactCents(item.ingredientCents)||BigInt(item.netCents)-BigInt(item.ingredientCents)!==BigInt(item.contributionCents)))throw Error();
+      setDetail(d);
+    }catch{setError('Could not verify the exact original receipt and cost evidence for this stop. Refresh before using it.');}
+    finally{active.current=false;setBusy(false);}
+  }
+  return <section aria-label={'Open original receipt '+line.receiptId} style={{display:'grid',gap:8,minWidth:0}}>
+    <button type="button" style={button} disabled={busy} onClick={()=>void load()}>{detail?'Refresh original receipt and costs':'Open original receipt and costs'}</button>
+    {error&&<p role="alert">{error}</p>}
+    {detail&&<article aria-label="Verified stop receipt and costs" style={panel}>
+      <h6>Verified original receipt {detail.receipt.id}</h6><p>Order {detail.receipt.orderId}; paid {new Date(detail.receipt.issuedAt).toLocaleString()}</p>
+      {detail.receipt.quote.lines.map((r,i)=><div key={i}><p>{r.quantity} x {r.name}{r.variantName?' / '+r.variantName:''}: {money(r.lineCents)}</p>
+        {r.modifiers?.map((m,j)=><p key={j}>{m.name}: {money(m.cents)}</p>)}</div>)}
+      {(detail.receipt.quote.discountCents??0)>0&&<p>Original discount {money(detail.receipt.quote.discountCents??0)}</p>}
+      <p>Original tax {money(detail.receipt.quote.taxCents)}; original tip {money(detail.receipt.quote.tipCents)}</p>
+      <p>Original total {money(detail.receipt.totalCents)}</p>
+      {detail.receipt.tenders.map((t,i)=><p key={i}>Cash {money(t.receivedCents)}; applied {money(t.appliedCents)}; change {money(t.changeCents)}</p>)}
+      {detail.refunds.map(r=><p key={r.id}>Recorded cash refund {money(r.amountCents)}; reference {r.id}</p>)}
+      {detail.refundCategoryEvidence&&<p>Verified receipt refund category: items {money(detail.refundCategoryEvidence.itemsCents)}, tax {money(detail.refundCategoryEvidence.taxCents)}, tip {money(detail.refundCategoryEvidence.tipCents)}.</p>}
+      <h6>{detail.item.name} / {detail.item.variantName} cost basis</h6>
+      <dl><dt>Original item sales</dt><dd>{money(detail.item.originalCents)}</dd><dt>Exactly attributable item refund</dt><dd>{money(detail.item.itemRefundCents)}</dd>
+        <dt>Net item sales before tax and tips</dt><dd>{money(detail.item.netCents)}</dd><dt>Ingredient cost estimate</dt><dd>{money(detail.item.ingredientCents)}</dd>
+        <dt>Net ingredient-only contribution estimate</dt><dd>{money(detail.item.contributionCents)}</dd></dl>
+      {detail.item.components?detail.item.components.map(c=><div key={c.ingredientId} style={panel}><strong>{c.currentName??c.ingredientId}</strong><p>Original ingredient use: {c.quantity} {c.unit}; allocated cost {money(c.costCents)}.</p>
+        <p>Purchase {c.sourceRef} / {c.purchaseDate}: {money(c.netCents)} for {c.netQuantity} {c.unit}.</p></div>):<p>Complete exact ingredient cost evidence is unavailable.</p>}
+      {detail.item.itemRefundCents===null&&<p>Item refund allocation is unknown. No mixed-item refund is prorated.</p>}
+      {!detail.reviewed&&<p>Contribution is withheld until the stop reconciliation is reviewed.</p>}
+      <p>Ingredient-only estimate; labor, fees, overhead and physical refund or waste treatment are not inferred. Original receipt prices and usage remain unchanged.</p>
+      <FoodTruckReceiptPrint key={detail.receipt.id} receipt={detail.receipt}/>
+    </article>}
+  </section>;
+}
 function ReceiptEvidence({tenant,stop,row}:{tenant:string;stop:string;row:FoodStopItemTrace['rows'][number]}){
   const [loaded,setLoaded]=useState<FoodStopItemEvidence|null>(null),[fault,setFault]=useState(''),[loading,setLoading]=useState(false);
   const run=useRef(false);
@@ -50,6 +102,7 @@ function ReceiptEvidence({tenant,stop,row}:{tenant:string;stop:string;row:FoodSt
           <dl><dt>Original item sales before tax and tips</dt><dd>{money(line.beforeTaxTipsCents)}</dd>
           <dt>Evidenced ingredient estimate</dt><dd>{money(line.ingredientCents)}</dd>
           <dt>Ingredient-only contribution estimate</dt><dd>{money(loaded.state==='reviewed'?line.contributionCents:null)}</dd></dl>
+          <OriginalReceiptDetail tenant={tenant} stop={stop} traceKey={loaded.evidence!.key} line={line}/>
         </article>)}
       </>}
     </>}

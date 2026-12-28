@@ -18,14 +18,14 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),a=await actor(),b=await actor(),c=await actor(),outsider=await actor();
+    const owner=await actor(),a=await actor(),b=await actor(),c=await actor(),outsider=await actor(),reviewer=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values([a,b,c].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantUsers).values([a,b,c,reviewer].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
     })));
-    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:owner.id,moduleId:module.id,accessLevel:'manager'});
+    await db.insert(tenantUserModuleAccess).values([owner,reviewer].map(user=>({tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'manager' as const})));
     const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
@@ -65,8 +65,36 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     const rejoin=cohort(2);assert.equal(check(await request(a,rejoin),200).status,'waitlisted');const bRow=(await queue()).find((r:any)=>r.userId===b.id);
     check(await api(owner,self+'/'+open.id+'/coordinator/remove',{registrationId:bRow.id,eventVersion:open.version,registrationVersion:bRow.version,expectedStatus:'confirmed',confirmed:true}),200);assert.equal((await me(a)).registrationStatus,'confirmed');
     const closed=check(await patch(open,'closed'),200),attend=arrival+'/'+open.id,view=check(await api(owner,attend),200);assert.equal(view.confirmedCount,3);assert.equal(view.candidates.length,1);assert.equal(view.candidates[0].seatCount,2);
-    const target=view.candidates[0];check(await api(owner,attend,{registrationId:target.registrationId,registrationVersion:target.registrationVersion,eventVersion:closed.version,rosterId:rosterA.id,outcome:'attended',adultVerified:true,observedVerified:true,requestId:randomUUID()}),201);
+    const target=view.candidates[0];const lead=check(await api(owner,attend,{registrationId:target.registrationId,registrationVersion:target.registrationVersion,eventVersion:closed.version,rosterId:rosterA.id,outcome:'attended',adultVerified:true,observedVerified:true,requestId:randomUUID()}),201).receipt;
     const closeout=check(await api(owner,attend+'/closeout'),200).basis;assert.equal(closeout.counts.confirmed,3);assert.equal(closeout.counts.attended,1);assert.equal(closeout.counts.unobserved,2);assert.equal(closeout.counts.noShow,0);
+    const countPath=attend+'/cohort-counts';
+    const countView=check(await api(owner,countPath),200);assert.equal(countView.reserved,1);assert.equal(countView.observedOccupied,0);assert.equal(countView.unobserved,1);
+    assert.equal(countView.eligible.length,1);assert.equal(countView.eligible[0].originalId,lead.id);
+    assert.doesNotMatch(JSON.stringify(countView),/Linked adult A|Linked adult B/);
+    check(await api(a,countPath),403);check(await api(outsider,countPath),403);
+    const pin={originalId:lead.id,leadEffectiveId:lead.id,eventVersion:closed.version,registrationId:target.registrationId,registrationVersion:target.registrationVersion,observedVerified:true};
+    const count={...pin,action:'record',observedCompanions:0,requestId:randomUUID()};
+    check(await api(owner,countPath,{...count,observedCompanions:2}),409);
+    check(await api(owner,countPath,{...count,observedVerified:false}),400);
+    check(await api(owner,countPath,{...count,companionName:'not accepted'}),400);
+    const firstCount=check(await api(owner,countPath,count),200).receipt;
+    assert.deepEqual(check(await api(owner,countPath,count),200).receipt,firstCount);
+    check(await api(owner,countPath,{...count,requestId:randomUUID()}),409);
+    const corrected={...pin,action:'correct',previousId:firstCount.id,observedCompanions:1,reason:'verified-recount',requestId:randomUUID()};
+    check(await api(owner,countPath,corrected),409);
+    const contenders=await Promise.all([api(reviewer,countPath,corrected),api(reviewer,countPath,{...corrected,requestId:randomUUID()})]);
+    assert.deepEqual(contenders.map(r=>r.statusCode).sort(),[200,409]);
+    const savedCount=check(contenders.find(r=>r.statusCode===200)!,200).receipt;
+    assert.equal(savedCount.previousId,firstCount.id);assert.equal(savedCount.revision,2);
+    const confirmedCount=check(await api(reviewer,countPath),200);
+    assert.equal(confirmedCount.observedOccupied,1);assert.equal(confirmedCount.unobserved,0);
+    assert.deepEqual(confirmedCount.history.map((r:any)=>r.observedCompanions).sort(),[0,1]);
+    assert.deepEqual(check(await api(owner,attend+'/closeout'),200).basis,closeout);
+    check(await api(owner,base+'/volunteer-self/link',{action:'revoke',userId:a.id,volunteerId:rosterA.id}),200);
+    const staleCount=check(await api(owner,countPath),200);
+    assert.equal(staleCount.observedOccupied,0);assert.equal(staleCount.unobserved,1);assert.equal(staleCount.eligible.length,0);
+    assert.ok(staleCount.history.every((r:any)=>r.historical));
+    check(await api(owner,countPath,{...count,requestId:randomUUID()}),409);
     const generic=check(await list(),200).records;assert(!generic.some((r:any)=>r.id===receipt.receiptId));
   } finally {
     await app.close();

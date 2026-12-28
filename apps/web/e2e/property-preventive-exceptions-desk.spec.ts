@@ -135,6 +135,46 @@ test('390px manager refreshes cross-unit overdue reviews and only opens the same
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('390px manager schedules two exact native overdue follow-ups and reads lost cohort receipts without repeating the write',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const asOf='2026-12-28',reviewDue='2027-01-03',reason='Inspect both overdue assets during internal review.';
+ const rows=[{planId,unitId:randomUUID(),dueOn:'2026-12-20',unitLabel:'Unit 1',assetLabel:'Gate latch',reviewDue:null},
+  {planId:randomUUID(),unitId:randomUUID(),dueOn:'2026-12-24',unitLabel:'Unit 2',assetLabel:'Exterior light',reviewDue:null}];
+ const pins=rows.map(({planId,unitId,dueOn},index)=>({planId,unitId,dueOn,sourceDigest:String(index+1).repeat(64)}));
+ const draft={asOf,reviewDue,reason,rows:pins,internalFollowupsConfirmed:true};
+ const receipts=pins.map(row=>({...row,originalDue:row.dueOn,reviewDue,reason,recordedAt:asOf+'T12:00:00Z'}));
+ let writes=0,recoveries=0;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/missed-exceptions/queue'&&method==='GET')return {status:200,body:{asOf,hasMore:false,items:rows}};
+  if(path==='/missed-exceptions/cohorts/review'&&method==='POST'){
+   expect(body).toEqual({asOf,rows:pins.map(({planId,unitId,dueOn})=>({planId,unitId,dueOn}))});
+   return {status:200,body:{asOf,rows:pins.map((pin,index)=>({...pin,assetLabel:rows[index].assetLabel,unitLabel:rows[index].unitLabel,intervalDays:14,checkScope:'Inspect the actual condition.'}))}};
+  }
+  if(path==='/missed-exceptions/cohorts'&&method==='PUT'){expect(body).toEqual(draft);writes++;return {status:201,abort:true};}
+  if(path==='/missed-exceptions/cohorts/recover'&&method==='POST'){expect(body).toEqual(draft);recoveries++;return {status:200,body:{created:false,receipts}};}
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const section=page.getByRole('region',{name:'Schedule multiple overdue inspections'});
+ await section.getByRole('button',{name:'Schedule a group of overdue reviews'}).click();
+ await section.getByRole('checkbox',{name:/Gate latch/}).check();
+ await section.getByRole('checkbox',{name:/Exterior light/}).check();
+ await section.getByRole('button',{name:'Review selected occurrences'}).click();
+ await expect(section.getByText('Review exact native sources')).toBeVisible();
+ await section.getByLabel('Group follow-up date').fill(reviewDue);await section.getByLabel('Group follow-up reason').fill(reason);
+ await expect(section.getByRole('button',{name:'Record all selected follow-ups'})).toBeDisabled();
+ await section.getByRole('checkbox',{name:/I reviewed these exact overdue occurrences/}).check();
+ await section.getByRole('button',{name:'Record all selected follow-ups'}).click();
+ await expect(section.getByRole('alert')).toContainText('Could not verify all selected');
+ await expect(page.getByRole('button',{name:'Refresh overdue reviews'})).toBeDisabled();
+ await section.getByRole('button',{name:'Check saved cohort follow-ups'}).click();
+ await expect(section.getByRole('status')).toContainText('Verified 2 retained native follow-ups');
+ expect(writes).toBe(1);expect(recoveries).toBe(1);
+ await expect(page.getByRole('button',{name:'Refresh overdue reviews'})).toBeEnabled();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px manager records a performed inspection from the exact overdue review and retries a lost receipt once',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const unitId=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';

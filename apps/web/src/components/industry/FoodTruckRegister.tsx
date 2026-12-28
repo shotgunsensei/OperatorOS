@@ -14,6 +14,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import {verifyOriginalReceipt} from '@/lib/food-receipt-print';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
+import FoodTruckPartialCash from './FoodTruckPartialCash';
 import CashDenominationCounter from './CashDenominationCounter';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
 import FoodTruckPaidWaste from './FoodTruckPaidWaste';
@@ -154,6 +155,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         :<>
           {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckPartialCash key={'partial:'+station.activeDrawer.id}
+            tenant={tenantId} station={station.id} drawer={station.activeDrawer.id}/>}
           <p role="status">Only the assigned cashier can take orders on this register.</p>
         </>}
     </>)}
@@ -1320,6 +1323,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <p style={{margin:0}}>{line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}</p>
         {!!line.modifiers?.length&&<p style={{margin:0}}>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</p>}
       </div>)}
+      {ticket.remainingCents<ticket.quote.totalCents&&<FoodTruckPartialCash key={ticket.id+':'+ticket.version}
+        tenant={tenant} station={stationId} drawer={drawer.id} ticket={ticket}/>}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} disabled={busy} onChange={e=>setCashValue(e.target.value)} required/></label>
         <div role="group" aria-label="Quick cash tender" style={{...tiles,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,92px),1fr))'}}>

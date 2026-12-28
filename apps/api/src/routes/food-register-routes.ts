@@ -11,7 +11,7 @@ import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSeal
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
-import { registerCashInDatabase,readRegisterCashPosting } from '../lib/industry/food-register-postgres.js';
+import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
@@ -459,6 +459,19 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       }
       request.log.error('Food Truck ticket void could not be confirmed');
       return reply.code(503).send({ code: 'REGISTER_VOID_RETRY', error: 'Could not confirm the void. Retry with the original reason.' });
+    }
+  });
+  app.get(drawerPath+'/partial-cash',write,async(request,reply)=>{
+    const path=drawerSchema.safeParse(request.params),query=z.object({orderId:id.optional()}).strict().safeParse(request.query);
+    if(!path.success||!query.success)return reply.code(400).send({code:'REGISTER_INVALID_CASH_COMMAND',error:'Check the original partial cash ticket.'});
+    const s=registerReadScope(request,path.data.drawerId);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
+      return reply.code(403).send({code:'REGISTER_ORDER_NOT_FOUND',error:'Assigned tenant register access is required.'});
+    try{return await readPartialRegisterCash(databasePool,{tenantId:s.tenant,drawerId:s.drawer,actorId:s.actor},s.manager,query.data.orderId);}
+    catch(error){
+      if(error instanceof RegisterSettlementError){const [status,guidance]=refusals[error.code];return reply.code(status).send({code:error.code,error:guidance});}
+      request.log.error('Food Truck partial cash ledger could not be verified');
+      return reply.code(503).send({code:'REGISTER_CASH_RETRY',error:'Partial cash could not be verified. Do not take cash again.'});
     }
   });
   app.get(orderPath + '/cash/:operationId', write, async (request,reply)=>{

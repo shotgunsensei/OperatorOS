@@ -70,7 +70,7 @@ test('signed actual inspection from an exact overdue review records once, preser
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -225,6 +225,48 @@ test('signed actual inspection from an exact overdue review records once, preser
     const noReview=randomUUID(),noReviewDue=days(-4);
     assert.equal((await call('PUT','/'+noReview,manager,{...seed,firstDue:noReviewDue})).statusCode,201);
     assert.equal((await call('PUT',inspectFromReview(noReview,noReviewDue),manager,{...actual,unitId:unit.id,reviewDue:null})).statusCode,201);
+    assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items,[]);
+    // Schedule two overdue occurrences with different original dates in a single native transaction.
+    const cohortIds=[randomUUID(),randomUUID(),randomUUID()],cohort='/missed-exceptions/cohorts';
+    const selected=cohortIds.map((planId,index)=>({planId,unitId:index===1?otherUnit.id:unit.id,dueOn:days(-5-index)}));
+    for(const row of selected)assert.equal((await call('PUT','/'+row.planId,manager,{...seed,unitId:row.unitId,firstDue:row.dueOn})).statusCode,201);
+    const previewBody={asOf:days(0),rows:selected};
+    assert.equal((await call('POST',cohort+'/review',resident,previewBody)).statusCode,403);
+    assert.equal((await call('POST',cohort+'/review',outsider,previewBody,outsider.currentTenantId)).statusCode,409);
+    const preview=await call('POST',cohort+'/review',manager,previewBody);
+    assert.equal(preview.statusCode,200,preview.body);
+    const draft=(rows:Array<{planId:string;unitId:string;dueOn:string;sourceDigest:string}>)=>({asOf:days(0),reviewDue:days(5),reason:'Schedule a shared review of these overdue assets.',
+      rows:rows.map(({planId,unitId,dueOn,sourceDigest})=>({planId,unitId,dueOn,sourceDigest})),internalFollowupsConfirmed:true});
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,otherUnit.id]);
+    assert.equal((await call('PUT',cohort,manager,draft(preview.json().rows))).statusCode,409);
+    const countCohort=async()=> (await databasePool.query<{total:number}>('SELECT count(*)::int AS total FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,cohortIds])).rows[0].total;
+    assert.equal(await countCohort(),0);
+    const fresh=await call('POST',cohort+'/review',manager,previewBody);
+    assert.equal(fresh.statusCode,200,fresh.body);
+    assert.equal((await call('PUT','/'+selected[2].planId+'/missed-exceptions/'+selected[2].dueOn,manager,payload)).statusCode,201);
+    assert.equal((await call('PUT',cohort,manager,draft(fresh.json().rows))).statusCode,409);
+    assert.equal(await countCohort(),1);
+    const pair=await call('POST',cohort+'/review',manager,{...previewBody,rows:selected.slice(0,2)});
+    assert.equal(pair.statusCode,200,pair.body);
+    const pairDraft=draft(pair.json().rows);
+    assert.equal((await call('POST',cohort+'/recover',manager,pairDraft)).statusCode,409);
+    const cohortResult=await call('PUT',cohort,manager,pairDraft);
+    assert.equal(cohortResult.statusCode,201,cohortResult.body);
+    assert.equal(cohortResult.json().receipts.length,2);
+    assert.deepEqual(cohortResult.json().receipts.map((r:{originalDue:string})=>r.originalDue).sort(),selected.slice(0,2).map(r=>r.dueOn).sort());
+    const cohortReplay=await call('PUT',cohort,manager,pairDraft);
+    assert.equal(cohortReplay.statusCode,200,cohortReplay.body);
+    assert.deepEqual(cohortReplay.json(),{...cohortResult.json(),created:false});
+    const cohortRead=await call('POST',cohort+'/recover',manager,pairDraft);
+    assert.equal(cohortRead.statusCode,200,cohortRead.body);
+    assert.deepEqual(cohortRead.json(),cohortReplay.json());
+    assert.equal((await call('POST',cohort+'/recover',reviewer,pairDraft)).statusCode,409);
+    assert.equal((await call('POST',cohort+'/recover',manager,{...pairDraft,reason:'Changed review reason.'})).statusCode,409);
+    assert.equal(await countCohort(),3);
+    const native=await databasePool.query<{plan_id:string;next_due:string;completed:boolean}>(`SELECT p.plan_id,p.next_due::text,
+      EXISTS(SELECT 1 FROM hoa_preventive_completions c WHERE c.tenant_id=p.tenant_id AND c.plan_id=p.plan_id) AS completed
+      FROM hoa_preventive_plans p WHERE p.tenant_id=$1 AND p.plan_id=ANY($2::uuid[])`,[tenant,cohortIds]);
+    assert.ok(native.rows.every(r=>r.next_due===selected.find(s=>s.planId===r.plan_id)?.dueOn&&!r.completed));
     assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items,[]);
     const work=await databasePool.query<{total:number}>(`SELECT count(*)::int AS total FROM module_workflow_items
       WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:maintenance'`,[tenant,slug]);

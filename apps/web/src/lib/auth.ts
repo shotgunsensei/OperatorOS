@@ -3301,7 +3301,7 @@ export interface IndustryRecord {
 export interface IndustryCreate { kind: string; title: string; status?: string; data: IndustryData }
 export interface IndustryPatch { title?: string; status?: string; data?: IndustryData }
 export const industryOperationsApi = {
-  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean;consignmentPricingReview?:boolean;consignmentOwnedIntake?:boolean;consignmentLocationCount?:boolean;consignmentPosReconciliation?:boolean;consignmentPayoutApproval?:boolean;consignmentDonationBatch?:boolean } }> {
+  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean;consignmentPricingReview?:boolean;consignmentOwnedIntake?:boolean;consignmentLocationCount?:boolean;consignmentPosReconciliation?:boolean;consignmentPayoutApproval?:boolean;consignmentDonationBatch?:boolean;consignmentSplitCohort?:boolean } }> {
     return apiFetch(`/modules/${slug}/industry-operations${after ? '?after=' + encodeURIComponent(after) : ''}`,
       { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store', signal });
   },
@@ -3376,6 +3376,9 @@ export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:nu
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
   version:number; receivedCents:number; appliedCents:number; remainingCents:number; changeCents:number }
+export type FoodPartialCashOrder={stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;
+  appliedCents:number;installments:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string}[]};
+export type FoodPartialCashQueue={drawerId:string;orders:FoodPartialCashOrder[];more:boolean};
 export type FoodRegisterCashReadback={stationId:string;drawerId:string;orderId:string;operationId:string}&
   ({state:'recorded';result:FoodRegisterCashResult}|{state:'absent';version:number;remainingCents:number;drawerOpen:boolean;voided:boolean;discounted:boolean});
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
@@ -3472,6 +3475,10 @@ export type FoodStopItemTraceKey=Pick<FoodStopItemTrace['rows'][number],'station
 export type FoodStopItemEvidence={stopId:string;state:FoodStopItemTrace['state'];evidence:null|{
   key:FoodStopItemTraceKey;receiptCount:number;rows:{receiptId:string;quantity:number;beforeTaxTipsCents:string|null;
     ingredientCents:string|null;contributionCents:string|null}[]}};
+export type FoodStopItemReceiptDetail={stopId:string;key:FoodStopItemTraceKey;receipt:FoodRegisterReceipt&{menuId:string};
+  refunds:{id:string;amountCents:number;recordedAt:string}[];refundCategoryEvidence:{itemsCents:number;taxCents:number;tipCents:number}|null;reviewed:boolean;reviewBasis:string;
+  item:{name:string;variantName:string;quantity:number;originalCents:string|null;itemRefundCents:number|null;netCents:string|null;ingredientCents:string|null;contributionCents:string|null;
+    components:{ingredientId:string;currentName:string|null;unit:string;quantity:number;costCents:string;netCents:number;netQuantity:number;sourceRef:string;purchaseDate:string}[]|null}};
 export type FoodStationPairInput={left:string;right:string;from:string;through:string};
 export type FoodStationPair={state:'choose_stops'|'reviewed'|'withheld';window:{from:string;through:string};
   identityFailure:'identity_conflict'|'receipt_limit'|null;left:FoodStationPairColumn;right:FoodStationPairColumn};
@@ -3708,6 +3715,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
   stopItemTrace:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopItemTrace>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace'),
+  stopItemReceiptDetail:(tenant:string,stop:string,key:FoodStopItemTraceKey,receipt:string)=>
+    foodRegisterFetch<FoodStopItemReceiptDetail>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence/'+encodeURIComponent(receipt)+'?'+new URLSearchParams(key)),
   stopItemEvidence:(tenant:string,stop:string,key:FoodStopItemTraceKey)=>
     foodRegisterFetch<FoodStopItemEvidence>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence?'+
       new URLSearchParams(key).toString()),
@@ -3822,6 +3831,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,id),'PUT',order),
   cash: (tenant: string, drawer: string, id: string, command: FoodRegisterCashCommand) =>
     foodRegisterFetch<FoodRegisterCashResult>(tenant,registerOrder(drawer,id)+'/cash','POST',command),
+  partialCash:(tenant:string,drawer:string,order?:string)=>foodRegisterFetch<FoodPartialCashQueue>(tenant,
+    registerDrawer(drawer)+'/partial-cash'+(order?'?orderId='+encodeURIComponent(order):'')),
   cashReadback:(tenant:string,drawer:string,order:string,operationId:string)=>
     foodRegisterFetch<FoodRegisterCashReadback>(tenant,registerOrder(drawer,order)+'/cash/'+encodeURIComponent(operationId)),
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>

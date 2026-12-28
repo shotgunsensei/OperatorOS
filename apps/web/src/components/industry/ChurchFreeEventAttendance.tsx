@@ -84,6 +84,78 @@ function AttendanceCloseout({tenantId,eventId,disabled}:{tenantId:string;eventId
   </details>;
 }
 
+
+type CountPin={originalId:string;leadEffectiveId:string;eventVersion:number;registrationId:string;registrationVersion:number};
+type CountReceipt=CountPin&{id:string;seatCount:number;observedCompanions:number;previousId:string|null;revision:number;requestId:string;
+ action:'record'|'correct';reason:string|null;recordedAt:string;historical?:boolean};
+type Cohort=CountPin&{seatCount:number;current:CountReceipt|null;canCorrect:boolean};
+type CohortView={eventId:string;eventVersion:number;reserved:number;observedOccupied:number;unobserved:number;eligible:Cohort[];history:CountReceipt[]};
+type CountCommand=CountPin&{requestId:string;observedCompanions:number;observedVerified:true}&(
+ {action:'record'}|{action:'correct';previousId:string;reason:'entry-error'|'verified-recount'});
+export function CompanionSeatObservations({tenantId,eventId,eventVersion,candidates,disabled}:{tenantId:string;eventId:string;eventVersion:number;candidates:Candidate[];disabled:boolean}){
+ const [data,setData]=useState<CohortView|null>(null),[selected,setSelected]=useState<Cohort|null>(null),[count,setCount]=useState(''),[checked,setChecked]=useState(false);
+ const [reason,setReason]=useState<'entry-error'|'verified-recount'>('entry-error'),[pending,setPending]=useState<CountCommand|null>(null);
+ const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+ const gate=useRef(false);
+ async function run(work:()=>Promise<void>){
+  if(gate.current||disabled)return;gate.current=true;setBusy(true);setError('');
+  try{await work();}catch(e){
+    if(shouldClearAttendance(e)){setData(null);setSelected(null);setPending(null);setMessage('');}
+    setError(e instanceof Error?e.message:'The anonymous observation could not be verified.');
+  }finally{gate.current=false;setBusy(false);}
+ }
+ async function load(){
+  const view=await api<CohortView>(tenantId,eventId+'/cohort-counts');
+  if(view.eventId!==eventId||view.eventVersion!==eventVersion||!Array.isArray(view.eligible)||!Array.isArray(view.history)||
+    !Number.isSafeInteger(view.reserved)||!Number.isSafeInteger(view.observedOccupied)||!Number.isSafeInteger(view.unobserved)||
+    view.observedOccupied+view.unobserved!==view.reserved||view.unobserved<0)throw Error('Exact companion counts require review.');
+  setData(view);setSelected(null);setChecked(false);setCount('');
+ }
+ async function submit(command:CountCommand){
+  const {receipt}=await api<{receipt:CountReceipt}>(tenantId,eventId+'/cohort-counts',command);
+  if(!selected||!receipt?.id||receipt.requestId!==command.requestId||receipt.originalId!==command.originalId||
+    receipt.leadEffectiveId!==command.leadEffectiveId||receipt.eventVersion!==command.eventVersion||receipt.registrationId!==command.registrationId||
+    receipt.registrationVersion!==command.registrationVersion||receipt.observedCompanions!==command.observedCompanions||receipt.seatCount!==selected.seatCount||
+    receipt.revision!==(selected.current?selected.current.revision+1:1)||receipt.previousId!==(selected.current?.id??null)||receipt.action!==command.action)
+    throw Error('The exact observation receipt was not verified. Retry only the same command.');
+  setPending(null);setMessage('Anonymous occupied-seat observation saved. Receipt '+receipt.id+'.');await load();
+ }
+ return <details><summary>Record observed anonymous companion seats</summary>
+  <p>Only physical seats actually observed with the current verified adult lead. No companion names, individual attendance, pickup, or absent-person claims. These counts remain separate from named adult attendance and its closeout.</p>
+  <button type="button" disabled={busy||disabled||!!pending} onClick={()=>void run(load)}>Load companion-seat observations</button>
+  {data&&<><p>At last verified load: {data.reserved} reserved companion seats; {data.observedOccupied} physically observed occupied; {data.unobserved} remain unobserved (not absence).</p>
+    {data.eligible.length===0&&<p>No currently attended verified adult party is eligible for a companion count.</p>}
+    {data.eligible.map(row=><article key={row.originalId}><h4>{candidates.find(c=>c.registrationId===row.registrationId)?.name??'Verified adult party '+row.registrationId.slice(0,8)}</h4>
+      <p>{row.seatCount-1} reserved companion seats; {row.current?row.current.observedCompanions+' observed occupied':'no count recorded'}.</p>
+      {(!row.current||row.canCorrect)&&<button type="button" disabled={busy||disabled||!!pending} onClick={()=>{setSelected(row);setCount('');setChecked(false);setMessage('');}}> {row.current?'Review companion count correction':'Review physical companion count'}</button>}
+      {row.current&&!row.canCorrect&&<p>A different authorized manager must correct this current observation.</p>}
+    </article>)}
+  </>}
+  {selected&&<section aria-label="Review anonymous occupied seats">
+    <p>Enter the number physically observed with this exact adult party, from zero to {selected.seatCount-1}. Do not enter identities or infer absence.</p>
+    {!pending&&<>
+      <label>Physically observed companion seats <input type="number" inputMode="numeric" min={0} max={selected.seatCount-1} step={1} value={count}
+        disabled={busy||disabled} onChange={e=>setCount(e.target.value)}/></label>
+      {selected.current&&<label>Correction reason <select value={reason} disabled={busy||disabled} onChange={e=>setReason(e.target.value as typeof reason)}>
+        <option value="entry-error">Entry error</option><option value="verified-recount">Verified physical recount</option></select></label>}
+      <label><input type="checkbox" checked={checked} disabled={busy||disabled} onChange={e=>setChecked(e.target.checked)}/> I verified this exact adult lead and physically observed seat count.</label>
+      <button type="button" disabled={disabled||busy||!checked||count===''||!Number.isInteger(Number(count))||Number(count)<0||Number(count)>=selected.seatCount||selected.current?.observedCompanions===Number(count)}
+        onClick={()=>void run(async()=>{
+          const pin={originalId:selected.originalId,leadEffectiveId:selected.leadEffectiveId,eventVersion:selected.eventVersion,registrationId:selected.registrationId,
+            registrationVersion:selected.registrationVersion,observedCompanions:Number(count),observedVerified:true as const,requestId:crypto.randomUUID()};
+          const command:CountCommand=selected.current?{...pin,action:'correct',previousId:selected.current.id,reason}:{...pin,action:'record'};
+          setPending(command);await submit(command);
+        })}>Record exact companion count</button>
+      <button type="button" disabled={busy||disabled} onClick={()=>setSelected(null)}>Cancel count review</button>
+    </>}
+    {pending&&<><button type="button" disabled={busy||disabled} onClick={()=>void run(()=>submit(pending))}>Retry same companion observation</button>
+      <button type="button" disabled={busy||disabled} onClick={()=>{setPending(null);setSelected(null);setData(null);}}>Close uncertain review and reload</button></>}
+  </section>}
+  {data?.history.length? <ul aria-label="Retained anonymous count evidence">{data.history.map(row=><li key={row.id}>Receipt {row.id}: {row.observedCompanions} physically occupied, revision {row.revision}{row.historical?' (historical; excluded from current count)':''}</li>)}</ul>:null}
+  {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+ </details>;
+}
+
 export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   tenantId:string;eventId:string;disabled:boolean;
 }){
@@ -196,6 +268,8 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {view&&<>
       <p>{view.candidates.length} linked eligible roster entries of {view.confirmedCount} confirmed seats. Staff must still verify adult eligibility.</p>
+      {view.event.status==='closed'&&<CompanionSeatObservations key={tenantId+':'+eventId+':'+view.event.version+':'+view.receipts.map(r=>r.effective?.id??r.id).join(',')}
+        tenantId={tenantId} eventId={eventId} eventVersion={view.event.version} candidates={view.candidates} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
       {view.event.status==='closed'&&<AttendanceCloseout key={tenantId+':'+eventId+':'+view.event.version}
         tenantId={tenantId} eventId={eventId} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
       {view.event.status!=='closed'&&<p>Close registration before recording outcomes.</p>}
