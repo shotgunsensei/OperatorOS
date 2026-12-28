@@ -123,7 +123,64 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     return result.rows.length===1;
   }
 
+  // A current operational acknowledgement proves neither legal delivery nor consent/closure.
+  // Residence and membership epochs ensure a removed/regranted account never inherits a prior acknowledgement.
+  const ackKind='private_hoa_resident_update_ack_v1';
+  async function ackBasis(client:PoolClient,tenant:string,row:Row){
+    if(!row.public_note||!row.reporter_id||!row.unit_id||row.status==='received')return null;
+    const grant=await client.query<{epoch:string;membership:string;role:string;portal_epoch:string}>(`
+      SELECT r.changed_at::text AS epoch,m.id AS membership,m.role,p.limited_at::text AS portal_epoch
+      FROM hoa_case_residents r JOIN tenant_users m ON m.tenant_id=r.tenant_id AND m.user_id=r.user_id
+      JOIN users a ON a.id=r.user_id AND a.status='active' AND a.deleted_at IS NULL
+      JOIN hoa_case_portal_principals p ON p.tenant_id=r.tenant_id AND p.user_id=r.user_id
+      JOIN module_workflow_items u ON u.id=r.unit_id AND u.tenant_id=r.tenant_id
+      WHERE r.tenant_id=$1 AND r.unit_id=$2 AND r.user_id=$3 AND r.active AND m.role='member'
+      AND u.module_slug=$4 AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+      FOR SHARE OF r,m,a,p,u
+    `,[tenant,row.unit_id,row.reporter_id,propertyModuleSlug]);
+    const source=grant.rows[0];if(grant.rows.length!==1||!source)return null;
+    const digest=createHash('sha256').update(JSON.stringify([ackKind,tenant,row.case_id,row.unit_id,row.reporter_id,
+      source.epoch,source.membership,source.role,source.portal_epoch,row.version,row.status,row.public_note])).digest('hex');
+    return {digest,key:digest.slice(0,8)+'-'+digest.slice(8,12)+'-5'+digest.slice(13,16)+'-a'+digest.slice(17,20)+'-'+digest.slice(20,32)};
+  }
+  async function acknowledged(client:PoolClient,tenant:string,row:Row,basis:NonNullable<Awaited<ReturnType<typeof ackBasis>>>){
+    const result=await client.query<{created_at:Date;created_by_user_id:string|null;data:Record<string,unknown>;status:string;deleted_at:Date|null}>(`
+      SELECT created_at,created_by_user_id,data,status,deleted_at FROM module_workflow_items
+      WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE
+    `,[tenant,basis.key,propertyModuleSlug,ackKind]);
+    const stored=result.rows[0];if(!stored)return null;
+    if(stored.status!=='recorded'||stored.deleted_at||stored.created_by_user_id!==row.reporter_id||stored.data.caseId!==row.case_id||
+      stored.data.caseVersion!==row.version||stored.data.basisDigest!==basis.digest)throw conflict();
+    return stored.created_at.toISOString();
+  }
   return {
+    async readUpdateAcknowledgment(actor:PropertyActor,id:string,reviewerAllowed:boolean){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,id);
+        const reporter=row.reporter_id===actor.userId&&await resident(client,actor.tenantId,row.unit_id,actor.userId);
+        if(!reporter&&!(reviewerAllowed&&await canReview(client,actor,row)))throw absent();
+        const basis=reporter&&!reviewerAllowed?null:await ackBasis(client,actor.tenantId,row);
+        const at=basis?await acknowledged(client,actor.tenantId,row,basis):null;
+        return {caseId:id,version:row.version,status:row.status,available:!!basis,acknowledgedAt:at,
+          ...(reporter?{update:row.public_note,digest:basis?.digest??null}:{})};
+      });
+    },
+    async acknowledgeUpdate(actor:PropertyActor,id:string,version:number,digest:string){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,id,true);
+        if(row.reporter_id!==actor.userId||!await resident(client,actor.tenantId,row.unit_id,actor.userId))throw absent();
+        const basis=await ackBasis(client,actor.tenantId,row);
+        if(!basis||version!==row.version||digest!==basis.digest)throw conflict();
+        const prior=await acknowledged(client,actor.tenantId,row,basis);
+        if(prior)return {caseId:id,version,status:row.status,digest,acknowledgedAt:prior};
+        await client.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private current resident-read acknowledgement','recorded',$6::jsonb)`,
+          [basis.key,actor.tenantId,actor.userId,propertyModuleSlug,ackKind,JSON.stringify({caseId:id,caseVersion:version,basisDigest:digest})]);
+        const at=await acknowledged(client,actor.tenantId,row,basis);
+        if(!at)throw conflict();
+        return {caseId:id,version,status:row.status,digest,acknowledgedAt:at};
+      });
+    },
     async restrictToPortal(actor:PropertyActor,user:string) {
       if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
