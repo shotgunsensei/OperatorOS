@@ -65,10 +65,10 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     const requirementInputs=[{title:'Document index',due:'2026-12-23',note:'Collect the actual required reference.'},{title:'Actual maintenance materials',due:'2026-12-24',note:'Collect the required actual manual.'}];
     const setupCommand={requestId:randomUUID(),expectedProjectVersion:initialSetup.projectVersion,expectedSha256:initialSetup.sha256,confirmedMissingRequirements:true,requirements:requirementInputs};
     expectStatus(await call(staff,'POST',setupPath,setupCommand),404);expectStatus(await call(other,'POST',setupPath,setupCommand),404);
-    const changed=expectStatus(await add('closeout','Existing native requirement',{projectId:setupJob.id,due:'2026-12-23',signedBy:'',note:''}),201);
+    const existingTurnover=expectStatus(await add('closeout','Existing native requirement',{projectId:setupJob.id,due:'2026-12-23',signedBy:'',note:''}),201);
     expectStatus(await call(owner,'POST',setupPath,setupCommand),409);
     const fresh=expectStatus(await call(owner,'GET',setupPath),200);
-    assert.deepEqual(fresh.current.map((r:any)=>r.id),[changed.id]);
+    assert.deepEqual(fresh.current.map((r:any)=>r.id),[existingTurnover.id]);
     const commandSetup={...setupCommand,expectedSha256:fresh.sha256};
     expectStatus(await call(owner,'POST',setupPath,{...commandSetup,requirements:[requirementInputs[0],{...requirementInputs[1],title:' Existing native requirement '}]}),409);
     assert.equal(expectStatus(await call(owner,'GET',setupPath),200).current.length,1);
@@ -173,24 +173,24 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     const superseded=expectStatus(await call(owner,'GET',packets+suffix),200);
     assert.equal(superseded.state,'superseded');assert.equal(superseded.summary,null);
     expectStatus(await call(owner,'GET',pdfPath),409);
-    const work='/closeout-review-work';
-    expectStatus(await call(staff,'GET',work),404);
-    assert.equal(expectStatus(await call(owner,'GET',work),200).work.length,0);
-    assert.equal(expectStatus(await call(other,'GET',work),200).work.length,0);
-    const queue=await call(reviewer,'GET',work);assert.equal(queue.headers['cache-control'],'private, no-store');
+    const reviewWork='/closeout-review-work';
+    expectStatus(await call(staff,'GET',reviewWork),404);
+    assert.equal(expectStatus(await call(owner,'GET',reviewWork),200).work.length,0);
+    assert.equal(expectStatus(await call(other,'GET',reviewWork),200).work.length,0);
+    const queue=await call(reviewer,'GET',reviewWork);assert.equal(queue.headers['cache-control'],'private, no-store');
     const candidate=expectStatus(queue,200).work.find((row:{packetId:string})=>row.packetId===second.id);
     assert.equal(candidate.digest,second.digest);assert.equal(candidate.summary.originalFilesIncluded,0);
     assert.doesNotMatch(queue.body,/Synthetic private notes|SYN-CREW-PROOF|manifest/);
     const item={projectId:project.id,packetId:second.id,digest:second.digest,requestId:randomUUID()};
     const batch={confirmedInternalReview:true,items:[item]};
-    expectStatus(await call(owner,'POST',work,batch),403);
-    expectStatus(await call(staff,'POST',work,batch),404);
-    expectStatus(await call(reviewer,'POST',work,{...batch,items:[item,{...item,projectId:neighborJob.id,requestId:randomUUID()}]}),404);
+    expectStatus(await call(owner,'POST',reviewWork,batch),403);
+    expectStatus(await call(staff,'POST',reviewWork,batch),404);
+    expectStatus(await call(reviewer,'POST',reviewWork,{...batch,items:[item,{...item,projectId:neighborJob.id,requestId:randomUUID()}]}),404);
     assert.equal(expectStatus(await call(reviewer,'GET',packets+'/'+second.id+'/handoff?digest='+second.digest),200).reviewReceipt,null);
-    const done=expectStatus(await call(reviewer,'POST',work,batch),201);
+    const done=expectStatus(await call(reviewer,'POST',reviewWork,batch),201);
     assert.equal(done.results[0].receipt.digest,second.digest);
-    assert.deepEqual(expectStatus(await call(reviewer,'POST',work,batch),200).results[0].receipt,done.results[0].receipt);
-    assert.equal(expectStatus(await call(reviewer,'GET',work),200).work.length,0);
+    assert.deepEqual(expectStatus(await call(reviewer,'POST',reviewWork,batch),200).results[0].receipt,done.results[0].receipt);
+    assert.equal(expectStatus(await call(reviewer,'GET',reviewWork),200).work.length,0);
   }finally{
     await app.close();
     for(const membership of memberships){
