@@ -33,6 +33,7 @@ import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
+import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacementBatch';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
@@ -817,6 +818,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>
       <section style={panel} aria-label="Recorded checkout receipts">
         <h2 style={{margin:0}}>Checkout receipts</h2>
+        {ops.canManage&&<ConsignmentQuarantinePlacementBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
         {ops.canManage&&<ConsignmentQuarantineHandoffBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/> }
         <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
         {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
