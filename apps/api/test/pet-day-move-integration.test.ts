@@ -77,7 +77,7 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     const moveCredit={...packageRange,commandId:randomUUID(),selected:choose(packageView),confirmed:true};
     const freeze=await post('package_freeze','Frozen destination',{packageId:pack.id,from:day(8),through:day(8),reason:'client_pause'});
     const liveFreeze=await patch(freeze,{status:'active'});check(await req('POST',endpoint,manager,moveCredit),409);
-    const [notMoved]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,creditVisit.id));assert.equal(notMoved.version,1);
+    const [creditNotMoved]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,creditVisit.id));assert.equal(creditNotMoved.version,1);
     await patch(liveFreeze,{status:'thawed'});
     const freshPackage=check(await req('GET',endpoint+packageQuery),200),newCreditMove={...moveCredit,commandId:randomUUID(),selected:choose(freshPackage)};
     const outcome=check(await req('POST',endpoint,manager,newCreditMove),200).receipt;
