@@ -1,6 +1,8 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
-import type {db} from '../../db.js';
+import {db} from '../../db.js';
+import type {FastifyInstance} from 'fastify';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {normalizeConsignmentBin} from './consignment-bin-transfer.js';
 import {BATCH_CONDITIONS} from './consignment-batch-intake.js';
@@ -55,4 +57,30 @@ export async function recordOwnedMovement(tx:Tx,{tenantId,actorId}:{tenantId:str
   const [record]=await tx.insert(items).values({id,tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:event,status:'recorded',title:'Reviewed shop-owned stock action',data:{...d,sku:item.data.sku,newStatus,newVersion:item.version+1,recordedOn:now.toISOString().slice(0,10),previousMovementId:item.data.lastOwnedMovementId??null}}).returning();
   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_owned_stock_action_recorded',entityType:event,entityId:id,metadata:{moduleSlug:slug,stockId:item.id,intakeId:receipt.id,action:d.action,newVersion:item.version+1}});
   return {record,replay:false};
+}
+
+/** Move a bounded group of witnessed owned tags together, retaining the same exact per-item custody receipts. */
+export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
+ app.post('/v1/modules/consignment/industry-operations/owned-movement-batch',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:8000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
+  const exact=(raw:unknown,keys:string[])=>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||keys.some(k=>!Object.hasOwn(raw,k)))return bad();return raw as Record<string,unknown>;};
+  try{
+   const body=exact(request.body,['reference','action','destination','reason','selection','verified']);
+   const reference=typeof body.reference==='string'?body.reference.trim().toUpperCase():'';
+   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact physical owned tags.'});
+   const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition']));
+   if(new Set(selected.map(r=>r.stockId)).size!==selected.length)return reply.code(400).send({error:'Choose distinct owned tags.'});
+   const commands=selected.map((r,i)=>parseOwnedMovement({...r,action:body.action,destination:body.destination,condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:body.reason,verified:true}));
+   // Pin the complete ordered cohort in each existing immutable child receipt; a subset cannot replay the batch.
+   const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands})).digest('hex');
+   const pinned=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
+   const result=await db.transaction(async tx=>{
+    await lock(tx,tenantId);const records=[];
+    for(const command of pinned)records.push(await recordOwnedMovement(tx,{tenantId,actorId},command,()=>Error('OWNED_BATCH_CONFLICT'),()=>Error('OWNED_BATCH_CONFLICT')));
+    if(records.some(r=>r.replay)!==records.every(r=>r.replay))throw Error('OWNED_BATCH_CONFLICT');
+    return {reference,replay:records.every(r=>r.replay),records:records.map(r=>({id:r.record.id,stockId:r.record.data.stockId,reference:r.record.data.reference,expectedVersion:r.record.data.expectedVersion,newVersion:r.record.data.newVersion,newStatus:r.record.data.newStatus,destination:r.record.data.destination,condition:r.record.data.condition}))};
+   });return reply.code(result.replay?200:201).send(result);
+  }catch(e){return reply.code(e instanceof Error&&e.message==='CONSIGNMENT_OWNED_MOVEMENT_INVALID'?400:409).send({error:'One or more original custody records, observed tags or physical action references did not match. No new batch movements were recorded.'});}
+ });
 }

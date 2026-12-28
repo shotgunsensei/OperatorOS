@@ -10,7 +10,7 @@ import {registerPetClassReadinessRelease} from './pet-class-readiness-release-ro
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
 import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
-import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
+import {recordOwnedMovement,registerOwnedMovementBatch} from '../lib/industry/consignment-owned-movement.js';
 import {registerPetIntakeCorrection} from './pet-intake-correction-routes.js';
 import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
@@ -362,6 +362,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
   registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));

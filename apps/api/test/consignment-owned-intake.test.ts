@@ -77,6 +77,23 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',409,'',owned('OWN-REF-1',[line('OWN-C')]));
     const after=await call('GET',200);assert.equal(after.records.filter((r:{kind:string})=>r.kind==='owned_stock_item').length,2);assert.equal(after.records.filter((r:{kind:string})=>r.kind==='stock_item').length,1);
     assert.equal(after.records.some((r:{kind:string})=>r.kind==='period_statement'||r.kind==='recorded_cart'||r.kind==='recorded_batch_payout'),false);
+    process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
+    const batchAcquisition=await call('POST',201,'',owned('OWN-BATCH-ACQ',[line('BATCH-A'),line('BATCH-B'),line('BATCH-C')]));
+    const batchItems=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);
+    const batch={reference:'OWN-BULK-MOVE',action:'move',destination:'SHOP/BULK',reason:'Physically reviewed synthetic group',verified:true,selection:batchItems.map((r:any)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition}))};
+    await call('POST',403,'/owned-movement-batch',batch,clerk);await call('POST',409,'/owned-movement-batch',batch,other,other.currentTenantId);
+    await call('POST',409,'/owned-movement-batch',{...batch,selection:[batch.selection[0],{...batch.selection[1],expectedVersion:9},batch.selection[2]]});
+    const noMove=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);assert.ok(noMove.every((r:any)=>r.version===1&&r.data.binCode==='RECV/A1'));
+    const group=await call('POST',201,'/owned-movement-batch',batch);assert.equal(group.records.length,3);
+    const groupItems=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);assert.ok(groupItems.every((r:any)=>r.version===2&&r.data.binCode==='SHOP/BULK'&&r.data.intakeBinCode==='RECV/A1'&&r.data.acquisitionCostCents===400&&r.data.askingPriceCents===2000));
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;
+    assert.deepEqual((await call('POST',200,'/owned-movement-batch',batch)).records,group.records);
+    await call('POST',409,'/owned-movement-batch',{...batch,selection:batch.selection.slice(0,2)});
+    const quarantineBatch={...batch,reference:'OWN-BULK-HOLD',action:'quarantine',destination:'HOLD/BULK',selection:groupItems.map((r:any)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition}))};
+    await call('POST',409,'/owned-movement-batch',quarantineBatch);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
+    const groupHold=await call('POST',201,'/owned-movement-batch',quarantineBatch);assert.ok(groupHold.records.every((r:any)=>r.newStatus==='quarantined'&&r.condition==='needs_review'));
+    assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
+
   }finally{
     if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;else process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE=old;
     await app?.close();for(const p of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,p.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,p.currentTenantId));await cleanupUser(p.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();
