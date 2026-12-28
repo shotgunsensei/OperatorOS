@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyArcConditionPlan from './PropertyArcConditionPlan';
 import {getActiveTenantId} from '@/lib/auth';
 import {filterAssignedArcInspections,inspectionWindows,type InspectionWindow} from './property-arc-due-filter';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -178,6 +179,9 @@ function Desk({tenantId}:{tenantId:string}){
       })}
       {overview.moreConditions&&<p>Showing the first 100 accessible conditions, with assigned inspections first.</p>}
     </section>}
+    {!!overview?.sources.length&&<details><summary>Build a multi-condition inspection plan</summary>
+      <PropertyArcConditionPlan tenantId={tenantId} sources={overview.sources} officers={overview.officers} disabled={locked} onSaved={refresh}/>
+    </details>}
     {!!overview?.sources.length&&<form style={card} onSubmit={open}>
       <label style={field}>Exact recommended ARC version<select style={{minWidth:0,width:'100%'}} value={sourceId} required disabled={locked}
         onChange={e=>setSourceId(e.target.value)}>
