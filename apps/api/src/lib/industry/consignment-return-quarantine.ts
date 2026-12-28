@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,eq,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
@@ -49,7 +50,7 @@ async function load(tx:Tx,tenantId:string,returnId:string){
    sql`${items.data}->>'returnId'=${returnId}`)).limit(2);
  if(prior.length>1)return null;
  const receipt=prior[0];
- if(receipt&&(receipt.status!=='recorded'||receipt.createdByUserId===source.createdByUserId||
+ if(receipt&&(receipt.status!=='recorded'||receipt.version!==1||receipt.createdByUserId===source.createdByUserId||
    receipt.data.returnVersion!==source.version||receipt.data.stockVersion!==stock.version||receipt.data.stockId!==stock.id||
    receipt.data.checkoutId!==source.data.checkoutId||receipt.data.originalConsignorId!==stock.data.consignorId||
    receipt.data.originalReturnedOn!==source.data.returnDate||!id(receipt.data.reference)||
@@ -82,8 +83,32 @@ function actor(request:unknown){
  const r=request as {tenantContext:{tenantId:string};user:{id:string};params:{returnId:string}};
  return {tenantId:r.tenantContext.tenantId,actorId:r.user.id,returnId:r.params.returnId};
 }
+type Loaded=NonNullable<Awaited<ReturnType<typeof load>>>;
+type Handoff={returnId:string;returnVersion:number;stockVersion:number;handoffOn:string;reference:string;storageId?:string};
+async function recordHandoff(tx:Tx,tenantId:string,actorId:string,s:Loaded,input:Handoff,cohortDigest?:string){
+ const {returnId,returnVersion,stockVersion,handoffOn,reference,storageId}=input;
+     if(s.source.version!==returnVersion||s.stock.version!==stockVersion||
+       !maySealQuarantineHandoff(s.source.createdByUserId,actorId,s.source.data.returnDate,handoffOn,new Date().toISOString().slice(0,10))||
+       [s.source.data.originalReference,s.source.data.refundReference].some(value=>String(value).trim().toLowerCase()===reference))
+       return {status:409 as const};
+     const currentStorage=s.history.at(-1);
+     if(cohortDigest&&(!currentStorage||currentStorage.data.condition!=='ready_for_consignor'))return {status:409 as const};
+     if(currentStorage&&(storageId!==currentStorage.id||handoffOn<String(currentStorage.data.movedOn))||!currentStorage&&storageId!==undefined)return {status:409 as const};
+     const data={returnId,returnVersion,stockVersion,handoffOn,reference,...(currentStorage?{storageId:currentStorage.id}:{}),...(cohortDigest?{cohortDigest}:{})};
+     const prior=s.prior;
+     if(prior)return prior.createdByUserId===actorId&&Object.entries(data).every(([key,value])=>prior.data[key]===value)?
+       {status:200 as const,payload:view(s,actorId)}:{status:409 as const};
+     const duplicates=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,lane),or(and(eq(items.itemType,kind),sql`${items.data}->>'stockId'=${s.stock.id}`),and(or(eq(items.itemType,kind),eq(items.itemType,storageKind)),sql`${items.data}->>'reference'=${reference}`)))).limit(1);
+     if(duplicates.length)return {status:409 as const};
+     const [handoff]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:lane,itemType:kind,status:'recorded',
+       title:'Witnessed quarantined return handoff to original consignor',data:{...data,stockId:s.stock.id,checkoutId:s.source.data.checkoutId,
+         originalConsignorId:s.stock.data.consignorId,originalReturnedOn:s.source.data.returnDate}}).returning();
+     return {status:201 as const,payload:view(s,actorId,handoff)};
+}
+
 export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
  const guards=[requireTenantMember,requireTenantModuleAccess(module)];
+ registerQuarantineHandoffBatch(app,isManager,lock);
  app.get(path,{preHandler:guards},async(request,reply)=>{
    reply.header('Cache-Control','private, no-store');
    if(!isManager(request))return reply.code(403).send({error:'Quarantine handoff requires a manager.'});
@@ -105,22 +130,7 @@ export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManage
      await lock(tx,tenantId);
      const s=await load(tx,tenantId,returnId);
      if(!s)return {status:404 as const};
-     if(s.source.version!==returnVersion||s.stock.version!==stockVersion||
-       !maySealQuarantineHandoff(s.source.createdByUserId,actorId,s.source.data.returnDate,handoffOn,new Date().toISOString().slice(0,10))||
-       [s.source.data.originalReference,s.source.data.refundReference].some(value=>String(value).trim().toLowerCase()===reference))
-       return {status:409 as const};
-     const currentStorage=s.history.at(-1);
-     if(currentStorage&&(storageId!==currentStorage.id||handoffOn<String(currentStorage.data.movedOn))||!currentStorage&&storageId!==undefined)return {status:409 as const};
-     const data={returnId,returnVersion,stockVersion,handoffOn,reference,...(currentStorage?{storageId:currentStorage.id}:{})};
-     const prior=s.prior;
-     if(prior)return prior.createdByUserId===actorId&&Object.entries(data).every(([key,value])=>prior.data[key]===value)?
-       {status:200 as const,payload:view(s,actorId)}:{status:409 as const};
-     const duplicates=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,lane),or(and(eq(items.itemType,kind),sql`${items.data}->>'stockId'=${s.stock.id}`),and(or(eq(items.itemType,kind),eq(items.itemType,storageKind)),sql`${items.data}->>'reference'=${reference}`)))).limit(1);
-     if(duplicates.length)return {status:409 as const};
-     const [handoff]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:lane,itemType:kind,status:'recorded',
-       title:'Witnessed quarantined return handoff to original consignor',data:{...data,stockId:s.stock.id,checkoutId:s.source.data.checkoutId,
-         originalConsignorId:s.stock.data.consignorId,originalReturnedOn:s.source.data.returnDate}}).returning();
-     return {status:201 as const,payload:view(s,actorId,handoff)};
+     return recordHandoff(tx,tenantId,actorId,s,{returnId,returnVersion,stockVersion,handoffOn,reference,...(typeof storageId==='string'?{storageId}:{})});
    });
    if(!('payload' in result))return reply.code(result.status).send({error:result.status===404?'Exact original quarantined return not found.':
      'The evidence was used, original return changed, or a different manager must verify the completed physical handoff.'});
@@ -149,5 +159,36 @@ export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManage
      return {status:201 as const,payload:view({...s,history:[...s.history,record]},actorId)};
    });
    return 'payload' in result?reply.code(result.status).send(result.payload):reply.code(result.status).send({error:'The exact return, location or custody evidence changed, or placement is unavailable. No stock or payable changed.'});
+ });
+}
+
+/** A completed same-consignor handback is recorded atomically using the native return witness. */
+function registerQuarantineHandoffBatch(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
+ const path='/v1/modules/consignment/industry-operations/return-quarantine-batch',guards=[requireTenantMember,requireTenantModuleAccess(module),requireTenantModuleWriteAccess];
+ const context=(request:unknown)=>{const r=request as {tenantContext:{tenantId:string};user:{id:string}};return {tenantId:r.tenantContext.tenantId,actorId:r.user.id};};
+ const exact=(raw:unknown,keys:string[])=>raw&&typeof raw==='object'&&!Array.isArray(raw)&&Object.keys(raw).length===keys.length&&keys.every(k=>Object.hasOwn(raw,k))?raw as Record<string,unknown>:null;
+ app.post(path+'/ready',{preHandler:guards,bodyLimit:6000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
+  const body=exact(request.body,['consignorId','returnIds']);if(!body||!id(body.consignorId)||!Array.isArray(body.returnIds)||body.returnIds.length<1||body.returnIds.length>100||!body.returnIds.every(id)||new Set(body.returnIds).size!==body.returnIds.length)return reply.code(400).send({error:'Choose a bounded set of original returned tags.'});
+  const {tenantId,actorId}=context(request);const readyIds=await db.transaction(async tx=>{const ready=[];for(const returnId of body.returnIds as string[]){const s=await load(tx,tenantId,returnId),storage=s?.history.at(-1);if(s&&s.stock.data.consignorId===body.consignorId&&!s.prior&&s.source.createdByUserId!==actorId&&storage?.data.condition==='ready_for_consignor')ready.push(returnId);}return ready;},{isolationLevel:'repeatable read',accessMode:'read only'});
+  return {consignorId:body.consignorId,readyIds};
+ });
+ app.post(path+'/review',{preHandler:guards,bodyLimit:2500},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
+  const body=exact(request.body,['consignorId','returnIds']);if(!body||!id(body.consignorId)||!Array.isArray(body.returnIds)||body.returnIds.length<2||body.returnIds.length>8||!body.returnIds.every(id)||new Set(body.returnIds).size!==body.returnIds.length)return reply.code(400).send({error:'Review two to eight exact returned tags for one original consignor.'});
+  const {tenantId,actorId}=context(request);const result=await db.transaction(async tx=>{const lines=[];for(const returnId of body.returnIds as string[]){const s=await load(tx,tenantId,returnId),storage=s?.history.at(-1);
+   if(!s||s.stock.data.consignorId!==body.consignorId||s.prior||s.source.createdByUserId===actorId||!storage||storage.data.condition!=='ready_for_consignor')return null;
+   lines.push({returnId,returnVersion:s.source.version,stockVersion:s.stock.version,storageId:storage.id,sku:s.source.data.sku,bin:storage.data.destination,movedOn:storage.data.movedOn});}return lines;},{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result?{consignorId:body.consignorId,lines:result,writeEnabled:storageEnabled()}:reply.code(409).send({error:'The exact returned items are not all verified ready for the same original consignor and independent manager.'});
+ });
+ app.post(path,{preHandler:guards,bodyLimit:6000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
+  const body=exact(request.body,['consignorId','handoffOn','selection','reviewed']);if(!body||!id(body.consignorId)||!day(body.handoffOn)||body.reviewed!==true||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact witnessed consignor handbacks.'});
+  const commands:Handoff[]=[];for(const raw of body.selection){const line=exact(raw,['returnId','returnVersion','stockVersion','storageId','reference']);if(!line||!id(line.returnId)||!id(line.storageId)||!id(line.reference)||!integer(line.returnVersion,1,2147483647)||!integer(line.stockVersion,1,2147483647))return reply.code(400).send({error:'Use each original return, current storage receipt and distinct evidence UUID.'});commands.push({returnId:line.returnId,returnVersion:line.returnVersion,stockVersion:line.stockVersion,storageId:line.storageId,reference:line.reference,handoffOn:body.handoffOn});}
+  if(new Set(commands.map(c=>c.returnId)).size!==commands.length||new Set(commands.map(c=>c.reference)).size!==commands.length)return reply.code(400).send({error:'Choose distinct tags and evidence references.'});
+  const {tenantId,actorId}=context(request),digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,consignorId:body.consignorId,commands})).digest('hex');
+  try{const result=await db.transaction(async tx=>{await lock(tx,tenantId);const records=[];let created=false;for(const command of commands){const s=await load(tx,tenantId,command.returnId);if(!s||s.stock.data.consignorId!==body.consignorId)throw Error('EXACT_BATCH');const r=await recordHandoff(tx,tenantId,actorId,s,command,digest);if(!('payload' in r)||!r.payload)throw Error('EXACT_BATCH');created||=r.status===201;records.push({status:r.status,returnId:command.returnId,returnVersion:command.returnVersion,stockVersion:command.stockVersion,storageId:command.storageId,handoff:r.payload.handoff});}
+   if((created&&!storageEnabled())||records.some(r=>r.status===201)!==records.every(r=>r.status===201))throw Error('EXACT_BATCH');return {created,records};});return reply.code(result.created?201:200).send({consignorId:body.consignorId,records:result.records});}
+  catch{return reply.code(409).send({error:'One or more original return, custody, manager or handback references changed. No new batch handback was recorded.'});}
  });
 }
