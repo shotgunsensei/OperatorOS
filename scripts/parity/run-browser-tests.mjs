@@ -442,6 +442,7 @@ try {
       'e2e/property-private-cases.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
       'e2e/permit-submission-filing-receipt.spec.ts',
+      'e2e/permit-jurisdiction-template-source-review.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',
       'e2e/property-vendor-offers-desk.spec.ts',
       'e2e/property-vendor-closeout-desk.spec.ts',
