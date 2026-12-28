@@ -3632,13 +3632,15 @@ export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
   ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
 export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
   slotStart:string;slotEnd:string;recordedAt:string};
+export type FoodPickupCancellationInput={orderVersion:number;revision:number;reason:string;reviewed:true};
+export type FoodPickupCancellationReceipt={commandId:string;stationId:string;stopId:string;drawerId:string;orderId:string;actorId:string;input:FoodPickupCancellationInput;allocation:FoodPickupAllocation;voidReceipt:{orderId:string;version:number;voidedAt:string;actorId:string;reason:string}};
 export type FoodPickupPreorderInput={order:FoodRegisterOrderInput;planRevision:number;slotStart:string;reviewed:true};
 export type FoodPickupPreorderReceipt={commandId:string;stationId:string;drawerId:string;stopId:string;actorId:string;orderId:string;input:FoodPickupPreorderInput;allocation:FoodPickupAllocation};
 export type FoodPickupAllocationBatchEntry={drawerId:string;orderId:string;operationId:string;input:FoodPickupAllocationAction};
 export type FoodPickupAllocationBatchReceipt={id:string;stopId:string;stationId:string;actorId:string;entries:FoodPickupAllocationBatchEntry[];
   results:{drawerId:string;orderId:string;operationId:string;value:FoodPickupAllocation}[]};
 export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];truncated:boolean;
-  tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;stockClaimPending?:boolean;
+  tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;stockClaimPending?:boolean;canCancel?:boolean;
     allocation:FoodPickupAllocation|null;revision:number}[]};
 const pickupCapacityPath=(stop:string,station:string)=>'/stops/'+encodeURIComponent(stop)+'/stations/'+encodeURIComponent(station)+'/pickup-plan';
 const stockPath=(station:string)=>'/stations/'+encodeURIComponent(station)+'/stock';
@@ -3751,6 +3753,8 @@ export const foodRegisterApi = {
   recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
     foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
+  cancelReservedPickup:(tenant:string,stop:string,station:string,drawer:string,order:string,id:string,input:FoodPickupCancellationInput)=>
+    foodRegisterFetch<FoodPickupCancellationReceipt>(tenant,pickupCapacityPath(stop,station)+'/cancel-reservation/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(id),'PUT',input),
   createPickupPreorder:(tenant:string,stop:string,station:string,drawer:string,id:string,input:FoodPickupPreorderInput)=>
     foodRegisterFetch<FoodPickupPreorderReceipt>(tenant,pickupCapacityPath(stop,station)+'/preorders/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',input),
   recordPickupAllocationBatch:(tenant:string,stop:string,station:string,id:string,entries:FoodPickupAllocationBatchEntry[])=>

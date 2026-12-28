@@ -2831,6 +2831,19 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(later.allocation.localStart,'17:30');
       assert.deepEqual(check(await call('PUT',preorder(firstPreorder),cashier,preorderInput),200),accepted);
       check(await call('PUT',preorder(firstPreorder),cashier,{...preorderInput,slotStart:'17:30'}),409);
+      const cancellation=schedulePlan+'/cancel-reservation/'+scheduleDrawer+'/'+firstPreorder+'/'+randomUUID();
+      const cancelInput={orderVersion:1,revision:1,reason:'Customer cancelled scheduled pickup',reviewed:true};
+      check(await call('PUT',cancellation,manager,cancelInput),404);
+      check(await call('PUT',cancellation,outsider,cancelInput,outsider.currentTenantId),404);
+      check(await call('PUT',cancellation,cashier,{...cancelInput,revision:2}),409);
+      assert.deepEqual(check(await call('GET',scheduleOrders+firstPreorder,cashier),200),heldPreorder);
+      const cancelled=check(await call('PUT',cancellation,cashier,cancelInput),201);
+      assert.equal(cancelled.allocation.action,'release');assert.equal(cancelled.allocation.revision,2);assert.equal(cancelled.voidReceipt.version,2);
+      const closedOriginal=check(await call('GET',scheduleOrders+firstPreorder,cashier),200);assert.ok(closedOriginal.voidedAt);assert.deepEqual(closedOriginal.quote,heldPreorder.quote);
+      const newlyBooked=randomUUID();check(await call('PUT',preorder(newlyBooked),cashier,preorderInput),201);
+      assert.deepEqual(check(await call('PUT',cancellation,cashier,cancelInput),200),cancelled);
+      check(await call('PUT',cancellation,cashier,{...cancelInput,reason:'Changed reason'}),409);
+      assert.equal(check(await call('GET',schedulePlan+'/allocations',cashier),200).tickets.some((x:{orderId:string})=>x.orderId===firstPreorder),false);
       assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${scheduleDrawer}`)).rows,[{n:0}]);
     }
 
