@@ -14,9 +14,10 @@ const slug='pet-service-manager',prefix='industry_v1:',receiptType='private_sing
 const id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
 const time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),zone=z.string().trim().min(1).max(100);
-const dates=z.object({from:day,to:day,timeZone:zone}).strict(),pin=z.object({visitId:id,visitVersion:ver,reviewDigest:digest}).strict();
+const offset=z.number().int().min(-180).max(180).refine(n=>n!==0&&n%5===0);
+const dates=z.object({from:day,to:day,timeZone:zone,minutes:offset.optional()}).strict(),pin=z.object({visitId:id,visitVersion:ver,reviewDigest:digest}).strict();
 const command=dates.extend({commandId:id,selected:z.array(pin).min(1).max(12),confirmed:z.literal(true)}).strict();
-const fact=pin.extend({date:day,startTime:time,duration:z.number().int().min(5).max(480),movedVersion:ver,sourceDataDigest:digest,targetDataDigest:digest}).strict();
+const fact=pin.extend({date:day,startTime:time,originalStartTime:time.optional(),duration:z.number().int().min(5).max(480),movedVersion:ver,sourceDataDigest:digest,targetDataDigest:digest}).strict();
 const receiptSchema=dates.extend({commandId:id,entriesJson:z.string().max(10000),recordedAt:z.string().datetime()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;
 type Actor={tenantId:string;userId:string};type Dates=z.infer<typeof dates>;type Command=z.infer<typeof command>;
@@ -28,8 +29,8 @@ const changed=(s='The exact current appointments or destination scheduling evide
 const missing=()=>new Refusal(404,'Exact ordinary visit or current manager authorization unavailable.');
 async function native(tx:Tx,t:string,k:string,rowId:string){const [r]=await tx.select().from(items).where(and(scope(t,k),eq(items.id,rowId))).limit(1).for('share');if(!r)throw missing();return r;}
 function validateDates(p:Dates,now:number){
- if(p.from===p.to||!isDefinitelyUpcomingPetClass({date:p.from},now)||!isDefinitelyUpcomingPetClass({date:p.to},now)||Math.abs(Date.parse(p.from)-Date.parse(p.to))>90*86400000)
-  throw changed('Choose distinct source and destination dates at least two UTC dates ahead, within 90 days of each other.');
+ if((p.from===p.to&&!p.minutes)||!isDefinitelyUpcomingPetClass({date:p.from},now)||!isDefinitelyUpcomingPetClass({date:p.to},now)||Math.abs(Date.parse(p.from)-Date.parse(p.to))>90*86400000)
+  throw changed('Choose future dates at least two UTC dates ahead, within 90 days, with distinct dates or an explicit time adjustment.');
  try{if(normalizePetClassZone(p.timeZone)!==p.timeZone)throw Error();}catch{throw new Refusal(400,'Choose the exact canonical appointment calendar time zone, for example America/New_York.');}
 }
 async function calendar(tx:Tx,t:string,p:Dates){
@@ -55,17 +56,20 @@ async function evidence(tx:Tx,a:Actor,r:Row,p:Dates,now:number,calendarDigest:st
  const room=r.data.roomId===null||r.data.roomId===undefined?null:await native(tx,a.tenantId,'pet_room',String(r.data.roomId));
  if(room&&room.status!=='available')throw changed('Current managed room is unavailable.');
  const duration=Number(r.data.duration),turnaround=room?Number(room.data.turnaroundMinutes):0;
- if(!petRoomInterval(String(r.data.startTime),duration,turnaround))throw changed('Visit and turnaround do not fit the local day.');
+ const originalStartTime=String(r.data.startTime),[hours,minutes]=originalStartTime.split(':').map(Number),total=hours*60+minutes+(p.minutes??0);
+ if(total<0||total>=1440)throw changed('Time adjustment would cross the local date.');
+ const targetStartTime=String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');
+ if(!petRoomInterval(originalStartTime,duration,turnaround)||!petRoomInterval(targetStartTime,duration,turnaround))throw changed('Visit and turnaround do not fit the local day.');
  let sourceUtc:string,targetUtc:string;
  try{sourceUtc=resolvePetOccurrence(p.from,String(r.data.startTime),p.timeZone,duration+turnaround).startsAtUtc;
-  targetUtc=resolvePetOccurrence(p.to,String(r.data.startTime),p.timeZone,duration+turnaround).startsAtUtc;}
+  targetUtc=resolvePetOccurrence(p.to,targetStartTime,p.timeZone,duration+turnaround).startsAtUtc;}
  catch{throw changed('Source or destination local slot is skipped, repeated, or crosses a clock change.');}
  if(Date.parse(sourceUtc)<=now||Date.parse(targetUtc)<=now)throw changed();
- const next=petContract.service_booking.parse({...r.data,date:p.to});
+ const next=petContract.service_booking.parse({...r.data,date:p.to,startTime:targetStartTime});
  await guard(tx,a.tenantId,a.userId,{status:'booked',data:next},r);
- if(hash(sorted(next))!==hash(sorted({...r.data,date:p.to})))throw changed('Native scheduling would alter a field other than the date. Use individual reschedule.');
+ if(hash(sorted(next))!==hash(sorted({...r.data,date:p.to,startTime:targetStartTime})))throw changed('Native scheduling would alter a field other than the date or reviewed time. Use individual reschedule.');
  const clearance=await currentPetEligibilityReview(tx,a.tenantId,pet.id,p.to);
- const view={visitId:r.id,visitVersion:r.version,pet:pet.title,worker:q.title,room:room?.title??null,sourceDate:p.from,targetDate:p.to,startTime:String(r.data.startTime),duration,turnaround,sourceUtc,targetUtc};
+ const view={visitId:r.id,visitVersion:r.version,pet:pet.title,worker:q.title,room:room?.title??null,sourceDate:p.from,targetDate:p.to,startTime:originalStartTime,...(p.minutes?{targetStartTime}:{}),duration,turnaround,sourceUtc,targetUtc};
  const reviewDigest=hash(['pet-single-day-move-v1',a.tenantId,a.userId,p,view,stable(r),stable(pet),stable(house),stable(q),room?stable(room):null,clearance,calendarDigest,audit[0].id]);
  return {view:{...view,reviewDigest},next};
 }
@@ -73,14 +77,15 @@ async function receipt(tx:Tx,a:Actor,commandId:string,expected?:Command){
  const rows=await tx.select().from(items).where(and(scope(a.tenantId,receiptType),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
  if(!rows.length)return null;const [r]=rows,d=receiptSchema.safeParse(r.data);if(rows.length!==1||!d.success||r.status!=='recorded'||r.version!==1||r.createdByUserId!==a.userId)throw changed();
  const entries=z.array(fact).min(1).max(12).parse(JSON.parse(d.data.entriesJson));
- if(new Set(entries.map(x=>x.visitId)).size!==entries.length||entries.some(x=>x.movedVersion!==x.visitVersion+1||x.date!==d.data.to)||
-  expected&&(expected.from!==d.data.from||expected.to!==d.data.to||expected.timeZone!==d.data.timeZone||expected.selected.length!==entries.length||
+ const absolute=(t:string)=>{const [h,m]=t.split(':').map(Number);return h*60+m;};
+ if(new Set(entries.map(x=>x.visitId)).size!==entries.length||entries.some(x=>x.movedVersion!==x.visitVersion+1||x.date!==d.data.to||(d.data.minutes?(x.originalStartTime===undefined||absolute(x.startTime)-absolute(x.originalStartTime)!==d.data.minutes):x.originalStartTime!==undefined))||
+  expected&&(expected.from!==d.data.from||expected.to!==d.data.to||expected.timeZone!==d.data.timeZone||expected.minutes!==d.data.minutes||expected.selected.length!==entries.length||
    expected.selected.some((x,i)=>Object.keys(x).some(k=>x[k as keyof typeof x]!==entries[i][k as keyof typeof x]))))throw changed();
  const current=[];
  for(const e of entries){const v=await native(tx,a.tenantId,'service_booking',e.visitId);
   if(v.version<e.movedVersion||v.version===e.movedVersion&&(v.status!=='booked'||hash(sorted(v.data))!==e.targetDataDigest))throw changed();
-  current.push({...e,currentDate:v.data.date,currentStatus:v.status,currentVersion:v.version});}
- return {receiptId:r.id,commandId,from:d.data.from,to:d.data.to,timeZone:d.data.timeZone,recordedAt:d.data.recordedAt,entries:current};
+  current.push({...e,currentDate:v.data.date,currentStartTime:v.data.startTime,currentStatus:v.status,currentVersion:v.version});}
+ return {receiptId:r.id,commandId,from:d.data.from,to:d.data.to,timeZone:d.data.timeZone,...(d.data.minutes?{minutes:d.data.minutes}:{}),recordedAt:d.data.recordedAt,entries:current};
 }
 export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
  const opts={preHandler:guards,bodyLimit:12000,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
@@ -91,7 +96,7 @@ export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHan
  }
  async function authorize(tx:Tx,a:Actor){await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const c=await tx.execute<{ms:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as ms`);if(!Number.isFinite(c.rows[0]?.ms))throw changed();return c.rows[0].ms;}
  function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Check exact source/destination dates, time zone and selected visit confirmation.'}):reply.code(503).send({error:'Day move unavailable. Recover the original receipt before another write.'});}
- app.get(path,opts,async(req,reply)=>{try{const a=actor(req),p=dates.parse(req.query);return await db.transaction(async tx=>{
+ app.get(path,opts,async(req,reply)=>{try{const a=actor(req),p=dates.extend({minutes:z.string().regex(/^-?[0-9]{1,3}$/).transform(Number).pipe(offset).optional()}).parse(req.query);return await db.transaction(async tx=>{
   const now=await authorize(tx,a);validateDates(p,now);const cal=await calendar(tx,a.tenantId,p);
   const rows=await tx.select().from(items).where(and(scope(a.tenantId,'service_booking'),eq(items.status,'booked'),sql`${items.data}->>'date'=${p.from}`)).orderBy(sql`${items.data}->>'startTime'`,items.id).limit(81).for('share');
   if(rows.length>80)throw changed('More than 80 appointments today. Use individual rescheduling.');
@@ -102,16 +107,16 @@ export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHan
  app.get(path+'/receipt',opts,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);return {tenantId:a.tenantId,receipt:await receipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);if(new Set(p.selected.map(x=>x.visitId)).size!==p.selected.length)throw changed();
   return await db.transaction(async tx=>{const now=await authorize(tx,a),old=await receipt(tx,a,p.commandId,p);if(old)return {tenantId:a.tenantId,receipt:old};
-   validateDates(p,now);const exactDates={from:p.from,to:p.to,timeZone:p.timeZone},cal=await calendar(tx,a.tenantId,exactDates),reviewed=[];
+   validateDates(p,now);const exactDates={from:p.from,to:p.to,timeZone:p.timeZone,...(p.minutes?{minutes:p.minutes}:{})},cal=await calendar(tx,a.tenantId,exactDates),reviewed=[];
    for(const x of p.selected){const r=await native(tx,a.tenantId,'service_booking',x.visitId),e=await evidence(tx,a,r,exactDates,now,cal,guard);
     if(r.version!==x.visitVersion||e.view.reviewDigest!==x.reviewDigest)throw changed();reviewed.push({r,e,x});}
    const entries=[];
    for(const x of reviewed){
     // Rerun native guard after preceding selected moves so combined capacity and overlap are atomic.
     await guard(tx,a.tenantId,a.userId,{status:'booked',data:x.e.next},x.r);
-    if(hash(sorted(x.e.next))!==hash(sorted({...x.r.data,date:p.to})))throw changed();
+    if(hash(sorted(x.e.next))!==hash(sorted({...x.r.data,date:p.to,startTime:x.e.view.targetStartTime??x.e.view.startTime})))throw changed();
     const [moved]=await tx.update(items).set({data:x.e.next,version:x.r.version+1,updatedAt:new Date()}).where(and(scope(a.tenantId,'service_booking'),eq(items.id,x.r.id),eq(items.status,'booked'),eq(items.version,x.r.version))).returning();
-    if(!moved)throw changed();entries.push(fact.parse({...x.x,date:p.to,startTime:x.e.view.startTime,duration:x.e.view.duration,movedVersion:moved.version,sourceDataDigest:hash(sorted(x.r.data)),targetDataDigest:hash(sorted(moved.data))}));
+    if(!moved)throw changed();entries.push(fact.parse({...x.x,date:p.to,startTime:x.e.view.targetStartTime??x.e.view.startTime,...(p.minutes?{originalStartTime:x.e.view.startTime}:{}),duration:x.e.view.duration,movedVersion:moved.version,sourceDataDigest:hash(sorted(x.r.data)),targetDataDigest:hash(sorted(moved.data))}));
     await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:x.r.itemType,entityId:x.r.id,metadata:{moduleSlug:slug,from:'booked',status:'booked',version:moved.version,source:'single_day_move'}});
    }
    await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+receiptType,status:'recorded',title:'Private exact day move receipt',createdByUserId:a.userId,

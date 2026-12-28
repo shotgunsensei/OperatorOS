@@ -67,6 +67,26 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(await nativeFacts(),originals);assert.equal((await read()).entries.length,0);
     const related=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,tenantId));assert.equal(related.filter(r=>r.itemType==='industry_v1:private_single_day_reschedule').length,1);
     assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_single_day_reschedule/);
+    // Same-day weather/late opening adjustment retains each exact native appointment.
+    const morning=await booking(pet,day(9),'09:00'),afternoon=await booking(pet2,day(9),'13:00');
+    const shiftRange={from:day(9),to:day(9),timeZone:range.timeZone,minutes:60};
+    const shiftQuery='?'+new URLSearchParams({...shiftRange,minutes:'60'});
+    const shifted=check(await req('GET',endpoint+shiftQuery),200);
+    assert.equal(shifted.entries.length,2);assert.equal(shifted.entries[0].targetStartTime,'10:00');assert.equal(shifted.entries[1].targetStartTime,'14:00');
+    const shiftCommand={...shiftRange,commandId:randomUUID(),selected:choose(shifted),confirmed:true};
+    const blockage=await booking(pet,day(9),'14:00');
+    check(await req('POST',endpoint,manager,shiftCommand),409);
+    const notMoved=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[morning.id,afternoon.id]));
+    assert.ok(notMoved.every(r=>r.version===1));
+    await patch(blockage,{status:'cancelled'});
+    const adjusted=check(await req('GET',endpoint+shiftQuery),200);
+    const cmd2={...shiftCommand,commandId:randomUUID(),selected:choose(adjusted)};
+    const shiftReceipt=check(await req('POST',endpoint,manager,cmd2),200).receipt;
+    assert.equal(shiftReceipt.minutes,60);assert.equal(shiftReceipt.entries[0].originalStartTime,'09:00');assert.equal(shiftReceipt.entries[0].startTime,'10:00');
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+cmd2.commandId),200).receipt,shiftReceipt);
+    const actual=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[morning.id,afternoon.id]));
+    for(const r of actual){const orig=r.id===morning.id?morning:afternoon;assert.deepEqual(r.data,{...orig.data,startTime:r.id===morning.id?'10:00':'14:00'});assert.equal(r.version,2);}
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
