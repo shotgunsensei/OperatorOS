@@ -171,6 +171,82 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    if(!row)throw missing();return {receipt:receiptView(row,a)};
   });}catch(e){return fail(reply,e);}
  });
+ // Explicitly reviewed completion cohort. The existing native accept action and audit semantics
+ // remain authoritative for every work order; the cohort receipt only groups confirmations.
+ const closeBatchKind='private_hoa_internal_maintenance_accept_batch_v1';
+ const closeInput=z.object({orders:z.array(source.extend({workId:id}).strict()).min(2).max(20)}).strict();
+ const closeApply=closeInput.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),reviewedWorkIds:z.array(id).min(2).max(20),
+   independentlyReviewed:z.literal(true)}).strict();
+ type CloseInput=z.infer<typeof closeInput>;
+ const sortedClose=(p:CloseInput)=>[...p.orders].sort((a,b)=>a.workId.localeCompare(b.workId));
+ async function prepareClose(tx:Tx,a:Actor&{membershipId:string},p:CloseInput){
+  if(!a.manager)throw missing();
+  const selected=[],records=[];
+  const orders=sortedClose(p);
+  if(new Set(orders.map(o=>o.workId)).size!==orders.length)throw stale();
+  for(const order of orders){
+   const actual=await readSource(tx,a.tenantId,order.workId,order),task=await activeTask(tx,a.tenantId,order.workId);
+   if(!task)throw stale();
+   const v=taskView(task,a,order,actual),d=taskData.parse(task.data);
+   if(!v.canReview||typeof actual.work.data.resolution!=='string'||!actual.work.data.resolution.trim())throw stale();
+   const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
+   selected.push({...order,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),
+    property:String(actual.unit.data.propertyName),ownerName:owner.name,resolution:actual.work.data.resolution});
+   records.push({order,actual,task,d});
+  }
+  const facts={tenantId:a.tenantId,selected};return {facts,records,digest:batchHash(facts)};
+ }
+ const closeReceiptSchema=z.array(z.object({workId:id,unitId:id,workVersion:ver,taskId:id,taskVersion:ver,receiptId:id}).strict()).min(2).max(20);
+ function closeReceiptView(row:Row,a:Actor&{membershipId:string}){
+  if(row.createdByUserId!==a.userId||row.data.actorMembershipId!==a.membershipId||row.status!=='recorded')throw missing();
+  const accepted=closeReceiptSchema.parse(JSON.parse(String(row.data.accepted)));
+  if(batchHash(accepted)!==row.data.receiptDigest)throw stale();
+  return {id:row.id,requestId:id.parse(row.data.requestId),accepted};
+ }
+ app.post(base+'/accept-batch-review',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=closeInput.parse(request.body);return await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);const r=await prepareClose(tx,a,p);
+    return {review:{...r.facts,digest:r.digest}};
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/accept-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=closeApply.parse(request.body),orders=sortedClose(p),selectedIds=orders.map(o=>o.workId);
+   if(new Set(p.reviewedWorkIds).size!==selectedIds.length||p.reviewedWorkIds.length!==selectedIds.length||
+    [...p.reviewedWorkIds].sort().join(',')!==[...selectedIds].sort().join(','))throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const commandDigest=batchHash([orders,p.expectedDigest,[...p.reviewedWorkIds].sort(),a.membershipId]);
+    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,closeBatchKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {replayed:true,receipt:closeReceiptView(prior,a)};}
+    const r=await prepareClose(tx,a,p);if(r.digest!==p.expectedDigest)throw stale();
+    const accepted=[];
+    for(const {order,actual,task,d} of r.records){
+     const native=await nativeUpdate(tx,a,actual.work,'accepted',{reviewNote:'Independently reviewed the exact internal staff completion.'});
+     const [saved]=await tx.update(items).set({status:'accepted',data:{...d,unitVersion:order.unitVersion,workVersion:native.version},
+       version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,order.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const commandForReceipt={action:'accept' as const,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+       taskId:task.id,taskVersion:task.version,requestId:randomUUID(),confirmed:true as const};
+     const receipt=receiptData.parse({workId:order.workId,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+      requestId:commandForReceipt.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'accept',taskStatus:saved.status,
+      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(commandForReceipt),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     accepted.push({workId:order.workId,unitId:order.unitId,workVersion:native.version,taskId:saved.id,taskVersion:saved.version,receiptId:event.id});
+    }
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:closeBatchKind,title:'Independently reviewed maintenance completion cohort',
+      status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,actorMembershipId:a.membershipId,commandDigest,
+       accepted:JSON.stringify(accepted),receiptDigest:batchHash(accepted)}}).returning();
+    return {replayed:false,receipt:closeReceiptView(record,a)};
+   });return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/accept-batch-receipts/:requestId',opts,async(request,reply)=>{
+  try{const {requestId}=z.object({requestId:id}).strict().parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const [row]=await tx.select().from(items).where(and(...scope(a.tenantId,closeBatchKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+   if(!row)throw missing();return {receipt:closeReceiptView(row,a)};
+  });}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
