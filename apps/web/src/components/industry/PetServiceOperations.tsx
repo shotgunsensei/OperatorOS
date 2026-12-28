@@ -9,6 +9,7 @@ import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetDailyHandoff} from './PetDailyHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
+import {PetTrainingOutcome} from './PetTrainingOutcome';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {PetCareQueue} from './PetCareQueue';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -784,6 +785,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   version={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='booked'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
                 <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
+                <PetTrainingOutcome key={tenantId+':training-outcome:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} date={s(row,'date')} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&row.data.actualCompletedAt&&<PetVisitMileage key={tenantId+':mileage:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
