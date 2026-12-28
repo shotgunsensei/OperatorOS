@@ -16,6 +16,11 @@ function batchSlot(actor:PropertyActor,key:string,index:number){
   const hash=createHash('sha256').update(JSON.stringify(['hoa-policy-batch-v1',actor.tenantId,actor.userId,key,index])).digest('hex');
   return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
 }
+type Transfer={expectedVersion:number;documentDigest:string;officerId:string;reason:string};
+function transferId(tenant:string,id:string,key:string){
+  const hash=createHash('sha256').update(JSON.stringify(['hoa-policy-request-transfer-v1',tenant,id,key])).digest('hex');
+  return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+}
 type Event={event_id:string;to_state:Move;expected_version:number;actor_id:string|null;note:string;response_ref:string|null;occurred_at:Date};
 const reqFields='request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose,state,version,opened_at';
 const versionFields='revision,version_id,source_ref,note,created_at';
@@ -171,6 +176,41 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
   function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){
     return r.requester_id===actor.userId||(r.state!=='withdrawn'&&r.officer_id===actor.userId&&isOfficer);
   }
+  async function transfer(db:Query,actor:PropertyActor,id:string,key:string,input:Transfer,readOnly:boolean){
+    const old=await getReq(db,actor.tenantId,id,'write');
+    if(!old||old.requester_id!==actor.userId)throw missing();
+    if(old.requested_digest!==input.documentDigest||input.officerId===actor.userId||input.officerId===old.officer_id)throw conflict();
+    const d=await document(db,actor.tenantId,old.document_id,true),v=await version(db,actor.tenantId,d.document_id,old.requested_revision);
+    if(!v||digest(d,v)!==old.requested_digest)throw conflict();
+    const nextId=transferId(actor.tenantId,id,key),prior=await getReq(db,actor.tenantId,nextId,'plain');
+    const event=(await db.query<Event>(`SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3`,[actor.tenantId,id,key])).rows[0];
+    const receipt=(next:Req,e:Event)=>({oldRequestId:id,oldVersion:input.expectedVersion+1,eventId:key,newRequestId:next.request_id,
+      documentId:old.document_id,revision:old.requested_revision,digest:old.requested_digest,officerId:input.officerId,reason:input.reason,
+      purpose:old.purpose,transferredAt:e.occurred_at});
+    if(readOnly||prior||event){
+      if(!prior||!event||old.state!=='withdrawn'||old.version!==input.expectedVersion+1||event.to_state!=='withdrawn'||
+        event.expected_version!==input.expectedVersion||event.actor_id!==actor.userId||event.note!==input.reason||event.response_ref!==null||
+        prior.requester_id!==actor.userId||prior.officer_id!==input.officerId||prior.document_id!==old.document_id||
+        prior.requested_revision!==old.requested_revision||prior.requested_digest!==old.requested_digest||prior.purpose!==old.purpose||
+        prior.opened_at.getTime()!==event.occurred_at.getTime())throw conflict();
+      return {created:false,receipt:receipt(prior,event)};
+    }
+    if(old.version!==input.expectedVersion||!canWithdraw(old,actor)||!await officer(db,actor.tenantId,input.officerId))throw conflict();
+    const overlap=await db.query(`SELECT 1 FROM hoa_internal_record_requests WHERE tenant_id=$1 AND document_id=$2 AND requested_revision=$3
+      AND requester_id=$4 AND officer_id=$5 AND purpose=$6 AND state IN ('open','working') LIMIT 1`,
+      [actor.tenantId,old.document_id,old.requested_revision,actor.userId,input.officerId,old.purpose]);
+    if(overlap.rows.length)throw conflict();
+    const next=(await db.query<Req>(`INSERT INTO hoa_internal_record_requests(tenant_id,request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING ${reqFields}`,
+      [actor.tenantId,nextId,old.document_id,old.requested_revision,old.requested_digest,actor.userId,input.officerId,old.purpose])).rows[0];
+    if(!next)throw conflict();
+    const moved=(await db.query<Event>(`INSERT INTO hoa_internal_record_events(tenant_id,request_id,event_id,expected_version,to_state,actor_id,note,response_ref)
+      VALUES($1,$2,$3,$4,'withdrawn',$5,$6,NULL) RETURNING ${eventFields}`,[actor.tenantId,id,key,input.expectedVersion,actor.userId,input.reason])).rows[0];
+    const withdrawn=await db.query(`UPDATE hoa_internal_record_requests SET state='withdrawn',version=version+1 WHERE tenant_id=$1 AND request_id=$2 AND version=$3`,
+      [actor.tenantId,id,input.expectedVersion]);
+    if(!moved||withdrawn.rowCount!==1)throw conflict();
+    return {created:true,receipt:receipt(next,moved)};
+  }
   async function retainedClosed(db:Query,tenant:string,r:Req,closedVersion:number){
     const rows=await db.query<Pick<Event,'event_id'|'actor_id'|'occurred_at'>>(`SELECT event_id,actor_id,occurred_at
       FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND expected_version=$3
@@ -191,6 +231,8 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
       closedEventId:prior.event_id,closedAt:prior.occurred_at,recallEventId:revoked.event_id,recalledAt:revoked.occurred_at};
   }
   return{
+    transferRequest(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,false));},
+    recoverTransfer(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,true));},
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
         const isOfficer=await officer(db,actor.tenantId,actor.userId);
@@ -340,6 +382,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           requestedVersionSuperseded:Boolean(latest&&latest.revision>original.revision),
           canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
           canWithdraw:canWithdraw(r,actor),
+          ...(canWithdraw(r,actor)?{transferCurrentOfficerId:r.officer_id}:{}),
           ...(r.requester_id===actor.userId&&r.state==='closed'?{canRecallPrepared:true as const}:{}),
           ...(r.requester_id===actor.userId&&r.state==='withdrawn'&&events.rows.some(e=>e.to_state==='closed')?{canDownloadRecallReceipt:true as const}:{})};
       });
