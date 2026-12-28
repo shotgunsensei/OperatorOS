@@ -295,6 +295,26 @@ test('signed subcontractor work orders bind current same-job crew assignment and
       expectStatus(await call(owner,'PATCH',nativePath+'/'+dispatch.id,{action:'cancel',expectedVersion:currentDispatch.version,reason:'Synthetic cancellation after internal report'}),200);
       expectStatus(await call(staff,'GET',completion),404);assert.equal(expectStatus(await call(owner,'GET',completion),200).current,false);
     }
+    const batchJobA=expectStatus(await makeJob('Worker daily scope A'),201),batchJobB=expectStatus(await makeJob('Worker daily scope B'),201);
+    async function batchWork(projectId:string,title:string,offset:number){
+     const m=expectStatus(await add('crew_milestone',title,{projectId,crew:'Synthetic crew',workArea:'Roof bay',start:today,due,blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+     const dispatch=expectStatus(await call(owner,'POST','/projects/'+projectId+'/crew-dispatch',{requestId:randomUUID(),milestoneId:m.id,assigneeId:staff.id,startsAt:datetime(offset*h),endsAt:datetime((offset+1)*h),assignmentNote:'Synthetic scheduled work'}),201).appointment;
+     return expectStatus(await call(owner,'POST','/projects/'+projectId+'/subcontractor-work-orders',{...initial,requestId:randomUUID(),dispatchId:dispatch.id,title}),201).workOrder;
+    }
+    const batchA=await batchWork(batchJobA.id,'Current worker scope A',8),batchB=await batchWork(batchJobB.id,'Current worker scope B',10);
+    const ownWork='/my-subcontractor-work',current=await call(staff,'GET',ownWork);
+    assert.equal(current.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(current,200).work.map((w:any)=>w.id).sort(),[batchA.id,batchB.id].sort());
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',ownWork),200).work,[]);
+    assert.deepEqual(expectStatus(await call(other,'GET',ownWork),200).work,[]);
+    const batch={requestId:randomUUID(),items:[{id:batchA.id,projectId:batchJobA.id,editionSha256:batchA.data.editionSha256,command:{requestId:randomUUID(),expectedVersion:batchA.version,decision:'acknowledged',note:'Reviewed actual first scope.'}},
+     {id:batchB.id,projectId:batchJobB.id,editionSha256:batchB.data.editionSha256,command:{requestId:randomUUID(),expectedVersion:batchB.version,decision:'clarification_requested',note:'Clarify exact fastener requirement.'}}]};
+    expectStatus(await call(owner,'POST',ownWork+'/batch',batch),404);
+    expectStatus(await call(staff,'POST',ownWork+'/batch',{...batch,items:[batch.items[0],{...batch.items[1],command:{...batch.items[1].command,expectedVersion:batchB.version+1}}]}),409);
+    assert.equal(expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===batchA.id).status,'issued');
+    const saved=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),201),replay=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),200);
+    assert.deepEqual(saved.receipt,replay.receipt);assert.deepEqual(saved.receipt.items.map((r:any)=>r.status),['acknowledged','clarification_requested']);
+    assert.equal(expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===batchB.id).responseNote,'Clarify exact fastener requirement.');
   }finally{
     await app.close();
     for(const membership of memberships){
