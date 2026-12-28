@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import TechDeckDocumentEditor from './TechDeckDocumentEditor';
 import {exactOpenedDocument,replaceRequestedDocument,readClientDirectory} from './techdeck-exact-document';
+import TechDeckScriptOpsSource from './TechDeckScriptOpsSource';
 import TechDeckScriptOpsGuide, { isScriptOpsRunbookDetail } from './TechDeckScriptOpsGuide';
 import { AlertTriangle, BarChart3, CheckCircle2, Clock3, Download, FileCheck2, GitBranch, Network, Plus, RefreshCw, ServerCog, ShieldCheck } from 'lucide-react';
 import {
@@ -315,7 +316,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
       </Panel>}
 
       {(area === 'documentation' || area === 'runbooks') && <Panel id={area === 'runbooks' ? 'techdeck-runbooks' : 'techdeck-documentation'} title={area === 'runbooks' ? 'Runbooks' : 'Documentation'} icon={<FileCheck2 size={17} />}>
-        {isScriptOpsRunbookDetail(area, recordId, exactRunbookDetail) && <TechDeckScriptOpsGuide key={recordId} />}
+        {isScriptOpsRunbookDetail(area, recordId, exactRunbookDetail) && <React.Fragment key={recordId}>{recordId&&<TechDeckScriptOpsSource runbookId={recordId}/>}<TechDeckScriptOpsGuide /></React.Fragment>}
         {requestedRecord?.kind === 'document' && resolutionHrefFor && data?.documents.filter(row => row.id === requestedRecord.id).map(row => <TechDeckDocumentEditor key={`${row.id}-${row.version}`} document={row} canWrite={canWrite} canApprove={canApprove} hrefFor={resolutionHrefFor} reload={load} />)}
         {canWrite && <form className="td-form td-doc-form" onSubmit={createDocument} data-testid="techdeck-document-create-form">
           <input required aria-label="Document title" placeholder="Document title" value={document.title} onChange={event => setDocument({ ...document, title: event.target.value })} />

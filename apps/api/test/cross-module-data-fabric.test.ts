@@ -1828,7 +1828,19 @@ test('Script Ops exact runbook receipt recovery uses native saved records with n
    (SELECT count(*)::int FROM ninjamation_downloads WHERE tenant_id=${tenantId}) AS downloads`);
   return out.rows[0];
  };
+ const reversePath='/v1/modules/techdeck/runbooks/'+expected.runbookId+'/scriptops-source';
+ const reverse=(h={...bearer(owner,'techdeck'),'x-tenant-id':tenantId},url=reversePath)=>app.inject({method:'GET',url,headers:h});
+ const reverseMember={...bearer(member,'techdeck'),'x-tenant-id':tenantId};
+ const originalSource={tenantId,scriptId,expectedVersion:1,expectedSha256:sha,receipt:expected,scriptPath:'/modules/ninjamation/scripts/'+scriptId};
  const before=await counts(),read=await get();
+ const reverseRead=await reverse();assert.equal(reverseRead.headers['cache-control'],'private, no-store');
+ assert.deepEqual(check(reverseRead,200),originalSource);
+ assert.deepEqual(check(await reverse(reverseMember),200),originalSource);
+ assert.doesNotMatch(reverseRead.body,/Synthetic reviewed catalog fixture only|actor_email|content|source_reference/);
+ check(await reverse(undefined,reversePath+'?scriptId='+scriptId),400);
+ check(await reverse(undefined,'/v1/modules/techdeck/runbooks/'+randomUUID()+'/scriptops-source'),404);
+ const foreignReverse=await reverse({...bearer(foreign),'x-tenant-id':foreign.currentTenantId});assert.ok([403,404].includes(foreignReverse.statusCode));
+ check(await reverse(headers),403);
  assert.equal(read.headers['cache-control'],'private, no-store');
  assert.deepEqual(check(read,200),{tenantId,scriptId,expectedVersion:1,expectedSha256:sha,receipt:expected});
  assert.doesNotMatch(read.body,/Synthetic reviewed catalog fixture only|actor_email|content|source_reference/);
@@ -1843,14 +1855,14 @@ test('Script Ops exact runbook receipt recovery uses native saved records with n
  check(await get(memberHeaders),404);
  await db.execute(sql`UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=${tenantId} AND user_id=${member.id} AND module_id=${String(mod.id)}`);
  await db.execute(sql`UPDATE techdeck_documents SET minimum_role='admin' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
- check(await get(memberHeaders),404);assert.deepEqual(check(await get(),200).receipt,expected);
+ check(await get(memberHeaders),404);check(await reverse(reverseMember),404);assert.deepEqual(check(await get(),200).receipt,expected);
  await db.execute(sql`UPDATE techdeck_documents SET minimum_role='member' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
  await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NOW() WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
- check(await get(),404);
+ check(await get(),404);check(await reverse(),404);
  await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NULL WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
  assert.deepEqual(check(await get(),200).receipt,expected);
  await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated' WHERE tenant_id=${tenantId} AND id=${scriptId}`);
- check(await get(),409);assert.deepEqual(await counts(),before);
+ check(await get(),409);check(await reverse(),404);assert.deepEqual(await counts(),before);
 });
 
 test('actual owner-reviewed inventory edition remains exact through native tenant adoption and member library',async()=>{
