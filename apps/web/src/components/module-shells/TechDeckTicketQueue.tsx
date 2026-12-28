@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CoreSuiteSection from './CoreSuiteSection';
 import TechDeckDispatchDesk from './TechDeckDispatchDesk';
+import TechDeckWorkLog from './TechDeckWorkLog';
 import {
   AlertTriangle,
   Archive,
@@ -431,6 +432,7 @@ export default function TechDeckTicketQueue({
       )}
 
       {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">
         <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
         <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
