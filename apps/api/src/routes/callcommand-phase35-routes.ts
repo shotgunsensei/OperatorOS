@@ -44,6 +44,7 @@ import {
   inspectCallCommandRealtimeReadiness,
 } from '../lib/callcommand-realtime.js';
 import { closeCallCommandRealtimeSideband } from '../lib/callcommand-realtime-session-registry.js';
+import { recoverCallCommandExpiredFailedLane } from '../lib/callcommand-expired-lane-recovery.js';
 import {
   acquireCallCommandLane,
   compileCallCommandInstructions,
@@ -1285,9 +1286,12 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String((settings.rows[0] as Row | undefined)?.overflow_policy ?? 'refuse'));
         return sendTwiml(reply, overflow.twiml);
       }
-      const admission = await acquireCallCommandLane({
-        tenantId: String(channel.tenant_id), callId: String(call.id), idempotencyKey: `lane:${sid}`, providerCallSid: sid,
-      });
+      const laneInput={tenantId:String(channel.tenant_id),callId:String(call.id),idempotencyKey:`lane:${sid}`,providerCallSid:sid};
+      let admission=await acquireCallCommandLane(laneInput);
+      if (!admission.admitted && !created.duplicate && admission.code==='CALLCOMMAND_RECONCILIATION_REQUIRED'
+        && await recoverCallCommandExpiredFailedLane(String(channel.tenant_id))) {
+        admission=await acquireCallCommandLane(laneInput);
+      }
       if (!admission.admitted) {
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String(admission.overflowPolicy ?? 'refuse'));
         const sessionState = overflow.policy === 'voicemail' ? 'voicemail' : overflow.policy === 'forward' ? 'transferring' : overflow.policy === 'queue' ? 'holding' : 'failed';
@@ -1708,7 +1712,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const sid=parseTwilioCallSid(value.CallSid); const call=storedParent ?? await loadProviderCall(sid,String(query.call_id ?? '')); if(!call) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
       const rawStatus=String(value.CallStatus ?? '');
       const terminal=['completed','failed','busy','no-answer','canceled'].includes(rawStatus);
-      const state=terminal ? (rawStatus==='completed'?'completed':'failed') : rawStatus==='in-progress'?'connected':'ringing';
+      const state=terminal ? (rawStatus==='completed'&&!(call.status==='blocked'&&String(call.error_code??'').startsWith('CAPACITY_'))&&call.error_code!=='CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION'?'completed':'failed') : rawStatus==='in-progress'?'connected':'ringing';
       const sequence=providerSequence(value.SequenceNumber,Number(call.provider_sequence ?? 0));
       const eventId=`${sid}:status:${value.SequenceNumber || providerPayloadHash(value).slice(0,16)}`;
       const replay=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio',eventId,payloadHash:providerPayloadHash(value),callId:String(call.id)});
