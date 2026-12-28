@@ -30,6 +30,7 @@ import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
 import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRecoveryMarker} from './consignment-checkout-reload-marker';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
+import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
@@ -845,6 +846,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
+      {ops.canManage&&canWrite&&<ConsignmentFutureTermsCohort key={tenantId+':combined'} tenantId={tenantId} consignors={consignors} canEdit={canEdit&&!ops.refreshRequired} onRecorded={()=>ops.reload()}/>}
       {ops.canManage&&canWrite&&<ConsignmentAgreementBatch key={tenantId} tenantId={tenantId} consignors={consignors} canEdit={canEdit&&!ops.refreshRequired} onRecorded={()=>ops.reload()}/>}
       {ops.canManage&&canWrite&&consignors.length>0&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
         kind:'consignor_agreement',title:'Consignor agreement '+text(form,'start'),status:'recorded',
