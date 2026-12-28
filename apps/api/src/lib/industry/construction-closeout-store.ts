@@ -254,6 +254,11 @@ async function currentHandoff(tx:Tx,s:Scope,packetId:string,expectedDigest:strin
       originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false},reviewReceipt,canRecordInternalReview:!prior&&s.actorId!==selected.attestedBy};
 }
 /** A Permit writer already holding the tenant lock can check the same source within its own transaction. */
+export async function acceptedCloseoutHandoffInTransaction(tx:Tx,s:Scope,packetId:string,digest:string){
+  const handoff=await currentHandoff(tx,s,packetId,digest);
+  if(handoff.state!== 'current'||!handoff.reviewReceipt)throw new ConstructionCloseoutError('NOT_READY','Record the independent review of the current exact turnover packet first.');
+  return {packet:await readConstructionCloseout(s,packetId,tx),receipt:handoff.reviewReceipt};
+}
 export async function isCurrentCloseoutInTransaction(tx:Tx,s:Scope,packetId:string,expectedDigest:string){
   return (await currentHandoff(tx,s,packetId,expectedDigest)).state==='current';
 }
