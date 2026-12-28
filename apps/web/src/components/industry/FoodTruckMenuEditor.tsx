@@ -6,6 +6,7 @@ import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 import {registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 import {foodQuickPickIcons} from './FoodTruckQuickPick';
 import {copyFoodMenuItem} from './food-menu-copy';
+import FoodTruckComboBuilder from './FoodTruckComboBuilder';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
 const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
@@ -201,6 +202,12 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
           <button type="button" style={btn} disabled={i===0} onClick={()=>setFavorites(v=>reorder(v,favorite,-1))} aria-label={'Move '+label+' earlier'}>Earlier</button>
           <button type="button" style={btn} disabled={i===favorites.length-1} onClick={()=>setFavorites(v=>reorder(v,favorite,1))} aria-label={'Move '+label+' later'}>Later</button>
         </div>;})}
+      <FoodTruckComboBuilder items={items} disabled={loading||busy||!!pending||!!inspected||items.length>=60} add={(combo,pin)=>{
+        if(locked.current||loading||busy||pending||inspected||items.length>=60)return;
+        focusCopy.current=combo.id;setItems(values=>[...values,combo]);
+        if(pin)setFavorites(values=>values.length<24?[...values,combo.id]:values);
+        setError('');setStatus('Combo added to the menu draft. Review its choices, allergy notes and routing, then publish the exact edition.');
+      }}/>
       {items.map((item,i)=><details key={item.id} ref={node=>{if(node)itemNodes.current.set(item.id,node);else itemNodes.current.delete(item.id);}} open={items.length===1||undefined} style={panel}>
         <summary>{item.name||'Item '+(i+1)}</summary>
         <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
