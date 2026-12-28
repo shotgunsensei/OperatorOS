@@ -309,6 +309,8 @@ try {
       'e2e/consignment-unpaid-hold-release.spec.ts',
       'e2e/permit-correction-review-work-mobile.spec.ts',
       'e2e/pet-multipet-booking.spec.ts',
+      'e2e/consignment-camera-tag.spec.ts',
+      'e2e/permit-crew-batch-dispatch-mobile.spec.ts',
       'e2e/permit-intake-disposition.spec.ts',
       'e2e/property-ownership-desk.spec.ts',
       'e2e/property-asset-register.spec.ts',
