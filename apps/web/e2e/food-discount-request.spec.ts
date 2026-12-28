@@ -106,6 +106,36 @@ test('cashier requests, separate manager declines then approves exact discount, 
     const original=await cashier.evaluate(async({tenant,drawer,id})=>fetch('/api/modules/food-truck-ops/register/drawers/'+drawer+'/receipts/'+id,{headers:{'x-tenant-id':tenant}}).then(r=>r.json()),{tenant:fixture.tenant,drawer:second.drawerId,id:value.receiptId});
     expect(original.quote).toMatchObject({discountRequestId:second.id,discountCents:75,taxCents:10,totalCents:135});
     expect(original.tenders).toHaveLength(1);
+    const stationRoot='/api/modules/food-truck-ops/register/stations/'+fixture.station;
+    const menu=await cashier.evaluate(async({url,tenant})=>fetch(url,{headers:{'x-tenant-id':tenant}}).then(r=>r.json()),{url:stationRoot+'/menus/active',tenant:fixture.tenant});
+    const compOrder=crypto.randomUUID(),orderPath='/api/modules/food-truck-ops/register/drawers/'+second.drawerId+'/orders/'+compOrder;
+    const originalHeld=await put(cashier,orderPath,{expectedMenuId:menu.id,channel:'walk-up',note:'',tipCents:0,lines:[
+      {itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]},{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
+    expect(originalHeld).toBe(201);
+    await open(cashier);await cashier.getByRole('button',{name:/Resume Synthetic tea/}).click();
+    await expect(cashier.getByRole('heading',{name:'Balance due $7.83'})).toBeVisible();
+    await cashier.getByText('Request manager discount',{exact:true}).click();request=cashier.getByRole('region',{name:'Cashier discount request'});
+    await request.getByRole('button',{name:'Check for existing request'}).click();
+    await request.getByLabel('Request type').selectOption('comp');
+    await request.getByLabel('Requested comp item').selectOption('1');
+    await request.getByLabel('Discount request reason').fill('Manager review of incorrect taco');
+    const compSent=cashier.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/discount-request/'));
+    await request.getByRole('button',{name:'Send item comp request'}).click();
+    const compResponse=await compSent;expect(compResponse.status()).toBe(201);const comp=await compResponse.json();
+    expect(comp).toMatchObject({orderId:compOrder,compLineIndex:1,compLineName:'Taco combo',amountCents:525,totalCents:783});
+    expect(await put(mgr,orderPath+'/discount/'+comp.id,{requestId:comp.id,expectedVersion:comp.expectedVersion,reason:comp.reason,compLineIndex:0})).toBe(409);
+    expect(await put(mgr,orderPath+'/discount/'+comp.id,{requestId:comp.id,expectedVersion:comp.expectedVersion,reason:comp.reason,amountCents:300})).toBe(409);
+    await desk.getByRole('button',{name:'Refresh unpaid tickets'}).click();await desk.getByLabel('Unpaid ticket').selectOption(compOrder);
+    await expect(review).toContainText('Taco combo');await desk.getByRole('button',{name:'Approve requested item comp'}).click();
+    await expect(desk.getByRole('status')).toContainText('Comp approved: $5.25');
+    await request.getByRole('button',{name:'Refresh request status'}).click();await expect(request).toContainText('approved');
+    await request.getByRole('button',{name:'Refresh approved ticket price'}).click();await expect(cashier.getByRole('heading',{name:'Balance due $2.16'})).toBeVisible();
+    await cashier.getByLabel('Cash received').fill('3.00');
+    const compPayment=cashier.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/cash'));
+    await cashier.getByRole('button',{name:'Record cash',exact:true}).click();const compPaid=await (await compPayment).json();
+    const compReceipt=await cashier.evaluate(async({tenant,drawer,id})=>fetch('/api/modules/food-truck-ops/register/drawers/'+drawer+'/receipts/'+id,{headers:{'x-tenant-id':tenant}}).then(r=>r.json()),{tenant:fixture.tenant,drawer:second.drawerId,id:compPaid.receiptId});
+    expect(compReceipt.quote).toMatchObject({discountRequestId:comp.id,compLineIndex:1,discountCents:525,totalCents:216,taxCents:16});
+    expect(compReceipt.tenders).toHaveLength(1);
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     expect(await mgr.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{
