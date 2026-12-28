@@ -2,6 +2,7 @@
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import ConsignmentSplitCohort from './ConsignmentSplitCohort';
 import {matchesSplitExceptionReceipt} from './consignment-split-exception-receipt';
 type Ops=ReturnType<typeof useIndustryRecords>;
 function hundredths(value:string,min:number,max:number){
@@ -37,7 +38,7 @@ export default function ConsignmentSplitException({ops,canEdit}:{ops:Ops;canEdit
     }catch(err){setError(err instanceof Error?err.message:'Could not verify the intake. Refresh before trying again.');}
     finally{setBusy(false);}
   }
-  return <details style={panel}>
+  return <><details style={panel}>
     <summary>One-item split exception</summary>
     <p>Receive one new tagged item under a reviewed exception. This freezes its split without changing the consignor agreement, earlier items, or recorded balances. Nothing here obtains external approval.</p>
     <form aria-label="Receive one split exception" style={panel} onSubmit={submit}>
@@ -63,5 +64,5 @@ export default function ConsignmentSplitException({ops,canEdit}:{ops:Ops;canEdit
         <p>{String(r.data.reason)}</p><p>Reviewed predecessor dated {String(r.data.agreementEffectiveOn)} UTC. Received {String(r.data.receivedOn)} UTC.</p>
       </details>)}
     </section>
-  </details>;
+  </details><ConsignmentSplitCohort ops={ops} canEdit={canEdit}/></>;
 }
