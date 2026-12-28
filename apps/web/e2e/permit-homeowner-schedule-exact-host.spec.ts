@@ -1,4 +1,4 @@
-import {expect,test,type Page} from '@playwright/test';
+import {expect,test,type Page,type BrowserContext,type Route} from '@playwright/test';
 import {signInToExactAppRoot} from './exact-host-sso';
 import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
@@ -29,12 +29,27 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
  const otherContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
  const alternateContext=await browser.newContext({viewport:{width:1440,height:900},ignoreHTTPSErrors:true,serviceWorkers:'block'});
  let promoted:string|undefined,connected=false;
+ // One routing owner per context. A one-shot POST is consumed only by its
+ // exact POST, not by a concurrent GET/readback. No page-handler fallback
+ // competes with the context-wide origin fence or handles the same Route twice.
+ const intercepts=new Map<BrowserContext,Map<string,(route:Route)=>Promise<void>>>();
+ function interceptPost(target:Page,url:string,handler:(route:Route)=>Promise<void>){
+  const handlers=intercepts.get(target.context());
+  if(!handlers||handlers.has(url)||new URL(url).origin!==app)throw Error('Invalid exact-host POST interception.');
+  handlers.set(url,handler);
+ }
+
  try{
   const permitted=new Set([rootUrl,auth,app]);
-  for(const [i,c] of [context,householdContext,otherContext,alternateContext].entries())await c.route('**/*',route=>{
-   const req=route.request();if(!permitted.has(new URL(req.url()).origin))return route.abort();
-   return route.continue({headers:{...req.headers(),'x-forwarded-for':'10.83.92.'+String(21+i)}});
-  });
+  for(const [i,c] of [context,householdContext,otherContext,alternateContext].entries()){
+   const handlers=new Map<string,(route:Route)=>Promise<void>>();intercepts.set(c,handlers);
+   await c.route('**/*',async route=>{
+    const req=route.request();if(!permitted.has(new URL(req.url()).origin)){await route.abort();return;}
+    const handler=req.method()==='POST'?handlers.get(req.url()):undefined;
+    if(handler){handlers.delete(req.url());await handler(route);return;}
+    await route.continue({headers:{...req.headers(),'x-forwarded-for':'10.83.92.'+String(21+i)}});
+   });
+  }
   for(const [i,email] of emails.entries()){
    const r=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
     'x-forwarded-proto':'https','x-forwarded-for':'10.83.93.'+String(21+i)},data:{email,password,name:'Synthetic Permit account '+i}});
@@ -128,12 +143,11 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   await expect(desk.getByText('Final work reference · Reference only',{exact:true})).toBeVisible();
   await desk.getByRole('checkbox').check();
   let posts=0;
-  await page.route(app+release,async rt=>{
-   if(rt.request().method()!=='POST')return rt.fallback();
+  interceptPost(page,app+release,async rt=>{
    posts++;const res=await rt.fetch({url:webUrl+release,maxRedirects:0,headers:{...await rt.request().allHeaders(),
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(res.status()).toBe(200);await rt.abort('failed');
-  },{times:1});
+  });
   await desk.getByRole('button',{name:'Release exact homeowner schedule'}).click();
   await expect(desk.getByRole('status')).toHaveText('Exact homeowner schedule access released. No message was sent.');expect(posts).toBe(1);
   expect(await desk.getByRole('link',{name:'Open private schedule page'}).getAttribute('href')).toBe(ownerPath);
@@ -168,12 +182,11 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   await customer.getByLabel('Proposed start date').fill(day(8));
   await customer.getByLabel('I understand this is a request for review, not an approved change or appointment.').check();
   let ownerWrites=0;let captured:Record<string,unknown>={};
-  await customer.route(app+changePath,async rt=>{
-   if(rt.request().method()!=='POST')return rt.fallback();
+  interceptPost(customer,app+changePath,async rt=>{
    ownerWrites++;captured=rt.request().postDataJSON();const res=await rt.fetch({url:webUrl+changePath,maxRedirects:0,headers:{...await rt.request().allHeaders(),
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(res.status()).toBe(200);await rt.abort('failed');
-  },{times:1});
+  });
   await customer.getByRole('button',{name:'Submit change request'}).click();
   await expect(customer.getByText('Exact change request recorded. No change was authorized.',{exact:true})).toBeVisible();
   expect(ownerWrites).toBe(1);expect(captured).toMatchObject({grantId:initial.grantId,itemIndex:0,itemDigest:choice.itemDigest,kind:'date_review',requestedValue:day(8)});
@@ -197,12 +210,11 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   await requestsDesk.getByLabel('Review outcome').selectOption('refer_for_review');
   await requestsDesk.getByLabel('I reviewed this exact homeowner request and confirm this is not an authorization to change the job.').check();
   let decisionWrites=0;
-  await page.route(app+reviewPath,async rt=>{
-   if(rt.request().method()!=='POST')return rt.fallback();
+  interceptPost(page,app+reviewPath,async rt=>{
    decisionWrites++;expect(rt.request().postDataJSON()).toEqual(reviewCommand);
    const res=await rt.fetch({url:webUrl+reviewPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(res.status()).toBe(200);await rt.abort('failed');
-  },{times:1});
+  });
   await requestsDesk.getByRole('button',{name:'Record request decision'}).click();
   await expect(desk.getByText('Exact request decision recorded. No change was authorized.',{exact:true})).toBeVisible();
   expect(decisionWrites).toBe(1);
@@ -267,13 +279,12 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   // A known real stale estimate-version conflict preserves the form and does
   // not claim success even though exact readback returns current facts.
   let rejectedWrites=0;
-  await page.route(app+nativePath,async rt=>{
-   if(rt.request().method()!=='POST')return rt.fallback();
+  interceptPost(page,app+nativePath,async rt=>{
    rejectedWrites++;const body=rt.request().postDataJSON();
    const res=await rt.fetch({url:webUrl+nativePath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net',
     'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'},postData:JSON.stringify({...body,estimateVersion:body.estimateVersion+1})});
    expect(res.status()).toBe(409);await rt.fulfill({response:res});
-  },{times:1});
+  });
   await nativeForm.getByRole('button',{name:'Create linked native draft'}).click();
   await expect(desk.getByText('Draft command refused. Review the current facts before another action.',{exact:true})).toBeVisible();
   expect(rejectedWrites).toBe(1);expect(await nativeRows()).toEqual([]);
@@ -282,13 +293,12 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   // Deliberate new action: committed response is lost, and only original
   // command + random salt digest from exact GET can confirm.
   let nativeWrites=0,nativeCommand:Record<string,unknown>={};
-  await page.route(app+nativePath,async rt=>{
-   if(rt.request().method()!=='POST')return rt.fallback();
+  interceptPost(page,app+nativePath,async rt=>{
    nativeWrites++;nativeCommand=rt.request().postDataJSON();
    const res=await rt.fetch({url:webUrl+nativePath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net',
     'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(res.status()).toBe(200);await rt.abort('failed');
-  },{times:1});
+  });
   await nativeForm.getByRole('button',{name:'Create linked native draft'}).click();
   await expect(desk.getByText('Exact linked native draft recorded. No change was authorized.',{exact:true})).toBeVisible();
   expect(nativeWrites).toBe(1);
@@ -378,14 +388,14 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
    await expect(privateDesk.getByText('Kitchen fittings',{exact:true})).toBeVisible();expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
    await privateDesk.getByLabel('Describe the defect').fill('Cabinet hinge loose');await privateDesk.getByRole('checkbox').check();
    let writes=0;
-   await customer.route(app+defectPath,async rt=>{if(rt.request().method()!=='POST')return rt.fallback();writes++;const res=await rt.fetch({url:webUrl+defectPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');},{times:1});
+   interceptPost(customer,app+defectPath,async rt=>{writes++;const res=await rt.fetch({url:webUrl+defectPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');});
    await privateDesk.getByRole('button',{name:'Submit defect report'}).click();await expect(privateDesk.getByRole('status')).toContainText('Exact report recorded');expect(writes).toBe(1);
    expect((await sameOrigin(neighbor,tenant,defectPath)).body.grants).toEqual([]);
    await defectDesk.getByRole('button',{name:'Review recipient'}).click();await expect(defectDesk.getByText('Cabinet hinge loose',{exact:true})).toBeVisible();
    await defectDesk.getByRole('button',{name:'Refer for internal callback'}).click();await expect(defectDesk.getByText('Referred for callback review',{exact:true})).toBeVisible();
    const before=await pg.query("SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:warranty'",[tenant]);expect(before.rows).toEqual([]);
    await defectDesk.getByLabel('Callback title').fill('Review kitchen hinge');await defectDesk.getByLabel('Reviewed contact').fill('Private verified callback contact');await defectDesk.getByLabel('Internal callback note').fill('Private staff-facing callback note');await defectDesk.getByLabel('Follow-up date').fill(day(1));await defectDesk.getByRole('checkbox').check();
-   let callbacks=0;await page.route(app+managerPath,async rt=>{if(rt.request().method()!=='POST')return rt.fallback();callbacks++;const res=await rt.fetch({url:webUrl+managerPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');},{times:1});
+   let callbacks=0;interceptPost(page,app+managerPath,async rt=>{callbacks++;const res=await rt.fetch({url:webUrl+managerPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');});
    await defectDesk.getByRole('button',{name:'Create native callback'}).click();await expect(defectDesk.getByRole('status')).toHaveText('Exact action recorded and verified.');expect(callbacks).toBe(1);
    const native=await pg.query("SELECT id,status,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:warranty'",[tenant]);expect(native.rows).toHaveLength(1);expect(native.rows[0]).toMatchObject({status:'reported',data:{projectId:job.id}});
    await privateDesk.getByRole('button',{name:'Reload my defect reports'}).click();await expect(privateDesk.getByText('Internal callback recorded',{exact:true})).toBeVisible();
@@ -412,7 +422,14 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   expect(privateRequests.rows).toHaveLength(2);expect(privateRequests.rows.every(x=>x.status==='pending'&&x.version===1&&x.created_by_user_id===homeowner.id)).toBe(true);
   expect(receipts.rows).toHaveLength(1);expect(receipts.rows[0]).toMatchObject({id:decided.decision.id,status:'recorded',version:1,created_by_user_id:manager.id,data:{requestId:requestRow.id,disposition:'refer_for_review'}});
  }finally{
-  await Promise.allSettled([householdContext.close(),otherContext.close(),alternateContext.close()]);
-  if(connected){if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);await pg.end();}
+  // Finish separate context traces serially, with the origin fence still
+  // active until each context closes. Preserve cleanup errors rather than
+  // swallowing them, and still attempt every context and database cleanup.
+  try{await householdContext.close();}
+  finally{try{await otherContext.close();}
+   finally{try{await alternateContext.close();}
+    finally{if(connected){try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}finally{await pg.end();}}}
+   }
+  }
  }
 });
