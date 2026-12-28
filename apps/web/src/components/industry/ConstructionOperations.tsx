@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { ConstructionSubcontractorReviewDesk } from './ConstructionSubcontractorReviewDesk';
+import { ConstructionFieldDay } from './ConstructionFieldDay';
 import { ConstructionMyWorkOrders } from './ConstructionMyWorkOrders';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
@@ -78,6 +79,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
+  const [showFieldDay,setShowFieldDay]=useState(false);
   const [showCrewReview,setShowCrewReview]=useState(false);
   const [showPunchAgenda,setShowPunchAgenda]=useState(false);
   const [showMyCorrections,setShowMyCorrections]=useState(false);
@@ -235,6 +237,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
+        <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} onClick={()=>setShowFieldDay(v=>!v)}>{showFieldDay?'Hide my field day':'My field day'}</button>
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
@@ -275,6 +278,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
+    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} open={task=>{
+      setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
+      setTab(task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      if(task.kind==='scope')setShowWorkOrders(true);
+    }}/>}
     {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
     {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
@@ -338,7 +346,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
         </button>
         {showWorkOrders&&<ConstructionSubcontractorOrders key={'work-orders:'+tenantId+':'+selected.id}
-          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}/>}
+          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} focusId={jump?.id}/>}
         {history?.milestones.length===0 && <p>No crew work is scheduled for this project.</p>}
         <div style={grid}>
           {history?.milestones.map(m=><article key={m.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
