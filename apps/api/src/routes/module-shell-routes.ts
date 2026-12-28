@@ -135,6 +135,7 @@ import { registerNinjaLaunchKitPhase34Routes } from './ninja-launch-kit-phase34-
 import { registerCallCommandRoutes } from './callcommand-routes.js';
 import { registerCallCommandPhase35Routes } from './callcommand-phase35-routes.js';
 import {registerCallCommandTicketRoutingRoutes} from './callcommand-ticket-routing-routes.js';
+import {registerCallCommandSecurityConfirmationRoutes} from './callcommand-security-confirmation-routes.js';
 import { registerCallCommandCommercialRoutes } from './callcommand-commercial-routes.js';
 import { registerCallCommandRealtimeRoutes } from './callcommand-realtime-routes.js';
 import { registerCallCommandMspRoutes } from './callcommand-msp-routes.js';
@@ -696,6 +697,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   await registerCallCommandPhase35Routes(app);
   await registerCallCommandCommercialRoutes(app);
   registerCallCommandTicketRoutingRoutes(app);
+  registerCallCommandSecurityConfirmationRoutes(app);
   await registerCallCommandRealtimeRoutes(app);
   await registerCallCommandMspRoutes(app);
   await registerPulseDeskRoutes(app);
