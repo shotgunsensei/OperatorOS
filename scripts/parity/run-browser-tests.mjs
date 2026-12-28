@@ -304,6 +304,8 @@ try {
       'e2e/consignment-bin-batch.spec.ts',
       'e2e/permit-intake-batch-mobile.spec.ts',
       'e2e/pet-new-visit-correction.spec.ts',
+      'e2e/consignment-pickup-followup-batch.spec.ts',
+      'e2e/permit-my-correction-work-mobile.spec.ts',
       'e2e/permit-intake-disposition.spec.ts',
       'e2e/property-ownership-desk.spec.ts',
       'e2e/property-asset-register.spec.ts',
