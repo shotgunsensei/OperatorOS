@@ -243,6 +243,27 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    const changes=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,b.work.id),eq(activityFeed.action,slug+'_industry_updated')));
    assert.equal(changes.filter(e=>e.metadata?.status==='accepted'&&e.userId===reviewer.id).length,1);
   }
+  const acceptedEntries=[];
+  for(let index=0;index<2;index++){
+   const nextPlan=randomUUID(),nextOccurrence=root+'/preventive-work-orders/'+nextPlan+'/occurrences/'+due;
+   check(await call(manager,'PUT',root+'/preventive-maintenance/'+nextPlan,{unitId:unit.id,assetLabel:'Synthetic batch preventive '+index,checkScope:'Observe fictional maintenance condition.',firstDue:due,intervalDays:14}),201);
+   const preview=check(await call(manager,'GET',nextOccurrence),200);
+   const origin=check(await call(manager,'PUT',nextOccurrence,{sourceDigest:preview.sourceDigest,internalOrderConfirmed:true}),201);
+   let order=pack(await schedule((await list()).find((r:any)=>r.id===origin.workOrderId)));
+   const assigned=check(await call(manager,'POST',order.url,bind(order)),201).receipt;order=update(order,assigned);
+   check(await call(staff,'POST',order.url,command(order,assigned.taskId,'acknowledge',1)),201);
+   const submitted=check(await call(staff,'POST',order.url,command(order,assigned.taskId,'submit',2,'Performed the fictional inspection correctly.')),201).receipt;order=update(order,submitted);
+   check(await call(reviewer,'POST',order.url,command(order,assigned.taskId,'accept',3)),201);
+   const path=nextOccurrence+'/accepted-inspection',basis=check(await call(manager,'GET',path),200).basis;
+   acceptedEntries.push({planId:nextPlan,dueOn:due,inspection:{workOrderId:basis.workOrderId,workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,observation:'Independently verified performed inspection '+index,inspectionPerformedConfirmed:true},path});
+  }
+  const acceptedBatchPath=root+'/preventive-work-orders/accepted-inspections/batch',batchPayload={entries:acceptedEntries.map(({path:_,...entry})=>entry)};
+  check(await call(staff,'PUT',acceptedBatchPath,batchPayload),403);
+  check(await call(manager,'PUT',acceptedBatchPath,{entries:[batchPayload.entries[0],{...batchPayload.entries[1],inspection:{...batchPayload.entries[1].inspection,workDigest:'0'.repeat(64)}}]}),409);
+  for(const e of acceptedEntries)assert.equal(check(await call(manager,'GET',e.path),200).status,'reviewable');
+  const completedBatch=check(await call(manager,'PUT',acceptedBatchPath,batchPayload),201).receipts;assert.equal(completedBatch.length,2);
+  for(const e of acceptedEntries){const r=completedBatch.find((r:any)=>r.planId===e.planId);assert.deepEqual(check(await call(manager,'POST',e.path+'/recover',e.inspection),200),r);assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2',[tenant,e.planId])).rowCount,1);}
+  check(await call(manager,'PUT',acceptedBatchPath,batchPayload),409);
   await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
   check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
