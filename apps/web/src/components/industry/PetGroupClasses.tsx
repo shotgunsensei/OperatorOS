@@ -7,6 +7,7 @@ import {PetClassCloseout} from './PetClassCloseout';
 import {PetWaitlistTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
+import {PetClassReadinessRelease} from './PetClassReadinessRelease';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -260,6 +261,9 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             <span>{petInRoster(row)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
             {(namedReservations.get(rosterWords(petInRoster(row)?.title??''))??0)>1&&
               <small style={css.help}>{householdOf(row)||'Household unavailable'} · Confirm the pet before recording attendance.</small>}
+            {tenantId&&store.canManage&&canWrite&&(row.status==='cancelled'||row.status==='reserved'&&
+              review?.tenantId===tenantId&&review.classId===session.id&&review.classVersion===session.version&&review.id===row.id&&review.version===row.version)&&
+                <PetClassReadinessRelease tenantId={tenantId} session={session} seat={row} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {tenantId&&store.canManage&&canWrite&&['reserved','cancelled'].includes(row.status)&&
               <PetClassTransfer key={tenantId+':transfer:'+row.id+':'+row.version} tenantId={tenantId} seat={row} session={session} sessions={sessions} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
