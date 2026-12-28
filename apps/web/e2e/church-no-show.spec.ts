@@ -83,9 +83,19 @@ for(const scenario of ['normal','arrival','candidate changes','candidate filter'
     await expect(page.getByText('Verified arrival is already recorded for this role. Use the private unavailable-to-serve review if the adult can no longer serve.',{exact:true})).toBeVisible();
     expect(commands).toHaveLength(2);
     await page.getByRole('button',{name:'Review dismissal',exact:true}).click();
-    await page.getByRole('button',{name:'Confirm dismissal',exact:true}).click();
     const privateDesk=page.locator('details').filter({has:page.getByText('Private no-show and backup review',{exact:true})});
-    if(!(await privateDesk.evaluate(el=>(el as HTMLDetailsElement).open)))await privateDesk.locator('summary').click();
+    const previousDesk=await privateDesk.elementHandle();
+    // A verified dismissal deliberately reloads the current records and manager
+    // capability. Wait for that read and the replacement desk, not the old open details.
+    const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname===path&&response.request().method()==='GET');
+    await page.getByRole('button',{name:'Confirm dismissal',exact:true}).click();
+    const response=await refreshed;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).records).toEqual(expect.arrayContaining([expect.objectContaining({id:'case',status:'dismissed',version:3})]));
+    await page.waitForFunction(previous=>!previous.isConnected,previousDesk);
+    await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    await privateDesk.locator('summary').click();
+    await expect(privateDesk.getByRole('article',{name:'No-show case case'})).toContainText('Dismissed');
     await expect(page.getByRole('combobox',{name:'Observed category'})).toHaveValue('unable-to-serve');
     await expect(page.locator('select[name=reason] option[value=not-arrived]')).toHaveCount(0);
     await page.getByRole('button',{name:'Record no-show case',exact:true}).click();
