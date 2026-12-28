@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listMyCorrectionWork,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
 
 import {getAttachmentServiceStatus} from '../lib/shared-attachments.js';
 import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
@@ -115,6 +115,12 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
       });
     }
   }
+  app.get('/v1/modules/permit-warranty/my-correction-work',{onRequest,preHandler:read},async(r,reply)=>{
+    const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string;viaPlatformRole:boolean}};
+    if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned correction work unavailable.'});
+    if(!query.safeParse(r.query).success)return bad(reply);
+    try{return await listMyCorrectionWork(actor.tenantContext.tenantId,actor.user.id);}catch(e){return failure(reply,e);}
+  });
   app.get(base,{onRequest,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return bad(reply);
