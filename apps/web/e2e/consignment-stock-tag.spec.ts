@@ -25,6 +25,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(path==='location-phone'&&u.pathname.endsWith('/location-count-preview')){
+    expect(Object.fromEntries(u.searchParams)).toEqual({bin:'RECV/A1',stage:'received'});
+    return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',bin:'RECV/A1',stage:'received',digest:'a'.repeat(64),rows:rows.filter(r=>r.kind==='stock_item').map(r=>({id:r.id,version:r.version,sku:r.data.sku,title:r.title,status:r.status,binCode:r.data.binCode}))}});
+  }
   if(path==='reviewed-close'&&u.pathname.includes('/industry-operations/period-close-preview/')){
     expect(r.request().method()).toBe('GET');expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     reviewedCloseReads++;const month=u.searchParams.get('month')!;
@@ -289,7 +293,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{})},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{}),...(path==='location-phone'?{consignmentLocationCount:true}:{})},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
     if(d.kind==='owned_intake'){
@@ -298,6 +302,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const receipt=row('11111111-1111-4111-8111-111111111111','owned_intake','Reviewed shop-owned intake','recorded',{reference:d.data.reference,acquiredOn:d.data.acquiredOn,ownershipBasis:d.data.ownershipBasis,ownership:'shop_owned',receivedOn:d.data.acquiredOn,requestedRows:d.data.rows,itemCount:1,receiptRows:JSON.stringify(lines.map((l:object)=>({id:'22222222-2222-4222-8222-222222222222',...l})))});
       rows.push(receipt,row('22222222-2222-4222-8222-222222222222','owned_stock_item','Shop lamp','received',{ownership:'shop_owned',ownedIntakeId:receipt.id,sku:'OWN-LAMP',condition:'good',binCode:'RECV/A1',askingPriceCents:2500,acquisitionCostCents:900}));
       return r.fulfill({status:201,json:receipt});
+    }
+    if(d.kind==='location_cycle_count'){
+      expect(d.data).toMatchObject({reference:'LOC-PHONE-01',cohortDigest:'a'.repeat(64),bin:'RECV/A1',stage:'received',verified:true});
+      const observations=JSON.parse(d.data.observations);expect(observations).toEqual([['11111111-1111-4111-8111-111111111111',1,'LOC-A','seen','RECV/A1'],['22222222-2222-4222-8222-222222222222',1,'LOC-B','misplaced','RECV/B2']]);
+      const lines=observations.map(([id,version,sku,outcome,observedBin]:[string,number,string,string,string])=>({id,version,sku,outcome,observedBin,binCode:'RECV/A1',status:'received',title:rows.find(r=>r.id===id)!.title}));
+      const receipt=row('location-receipt','location_cycle_count','Reviewed full location cohort count','recorded',{...d.data,lines:JSON.stringify(lines),expectedCount:2,seenCount:1,missingCount:0,misplacedCount:1,recordedByMe:true});rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='owned_stock_movement'){
       const s=rows.find(r=>r.id===d.data.stockId)!;expect(d.data).toMatchObject({action:'move',expectedVersion:1,expectedStatus:'received',expectedBin:'RECV/A1',expectedCondition:'good',destination:'SHOP/B2',condition:'good',verified:true});
@@ -3129,5 +3139,20 @@ test('manager receives shop-owned property and reopens its separate receipt on a
  await expect(intake.getByText('Shop-owned · good · SHOP/B2')).toBeVisible();
  await intake.getByText(/MOVE-OWN-1 · OWN-LAMP/).click();
  await expect(intake.getByText('RECV/A1 / good → SHOP/B2 / good · received',{exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager scans complete signed location cohort and seals a misplaced tag on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('11111111-1111-4111-8111-111111111111','stock_item','Lamp','received',{sku:'LOC-A',binCode:'RECV/A1',askingPriceCents:1000}),row('22222222-2222-4222-8222-222222222222','stock_item','Clock','received',{sku:'LOC-B',binCode:'RECV/A1',askingPriceCents:2000})];
+ await start(page,'location-phone',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Complete location cycle count'});await desk.getByLabel('Named inventory bin').fill('recv/a1');await desk.getByLabel('Recorded stock stage').selectOption('received');await desk.getByRole('button',{name:'Load complete location cohort'}).click();
+ const cohort=desk.getByRole('region',{name:'Exact location cohort'});await expect(cohort.getByText('RECV/A1 · received · 2 expected items')).toBeVisible();
+ await cohort.getByLabel('Scan or enter exact expected tag').fill('LOC-A');await cohort.getByRole('button',{name:'Find exact location tag'}).click();await cohort.getByRole('button',{name:'Seen in expected bin'}).click();
+ await cohort.getByLabel('Scan or enter exact expected tag').fill('LOC-B');await cohort.getByRole('button',{name:'Find exact location tag'}).click();await cohort.getByLabel('Actually observed bin').fill('RECV/B2');await cohort.getByRole('button',{name:'Seen in different bin'}).click();
+ await cohort.getByLabel('Count reference').fill('LOC-PHONE-01');await cohort.getByLabel('Variance reason / investigation reference').fill('Clock found in wrong receiving bin');await cohort.getByRole('checkbox').check();await cohort.getByRole('button',{name:'Seal complete location count'}).click();
+ await desk.getByText(/LOC-PHONE-01 · RECV\/A1/).click();await expect(desk.getByText('1 seen · 0 missing · 1 misplaced')).toBeVisible();await expect(desk.getByText('Expected RECV/A1 · observed RECV/B2')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
