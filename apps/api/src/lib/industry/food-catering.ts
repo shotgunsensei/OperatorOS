@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {cateringApproval,cateringSubtotal,type CateringApproval,type CateringInquiry} from './food-catering-shape.js';
+import {cateringApproval,cateringSubtotal,cateringInquiry,cateringId,type CateringApproval,type CateringInquiry} from './food-catering-shape.js';
 
 type Scope={tenant:string;actor:string};
 type Tx=Pick<typeof db,'execute'>;
@@ -37,7 +37,10 @@ export const cateringInquiryClosureInput=z.object({reference:z.string().regex(/^
   reason:z.enum(['customer_withdrew','capacity_unavailable','outside_service_area','duplicate_inquiry','not_proceeding']),
   confirmed:z.literal(true)}).strict();
 type ClosureInput=z.infer<typeof cateringInquiryClosureInput>;
-const closureShape=cateringInquiryClosureInput.extend({inquiryId:z.string().uuid(),actorId:z.string().min(1),recordedAt:z.string().datetime()});
+const closureShape=cateringInquiryClosureInput.extend({inquiryId:z.string().uuid(),actorId:z.string().min(1),recordedAt:z.string().datetime(),
+  reason:cateringInquiryClosureInput.shape.reason.or(z.literal('inquiry_revised')),replacementId:cateringId.optional()})
+  .refine(v=>(v.reason==='inquiry_revised')===!!v.replacementId);
+export const cateringInquiryRevisionInput=z.object({original:cateringInquiry,replacement:cateringInquiry,replacementId:cateringId,confirmed:z.literal(true)}).strict();
 type ClosureRow={id:string;actorId:string|null;status:string;version:number;data:unknown};
 const closureFields=sql`id,created_by_user_id AS "actorId",status,version,data`;
 const closeScope=(s:Scope,id:string)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${closeKind}
@@ -71,6 +74,38 @@ export async function closeFoodCateringInquiry(s:Scope,id:string,commandId:strin
       VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${closeKind},'Private unquoted catering inquiry disposition','recorded',${JSON.stringify(data)}::jsonb,1)
       ON CONFLICT DO NOTHING RETURNING ${closureFields}`)).rows[0];
     if(!saved)throw conflict();return {created:true,value:closureWire(saved)};
+  });
+}
+export async function reviseFoodCateringInquiry(s:Scope,id:string,commandId:string,input:z.infer<typeof cateringInquiryRevisionInput>){
+  return db.transaction(async tx=>{
+    await authorize(tx,s);
+    const original=(await tx.execute<Inquiry>(sql`SELECT ${inquiryColumns} FROM food_catering_inquiries
+      WHERE tenant_id=${s.tenant} AND id=${id}::uuid FOR UPDATE`)).rows[0];
+    if(!original)throw unavailable();
+    const exact=(row:Inquiry,expected:CateringInquiry)=>row.reference===expected.reference&&iso(row.serviceAt)===expected.serviceAt&&row.headcount===expected.headcount;
+    if(!exact(original,input.original)||id===input.replacementId||original.reference===input.replacement.reference||
+      (original.headcount===input.replacement.headcount&&iso(original.serviceAt)===input.replacement.serviceAt))throw conflict();
+    const prior=await readClosure(tx,s,id);
+    if(prior){
+      if(prior.id!==commandId||prior.actorId!==s.actor||prior.reason!=='inquiry_revised'||prior.replacementId!==input.replacementId)throw conflict();
+      const replacement=(await tx.execute<Inquiry>(sql`SELECT ${inquiryColumns} FROM food_catering_inquiries
+        WHERE tenant_id=${s.tenant} AND id=${input.replacementId}::uuid`)).rows[0];
+      if(!replacement||replacement.createdBy!==s.actor||!exact(replacement,input.replacement))throw conflict();
+      return {created:false,value:{closure:prior,replacement:inquiryView(replacement)}};
+    }
+    if((await tx.execute(sql`SELECT 1 FROM food_catering_quotes WHERE tenant_id=${s.tenant} AND inquiry_id=${id}::uuid`)).rows.length)throw conflict();
+    const replacement=(await tx.execute<Inquiry>(sql`INSERT INTO food_catering_inquiries(tenant_id,id,reference,service_at,headcount,created_by)
+      SELECT ${s.tenant},${input.replacementId}::uuid,${input.replacement.reference},${input.replacement.serviceAt}::timestamptz,${input.replacement.headcount},${s.actor}
+      WHERE ${input.replacement.serviceAt}::timestamptz>statement_timestamp()
+      ON CONFLICT DO NOTHING RETURNING ${inquiryColumns}`)).rows[0];
+    if(!replacement)throw conflict();
+    const data={...input.original,reason:'inquiry_revised',confirmed:true,inquiryId:id,replacementId:input.replacementId,actorId:s.actor,recordedAt:new Date().toISOString()};
+    const saved=(await tx.execute<ClosureRow>(sql`INSERT INTO module_workflow_items
+      (id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${closeKind},'Private catering inquiry superseded','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING ${closureFields}`)).rows[0];
+    if(!saved)throw conflict();
+    return {created:true,value:{closure:closureWire(saved),replacement:inquiryView(replacement)}};
   });
 }
 const inquiryView=(row:Inquiry)=>({...row,serviceAt:iso(row.serviceAt),createdAt:iso(row.createdAt)});

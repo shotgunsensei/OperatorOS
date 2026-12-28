@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {closeFoodCateringInquiry,cateringInquiryClosureInput,approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {reviseFoodCateringInquiry,cateringInquiryRevisionInput,closeFoodCateringInquiry,cateringInquiryClosureInput,approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness,cateringPrepBatch} from '../lib/industry/food-catering-readiness-shape.js';
@@ -130,6 +130,13 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const p=inquiry.extend({commandId:cateringId}).safeParse(request.params),b=cateringInquiryClosureInput.safeParse(request.body);
     if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{const v=await closeFoodCateringInquiry(s,p.data.id,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/:id/revision/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=inquiry.extend({commandId:cateringId}).safeParse(request.params),b=cateringInquiryRevisionInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await reviseFoodCateringInquiry(s,p.data.id,p.data.commandId,b.data);
       return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
   });
   if(handoffEnabled)app.get(handoffPath,guard,async(request,reply)=>{
