@@ -1,0 +1,197 @@
+import type {FastifyInstance,FastifyReply} from 'fastify';
+import {and,desc,eq,inArray,isNull,ne,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {moduleWorkflowItems as items,tenantUsers,users} from '../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {tenantHasModuleEntitlement} from '../lib/tenant-entitlements.js';
+import {churchScope} from '../lib/industry/church-service-handoff.js';
+import {churchContract} from '../lib/industry/church.js';
+
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/small-group-schedule-changes';
+const kind='church_group_schedule_change',receiptKind='church_group_schedule_change_receipt';
+const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646);
+const day=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const source=z.object({groupId:id,groupVersion:version,meetingId:id,meetingVersion:version}).strict();
+const proposal=source.extend({requestId:id,date:day,time:clock,confirmed:z.literal(true)}).strict();
+const decision=z.object({changeId:id,changeVersion:version,requestId:id,action:z.enum(['approve','reject','withdraw']),confirmed:z.literal(true)}).strict();
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
+type Actor={tenantId:string;userId:string};
+class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
+const missing=()=>new Refusal(404,'No exact assigned group schedule is available.');
+const stale=()=>new Refusal(409,'The group, meeting or schedule proposal changed. Load its current record.');
+const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
+const field=(key:string)=>sql<string>`${items.data}->>${key}`;
+async function membership(tx:Tx,actor:Actor,userId=actor.userId){
+ const rows=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+  .where(and(eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,userId),eq(users.status,'active'),isNull(users.deletedAt),
+    inArray(tenantUsers.role,['owner','admin','member']))).limit(2).for('share');
+ if(rows.length!==1)throw missing();return rows[0].id;
+}
+async function find(tx:Tx,actor:Actor,type:string,key:string){
+ const [row]=await tx.select().from(items).where(and(...churchScope(actor.tenantId,type),eq(items.id,key))).limit(1);
+ return row;
+}
+function safelyFuture(date:unknown,time:unknown){
+ // Use the earliest possible UTC occurrence, as the existing member intent does.
+ // The recorded group clock has no known time zone.
+ return day.safeParse(date).success&&clock.safeParse(time).success&&Date.parse(String(date)+'T'+String(time)+':00Z')-14*3600000>Date.now();
+}
+async function exact(tx:Tx,actor:Actor,groupId:string,meetingId:string){
+ const group=await find(tx,actor,'church_small_group',groupId),meeting=await find(tx,actor,'church_group_meeting',meetingId);
+ if(!group||!meeting||group.status!=='active'||meeting.data.groupId!==group.id)throw missing();
+ return {group,meeting};
+}
+async function canChange(tx:Tx,actor:Actor,m:Row){
+ if(m.status!=='planned'||!safelyFuture(m.data.date,m.data.time))return false;
+ const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_attendance'),eq(field('meetingId'),m.id))).limit(1);
+ return rows.length===0;
+}
+async function verifyDate(tx:Tx,actor:Actor,meeting:Row,date:string,time:string){
+ if(!await canChange(tx,actor,meeting)||!safelyFuture(date,time))
+   throw new Refusal(409,'Only future planned meetings without attendance can change here; both recorded starts must be in the future even at the earliest possible UTC occurrence.');
+ if(meeting.data.date===date&&meeting.data.time===time)throw new Refusal(409,'Choose a changed recorded date or start time.');
+ const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),ne(items.id,meeting.id),
+   eq(field('groupId'),String(meeting.data.groupId)),eq(field('date'),date),eq(field('time'),time))).limit(1);
+ if(rows.length)throw new Refusal(409,'This group already has a meeting at that exact recorded date and time.');
+}
+function summary(row:Row){
+ return {id:row.id,version:row.version,status:row.status,groupId:row.data.groupId,groupVersion:row.data.groupVersion,
+  meetingId:row.data.meetingId,meetingVersion:row.data.meetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,
+  date:row.data.date,time:row.data.time,requestId:row.data.requestId};
+}
+function receipt(row:Row){
+ return {id:row.id,changeId:row.data.changeId,fromVersion:row.data.changeVersion,resultVersion:row.data.resultVersion,
+  meetingId:row.data.meetingId,originalMeetingVersion:row.data.originalMeetingVersion,resultMeetingVersion:row.data.resultMeetingVersion,
+  oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time,action:row.data.action,requestId:row.data.requestId,
+  recordedAt:row.createdAt.toISOString()};
+}
+export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasManagerAccess:(r:unknown)=>boolean){
+ const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember],bodyLimit:4096};
+ const managerOpts={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+ async function auth(request:unknown,manager=false){
+  const r=request as {tenantContext?:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string;status?:string};user:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+  if(!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!r.authTokenFingerprint||
+    !['owner','admin','member'].includes(r.tenantContext.membershipRole??'')||(manager&&!hasManagerAccess(request))||
+    (r.authSession?.sessionType==='module'&&r.authSession.moduleId!==slug)||!await tenantHasModuleEntitlement(r.tenantContext.tenantId,slug))throw missing();
+  return {tenantId:r.tenantContext.tenantId,userId:r.user.id};
+ }
+ function fail(reply:FastifyReply,error:unknown){
+  if(error instanceof Refusal)return reply.code(error.status).send({error:error.message});
+  if(error instanceof z.ZodError)return reply.code(400).send({error:'Check the exact group meeting dates and action.'});
+  return reply.code(503).send({error:'The exact schedule change could not be verified.'});
+ }
+ app.get(base+'/leader/:groupId/:meetingId',opts,async(request,reply)=>{
+  try{
+   const actor=await auth(request),input=z.object({groupId:id,meetingId:id}).strict().parse(request.params);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const membershipId=await membership(tx,actor),{group,meeting}=await exact(tx,actor,input.groupId,input.meetingId);
+    if(group.data.leaderUserId!==actor.userId)throw missing();
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.createdByUserId,actor.userId),
+      eq(field('leaderMembershipId'),membershipId),eq(field('groupId'),group.id),eq(field('meetingId'),meeting.id)))
+      .orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+    if(rows.length>50)throw new Refusal(409,'Meeting change history exceeds this review limit.');
+    return {basis:{groupId:group.id,groupVersion:group.version,meetingId:meeting.id,meetingVersion:meeting.version},
+      date:meeting.data.date,time:meeting.data.time,canRequest:await canChange(tx,actor,meeting),requests:rows.map(summary)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/leader/request',opts,async(request,reply)=>{
+  try{
+   const actor=await auth(request),input=proposal.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor),{group,meeting}=await exact(tx,actor,input.groupId,input.meetingId);
+    if(group.data.leaderUserId!==actor.userId)throw missing();
+    const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.createdByUserId,actor.userId),
+      eq(field('requestId'),input.requestId))).limit(2);
+    if(known.length){
+      if(known.length!==1||known[0].data.leaderMembershipId!==memberId||Object.entries(input).some(([key,value])=>known[0].data[key]!==value))throw stale();
+      return {change:summary(known[0])};
+    }
+    if(group.version!==input.groupVersion||meeting.version!==input.meetingVersion)throw stale();
+    await verifyDate(tx,actor,meeting,input.date,input.time);
+    const pending=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.status,'pending'),
+      eq(field('meetingId'),meeting.id),eq(field('meetingVersion'),String(meeting.version)))).limit(1);
+    if(pending.length)throw new Refusal(409,'This exact meeting already has a proposed change.');
+    const [row]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+      itemType:'industry_v1:'+kind,title:'Private group schedule proposal',status:'pending',
+      data:{...input,leaderMembershipId:memberId,oldDate:meeting.data.date,oldTime:meeting.data.time}}).returning();
+    return {change:summary(row)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/manager',managerOpts,async(request,reply)=>{
+  try{
+   const actor=await auth(request,true);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await membership(tx,actor);
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.status,'pending'))).orderBy(desc(items.createdAt)).limit(101);
+    if(rows.length>100)throw new Refusal(409,'Too many unresolved schedule proposals for this desk.');
+    const changes=[];
+    for(const row of rows){
+     const group=await find(tx,actor,'church_small_group',String(row.data.groupId)),meeting=await find(tx,actor,'church_group_meeting',String(row.data.meetingId));
+     if(!group||!meeting||meeting.data.groupId!==group.id)continue;
+     changes.push({...summary(row),group:group.title,meeting:meeting.title,canApprove:row.createdByUserId!==actor.userId&&
+       group.status==='active'&&group.version===row.data.groupVersion&&group.data.leaderUserId===row.createdByUserId&&meeting.version===row.data.meetingVersion&&await canChange(tx,actor,meeting)});
+    }
+    return {changes};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ for(const manager of [false,true]){
+  const path=base+(manager?'/manager/decision':'/leader/decision');
+  app.post(path,manager?managerOpts:opts,async(request,reply)=>{
+   try{
+    const actor=await auth(request,manager),input=decision.parse(request.body);
+    if(manager&&input.action==='withdraw'||!manager&&input.action!=='withdraw')throw missing();
+    return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);const actorMembership=await membership(tx,actor);
+     const row=await find(tx,actor,kind,input.changeId);
+     if(!row)throw missing();
+     if(!manager){
+      const {group}=await exact(tx,actor,String(row.data.groupId),String(row.data.meetingId));
+      if(group.data.leaderUserId!==actor.userId||row.createdByUserId!==actor.userId||row.data.leaderMembershipId!==actorMembership)throw missing();
+     }else if(row.createdByUserId===actor.userId)throw missing();
+     const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,receiptKind),eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(2);
+     if(known.length){
+      if(known.length!==1||Object.entries(input).some(([key,value])=>known[0].data[key]!==value)||known[0].data.actorMembershipId!==actorMembership)throw stale();
+      return {receipt:receipt(known[0])};
+     }
+     if(row.status!=='pending'||row.version!==input.changeVersion)throw stale();
+     let resultMeetingVersion=null;
+     if(input.action==='approve'){
+      const {group,meeting}=await exact(tx,actor,String(row.data.groupId),String(row.data.meetingId));
+      if(group.version!==row.data.groupVersion||group.data.leaderUserId!==row.createdByUserId||meeting.version!==row.data.meetingVersion||
+        meeting.data.date!==row.data.oldDate||meeting.data.time!==row.data.oldTime||!row.createdByUserId||
+        await membership(tx,actor,row.createdByUserId)!==row.data.leaderMembershipId)throw stale();
+      await verifyDate(tx,actor,meeting,String(row.data.date),String(row.data.time));
+      const data=churchContract.church_group_meeting.parse({...meeting.data,date:row.data.date,time:row.data.time});
+      const [saved]=await tx.update(items).set({data,version:meeting.version+1,updatedAt:new Date()}).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
+        eq(items.id,meeting.id),eq(items.version,meeting.version),eq(items.status,'planned'))).returning({version:items.version});
+      if(!saved)throw stale();resultMeetingVersion=saved.version;
+     }
+     const status=input.action==='approve'?'approved':input.action==='reject'?'rejected':'withdrawn';
+     const [next]=await tx.update(items).set({status,version:row.version+1,updatedAt:new Date()}).where(and(...churchScope(actor.tenantId,kind),
+       eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'pending'))).returning({version:items.version});
+     if(!next)throw stale();
+     const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,itemType:'industry_v1:'+receiptKind,
+       title:'Private group schedule decision',status:'recorded',data:{...input,actorMembershipId:actorMembership,resultVersion:next.version,meetingId:row.data.meetingId,
+       originalMeetingVersion:row.data.meetingVersion,resultMeetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time}}).returning();
+     return {receipt:receipt(saved)};
+    });
+   }catch(e){return fail(reply,e);}
+  });
+ }
+ app.get(base+'/manager/receipt/:requestId',managerOpts,async(request,reply)=>{
+  try{
+   const actor=await auth(request,true),{requestId}=z.object({requestId:id}).strict().parse(request.params);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor);
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,receiptKind),eq(items.createdByUserId,actor.userId),
+      eq(field('requestId'),requestId),eq(field('actorMembershipId'),memberId))).limit(2);
+    if(rows.length!==1)throw missing();return {receipt:receipt(rows[0])};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+}

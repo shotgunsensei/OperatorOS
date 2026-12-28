@@ -4,6 +4,7 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import { ChurchGroupAvailabilityLeader } from './ChurchGroupAvailability';
+import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager} from './ChurchGroupScheduleChange';
 import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
@@ -28,8 +29,8 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   if(!response.ok)throw new Failure(response.status,typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
-export function ChurchSmallGroupCoordinator({records,disabled,create,update,run}:{
-  records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,onScheduleChanged}:{
+  records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onScheduleChanged?:()=>void;
 }) {
   const [scheduled,setScheduled]=useState<{groupId:string;title:string}|null>(null);
   function schedule(event:FormEvent<HTMLFormElement>,group:IndustryRecord){
@@ -57,6 +58,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run}
     <summary>Adult small group coordination</summary>
     <p>Assign an existing adult group leader by the exact ID of their organization account. Only that leader can run their group meetings; this does not grant full Church Ops access.</p>
     <Link href="/church-small-groups">My assigned small groups</Link>
+    <ChurchGroupScheduleChangeManager disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
     <form aria-label="Create adult small group" onSubmit={e=>submit(e,'church_small_group','active',f=>String(f.get('title')),
       f=>({leaderUserId:String(f.get('leader')).trim()}))}>
       <label>Group name <input name="title" required maxLength={160}/></label>
@@ -272,6 +274,7 @@ export default function ChurchSmallGroupLeader() {
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
       <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
+      <ChurchGroupScheduleChangeLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending} onRefresh={()=>void run(async()=>{await openGroup(selected!);await openMeeting(selected!.id,view.meeting.id);})}/>
       {view.meeting.status==='planned'&&<ChurchGroupAvailabilityLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending}/>}
       <ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>
       <div style={{display:'grid',gap:8}}>
