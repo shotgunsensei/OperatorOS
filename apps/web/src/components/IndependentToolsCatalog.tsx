@@ -6,6 +6,7 @@ import { useAuth } from './AuthProvider';
 import { useTenant, type TenantSummary } from './TenantProvider';
 import { toolModulesApi } from '@/lib/auth';
 import { colors } from '@/lib/design-tokens';
+import OfficeExitDeliveryDesk from './OfficeExitDeliveryDesk';
 import AppLogo from './AppLogo';
 import CatalogAppArtwork from './CatalogAppArtwork';
 
@@ -77,6 +78,7 @@ export default function IndependentToolsCatalog() {
             <p style={{ margin: '0 0 12px', fontSize: 14, lineHeight: 1.6, color: colors.textDim }}>{descriptions[tool.slug]}</p>
             <p style={{ margin: '0 0 10px', color: colors.text, fontSize: 15 }}>$99 USD once for your entire tenant.</p>
             <p style={{ margin: 0, color: colors.textMuted, fontSize: 13 }}>Purchase and download are not open yet. Future major-version coverage has not been decided.</p>
+            {tool.slug==='officeexit'&&visible?.data?.purchaseEligibility.eligible&&tenantId&&<OfficeExitDeliveryDesk key={tenantId+':'+user?.id} tenantId={tenantId}/>}
           </article>
         ))}
       </div>

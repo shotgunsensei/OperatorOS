@@ -134,6 +134,16 @@ export async function registerToolModuleRoutes(app: FastifyInstance, configurati
       throw error;
     }
   });
+  app.get('/v1/tools/officeexit/delivery-readiness', { preHandler: [authenticate] }, async (request, reply) => {
+    const context=await ownerContext(request,reply);if(!context)return;
+    try{
+      const orders=await store.readOfficeExitDeliveryEvidence(context.tenantId,context.userId);
+      return {tenantId:context.tenantId,checkedAt:new Date().toISOString(),orders,configuration:{
+        checkoutConfigured:configuration.checkout.enabled&&!!configuration.checkout.offers.officeexit,
+        linkingConfigured:configuration.officeexitLink.enabled,deliveryConfigured:configuration.officeexitDelivery?.enabled===true,
+        artifactConfigured:!!configuration.artifacts?.officeexit}};
+    }catch(error){if(error instanceof store.ToolPurchaseStoreError)return reply.code(error.statusCode).send({code:error.code});return reply.code(503).send({code:'TOOL_DELIVERY_EVIDENCE_UNAVAILABLE'});}
+  });
   app.get('/v1/tools/officeexit/link-configuration', { preHandler: [authenticate] }, async (request, reply) => {
     const context = await ownerContext(request, reply);
     if (!context) return;

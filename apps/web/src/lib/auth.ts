@@ -66,6 +66,10 @@ async function apiDownload(path: string, options: RequestInit = {}): Promise<Blo
 export const toolModulesApi = {
   catalog: (tenantId: string, signal?: AbortSignal): Promise<ToolModuleCatalogResponse> =>
     apiFetch('/tools/catalog', { cache: 'no-store', signal, headers: { 'X-Tenant-Id': tenantId } }),
+  officeexitDeliveryReadiness: (tenantId: string, signal?: AbortSignal): Promise<{
+    tenantId:string;checkedAt:string;orders:{purchaseId:string;revision:number;purchaseState:'pending'|'paid'|'refunded'|'disputed'|'cancelled';mode:'test'|'live';policyReviewRequired:boolean;purchaseUpdatedAt:string;deliveryState:'not_expected'|'missing'|'revision_unverified'|'pending'|'leased'|'delivered'|'dead';deliveryAttempts:number|null;deliveryUpdatedAt:string|null}[];
+    configuration:{checkoutConfigured:boolean;linkingConfigured:boolean;deliveryConfigured:boolean;artifactConfigured:boolean};
+  }> => apiFetch('/tools/officeexit/delivery-readiness',{cache:'no-store',signal,headers:{'X-Tenant-Id':tenantId}}),
   officeexitLinkConfiguration: (tenantId: string, signal?: AbortSignal): Promise<{ enabled: boolean; tenantId: string; officeexitOrigin?: string }> =>
     apiFetch('/tools/officeexit/link-configuration', { cache: 'no-store', signal, headers: { 'X-Tenant-Id': tenantId } }),
   resolveOfficeexitLink: (tenantId: string, requestId: string, signal?: AbortSignal): Promise<{
