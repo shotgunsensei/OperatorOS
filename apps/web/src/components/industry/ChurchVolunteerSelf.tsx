@@ -95,6 +95,68 @@ function RoleMaterial({pack}:{pack:ChurchRoleMaterial}){
     {pack.sections.map(section=><div key={section.title}><h5>{section.title}</h5><ul>{section.items.map(item=><li key={item}>{item}</li>)}</ul></div>)}
   </section>;
 }
+type MaterialRequest={id:string;requestId:string;version:number;status:'requested'|'fulfilled'|'declined';step:Step;
+  decisionId:string|null;fulfilledBriefId:string|null};
+type MaterialDesk={coverageId:string;coverageVersion:number;serviceVersion:number;requests:MaterialRequest[];publishedSteps:Step[];mayRequest:boolean;mayDecide:boolean};
+export function ChurchRoleMaterialRequest({tenantId,coverageId,coverageVersion,serviceVersion,managerView,disabled}:{
+  tenantId:string;coverageId:string;coverageVersion:number;serviceVersion:number;managerView:boolean;disabled:boolean;
+}){
+  const [desk,setDesk]=useState<MaterialDesk|null>(null),[step,setStep]=useState<Step|''>(''),[working,setWorking]=useState(false),[error,setError]=useState('');
+  const [message,setMessage]=useState(''),[confirmed,setConfirmed]=useState(false);
+  const [pending,setPending]=useState<{requestId:string;step:Step}|{decisionId:string;materialRequestId:string;requestVersion:number;decision:'fulfill'|'decline'}|null>(null);
+  const gate=useRef(false),epoch=useRef(0);
+  const path=(managerView?'/role-material-request-admin/':'/role-material-request/')+coverageId,exact={coverageVersion,serviceVersion};
+  useEffect(()=>{const clear=()=>{epoch.current++;setDesk(null);setStep('');setPending(null);setConfirmed(false);setMessage('');setError('');};
+    clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+    return()=>{epoch.current++;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};
+  },[tenantId,coverageId,coverageVersion,serviceVersion]);
+  async function run(work:(current:()=>boolean)=>Promise<void>){
+    if(disabled||gate.current||!navigator.onLine||getActiveTenantId()!==tenantId)return;
+    gate.current=true;setWorking(true);setError('');const captured=epoch.current,current=()=>captured===epoch.current&&getActiveTenantId()===tenantId;
+    try{await work(current);}catch(e){if(current())setError(e instanceof Error?e.message:'Could not verify the material request.');}
+    finally{gate.current=false;setWorking(false);}
+  }
+  async function load(current:()=>boolean){
+    const next=await request<MaterialDesk>(tenantId,path+'?'+new URLSearchParams({coverageVersion:String(coverageVersion),serviceVersion:String(serviceVersion)}));
+    if(next.coverageId!==coverageId||next.coverageVersion!==coverageVersion||next.serviceVersion!==serviceVersion||
+      !Array.isArray(next.requests)||!Array.isArray(next.publishedSteps)||!next.requests.every(r=>Object.hasOwn(stepLabels,r.step)))throw Error('Exact role material request could not be reviewed.');
+    if(current()){setDesk(next);setConfirmed(false);}
+  }
+  function submit(cmd:NonNullable<typeof pending>){
+    setPending(cmd);void run(async current=>{
+      const {request:result}=await request<{request:MaterialRequest}>(tenantId,path,{...exact,...cmd,confirmed:true});
+      const matches=!!result?.id&&('requestId' in cmd?result.requestId===cmd.requestId&&result.step===cmd.step&&result.status==='requested':
+        result.id===cmd.materialRequestId&&result.decisionId===cmd.decisionId&&result.version===cmd.requestVersion+1&&result.status===(cmd.decision==='fulfill'?'fulfilled':'declined'));
+      if(!matches)throw Error('Request result not verified. Retry the same action.');
+      if(current()){setPending(null);setStep('');setMessage('requestId' in cmd?'Internal instruction requested. No notice sent.':'Coordinator decision recorded.');await load(current);}
+    });
+  }
+  const active=desk?.requests.find(r=>r.status==='requested');
+  return <details><summary>{managerView?'Review volunteer instruction requests':'Request missing role instructions'}</summary>
+    <p>Fixed operational checklist only. No contact information, private notes, messages or additional access.</p>
+    <button type="button" disabled={working||disabled||!!pending} onClick={()=>void run(load)}>Load exact instruction requests</button>
+    {desk&&<><p>Published steps: {desk.publishedSteps.length?desk.publishedSteps.map(s=>stepLabels[s]).join(', '):'None'}</p>
+      {desk.requests.map(r=><p key={r.id}>{stepLabels[r.step]} · {r.status}{r.fulfilledBriefId?' · Published role brief '+r.fulfilledBriefId:''}</p>)}
+      {!managerView&&desk.mayRequest&&<form aria-label="Request a missing operational step" onSubmit={e=>{
+        e.preventDefault();if(step&&confirmed)submit({requestId:crypto.randomUUID(),step});
+      }}>
+        <label>Missing instruction <select value={step} disabled={working||disabled||!!pending} required onChange={e=>{setStep(e.target.value as Step|'');setConfirmed(false);}}>
+          <option value="">Choose missing step</option>{(Object.keys(stepLabels) as Step[]).filter(s=>!desk.publishedSteps.includes(s)).map(s=><option key={s} value={s}>{stepLabels[s]}</option>)}</select></label>
+        <label><input type="checkbox" checked={confirmed} disabled={working||disabled||!!pending} onChange={e=>setConfirmed(e.target.checked)}/> Request this exact missing internal instruction.</label>
+        <button type="submit" disabled={working||disabled||!step||!confirmed||!!pending}>Create instruction request</button>
+      </form>}
+      {managerView&&desk.mayDecide&&active&&<section aria-label="Independent instruction request decision">
+        <p>To fulfill this request, first publish a current role brief containing {stepLabels[active.step]} using the existing role brief editor above. Then reload this request.</p>
+        <label><input type="checkbox" checked={confirmed} disabled={working||disabled||!!pending} onChange={e=>setConfirmed(e.target.checked)}/> Confirm my exact coordinator decision. No message is sent.</label>
+        {(['fulfill','decline'] as const).map(decision=><button type="button" key={decision} disabled={working||disabled||!!pending||!confirmed||decision==='fulfill'&&!desk.publishedSteps.includes(active.step)}
+          onClick={()=>submit({decisionId:crypto.randomUUID(),materialRequestId:active.id,requestVersion:active.version,decision})}>{decision==='fulfill'?'Verify published instruction':'Decline instruction request'}</button>)}
+      </section>}
+    </>}
+    {pending&&<><button type="button" disabled={working||disabled} onClick={()=>submit(pending)}>Retry exact instruction action</button>
+      <button type="button" disabled={working} onClick={()=>{setPending(null);setDesk(null);setConfirmed(false);}}>Close uncertain review</button></>}
+    {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
+  </details>;
+}
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');
@@ -155,6 +217,8 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     {review&&(review.briefId?
       <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
       <button type="button" disabled={working||disabled||!steps.length||!adult} onClick={()=>void run(()=>change('publish'))}>Publish checked steps</button>)}
+    <ChurchRoleMaterialRequest key={tenantId+':'+slot.id+':'+slot.version+':'+service.version} tenantId={tenantId} coverageId={slot.id}
+      coverageVersion={slot.version} serviceVersion={service.version} managerView disabled={working||disabled}/>
     <p role="status">{message}</p>
   </details>;
 }
@@ -406,6 +470,9 @@ export default function ChurchVolunteerSelf() {
         onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
       {row.status==='confirmed'&&<button type="button" disabled={working||responseLocked}
         onClick={()=>void run(()=>openBrief(row))}>Open my role brief</button>}
+      {row.status==='confirmed'&&<ChurchRoleMaterialRequest key={scope+':'+row.coverageId+':'+row.coverageVersion+':'+row.serviceVersion}
+        tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion}
+        managerView={false} disabled={working||responseLocked}/>}
       {brief?.coverageId===row.coverageId&&brief.coverageVersion===row.coverageVersion&&brief.serviceVersion===row.serviceVersion&&
         row.status==='confirmed'&&<section aria-label="Current role brief">
         <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>

@@ -11,6 +11,7 @@ test('Private role brief opens only beside the current accepted assignment on a 
   const origin='http://127.0.0.1:41892',tenant='church-volunteer-fixture';
   const path='/api/modules/church-ops/industry-operations/volunteer-self';
   const audits:unknown[]=[],acknowledgeWrites:unknown[]=[];let published=true, revision=1,acknowledged=false;
+  let instruction:Record<string,unknown>|null=null;const instructionWrites:unknown[]=[];
   const firstBrief='5d246bbe-3d73-4505-a746-ef2b768fc00a',laterBrief='b9388633-76ac-4d31-9a0f-e453877a905b';
   const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
     service:'Sunday',date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'};
@@ -29,6 +30,15 @@ test('Private role brief opens only beside the current accepted assignment on a 
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     expect(route.request().headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===path)return route.fulfill({json:{assignments:audits.length?[{...row,status:'confirmed',coverageVersion:2+revision,serviceVersion:revision,time:revision===1?'09:00':'10:30'}]:[row]}});
+    if(url.pathname===path+'/role-material-request/'+row.coverageId){
+      if(route.request().method()==='POST'){
+        const input=route.request().postDataJSON();instructionWrites.push(input);
+        instruction={id:'instruction-request',version:1,status:'requested',requestId:input.requestId,step:input.step,decisionId:null,fulfilledBriefId:null};
+        return route.fulfill({json:{request:instruction}});
+      }
+      return route.fulfill({json:{coverageId:row.coverageId,coverageVersion:2+revision,serviceVersion:revision,requests:instruction?[instruction]:[],
+        publishedSteps:['check-in','reset-station'],mayRequest:!instruction,mayDecide:false}});
+    }
     if(url.pathname===path+'/brief/'+row.coverageId+'/acknowledge'){
       acknowledgeWrites.push(route.request().postDataJSON());acknowledged=true;
       return route.fulfill({json:{briefId:revision===1?firstBrief:laterBrief,acknowledgment:{id:'ack-private',recordedAt:'2027-12-05T09:00:00.000Z'}}});
@@ -55,6 +65,14 @@ test('Private role brief opens only beside the current accepted assignment on a 
   await expect(page.getByRole('status').filter({hasText:'Receipt:'})).toContainText('Receipt: one-receipt');
   await expect(page.getByText('2027-12-05 at 09:00 · Sanctuary · Confirmed')).toBeVisible();
   expect(audits).toHaveLength(1);
+  await page.getByText('Request missing role instructions',{exact:true}).click();
+  await page.getByRole('button',{name:'Load exact instruction requests'}).click();
+  const requestForm=page.getByRole('form',{name:'Request a missing operational step'});
+  await requestForm.getByLabel('Missing instruction').selectOption('check-equipment');
+  await requestForm.getByRole('checkbox').check();
+  await requestForm.getByRole('button',{name:'Create instruction request'}).click();
+  await expect(page.getByText('Internal instruction requested. No notice sent.')).toBeVisible();
+  expect(instructionWrites).toEqual([{coverageVersion:3,serviceVersion:1,requestId:expect.any(String),step:'check-equipment',confirmed:true}]);
   await page.getByRole('button',{name:'Open my role brief'}).click();
   await expect(page.getByRole('region',{name:'Current role brief'})).toContainText('Reset your station before you leave');
   const review=page.getByRole('region',{name:'Current role brief'});

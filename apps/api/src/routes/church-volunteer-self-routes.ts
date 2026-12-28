@@ -255,6 +255,79 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     }
     return {brief,steps:stored.data,linkId:link.id,acceptanceId:receipt.id,material};
   }
+  // Exact confirmed adult can request a missing fixed practical instruction.
+  // The manager fulfills only by separately publishing the actual role brief.
+  const requestKind='volunteer_role_material_request';
+  const materialStep=z.enum(['check-in','check-equipment','review-cues','reset-station']);
+  const requestMaterial=z.object({coverageVersion:version,serviceVersion:version,requestId:uuid,step:materialStep,confirmed:z.literal(true)}).strict();
+  const decideMaterial=z.object({coverageVersion:version,serviceVersion:version,materialRequestId:uuid,requestVersion:version,decisionId:uuid,
+    decision:z.enum(['fulfill','decline']),confirmed:z.literal(true)}).strict();
+  async function requestDesk(tx:Tx,actor:Actor,coverageId:string,expected:{coverageVersion:number;serviceVersion:number},managerView:boolean){
+    await member(tx,actor);
+    const {coverage,service}=await currentRole(tx,actor,coverageId);
+    if(coverage.version!==expected.coverageVersion||service.version!==expected.serviceVersion)throw badState('This exact service assignment changed.');
+    const binding=await packAuthority(tx,actor,coverage,service);
+    if(!managerView&&binding.packRecipientId!==actor.userId)throw notFound();
+    const brief=await latestBrief(tx,actor,coverageId);
+    const active=brief&&applies(brief,coverage.version,service.version)&&brief.data.adultRoleAttested===true&&
+      (!brief.data.materialPackId||matchesPackBinding(brief,binding))?brief:null;
+    const steps=active?materialSteps.parse(String(active.data.steps).split(',')):[];
+    const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,requestKind),eq(json('coverageId'),coverageId),
+      eq(items.createdByUserId,binding.packRecipientId),sql`${items.data}->>'coverageVersion'=${String(coverage.version)}`,
+      sql`${items.data}->>'serviceVersion'=${String(service.version)}`,sql`${items.data}->>'packMembershipId'=${binding.packMembershipId}`,
+      sql`${items.data}->>'packLinkId'=${binding.packLinkId}`,sql`${items.data}->>'packAcceptanceId'=${binding.packAcceptanceId}`)).limit(17);
+    if(rows.length>16||rows.filter(r=>r.status==='requested').length>1)throw badState('Current material requests require individual coordinator review.');
+    return {coverage,service,binding,active,steps,rows};
+  }
+  const materialRequestView=(r:typeof items.$inferSelect)=>({id:r.id,requestId:r.data.requestId,version:r.version,status:r.status,step:r.data.step,
+    decisionId:r.data.decisionId||null,fulfilledBriefId:r.data.fulfilledBriefId||null});
+  for(const managerView of [false,true]){
+    const path=base+(managerView?'/role-material-request-admin/':'/role-material-request/')+':coverageId',options=managerView?manager:home;
+    const checked=async(request:unknown,actor:Actor)=>{
+      const context=request as {tenantContext?:{viaPlatformRole?:boolean;membershipRole?:string};authTokenFingerprint?:string};
+      if(!context.authTokenFingerprint||context.tenantContext?.viaPlatformRole||!['owner','admin','member'].includes(context.tenantContext?.membershipRole??'')||
+        managerView&&!hasManagerAccess(request)||!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+    };
+    app.get(path,options,async(request,reply)=>{try{
+      const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params),expected=briefRead.parse(request.query);
+      await checked(request,actor);
+      return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const current=await requestDesk(tx,actor,coverageId,expected,managerView);
+        return {coverageId,...expected,requests:current.rows.map(materialRequestView),publishedSteps:current.steps,
+          mayRequest:!managerView&&!current.rows.some(r=>r.status==='requested')&&current.rows.length<16,
+          mayDecide:managerView&&current.binding.packRecipientId!==actor.userId};
+      });
+    }catch(e){return failure(reply,e);}});
+    app.post(path,options,async(request,reply)=>{try{
+      const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params),
+        input=managerView?decideMaterial.parse(request.body):requestMaterial.parse(request.body);
+      await checked(request,actor);
+      return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const current=await requestDesk(tx,actor,coverageId,input,managerView);
+        if('decision' in input){
+          if(current.binding.packRecipientId===actor.userId)throw badState('A different coordinator must review this request.');
+          const row=current.rows.find(r=>r.id===input.materialRequestId);
+          if(!row)throw notFound();
+          const target=input.decision==='fulfill'?'fulfilled':'declined';
+          if(row.data.decisionId===input.decisionId&&row.status===target&&row.version===input.requestVersion+1&&row.data.decidedBy===actor.userId)
+            return {request:materialRequestView(row)};
+          if(row.status!=='requested'||row.version!==input.requestVersion)throw badState('The request changed. Reopen it.');
+          if(input.decision==='fulfill'&&(!current.active||!current.steps.includes(row.data.step as z.infer<typeof materialStep>)))
+            throw badState('Publish the exact requested step in the current adult role brief before marking the request fulfilled.');
+          const [saved]=await tx.update(items).set({status:target,version:row.version+1,updatedAt:new Date(),data:{...row.data,
+            decisionId:input.decisionId,decidedBy:actor.userId,fulfilledBriefId:input.decision==='fulfill'?current.active!.id:null}}).where(and(
+              ...scope(actor.tenantId,requestKind),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'requested'))).returning();
+          if(!saved)throw badState('The request changed.');return {request:materialRequestView(saved)};
+        }
+        const old=current.rows.find(r=>r.data.requestId===input.requestId);
+        if(old){if(old.data.step!==input.step)throw badState('This request reference was already used.');return {request:materialRequestView(old)};}
+        if(current.rows.length>=16||current.rows.some(r=>r.status==='requested')||current.steps.includes(input.step))
+          throw badState('An open request or an already-published instruction exists. Review the current role brief.');
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:'+requestKind,
+          title:'Private adult operational instruction request',status:'requested',data:{coverageId,...input,...current.binding}}).returning();
+        return {request:materialRequestView(saved)};
+      });
+    }catch(e){return failure(reply,e);}});
+  }
+
   const acknowledgementKind='volunteer_role_brief_acknowledgment';
   const ackInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,acknowledged:z.literal(true),materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict();
   async function briefAcknowledgment(tx:Tx,actor:Actor,briefId:string){
