@@ -117,6 +117,28 @@ export async function readRegisterPickupBoard(s:Scope) {
   });
 }
 
+// A staff-only operational queue; the customer-facing ready display stays anonymous ready-only.
+export async function readRegisterPickupStaffQueue(s:Scope){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);
+    const result=await tx.execute<{code:string;state:'preparing'|'ready'|'collected'|'dismissed'|'refunded'|'drawer-closed'|'expired'|'unavailable';
+      waitingMinutes:number;canCollect:boolean;canDismiss:boolean}>(sql`
+      SELECT e.code,CASE WHEN e.terminal_action IN ('collected','dismissed') THEN e.terminal_action
+        WHEN EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) THEN 'refunded'
+        WHEN d.closed_at IS NOT NULL THEN 'drawer-closed'
+        WHEN p.posted_at<=statement_timestamp()-${openWindow} THEN 'expired'
+        WHEN NOT COALESCE((${eligible}),false) THEN 'unavailable'
+        WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state,
+        greatest(0,floor(extract(epoch FROM statement_timestamp()-e.admitted_at)/60))::int AS "waitingMinutes",
+        COALESCE((${live}) AND (${eligible}) AND (${ready}),false)::boolean AS "canCollect",
+        (${live})::boolean AS "canDismiss"
+      ${entryJoin} WHERE ${entriesScope(s)} AND e.admitted_at>statement_timestamp()-${openWindow}
+      ORDER BY (e.terminal_action IS NOT NULL),CASE WHEN e.terminal_action IS NULL THEN e.admitted_at END ASC,
+        CASE WHEN e.terminal_action IS NOT NULL THEN e.terminal_at END DESC,e.code LIMIT 61`);
+    return {entries:result.rows.slice(0,60),truncated:result.rows.length>60};
+  });
+}
+
 /** Read one anonymous code in the existing station grant and pickup window. */
 export async function readRegisterPickupStatus(s:Scope,code:string) {
   return db.transaction(async tx=>{
