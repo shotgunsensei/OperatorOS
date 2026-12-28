@@ -109,7 +109,13 @@ test('Script Ops and SnapProof expose only qualified, non-executing handoffs', (
   const scripts = read('apps/web/src/components/module-shells/NinjamationShell.tsx');
   const snap = read('apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx');
 
-  assert.match(scripts, /reviewedScriptIdentity\(detail\.script\) && \(\s*<div[^>]*>\s*<OutcomeWorkflowAction\s+workflowKey="ninjamation\.script_to_techdeck"/);
+  const guardedHandoff = /reviewedScriptIdentity\(detail\.script\)\s*&&\s*\(\s*<div[^>]*>\s*<ScriptOpsRunbookReceipt\s+key=\{detail\.script\.id\s*\+\s*":"\s*\+\s*detail\.script\.currentVersionNumber\}\s+edition=\{reviewedScriptIdentity\(detail\.script\)!\}\s*\/>\s*<OutcomeWorkflowAction\s+workflowKey="ninjamation\.script_to_techdeck"([\s\S]*?)\/>\s*<\/div>\s*\)\}/.exec(scripts);
+  assert.ok(guardedHandoff, 'Exact receipt and runbook handoff both require the approved current script edition');
+  assert.equal([...scripts.matchAll(/<ScriptOpsRunbookReceipt\b/g)].length, 1);
+  assert.equal([...scripts.matchAll(/workflowKey="ninjamation\.script_to_techdeck"/g)].length, 1);
+  assert.match(guardedHandoff[1], /aggregateId=\{detail\.script\.id\}/);
+  assert.match(guardedHandoff[1], /sourceVersion=\{detail\.script\.currentVersionNumber\s*\?\?\s*detail\.script\.version\}/);
+  assert.match(guardedHandoff[1], /disabled=\{!canWrite\}/);
   const approved = { id: 'script-a', status: 'approved', syncState: 'active', currentVersionNumber: 1, contentSha256: 'a'.repeat(64) };
   assert.equal(reviewedScriptIdentity(approved)?.id, approved.id);
   assert.equal(reviewedScriptIdentity({ ...approved, status: 'pending' }), null);

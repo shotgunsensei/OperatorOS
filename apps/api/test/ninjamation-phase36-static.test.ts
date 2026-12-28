@@ -28,7 +28,7 @@ test('Phase 36 exposes complete tenant-scoped library, ownership, generation, sy
 
 test('Phase 36 GitHub sync is fixed-source, commit-provenanced, incremental, and non-destructive', () => {
   assert.match(catalog, /shotgunsensei\/AutomationPacks/);
-  assert.match(catalog, /ca0e55fd086f6751a43964927166bfa69db012b6/);
+  assert.match(catalog, /9abc598855ef8e018ac1b1513f76fa29fb4f267c/);
   assert.match(catalog, /redirect: 'error'/);
   assert.match(catalog, /AbortSignal\.timeout/);
   assert.match(sync, /action = wasDeprecated \? 'restored' : 'updated'/);

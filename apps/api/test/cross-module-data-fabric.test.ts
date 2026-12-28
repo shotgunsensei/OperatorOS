@@ -17,9 +17,10 @@ let app: any;
 let signToken: any;
 const createdModuleIds: string[] = [];
 const reviewedContent='Write-Output "Synthetic reviewed catalog fixture only"';
-const reviewedEntry={repository:'shotgunsensei/AutomationPacks',branch:'main',commit:'ca0e55fd086f6751a43964927166bfa69db012b6',path:'packs/powershell/synthetic-proof.ps1',
+const reviewedEntry={repository:'shotgunsensei/AutomationPacks',branch:'main',commit:'9abc598855ef8e018ac1b1513f76fa29fb4f267c',path:'packs/powershell/synthetic-proof.ps1',
   content:reviewedContent,blob:createHash('sha1').update(`blob ${Buffer.byteLength(reviewedContent)}\0`).update(reviewedContent).digest('hex'),contentSha256:createHash('sha256').update(reviewedContent).digest('hex'),
   review:{reference:'synthetic-review-test',reviewer:'Synthetic human reviewer fixture',reviewedAt:'2026-01-01T00:00:00.000Z',license:'Apache-2.0',firstParty:true,redistributionApproved:true,decision:'approved',riskTier:'low',readOnlyIntent:true}};
+const receiptEntry={...reviewedEntry,path:'packs/powershell/synthetic-receipt-recovery.ps1'};
 const ordinaryContent='Write-Output "Synthetic separate ordinary draft"';
 const ordinaryEntry={...reviewedEntry,path:'packs/powershell/synthetic-ordinary-draft.ps1',content:ordinaryContent,
   blob:createHash('sha1').update(`blob ${Buffer.byteLength(ordinaryContent)}\0`).update(ordinaryContent).digest('hex'),contentSha256:createHash('sha256').update(ordinaryContent).digest('hex')};
@@ -76,7 +77,8 @@ before(async () => {
   await app.register(cookie,{ secret:'phase38-route-cookie-secret' });
   await registerCrossModuleDataFabricRoutes(app);
   const {registerNinjamationPhase36Routes}=await import('../src/routes/ninjamation-phase36-routes.js');
-  await registerNinjamationPhase36Routes(app,[reviewedEntry,ordinaryEntry]);
+  const {reviewedPlatformCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
+  await registerNinjamationPhase36Routes(app,[...reviewedPlatformCatalog,reviewedEntry,ordinaryEntry,receiptEntry]);
   await app.ready();
 });
 
@@ -1757,7 +1759,7 @@ test('Script Ops catalog handoff requires active immutable reviewed bytes and re
 
 test('platform reviewed exact catalog adoption is one tenant-admin action and native member download and runbook remain scoped',async()=>{
  const {resolveReviewedCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
- assert.equal(resolveReviewedCatalog().length,0);
+ assert.equal(resolveReviewedCatalog().length,1);
  for(const entry of [{...reviewedEntry,content:'Changed bytes'},{...reviewedEntry,contentSha256:'0'.repeat(64)},{...reviewedEntry,review:{...reviewedEntry.review,redistributionApproved:false}},{...reviewedEntry,review:{...reviewedEntry.review,riskTier:undefined}},{...reviewedEntry,review:{...reviewedEntry.review,riskTier:'high'}},{...reviewedEntry,review:{...reviewedEntry.review,readOnlyIntent:false}}])assert.equal(resolveReviewedCatalog([entry]).length,0);
  const [{manifestDigest}]=resolveReviewedCatalog([reviewedEntry]);
  const tenantId=owner.currentTenantId,base='/v1/modules/ninjamation/product/reviewed-catalog';
@@ -1792,4 +1794,81 @@ test('platform reviewed exact catalog adoption is one tenant-admin action and na
  const noCrossTenant=await app.inject({method:'GET',url:'/v1/modules/ninjamation/product/scripts/'+id,headers:{...bearer(foreign),'x-tenant-id':foreign.currentTenantId}});assert.ok([403,404].includes(noCrossTenant.statusCode),noCrossTenant.body);
  await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated',status='retired' WHERE tenant_id=${tenantId} AND id=${id}`);
  const stale=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(stale.statusCode,409,stale.body);
+});
+
+test('Script Ops exact runbook receipt recovery uses native saved records with no repeat handoff',async()=>{
+ const tenantId=owner.currentTenantId,headers={...bearer(owner,'ninjamation'),'x-tenant-id':tenantId},memberHeaders={...bearer(member,'ninjamation'),'x-tenant-id':tenantId};
+ const {resolveReviewedCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
+ const [{manifestDigest}]=resolveReviewedCatalog([receiptEntry]);
+ const adopted=await app.inject({method:'POST',url:'/v1/modules/ninjamation/product/reviewed-catalog/adopt',headers,payload:{manifestDigest,confirmed:true}});
+ assert.equal(adopted.statusCode,201,adopted.body);
+ const scriptId=adopted.json().scriptId,sha=receiptEntry.contentSha256,path='/v1/modules/ninjamation/scripts/'+scriptId+'/techdeck-package';
+ const get=(h=headers,version=1,hash=sha)=>app.inject({method:'GET',url:path+'?expectedVersion='+version+'&expectedSha256='+hash,headers:h});
+ const check=(r:{statusCode:number;body:string;json():any},s:number)=>{assert.equal(r.statusCode,s,r.body);return r.json();};
+ assert.equal(check(await get(),200).receipt,null);
+ check(await get(headers,2),409);check(await get(headers,1,'b'.repeat(64)),409);
+ const base='/v1/tenants/'+tenantId+'/modules/ninjamation/data-fabric';
+ const queued=check(await app.inject({method:'POST',url:base+'/workflows/ninjamation.script_to_techdeck',headers,payload:{aggregateId:scriptId,
+  sourceDeepLink:'/modules/ninjamation/scripts/'+scriptId,expectedSourceVersion:1,idempotencyKey:'receipt-recovery:'+scriptId,maxAttempts:1}}),202);
+ const fabric=await import('../src/lib/cross-module-data-fabric.js');await fabric.deliverDataFabricInbox(String(queued.run.inbox_id));
+ const created=check(await app.inject({method:'GET',url:base+'/runs/'+queued.run.id,headers}),200);
+ assert.equal(created.run.status,'completed');
+ const expected={runId:queued.run.id,runbookId:created.links.find((x:any)=>x.relationship==='non_executable_runbook_reference').destination_id,
+  evidenceId:created.links.find((x:any)=>x.relationship==='checksum_evidence').destination_id,
+  runbookPath:created.links.find((x:any)=>x.relationship==='non_executable_runbook_reference').destination_deep_link,
+  evidencePath:created.links.find((x:any)=>x.relationship==='checksum_evidence').destination_deep_link};
+ const counts=async()=>{
+  const out=await db.execute(sql`SELECT
+   (SELECT count(*)::int FROM shared_workflow_runs WHERE tenant_id=${tenantId}) AS runs,
+   (SELECT count(*)::int FROM shared_resource_links WHERE tenant_id=${tenantId}) AS links,
+   (SELECT count(*)::int FROM shared_domain_events WHERE tenant_id=${tenantId}) AS events,
+   (SELECT count(*)::int FROM techdeck_documents WHERE tenant_id=${tenantId}) AS docs,
+   (SELECT count(*)::int FROM techdeck_document_revisions WHERE tenant_id=${tenantId}) AS revisions,
+   (SELECT count(*)::int FROM techdeck_evidence WHERE tenant_id=${tenantId}) AS evidence,
+   (SELECT count(*)::int FROM ninjamation_downloads WHERE tenant_id=${tenantId}) AS downloads`);
+  return out.rows[0];
+ };
+ const before=await counts(),read=await get();
+ assert.equal(read.headers['cache-control'],'private, no-store');
+ assert.deepEqual(check(read,200),{tenantId,scriptId,expectedVersion:1,expectedSha256:sha,receipt:expected});
+ assert.doesNotMatch(read.body,/Synthetic reviewed catalog fixture only|actor_email|content|source_reference/);
+ assert.deepEqual(check(await get(),200).receipt,expected);
+ assert.deepEqual(check(await get(memberHeaders),200).receipt,expected);
+ assert.deepEqual(await counts(),before);
+ const foreignRead=await get({...bearer(foreign),'x-tenant-id':foreign.currentTenantId});assert.ok([403,404].includes(foreignRead.statusCode),foreignRead.body);
+ check(await get({...bearer(owner,'techdeck'),'x-tenant-id':tenantId}),403);
+ const mod=(await db.execute(sql`SELECT id FROM modules WHERE slug='techdeck'`)).rows[0];
+ await db.execute(sql`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES(${tenantId},${member.id},${String(mod.id)},'none')
+   ON CONFLICT(tenant_id,user_id,module_id) DO UPDATE SET access_level='none'`);
+ check(await get(memberHeaders),404);
+ await db.execute(sql`UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=${tenantId} AND user_id=${member.id} AND module_id=${String(mod.id)}`);
+ await db.execute(sql`UPDATE techdeck_documents SET minimum_role='admin' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
+ check(await get(memberHeaders),404);assert.deepEqual(check(await get(),200).receipt,expected);
+ await db.execute(sql`UPDATE techdeck_documents SET minimum_role='member' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
+ await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NOW() WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
+ check(await get(),404);
+ await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NULL WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
+ assert.deepEqual(check(await get(),200).receipt,expected);
+ await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated' WHERE tenant_id=${tenantId} AND id=${scriptId}`);
+ check(await get(),409);assert.deepEqual(await counts(),before);
+});
+
+test('actual owner-reviewed inventory edition remains exact through native tenant adoption and member library',async()=>{
+ const {resolveReviewedCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
+ const catalog=resolveReviewedCatalog();assert.equal(catalog.length,1);const [{script,evidence,manifestDigest}]=catalog;
+ assert.equal(evidence.path,'packs/reviewed/read-only/pack5_inventory_health.ps1');assert.equal(evidence.commit,'9abc598855ef8e018ac1b1513f76fa29fb4f267c');
+ assert.equal(evidence.blob,'678d3012ec862b5845e2a0e8599b5d6e4ae1f91e');assert.equal(evidence.contentSha256,'74886f8880804b17113a4098efd62e9f475796b6f78f4f635fc2687d30c8cf5d');
+ assert.equal(evidence.review.reference,'SNAP-20261227-INV-01');assert.equal(evidence.review.reviewer,'John T. Williams Jr.');assert.equal(evidence.review.riskTier,'low');assert.equal(script.staticAnalysis.findingCount,0);
+ const tenantId=owner.currentTenantId,base='/v1/modules/ninjamation/product/reviewed-catalog';
+ const headers={...bearer(owner,'ninjamation'),'x-tenant-id':tenantId},memberHeaders={...bearer(member,'ninjamation'),'x-tenant-id':tenantId};
+ const count=async()=>(await db.execute(sql`SELECT count(*)::int n FROM ninjamation_scripts WHERE tenant_id=${tenantId} AND source_path=${evidence.path}`)).rows[0].n;
+ assert.equal(await count(),0);const list=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(list.statusCode,200,list.body);assert.ok(list.json().entries.some((r:any)=>r.manifestDigest===manifestDigest));assert.doesNotMatch(list.body,/Get-CimInstance|ConvertTo-Json/);assert.equal(await count(),0);
+ const payload={manifestDigest,confirmed:true};assert.equal((await app.inject({method:'POST',url:base+'/adopt',headers:memberHeaders,payload})).statusCode,403);
+ const foreignAttempt=await app.inject({method:'POST',url:base+'/adopt',headers:{...bearer(foreign),'x-tenant-id':tenantId},payload});assert.ok([403,404].includes(foreignAttempt.statusCode));
+ const first=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(first.statusCode,201,first.body);const id=first.json().scriptId;const replay=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().scriptId,id);assert.equal(await count(),1);
+ const rows=await db.execute(sql`SELECT s.status,s.risk_tier,s.source_commit,s.source_blob_sha,s.source_license,v.content,v.content_sha256,v.provenance_json FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id WHERE s.id=${id} AND s.tenant_id=${tenantId}`);
+ assert.equal(rows.rows.length,1);const row=rows.rows[0];assert.equal(row.status,'approved');assert.equal(row.risk_tier,'low');assert.equal(row.source_commit,evidence.commit);assert.equal(row.source_blob_sha,evidence.blob);assert.equal(row.source_license,'Apache-2.0');assert.equal(row.content,script.content);assert.equal(row.content_sha256,evidence.contentSha256);assert.deepEqual(row.provenance_json.review,evidence.review);assert.equal(row.provenance_json.reviewedCatalogDigest,manifestDigest);
+ const witness=await db.execute(sql`SELECT count(*)::int n FROM ninjamation_reviews WHERE tenant_id=${tenantId} AND script_id=${id} AND decision='approved'`);assert.equal(witness.rows[0].n,1);
+ const download=await app.inject({method:'POST',url:'/v1/modules/ninjamation/product/scripts/'+id+'/download',headers:memberHeaders,payload:{expectedVersion:1,expectedSha256:evidence.contentSha256}});assert.equal(download.statusCode,200,download.body);assert.equal(download.body,script.content);
+ const denied=await app.inject({method:'GET',url:'/v1/modules/ninjamation/product/scripts/'+id,headers:{...bearer(foreign),'x-tenant-id':foreign.currentTenantId}});assert.ok([403,404].includes(denied.statusCode));
 });

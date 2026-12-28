@@ -5,7 +5,7 @@ import { isOperatorOSProductionArtifactTestEnvironment } from './shared-service-
 export const NINJAMATION_REPOSITORY = 'shotgunsensei/AutomationPacks';
 export const NINJAMATION_REPOSITORY_BRANCH = 'main';
 export const NINJAMATION_PHASE36_SOURCE_COMMIT = 'cca75338d04ed35b89f28d614eb51559735aa32f';
-export const NINJAMATION_PHASE36_CATALOG_COMMIT = 'ca0e55fd086f6751a43964927166bfa69db012b6';
+export const NINJAMATION_PHASE36_CATALOG_COMMIT = '9abc598855ef8e018ac1b1513f76fa29fb4f267c';
 
 export const NINJAMATION_LIBRARY_FORMATS = [
   'powershell', 'python', 'batch', 'bash', 'vbscript', 'javascript', 'typescript',
