@@ -400,6 +400,12 @@ test('Consignment manager releases only one exact verified archive and current s
    await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[originalData,originalGrant.grantId,tenant]);
    await reviewArchive();await expect(archiveDesk.getByText(/Authorization: released/)).toBeVisible();await archiveDesk.getByRole('checkbox').check();await archiveDesk.getByRole('button',{name:'Revoke archived statement access'}).click();await expect(archiveDesk.getByRole('status')).toHaveText('Exact archived statement access revoked.');
    expect((await own()).body.grants).toHaveLength(1);
+   // Restore the previously withdrawn archive independently, then withdraw the two exact selected grants together.
+   const reissue=await historyReview(corrected);expect((await api(page,tenant,admin,'POST',payload(corrected,reissue.body))).status).toBe(200);expect((await own()).body.grants).toHaveLength(2);
+   const offboard=page.getByText('Withdraw several archived statement authorizations',{exact:true});await offboard.click();
+   await page.getByLabel('Exact previous statement recipient account ID').fill(owner.id);await page.getByRole('button',{name:'Review current archived statement authorizations'}).click();
+   const group=page.getByRole('region',{name:'Exact archived statement authorizations'});await expect(group.getByText('2 currently active records')).toBeVisible();await group.getByRole('checkbox').nth(0).check();await group.getByRole('checkbox').nth(1).check();await group.getByRole('checkbox').nth(2).check();await group.getByRole('button',{name:'Revoke selected archived statements'}).click();
+   await expect(page.getByText('Confirmed 2 selected archived statement authorizations were revoked. Other access and financial records are untouched.')).toBeVisible();expect((await own()).body.grants).toEqual([]);
    await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
    const denied=await own();expect([200,404]).toContain(denied.status);if(denied.status===200)expect(denied.body.grants).toEqual([]);
    expect(await native()).toEqual(original);

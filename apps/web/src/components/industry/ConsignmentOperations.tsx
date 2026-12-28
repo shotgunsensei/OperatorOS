@@ -6,6 +6,7 @@ import { getActiveTenantId } from '@/lib/auth';
 import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
 import {ConsignorPayoutRelease} from './ConsignorPayoutPortal';
 import {ConsignorArchiveRelease} from './ConsignorArchivePortal';
+import ConsignorArchiveBatchRevocation from './ConsignorArchiveBatchRevocation';
 import {ConsignorRelease} from './ConsignorPortal';
 import {cashReviewExpiry} from './consignment-cash-change-preview';
 import {changeTenderDraft,emptyTenderDraft,reviewedTenderTotal,type CheckoutTenderDraft} from './consignment-quick-tender-total';
@@ -965,6 +966,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             </details>;
           })}
         </section>}
+        {ops.canManage&&!ops.refreshRequired&&!ops.working&&<ConsignorArchiveBatchRevocation key={tenantId+':'+statementOwner.id} tenant={tenantId} consignor={statementOwner} statements={closedPeriods} canEdit={canEdit}/>}
         {!closedPeriods.length&&<p>No closed statements for this consignor.</p>}
         {closedPeriods.map(r=><article style={panel} key={r.id}>
           <strong>Closed {String(r.data.month)}</strong>
