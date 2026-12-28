@@ -286,3 +286,34 @@ test('native TechDeck completed work records exact non-billable time and interna
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
  }
 });
+
+test('native TechDeck assigned waiting follow-up creates current due work and immutable internal reason',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await call('POST','/tickets',ownerA,{title:'Synthetic waiting follow-up',priority:'high',assignedToUserId:member.id,responseDeadline:'2090-01-01T10:00:00.000Z',resolutionDeadline:'2090-01-01T18:00:00.000Z'}),201);
+ const command=randomUUID(),path='/tickets/'+initial.id+'/followup/'+command;
+ const plan={expectedVersion:initial.version,expectedStatus:'open',dueAt:'2090-01-01T12:00:00.000Z',reason:'Waiting for synthetic device confirmation',reviewed:true};
+ try{
+  check(await call('PUT',path,viewer,plan),403);check(await call('PUT',path,ownerB,plan),404);check(await call('PUT',path,ownerA,plan),409);
+  check(await call('PUT',path,member,{...plan,expectedVersion:initial.version+1}),409);
+  const saved=check(await call('PUT',path,member,plan),201);
+  const waiting=check(await call('GET','/tickets/'+initial.id,member),200);
+  assert.equal(waiting.status,'waiting_on_client');assert.equal(waiting.version,initial.version+1);
+  assert.equal(waiting.responseDeadline,initial.responseDeadline);assert.equal(waiting.resolutionDeadline,initial.resolutionDeadline);
+  const list=check(await call('GET','/followups',member),200);assert.equal(list.entries.find((e:any)=>e.ticketId===initial.id).commandId,command);
+  assert.equal(list.entries.find((e:any)=>e.ticketId===initial.id).needsReview,false);
+  assert.ok(!check(await call('GET','/followups',ownerA),200).entries.some((e:any)=>e.ticketId===initial.id));
+  const revised=check(await call('PUT','/tickets/'+initial.id+'/followup/'+randomUUID(),member,{...plan,expectedVersion:waiting.version,expectedStatus:'waiting_on_client',dueAt:'2090-01-02T12:00:00.000Z'}),201);
+  const latest=check(await call('GET','/followups',member),200).entries.filter((e:any)=>e.ticketId===initial.id);
+  assert.equal(latest.length,1);assert.equal(latest[0].commandId,revised.commandId);
+  assert.deepEqual(check(await call('PUT',path,member,plan),200),saved);
+  check(await call('PATCH','/tickets/'+initial.id+'/status',member,{status:'in_progress'}),200);
+  assert.ok(!check(await call('GET','/followups',member),200).entries.some((e:any)=>e.ticketId===initial.id));
+  const notes=(await db.execute(sql`SELECT count(*)::int n FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`)).rows[0];
+  assert.equal(notes.n,2);
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_waiting_followup_v1' AND data->>'ticketId'=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
+ }
+});
