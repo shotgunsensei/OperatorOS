@@ -73,6 +73,20 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return await service.preparationReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/requests/:requestId/recall-receipt',read,async(request,reply)=>{
+    try{const {expectedVersion}=receiptQuery.parse(request.query);
+      return await service.preparedRecallReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId/recalls/:eventId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const input=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid,
+        reason:z.string().trim().min(8).max(600),recallConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.recallPrepared(actor(request),requestId,eventId,input);
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/request-batches/:batchId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params);
       const result=await service.openBatch(actor(request),batchId,batch.parse(request.body));

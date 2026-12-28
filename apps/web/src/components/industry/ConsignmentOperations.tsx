@@ -36,6 +36,7 @@ import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords,type IndustryRecord } from './useIndustryRecords';
 import {intakePricePreview} from './consignment-intake-price-preview';
 import {latestPayoutStatement,exactPayoutWorksheet,exactPayoutReceipt,type PayoutEvidence} from './consignment-payout-exact-receipt';
+import ConsignmentPayoutApproval,{payoutApprovalAllowsRecording} from './ConsignmentPayoutApproval';
 import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
@@ -925,12 +926,13 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
                 {invalid?<p role="alert">The saved worksheet or payout receipt could not be matched to its original statement and exact item amounts. Refresh and review with finance; do not pay or record again.</p>:<>
                 <p>{String(draft.data.consignorTitle)} · {String(draft.data.consignorReference)} · Statement {String(draft.data.statementId)}</p>
                 <ul>{lines?.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
+                {(current&&!recorded||ops.records.some(r=>r.kind==='payout_approval_request'&&r.data.worksheetId===draft.id))&&<ConsignmentPayoutApproval key={draft.id} draft={draft} ops={ops} canEdit={canEdit&&current&&!recorded}/>}
                 {!recorded&&source&&<ConsignmentPayoutReadback key={tenantId+':'+draft.id} tenantId={tenantId} draft={draft} statement={source}
                   expected={pending} disabled={ops.working} onFound={receipt=>setRecoveredPayouts(rows=>({...rows,[draft.id]:receipt}))}/>}
                 {recorded ? <p role="status" style={{overflowWrap:'anywhere'}}>Receipt {recorded.id}: external reference {String(recorded.data.externalPayoutRef)} dated {String(recorded.data.externalPaidOn)}. No funds moved through OperatorOS.</p> : pending?
                   <p role="alert">The original recording is unconfirmed. Check its saved receipt without repeating the payout.</p>:!current?
                   <p>Historical worksheet only. Review the most recent closed statement before recording an external payout.</p>:
-                  canWrite&&lines&&<form style={field} onSubmit={e=>void run(e,async form=>{
+                  canWrite&&lines&&payoutApprovalAllowsRecording(draft,ops)&&<form style={field} onSubmit={e=>void run(e,async form=>{
                     const input={
                       worksheetId:draft.id,externalPayoutRef:text(form,'paidRef'),externalPaidOn:text(form,'paidOn'),externalMethod:text(form,'method'),
                       recordedPayoutCents:checkoutMoney(text(form,'paidAmount'),2_399_999_976,1),

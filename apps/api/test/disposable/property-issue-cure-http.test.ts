@@ -134,11 +134,36 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal((await call('PUT',failed,manager,body)).statusCode,201);
     assert.equal((await call('PUT',failed+'/route',manager,route)).statusCode,200);
     assert.equal((await call('PUT',failed+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const appealId=randomUUID();
+    const appeal=await call('PUT',failed+'/evidence/'+appealId,alternate,{kind:'appeal_record',sourceRef:'SYNTHETIC-APPEAL-04',
+      notes:'Private appeal evidence: the observation is disputed.'});
+    assert.equal(appeal.statusCode,201,appeal.body);
     const unreviewed=(await call('GET',failed,reviewer)).json().current;
-    const marked=await call('PUT',failed+'/resolve',reviewer,{revision:unreviewed.revision,digest:unreviewed.digest,
-      outcome:'insufficient_evidence',reason:'No reliable post-repair measurement is in the record.',internalOnlyConfirmed:true});
+    const appealPath=failed+'/appeal-disposition';
+    const appealCommand={revision:unreviewed.revision,digest:unreviewed.digest,appealEvidenceId:appealId,
+      outcome:'insufficient_evidence',reason:'No reliable post-repair measurement is in the record.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,appealEvidenceId:unreviewed.evidence[0].id})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,digest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,outcome:'cure_recorded'})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,internalOnlyConfirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',appealPath,alternate,appealCommand)).statusCode,404);
+    assert.equal((await call('PUT',appealPath,vendor,appealCommand)).statusCode,403);
+    assert.equal((await call('PUT',appealPath,outsider,appealCommand,outsider.currentTenantId)).statusCode,404);
+    const marked=await call('PUT',appealPath,reviewer,appealCommand);
     assert.equal(marked.statusCode,200,marked.body);
-    const beforeReinspection=marked.json();
+    const beforeReinspection=marked.json().issue;
+    const disposition=marked.json().appealDisposition;
+    assert.equal(disposition.appealEvidenceId,appealId);assert.equal(disposition.resolutionHash,beforeReinspection.resolutionHash);
+    assert.doesNotMatch(JSON.stringify(disposition),/Private appeal evidence|SYNTHETIC-APPEAL-04|No reliable|reviewerId/);
+    assert.deepEqual((await call('PUT',appealPath,reviewer,appealCommand)).json(),marked.json());
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,reason:'Attempt to revise an internal decision.'})).statusCode,409);
+    assert.deepEqual((await call('GET',failed,manager)).json().appealDisposition,disposition);
+    assert.equal((await call('GET',failed,resident)).json().appealDisposition,undefined);
+    assert.equal((await call('GET',failed,vendor)).statusCode,403);
+    const markers=await databasePool.query<{id:string;data:unknown}>(`SELECT id,data FROM module_workflow_items WHERE tenant_id=$1
+      AND module_slug=$2 AND item_type='private_hoa_issue_appeal_disposition_v1'`,[tenant,slug]);
+    assert.equal(markers.rows.length,1);assert.deepEqual(markers.rows[0].data,disposition);
+
     const newPlan='Measure and photograph the fictional guard rail attachment during a fresh internal inspection.';
     const plan={revision:beforeReinspection.revision,digest:beforeReinspection.digest,resolutionHash:beforeReinspection.resolutionHash,
       dueOn:today,plan:newPlan,confirmed:true};
@@ -192,6 +217,7 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
     assert.equal(generic.statusCode,200,generic.body);
     assert.ok(!generic.body.includes(links.rows[0].id)&&!generic.body.includes(newPlan));
+    assert.ok(!generic.body.includes(markers.rows[0].id)&&!generic.body.includes(appealId));
     const genericEdit=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+links.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not alter private lineage'}});
     assert.equal(genericEdit.statusCode,404,genericEdit.body);

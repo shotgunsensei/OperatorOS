@@ -6,14 +6,18 @@ import type {IndustryRecord as Row} from './useIndustryRecords';
 
 const base='/api/modules/church-ops/industry-operations/blocker-work';
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9-]{36}$/i.test(value);
-type Action='assign'|'acknowledge'|'submit'|'return'|'withdraw'|'resolve';
-type Task={id:string;version:number;status:string;ownerUserId:string;sourceCurrent:boolean;canWork:boolean;canReview:boolean;ownerName?:string|null;ownerCurrent?:boolean};
+type Action='assign'|'acknowledge'|'submit'|'return'|'withdraw'|'resolve'|'escalate'|'handoff';
+type EscalationReason='deadline-risk'|'cross-team-dependency'|'owner-unavailable';
+type HandoffReason=EscalationReason|'coordinator-rebalance';
+const reasons:Record<HandoffReason,string>={'deadline-risk':'Deadline at risk','cross-team-dependency':'Cross-team dependency','owner-unavailable':'Owner unavailable','coordinator-rebalance':'Coordinator workload rebalance'};
+type Task={id:string;version:number;status:string;ownerUserId:string;sourceCurrent:boolean;canWork:boolean;canReview:boolean;ownerName?:string|null;ownerCurrent?:boolean;escalation?:{reason:EscalationReason;recordedAt:string};handoff?:{priorTaskId:string;reason:HandoffReason;recordedAt:string}};
 type View={tenantId:string;blockerId:string;serviceId:string;serviceVersion:number;blockerVersion:number;blockerStatus:string;manager:boolean;task:Task|null};
 type Owner={id:string;membershipId:string;name:string};
-type Command={action:Action;serviceId:string;serviceVersion:number;blockerVersion:number;requestId:string;confirmed:true;taskId?:string;taskVersion?:number;ownerUserId?:string;ownerMembershipId?:string};
-type Receipt={id:string;blockerId:string;serviceId:string;serviceVersion:number;blockerVersion:number;requestId:string;taskId:string;taskVersion:number;action:Action;taskStatus:string;nativeBlockerVersion:number;recordedAt:string};
-const labels:Record<Action,string>={assign:'Assign exact blocker',acknowledge:'Acknowledge assigned work',submit:'Report operational work complete',return:'Return for more internal work',withdraw:'Withdraw assignment',resolve:'Independently review and resolve native blocker'};
-const expectedStatus:Record<Action,string>={assign:'assigned',acknowledge:'acknowledged',submit:'submitted',return:'acknowledged',withdraw:'withdrawn',resolve:'resolved'};
+type Command={action:Action;serviceId:string;serviceVersion:number;blockerVersion:number;requestId:string;confirmed:true;taskId?:string;taskVersion?:number;ownerUserId?:string;ownerMembershipId?:string;reason?:HandoffReason;expectedStatus?:'assigned'|'acknowledged'};
+type Receipt={id:string;blockerId:string;serviceId:string;serviceVersion:number;blockerVersion:number;requestId:string;taskId:string;taskVersion:number;action:Action;taskStatus:string;nativeBlockerVersion:number;recordedAt:string;reason?:HandoffReason;priorTaskId?:string;priorTaskVersion?:number;replacementOwnerUserId?:string;due?:string};
+type Handoff={id:string;serviceId:string;serviceVersion:number;blockerVersion:number;coordinatorUserId:string;priorTaskId:string;priorTaskVersion:number;taskId:string;taskVersion:number;replacementOwnerUserId:string;reason:HandoffReason;due:string;recordedAt:string};
+const labels:Record<Action,string>={assign:'Assign exact blocker',acknowledge:'Acknowledge assigned work',submit:'Report operational work complete',return:'Return for more internal work',withdraw:'Withdraw assignment',resolve:'Independently review and resolve native blocker',escalate:'Escalate blocker internally',handoff:'Review exact staff handoff'};
+const expectedStatus:Record<Action,string>={assign:'assigned',acknowledge:'acknowledged',submit:'submitted',return:'acknowledged',withdraw:'withdrawn',resolve:'resolved',escalate:'',handoff:'assigned'};
 const active=(task:Task|null|undefined)=>!!task&&['assigned','acknowledged','submitted'].includes(task.status);
 const buttonStyle={minHeight:44,width:'100%',whiteSpace:'normal' as const};
 async function api(tenant:string,path:string,signal:AbortSignal,body?:object){
@@ -31,10 +35,11 @@ export default function ChurchBlockerWork({service,blocker,canManage,disabled,on
  const [view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [email,setEmail]=useState(''),[owner,setOwner]=useState<Owner|null>(null),[review,setReview]=useState<Command|null>(null),[checked,setChecked]=useState(false),[sent,setSent]=useState(false);
  const [receipt,setReceipt]=useState<Receipt|null>(null);
+ const [reason,setReason]=useState<HandoffReason|''>(''),[history,setHistory]=useState<Handoff[]|null>(null),[truncated,setTruncated]=useState(false);
  const source={serviceId:service.id,serviceVersion:service.version,blockerVersion:blocker.version};
  const path='/'+blocker.id,query='?'+new URLSearchParams({serviceId:source.serviceId,serviceVersion:String(source.serviceVersion),blockerVersion:String(source.blockerVersion)});
  useEffect(()=>{
-  const clear=()=>{running.current?.abort();running.current=null;setView(null);setOwner(null);setEmail('');setReview(null);setChecked(false);setSent(false);setReceipt(null);setMessage('');setBusy(false);};
+  const clear=()=>{running.current?.abort();running.current=null;setView(null);setOwner(null);setEmail('');setReview(null);setChecked(false);setSent(false);setReceipt(null);setReason('');setHistory(null);setMessage('');setBusy(false);};
   clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);
   document.addEventListener('visibilitychange',hidden);
   return()=>{running.current?.abort();running.current=null;window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hidden);};
@@ -59,7 +64,8 @@ export default function ChurchBlockerWork({service,blocker,canManage,disabled,on
   if(!view||busy||review)return;
   const common={...source,requestId:crypto.randomUUID(),confirmed:true as const,action};
   if(action==='assign'){if(!owner||active(view.task)||!canManage)return;setReview({...common,ownerUserId:owner.id,ownerMembershipId:owner.membershipId});}
-  else{if(!active(view.task))return;setReview({...common,taskId:view.task!.id,taskVersion:view.task!.version});}
+  else{if(!active(view.task))return;const task=view.task!,exact={...common,taskId:task.id,taskVersion:task.version};
+   if(action==='escalate'||action==='handoff'){if(!reason||!['assigned','acknowledged'].includes(task.status))return;const expectedStatus=task.status as 'assigned'|'acknowledged';if(action==='escalate'){if(!task.canWork||task.escalation||reason==='coordinator-rebalance')return;setReview({...exact,reason,expectedStatus});}else{if(!canManage||!owner||owner.id===task.ownerUserId)return;setReview({...exact,reason,expectedStatus,ownerUserId:owner.id,ownerMembershipId:owner.membershipId});}}else setReview(exact);}
   setChecked(false);setSent(false);setReceipt(null);
  }
  function perform(write:boolean){
@@ -69,13 +75,13 @@ export default function ChurchBlockerWork({service,blocker,canManage,disabled,on
    if(write){setSent(true);try{await api(tenant,path,signal,command);}catch{/* verify the original durable receipt by read only */}}
    const {receipt:r}=await api(tenant,path+'/receipt/'+command.requestId,signal) as {receipt:Receipt};
    if(!r||!uuid(r.id)||!uuid(r.taskId)||r.blockerId!==blocker.id||r.serviceId!==service.id||r.serviceVersion!==service.version||r.blockerVersion!==blocker.version||
-     r.requestId!==command.requestId||r.action!==command.action||r.taskStatus!==expectedStatus[command.action]||
+     r.requestId!==command.requestId||r.action!==command.action||r.taskStatus!==(command.action==='escalate'?command.expectedStatus:expectedStatus[command.action])||
      r.nativeBlockerVersion!==blocker.version+(command.action==='resolve'?1:0)||
-     (command.action==='assign'?r.taskVersion!==1:r.taskId!==command.taskId||r.taskVersion!==command.taskVersion!+1))throw Error();
+     (command.action==='assign'?r.taskVersion!==1:command.action==='handoff'?r.taskVersion!==1||r.priorTaskId!==command.taskId||r.priorTaskVersion!==command.taskVersion!+1||r.replacementOwnerUserId!==command.ownerUserId||r.reason!==command.reason||r.due!==blocker.data.due:r.taskId!==command.taskId||r.taskVersion!==command.taskVersion!+1)||command.action==='escalate'&&(r.reason!==command.reason||r.due!==blocker.data.due))throw Error();
    if(!current())return;
-   setReview(null);setReceipt(r);setChecked(false);setSent(false);setOwner(null);setEmail('');
+   setReview(null);setReceipt(r);setChecked(false);setSent(false);setOwner(null);setEmail('');setReason('');
    setMessage(command.action==='resolve'?'Exact native blocker resolved. Service readiness still requires its normal review.':
-     command.action==='submit'?'Work submitted. Blocker remains open until separate manager resolution.':'Exact internal work action recorded.');
+     command.action==='submit'?'Work submitted. Blocker remains open until separate manager resolution.':command.action==='escalate'?'Internal escalation recorded. The blocker remains open; no notification was sent.':command.action==='handoff'?'Exact work handed off. The replacement must acknowledge; original blocker and due date remain unchanged.':'Exact internal work action recorded.');
    if(command.action==='resolve'){onResolved(r.id);return;}
    try{await read(signal,current);}catch{if(current())setMessage('Original work action recorded. Reload current blocker work before another action.');}
   });
@@ -87,9 +93,9 @@ export default function ChurchBlockerWork({service,blocker,canManage,disabled,on
   <p>Named internal staff do the work; a different manager reviews and resolves the native blocker. Submission alone does not clear service readiness, safety or safeguarding.</p>
   <button type="button" style={buttonStyle} disabled={disabled||busy||!!review} onClick={()=>void guarded(read)}>Load exact blocker work</button>
   {message&&<p role="status">{message}</p>}{receipt&&<p>Receipt: {receipt.id}</p>}
-  {view&&task&&canManage&&<p>{task.ownerCurrent?'Verified assigned staff: '+task.ownerName:'Assigned account is no longer verified. Withdraw before reassigning.'}</p>}
+  {view&&task&&canManage&&<p>{task.ownerCurrent?'Verified assigned staff: '+task.ownerName:'Assigned account is no longer verified. Review a handoff or withdrawal.'}</p>}
   {view&&task&&<p>Current task: {task.status==='submitted'?'Work submitted; blocker remains open':task.status}. {!task.sourceCurrent&&active(task)?'Source changed; withdraw this assignment before reviewing a replacement.':''}</p>}
-  {view&&canManage&&!active(task)&&service.status==='planned'&&blocker.status==='open'&&!review&&<>
+  {view&&canManage&&(!active(task)||task?.sourceCurrent&&['assigned','acknowledged'].includes(task.status))&&service.status==='planned'&&blocker.status==='open'&&!review&&<>
    <label>Exact internal staff account email<input type="email" autoComplete="off" value={email} maxLength={254} style={{width:'100%',minWidth:0,boxSizing:'border-box'}} onChange={e=>{setEmail(e.target.value);setOwner(null);}}/></label>
    <button type="button" style={buttonStyle} disabled={disabled||busy||!email.trim()} onClick={()=>void guarded(async(signal,current)=>{
     const verified=await api(tenant,'/owner-lookup',signal,{email:email.trim()}) as Owner;
@@ -97,16 +103,22 @@ export default function ChurchBlockerWork({service,blocker,canManage,disabled,on
     if(current())setOwner(verified);
    })}>Verify staff account</button>
    {owner&&<p>Verified internal account: {owner.name}</p>}
-   {owner&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('assign')}>{labels.assign}</button>}
+   {owner&&!active(task)&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('assign')}>{labels.assign}</button>}
+   {owner&&task?.sourceCurrent&&['assigned','acknowledged'].includes(task.status)&&<><label>Recorded handoff reason<select style={buttonStyle} value={reason} onChange={e=>setReason(e.target.value as HandoffReason|'')}><option value="">Select operational reason</option>{Object.entries(reasons).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><button type="button" style={buttonStyle} disabled={disabled||busy||!reason||owner.id===task.ownerUserId} onClick={()=>prepare('handoff')}>Review exact staff handoff</button></>}
   </>}
+  {task?.escalation&&<p role="status">Internal escalation: {reasons[task.escalation.reason]} � {task.escalation.recordedAt}. Native blocker remains open until separate review.</p>}
+  {task?.handoff&&<p>Handed off from prior task {task.handoff.priorTaskId} � {reasons[task.handoff.reason]} � {task.handoff.recordedAt}.</p>}
+  {view&&canManage&&<details><summary>Prior coordinator handoffs</summary><button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>void guarded(async(signal,current)=>{const v=await api(tenant,path+'/handoffs',signal) as {blockerId:string;history:Handoff[];truncated:boolean};if(v.blockerId!==blocker.id||!Array.isArray(v.history)||v.history.some(h=>!uuid(h.id)||h.serviceId!==service.id||!uuid(h.coordinatorUserId)||!Number.isSafeInteger(h.serviceVersion)||!Number.isSafeInteger(h.blockerVersion)||!uuid(h.priorTaskId)||!uuid(h.taskId)||!uuid(h.replacementOwnerUserId)||!Object.hasOwn(reasons,h.reason)))throw Error();if(current()){setHistory(v.history);setTruncated(v.truncated);}})}>Load handoff sign-off history</button>{history?.length===0&&<p>No handoff recorded.</p>}{history&&history.length>0&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()!==tenant)return;const file=new Blob([JSON.stringify({blockerId:blocker.id,serviceId:service.id,history,truncated},null,2)],{type:'application/json'}),url=URL.createObjectURL(file);try{const a=document.createElement('a');a.href=url;a.download='blocker-handoff-history.json';a.click();}finally{URL.revokeObjectURL(url);}}}>Download loaded handoff sign-offs</button>}{truncated&&<p>Showing 20 newest handoffs.</p>}{history?.map(h=><article key={h.id}><p>{reasons[h.reason]} � due {h.due} � {h.recordedAt}</p><small>Receipt {h.id}; coordinator account {h.coordinatorUserId}; prior task {h.priorTaskId} v{h.priorTaskVersion}, replacement {h.taskId} v{h.taskVersion}.</small></article>)}</details>}
   {task&&!review&&active(task)&&<>
+   {task.canWork&&!task.escalation&&['assigned','acknowledged'].includes(task.status)&&<><label>Escalation reason<select style={buttonStyle} value={reason} onChange={e=>setReason(e.target.value as EscalationReason|'')}><option value="">Select operational reason</option>{Object.entries(reasons).filter(([k])=>k!=='coordinator-rebalance').map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><button style={buttonStyle} type="button" disabled={disabled||busy||!reason||reason==='coordinator-rebalance'} onClick={()=>prepare('escalate')}>Review internal escalation</button></>}
+
    {task.canWork&&task.status==='assigned'&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('acknowledge')}>{labels.acknowledge}</button>}
    {task.canWork&&task.status==='acknowledged'&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('submit')}>{labels.submit}</button>}
    {task.canReview&&<><button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('resolve')}>{labels.resolve}</button>
     <button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('return')}>{labels.return}</button></>}
    {canManage&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('withdraw')}>{labels.withdraw}</button>}
   </>}
-  {review&&<div style={{display:'grid',gap:8}}><strong>{labels[review.action]}</strong>
+  {review&&<div style={{display:'grid',gap:8}}><strong>{labels[review.action]}</strong>{(review.action==='handoff'||review.action==='escalate')&&<p>{reasons[review.reason!]} � due {String(blocker.data.due)}. {review.action==='handoff'?'The old assignment ends and this exact new account must acknowledge from the beginning.':'Keep this work open for coordinator review.'} No external notice or native blocker clearance.</p>}
    {!sent&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> I reviewed this exact service, blocker and action.</label>
     <button type="button" style={buttonStyle} disabled={!checked||busy||disabled} onClick={()=>perform(true)}>Confirm operational action</button></>}
    {sent&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>perform(false)}>Check original work receipt</button>}

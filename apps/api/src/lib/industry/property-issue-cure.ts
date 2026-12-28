@@ -18,6 +18,16 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const reinspectionKind='private_hoa_issue_reinspection_v1';
 const seal=z.string().regex(/^[a-f0-9]{64}$/);
+const appealKind='private_hoa_issue_appeal_disposition_v1';
+const appealMarker=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),revision:z.number().int().positive(),
+  appealEvidenceId:z.string().uuid(),appealEvidenceDigest:seal,reviewDigest:seal,resolutionHash:seal,
+  outcome:z.enum(['cure_recorded','insufficient_evidence'])}).strict();
+type AppealMarker=z.infer<typeof appealMarker>;
+type AppealInput={revision:number;digest:string;appealEvidenceId:string;outcome:NonNullable<Row['outcome']>;reason:string};
+const appealKey=(tenant:string,id:string)=>{
+  const key=hash([appealKind,tenant,id]);return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+};
+const appealEvidenceDigest=(e:Evidence)=>hash([e.evidence_id,e.ordinal,e.kind,e.source_ref,e.notes]);
 const lineageData=z.object({priorIssueId:z.string().uuid(),successorId:z.string().uuid(),unitId:z.string().uuid(),actorId:z.string().uuid(),
   receiptHash:seal,reviewDigest:seal,requestDigest:seal}).strict();
 type Lineage=z.infer<typeof lineageData>;
@@ -197,6 +207,22 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     `,[tenant,r.unit_id,user,r.issue_id]);
     return conflicts.rows.length===0;
   }
+  async function readAppeal(db:Query,tenant:string,row:Row,records:Evidence[]){
+    const markers=await db.query<{data:unknown;created_by_user_id:string|null;status:string;deleted_at:Date|null}>(`
+      SELECT data,created_by_user_id,status,deleted_at FROM module_workflow_items
+      WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4
+    `,[tenant,appealKey(tenant,row.issue_id),propertyModuleSlug,appealKind]);
+    const stored=markers.rows[0];
+    if(!stored)return null;
+    const parsed=appealMarker.safeParse(stored.data);
+    if(!parsed.success||stored.status!=='recorded'||stored.deleted_at||stored.created_by_user_id!==row.reviewer_id||
+      !row.reviewer_id||!row.resolved_at||!row.resolution_reason)return null;
+    const p=parsed.data,selected=records.find(e=>e.evidence_id===p.appealEvidenceId);
+    if(p.issueId!==row.issue_id||p.unitId!==row.unit_id||p.revision!==row.revision||p.resolutionHash!==row.resolution_hash||
+      p.outcome!==row.outcome||p.reviewDigest!==digest(row,records)||p.resolutionHash!==hash([p.reviewDigest,p.outcome,row.resolution_reason])||
+      !selected||selected.kind!=='appeal_record'||p.appealEvidenceDigest!==appealEvidenceDigest(selected))return null;
+    return p;
+  }
   return{
     options(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -257,7 +283,8 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const reviewer=r.reviewer_id===actor.userId&&await reviewerEligible(db,actor.tenantId,r,actor.userId);
         const evidence=author||investigator||reviewer?await history(db,actor.tenantId,id):null;
         const writable=(author||investigator||reviewer)&&!r.resolved_at&&await activeUnit(db,actor.tenantId,r.unit_id,false);
-        const result={current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id&&!r.investigator_id,
+        const appealDisposition=evidence&&r.resolved_at?await readAppeal(db,actor.tenantId,r,evidence):null;
+        const result={...(appealDisposition?{appealDisposition}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id&&!r.investigator_id,
           canAdd:writable&&(author||investigator),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
@@ -342,6 +369,35 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           UPDATE hoa_internal_issues SET revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id]);
         return {created:true,issue:small(advanced.rows[0]),evidence:evidenceView(inserted.rows[0])};
+      });
+    },
+    resolveAppeal(actor:PropertyActor,id:string,input:AppealInput){
+      return managed(actor,async db=>{
+        const r=await issue(db,actor.tenantId,id,'write');
+        if(!r||r.reviewer_id!==actor.userId)throw missing();
+        if(r.revision!==input.revision||!r.unit_id)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        if(!await reviewerEligible(db,actor.tenantId,r,actor.userId))throw conflict();
+        const records=await history(db,actor.tenantId,id),selected=records.find(e=>e.evidence_id===input.appealEvidenceId);
+        if(!selected||selected.kind!=='appeal_record'||digest(r,records)!==input.digest||
+          (input.outcome==='cure_recorded'&&!records.some(e=>e.kind==='cure_check')))throw conflict();
+        const marker:AppealMarker={issueId:id,unitId:r.unit_id,revision:r.revision,appealEvidenceId:selected.evidence_id,
+          appealEvidenceDigest:appealEvidenceDigest(selected),reviewDigest:input.digest,
+          resolutionHash:hash([input.digest,input.outcome,input.reason]),outcome:input.outcome};
+        if(r.resolved_at){
+          const prior=await readAppeal(db,actor.tenantId,r,records);
+          if(!prior||hash([prior])!==hash([marker])||r.resolution_reason!==input.reason)throw conflict();
+          return {issue:full(r,records),appealDisposition:prior};
+        }
+        const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET outcome=$3,resolution_reason=$4,resolution_hash=$5,resolved_at=now()
+          WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.outcome,input.reason,marker.resolutionHash]);
+        // Keep the native issue outcome authoritative. The redacted selected-appeal
+        // witness is purely internal evidence; missing/corrupt witness cannot imply a legal hearing.
+        const inserted=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private internal appeal disposition receipt','recorded',$6::jsonb)
+          ON CONFLICT(id) DO NOTHING RETURNING id`,[appealKey(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,appealKind,JSON.stringify(marker)]);
+        if(inserted.rowCount!==1)throw conflict();
+        return {issue:full(updated.rows[0],records),appealDisposition:marker};
       });
     },
     resolve(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Row['outcome']>,reason:string){

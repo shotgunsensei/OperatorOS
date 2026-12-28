@@ -25,6 +25,7 @@ import { ConstructionPunchList } from './ConstructionPunchList';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
+import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
@@ -500,6 +501,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
                 ? inspectionMove.notice:undefined}
               onSaved={confirmed=>{setInspectionMove({...confirmed,tenant:tenantId,project:selected.id,inspection:item.id});void reload();}}
               onClose={()=>setInspectionMove(current=>current?.tenant===tenantId&&current.project===selected.id&&current.inspection===item.id?undefined:current)}/>}
+            {canManage&&<ConstructionPreinspectionPlan key={'prep:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite} nativeRevision={item.version+':'+String(permits.find(p=>p.id===item.data.permitId)?.version)+':'+(history?.attempts.filter(a=>a.data.inspectionId===item.id).map(a=>a.id+':'+a.version).join(',')??'')+':'+(history?.evidence.filter(e=>e.data.inspectionId===item.id).map(e=>e.id+':'+e.version).join(',')??'')}/> }
             {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}
               target={readinessJump?.tenantId===tenantId&&readinessJump.projectId===selected.id&&readinessJump.inspectionId===item.id
                 ?readinessJump.correction:undefined}

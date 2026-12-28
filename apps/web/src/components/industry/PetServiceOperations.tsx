@@ -4,6 +4,7 @@ import {PetOwnerReportRelease} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
+import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
@@ -780,6 +781,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
+              {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
+                <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
                 <PetCareCorrection key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}

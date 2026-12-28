@@ -99,6 +99,13 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send({issue:result.issue,evidence:result.evidence});
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/appeal-disposition',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const input=resolution.extend({appealEvidenceId:uuid}).strict().parse(request.body);
+      return await service.resolveAppeal(actor(request),issuePath.parse(request.params).issueId,input);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/resolve',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=resolution.parse(request.body);
