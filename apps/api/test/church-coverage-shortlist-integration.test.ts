@@ -121,7 +121,7 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
       return {serviceId,serviceVersion:1,coverageId:role.id,coverageVersion:role.version};
     };
     const morning=await newRole(campus.id,'East morning','10:00'),western=await newRole(west.id,'West morning','07:00');
-    const d=check(await roster('Second verified adult'),201);check(await grant(c,'QF-THIRD'),201);check(await grant(d,'QF-FOURTH'),201);
+    const d=check(await roster('Second verified adult'),201);check(await grant(c,'QF-THIRD1'),201);check(await grant(d,'QF-FOURTH'),201);
     const overlapping={choices:[{...morning,...selected(c)},{...western,...selected(c)}]};
     const blocked=check(await call('batch/review',overlapping),200).review;
     assert(blocked.entries.every((e:any)=>!e.eligible&&/overlapping duties/.test(e.reason)));
