@@ -1,4 +1,5 @@
 'use client';
+import ConsignmentIntakeCsv from './ConsignmentIntakeCsv';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -141,6 +142,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
       <label>Intake receipt reference <input name="reference" value={reference} onChange={e=>{setReference(e.target.value);setReviewedBasis('');}} required minLength={3} maxLength={80}/></label>
       {active?<p>Current written split: {(Number(active.data.consignorShareBps)/100).toFixed(2)}% · Frozen on receipt.</p>:
         <label>Reviewed consignor share (%) <input name="share" value={manualShare} onChange={e=>{setManualShare(e.target.value);setReviewedBasis('');}} inputMode="decimal" maxLength={6} required/></label>}
+      <ConsignmentIntakeCsv mode="consigned" tenantId={tenantId} enabled={canEdit&&!uncertain&&ops.canManage} existingTags={ops.records.filter(r=>r.kind==="stock_item"||r.kind==="owned_stock_item").map(r=>String(r.data.sku??""))} hasDraft={rows.some(r=>!!(r.title||r.sku||r.price||r.category||r.condition!=='good'))} onStage={staged=>{setReviewedBasis("");setRows(staged);setError("");}}/>
       {rows.map((row,index)=><fieldset key={index} style={panel}>
         <legend>Intake item {index+1}</legend>
         <label>Exact item SKU <input ref={node=>{skuInputs.current[index]=node;}} value={row.sku} onChange={e=>update(index,'sku',e.target.value)}
