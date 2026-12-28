@@ -384,7 +384,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await ready('cold');await assertBoard([code]);
     // A refused first attempt must not leave an uncertain marker. Next,
     // commit the actual signed terminal pickup action but lose its response.
-    const key='operatoros-food-pickup-disposition-v1:'+tenant+':'+station;
+    const key='operatoros-food-pickup-disposition-v1:'+tenant;
     expect(await counterPage.evaluate(k=>sessionStorage.getItem(k),key)).toBeNull();
     const terminalPath=pickup+'/entries/'+code;
     const impersonated=await local(expoPage,terminalPath,'PUT',{action:'collected',commandId:randomUUID(),expectedActorId:cashierId});
@@ -397,7 +397,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         originalCommand=route.request().postDataJSON();
         expect(originalCommand).toEqual({action:'collected',commandId:expect.stringMatching(/^[a-f0-9-]{36}$/),expectedActorId:cashierId});
         const stored=await counterPage.evaluate(k=>JSON.parse(sessionStorage.getItem(k)??'null'),key);
-        expect(stored).toEqual({tenant,station,actorId:cashierId,code,command:{action:'collected',commandId:originalCommand!.commandId}});
+        expect(stored).toEqual({tenant,station,code,command:{action:'collected',commandId:originalCommand!.commandId,expectedActorId:cashierId}});
         expect(await send(counterPage,terminalPath,'PUT',201,originalCommand)).toEqual({code,action:'collected'});
       }finally{await route.abort();}
     },{times:1});
@@ -413,7 +413,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     const wrongActor=await local(expoPage,dispositionRead,'GET');
     expect(wrongActor.status).toBe(404);
     const wrongCommand=await local(counterPage,terminalPath+'/disposition?'+new URLSearchParams({...originalCommand!,commandId:randomUUID()}),'GET');
-    expect(wrongCommand.status).toBe(409);
+    expect(wrongCommand.status).toBe(404);
     await desk.getByRole('button',{name:'Close staff-operated display'}).click();
     const lateWrites:string[]=[];
     const watch=(req:import('@playwright/test').Request)=>{
@@ -429,8 +429,8 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     const exactCheck=counterPage.waitForResponse(res=>new URL(res.url()).pathname===terminalPath+'/disposition'&&res.request().method()==='GET');
     await finish.getByRole('button',{name:'Check saved pickup action'}).click();
     const checked=await exactCheck;expect(checked.status()).toBe(200);
-    expect(await checked.json()).toEqual({state:'recorded',code,action:'collected',commandId:originalCommand!.commandId,actorId:cashierId});
-    await expect(notice).toHaveText('Pickup '+code+' collected.');
+    expect(await checked.json()).toEqual({state:'recorded',code,action:'collected',commandId:originalCommand!.commandId,actorId:cashierId,tenantId:tenant,stationId:station,retryAllowed:false});
+    await expect(notice).toHaveText('Pickup '+code+' collected. Original disposition verified.');
     expect(await counterPage.evaluate(k=>sessionStorage.getItem(k),key)).toBeNull();
     expect(lateWrites).toEqual([]);
     counterPage.off('request',watch);

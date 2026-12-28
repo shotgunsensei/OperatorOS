@@ -3718,7 +3718,7 @@ export const foodRegisterApi = {
   admitCurrentPickup:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
     foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
   pickupDisposition:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string;expectedActorId?:string},signal?:AbortSignal)=>
-    foodRegisterFetch<{state:'recorded'|'not_recorded';code:string;action:'collected'|'dismissed';commandId:string;actorId:string}>(tenant,
+    foodRegisterFetch<{state:'recorded'|'not_recorded';code:string;action:'collected'|'dismissed';commandId:string;actorId:string;tenantId:string;stationId:string;retryAllowed:boolean}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams({action:command.action,commandId:command.commandId,...(command.expectedActorId?{expectedActorId:command.expectedActorId}:{})}).toString(),'GET',undefined,signal),
   endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string;expectedActorId?:string},signal?:AbortSignal)=>
     foodRegisterFetch<{code:string;action:'collected'|'dismissed'}>(tenant,

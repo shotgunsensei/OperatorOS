@@ -3,14 +3,15 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api,getActiveTenantId } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
-import {pickupCode,pickupCodePattern as codePattern,confirmsPickupDisposition,pickupDispositionMarkerKey,readPickupDispositionMarker,samePickupDisposition,readPickupDispositionReceipt,type PickupDispositionMarker} from './food-pickup-handoff';
+import {pickupCode,pickupCodePattern as codePattern,confirmsPickupDisposition,readPickupDispositionMarker,
+  retainPickupDispositionMarker,clearPickupDispositionMarker,verifyPickupDisposition,type PickupDispositionMarker} from './food-pickup-handoff';
 
 type Terminal='collected'|'dismissed';
 const field={boxSizing:'border-box',width:'100%',minHeight:44,border:'1px solid '+semantic.border,
   borderRadius:6,background:semantic.bg,color:semantic.text,padding:8} as const;
 const button={...buttonStyles.secondary,minHeight:46} as const;
 const message=(error:unknown)=>typeof error==='object'&&error!==null&&'error' in error&&typeof error.error==='string'
-  ?error.error:'Could not confirm the order. Please retry.';
+  ?error.error:error instanceof Error?error.message:'Could not confirm the order. Please retry.';
 const statusCode=(error:unknown)=>typeof error==='object'&&error!==null&&'code' in error?String(error.code):'';
 const refused=new Set(['REGISTER_PICKUP_NOT_FOUND','REGISTER_PICKUP_NOT_READY','REGISTER_PICKUP_BOARD_FULL',
   'REGISTER_PICKUP_CONFLICT','REGISTER_INVALID_PICKUP','TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED']);
@@ -211,11 +212,8 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const [notice,setNotice]=useState('');
   const [problem,setProblem]=useState('');
   const [pending,setPending]=useState<PickupDispositionMarker|null>(null);
-  const [storageChecked,setStorageChecked]=useState(false);
-  const [storageUnreadable,setStorageUnreadable]=useState(false);
-  const commandWork=useRef<AbortController|null>(null);
-  const markerKey=pickupDispositionMarkerKey(tenant,station);
-  const recoveryBlocked=!storageChecked||storageUnreadable;
+  const [storageBlocked,setStorageBlocked]=useState(true);
+  const [retryAllowed,setRetryAllowed]=useState(false);
   const [handoffCode,setHandoffCode]=useState('');
   const [disposition,setDisposition]=useState<Terminal>('collected');
   const [offline,setOffline]=useState(false);
@@ -223,21 +221,23 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const [displayOpen,setDisplayOpen]=useState(false);
   const [displayError,setDisplayError]=useState('');
   const lock=useRef(false);
+  const mounted=useRef(false);
+  const networkEpoch=useRef(0);
+  const commandWork=useRef<AbortController|null>(null);
   const active=useRef<{window:Window;controller:AbortController;timer?:ReturnType<typeof setTimeout>}|null>(null);
 
   useEffect(()=>{
-    const lost=()=>{commandWork.current?.abort();setOffline(true);setNotice('');setHandoffCode('');};
+    mounted.current=true;
+    const saved=readPickupDispositionMarker(tenant);
+    setPending(saved.marker);setStorageBlocked(saved.blocked);
+    const lost=()=>{commandWork.current?.abort();networkEpoch.current++;setOffline(true);setNotice('');setHandoffCode('');setRetryAllowed(false);};
     const restored=()=>setOffline(false);
     if(!navigator.onLine)lost();
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
-    return()=>{window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
-  },[]);
-  useEffect(()=>{
-    try{setPending(readPickupDispositionMarker(sessionStorage.getItem(markerKey),tenant,station));}
-    catch{setStorageUnreadable(true);}
-    finally{setStorageChecked(true);}
-    return ()=>{commandWork.current?.abort();};
-  },[markerKey,tenant,station]);
+    return()=>{mounted.current=false;commandWork.current?.abort();window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+  },[tenant]);
+  const current=(signal?:AbortSignal)=>mounted.current&&!signal?.aborted&&getActiveTenantId()===tenant&&navigator.onLine;
+  const originalStation=!!pending&&pending.station!==station;
   useEffect(()=>()=> {
     const session=active.current;
     if(session){
@@ -284,112 +284,76 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     void refresh();
   }
 
-  function originalMarker(saved:PickupDispositionMarker){
-    const current=readPickupDispositionMarker(sessionStorage.getItem(markerKey),tenant,station);
-    if(!samePickupDisposition(current,saved))throw new Error('Original pickup action could not be verified.');
-    return current;
-  }
-  function keepMarker(saved:PickupDispositionMarker){
-    const prior=readPickupDispositionMarker(sessionStorage.getItem(markerKey),tenant,station);
-    if(prior&&!samePickupDisposition(prior,saved))throw new Error('An original pickup action is already pending.');
-    sessionStorage.setItem(markerKey,JSON.stringify(saved));
-    originalMarker(saved);
-    setPending(saved);
-  }
-  function clearMarker(saved:PickupDispositionMarker){
-    originalMarker(saved);sessionStorage.removeItem(markerKey);
-    if(sessionStorage.getItem(markerKey)!==null)throw new Error('Original pickup recovery record could not be cleared.');
-    setPending(null);setHandoffCode('');setDisposition('collected');
-  }
-  function complete(saved:PickupDispositionMarker){
-    clearMarker(saved);
-    setNotice('Pickup '+saved.code+' '+saved.command.action+'.');
-  }
-  const commandFor=(saved:PickupDispositionMarker)=>({...saved.command,expectedActorId:saved.actorId});
-  async function exactRead(saved:PickupDispositionMarker,signal:AbortSignal){
-    originalMarker(saved);
-    const result=await api.pickupDisposition(tenant,station,saved.code,commandFor(saved),signal);
-    if(signal.aborted||getActiveTenantId()!==tenant)throw new Error('Original pickup action could not be verified.');
-    const exact=readPickupDispositionReceipt(result,{code:saved.code,...saved.command,actorId:saved.actorId});
-    if(!exact)throw new Error('Original pickup action could not be verified.');
-    return exact.state;
-  }
   async function record(work:(signal:AbortSignal)=>Promise<void>){
-    if(lock.current||recoveryBlocked||offline||!navigator.onLine||getActiveTenantId()!==tenant)return;
-    const ctrl=new AbortController();commandWork.current=ctrl;
+    if(lock.current||offline||storageBlocked||!current())return;
+    const controller=new AbortController();commandWork.current=controller;
     lock.current=true;setBusy(true);setProblem('');setNotice('');
-    try{await work(ctrl.signal);}
-    catch(error){if(!ctrl.signal.aborted)setProblem(message(error));}
-    finally{if(commandWork.current===ctrl){commandWork.current=null;lock.current=false;setBusy(false);}}
+    try{await work(controller.signal);}
+    catch(error){
+      const saved=readPickupDispositionMarker(tenant);
+      if(current(controller.signal)){setPending(saved.marker);setStorageBlocked(saved.blocked);setProblem(message(error));}
+    }
+    finally{if(commandWork.current===controller){commandWork.current=null;lock.current=false;if(mounted.current)setBusy(false);}}
   }
   function admit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const receipt=String(new FormData(event.currentTarget).get('receipt')??'').trim();
-    if(pending||recoveryBlocked)return;
+    if(pending)return;
     void record(async signal=>{
       const result=await api.admitPickup(tenant,station,receipt);
-      if(signal.aborted||getActiveTenantId()!==tenant)return;
+      if(!current(signal))return;
       if(!result||typeof result.code!=='string'||!codePattern.test(result.code))throw new Error('Unexpected pickup code');
       setNotice('Give the customer this pickup code: '+result.code+'. It appears only when every prep lane is ready.');
-    });
-  }
-  function checkSaved(){
-    const saved=pending;if(!saved)return;
-    void record(async signal=>{
-      try{
-        const state=await exactRead(saved,signal);
-        if(signal.aborted)return;
-        if(state==='recorded'){complete(saved);return;}
-        setNotice('No disposition is recorded for this code. Retry only the original action if you have checked what happened. Do not hand the order out twice.');
-      }catch(error){
-        if(signal.aborted)return;
-        setProblem('The original pickup action could not be verified. Keep this saved action and ask a manager to reconcile it before another handoff.');
-      }
     });
   }
   function end(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const code=pickupCode(handoffCode);
-    if(recoveryBlocked||(!pending&&!code))return;
+    if(originalStation||(!pending&&!code)||(pending&&!retryAllowed))return;
     void record(async signal=>{
-      const retry=!!pending;
-      let saved=pending;
-      if(!saved){
-        const command={action:disposition,commandId:crypto.randomUUID()};
-        // Bind the recovery to the current signed actor before sending any
-        // terminal write. This lookup performs no disposition itself.
-        const result=await api.pickupDisposition(tenant,station,code!,command,signal);
-        if(signal.aborted||getActiveTenantId()!==tenant)return;
-        const checked=readPickupDispositionReceipt(result,{code:code!,...command});
-        if(!checked||checked.state!=='not_recorded')throw new Error('Current pickup action could not be verified.');
-        saved={tenant,station,actorId:checked.actorId,code:code!,command};
-        try{keepMarker(saved);}
-        catch{setStorageUnreadable(true);setProblem('This tab could not save the original pickup action. Nothing was sent. Ask a manager to reconcile the register.');return;}
-      }else{
-        try{originalMarker(saved);}
-        catch{setStorageUnreadable(true);setProblem('This tab cannot verify its original pickup action. Ask a manager to reconcile the register.');return;}
+      setRetryAllowed(false);
+      const epoch=networkEpoch.current;
+      const basis=pending??{tenant,station,code:code!,command:{action:disposition,commandId:crypto.randomUUID()}};
+      const check=await api.pickupDisposition(tenant,station,basis.code,basis.command,signal);
+      if(!current(signal)||networkEpoch.current!==epoch)return;
+      if(!verifyPickupDisposition(check,basis))throw new Error('Mismatched pickup action evidence.');
+      if(pending&&check.state==='recorded'){confirm(pending);return;}
+      if(check.state!=='not_recorded'||!check.retryAllowed)throw new Error('Pickup is not ready for handoff. The original pickup is not eligible for this disposition. Check with prep staff or your manager.');
+      const saved:PickupDispositionMarker={...basis,command:{...basis.command,expectedActorId:check.actorId}};
+      try{retainPickupDispositionMarker(saved);}catch{
+        setStorageBlocked(true);setProblem('This tab could not save the original pickup action. Nothing was sent. Ask a manager to reconcile the register.');return;
       }
-      let acknowledged=false;
-      try{
-        const result=await api.endPickup(tenant,station,saved.code,commandFor(saved),signal);
-        if(signal.aborted||getActiveTenantId()!==tenant)return;
-        if(!confirmsPickupDisposition(result,{code:saved.code,action:saved.command.action}))throw new Error('Mismatched pickup receipt');
-        acknowledged=true;
-        if(await exactRead(saved,signal)!=='recorded')throw new Error('Original pickup action could not be verified.');
-        if(!signal.aborted)complete(saved);
-      }catch(error){
-        if(signal.aborted)return;
-        // Only an initial, explicit no-write refusal can discard this marker.
-        // A conflict, uncertain response, retry denial or actor change keeps
-        // the immutable reference for attended review rather than creating a
-        // second disposition. A successful HTTP reply alone is not enough.
-        const initialNoWrite=statusCode(error)==='REGISTER_PICKUP_NOT_READY';
-        if(!retry&&!acknowledged&&initialNoWrite){
-          try{clearMarker(saved);}catch{setStorageUnreadable(true);}
-          throw error;
+      setPending(saved);
+      let result:Awaited<ReturnType<typeof api.endPickup>>;
+      try{result=await api.endPickup(tenant,station,saved.code,saved.command,signal);}catch(error){
+        if(current(signal))setProblem('Could not verify the original pickup action. Check the saved action before recording another disposition.');
+        if(!pending&&current(signal)&&statusCode(error)==='REGISTER_PICKUP_NOT_READY'){
+          try{clearPickupDispositionMarker(saved);setPending(null);}catch{setStorageBlocked(true);}
         }
-        setProblem('Could not verify the original pickup action. Check the saved action or retry its exact reference. Do not hand the order out twice.');
+        return;
       }
+      if(!current(signal))return;
+      if(!confirmsPickupDisposition(result,{code:saved.code,action:saved.command.action}))throw new Error('Mismatched pickup receipt');
+      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command,signal);
+      if(!current(signal))return;
+      if(!verifyPickupDisposition(receipt,saved)||receipt.state!=='recorded')throw new Error('Could not confirm the original pickup receipt.');
+      confirm(saved);
+    });
+  }
+  function confirm(saved:PickupDispositionMarker){
+    clearPickupDispositionMarker(saved);setPending(null);setRetryAllowed(false);setHandoffCode('');setDisposition('collected');
+    setNotice('Pickup '+saved.code+' '+saved.command.action+'. Original disposition verified.');
+  }
+  function checkSaved(){
+    const saved=pending;if(!saved||originalStation)return;
+    void record(async signal=>{
+      setRetryAllowed(false);
+      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command,signal);
+      if(!current(signal))return;
+      if(!verifyPickupDisposition(receipt,saved))throw new Error('Mismatched pickup action evidence.');
+      if(receipt.state==='recorded'){confirm(saved);return;}
+      setRetryAllowed(receipt.retryAllowed);
+      setNotice(receipt.retryAllowed?'No record of this exact action yet. Verify the physical handoff before explicitly retrying the same reference.':'No record of this exact action yet. Current pickup is not eligible; ask your manager. Do not repeat physical handoff.');
     });
   }
   return <section aria-label="Pickup display controls" style={{...cardStyle,display:'grid',gap:10,padding:12,minWidth:0}}>
@@ -400,24 +364,25 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     </button>
     {displayError&&<p role="alert">{displayError}</p>}
     {notice&&<p role="status">{notice}</p>}{problem&&<p role="alert">{problem}</p>}
-    {storageUnreadable&&<p role="alert">This tab cannot verify its pickup recovery record. Ask a manager to reconcile it before recording another disposition.</p>}
+    {storageBlocked&&<p role="alert">Saved pickup action storage is unavailable or unreadable. Disposition changes are blocked in this browser.</p>}
+    {originalStation&&<p role="alert">A saved pickup action belongs to another station. Return to the original station before recording another handoff.</p>}
     <form aria-label="Admit paid pickup" onSubmit={admit} style={{display:'grid',gap:6}}>
       <label>Original paid receipt ID<input style={field} name="receipt" required minLength={36} maxLength={36}
-        disabled={busy||!!pending||offline||recoveryBlocked} autoComplete="off"/></label>
-      <button style={button} disabled={busy||!!pending||offline||recoveryBlocked}>Add paid pickup</button>
+        disabled={busy||!!pending||offline||storageBlocked} autoComplete="off"/></label>
+      <button style={button} disabled={busy||!!pending||offline||storageBlocked}>Add paid pickup</button>
     </form>
-    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!recoveryBlocked}
-      onUseReadyCode={code=>{if(lock.current||pending||recoveryBlocked||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
+    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked}
+      onUseReadyCode={code=>{if(lock.current||pending||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
-      {pending?<><p>Saved action: {pending.code} · {pending.command.action}. Check or retry only this reference; do not hand the order out twice.</p>
-        <button type="button" style={button} disabled={busy||offline||recoveryBlocked} onClick={checkSaved}>Check saved pickup action</button></>:<>
-        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline||recoveryBlocked} ref={handoffField}
+      {pending?<><p>Saved action: {pending.code} · {pending.command.action}. Do not repeat physical handoff. Check the original record first.</p>
+        <button type="button" style={button} disabled={busy||offline||storageBlocked||originalStation} onClick={checkSaved}>Check saved pickup action</button></>:<>
+        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline} ref={handoffField}
           value={handoffCode} onChange={event=>setHandoffCode(event.target.value.toUpperCase())} autoComplete="off"/></label>
-        <label>Disposition<select style={field} name="action" disabled={busy||offline||recoveryBlocked} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
+        <label>Disposition<select style={field} name="action" disabled={busy||offline} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
           <option value="collected">Collected by customer</option><option value="dismissed">Remove without handoff</option>
         </select></label>
       </>}
-      <button style={button} disabled={busy||offline||recoveryBlocked||(!pending&&!pickupCode(handoffCode))}>{pending?'Retry saved pickup action':'Record disposition'}</button>
+      <button style={button} disabled={busy||offline||storageBlocked||originalStation||(pending?!retryAllowed:!pickupCode(handoffCode))}>{pending?'Retry saved pickup action':'Record disposition'}</button>
     </form>
   </section>;
 }
