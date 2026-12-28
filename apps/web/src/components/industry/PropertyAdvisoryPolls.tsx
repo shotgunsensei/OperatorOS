@@ -12,10 +12,11 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Choice={id:string;label:string};
 type Poll={id:string;question:string;choices:Choice[];status:'open'|'closed';closedAt?:string|null;
-  result:{suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null}|null};
+  result:{suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null;cancelled?:true;cancellationReason?:string}|null};
 type Snapshot={poll:Poll;canVote:boolean;canClose:boolean;submitted:boolean};
 type Directory={polls:Poll[];officers:Array<{id:string;name:string}>};
 type Draft=AdvisoryProof & {path:string;body:unknown;writeVerified?:boolean};
+const cancelLabels={scope_changed:'Question or scope changed',duplicate:'Duplicate poll',eligibility_concern:'Eligibility requires review',superseded:'Superseded by another advisory poll'} as const;
 const errors:Record<number,string>={400:'Check the choices and select at least five different eligible officers.',
   401:'Sign in again.',403:'Current eligible HOA officer access is required.',404:'This advisory poll is not available.',
   409:'The poll is closed, the response already exists, or eligibility changed. Reload before trying again.'};
@@ -100,7 +101,7 @@ function Desk({tenantId}:{tenantId:string}){
       }
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setCreating(false);setSnapshot(updated);setSelected([]);setChoices(['','']);
-      setStatus(({open:'Advisory poll opened with its eligible officer roster frozen.',respond:'Advisory response recorded.',close:'Advisory poll closed.'})[draft.kind]);
+      setStatus(({open:'Advisory poll opened with its eligible officer roster frozen.',respond:'Advisory response recorded.',close:'Advisory poll closed.',cancel:'Advisory poll cancelled without tallying or exposing responses.'})[draft.kind]);
       await load(signal);
     });
   }
@@ -122,6 +123,16 @@ function Desk({tenantId}:{tenantId:string}){
   function close(event:FormEvent<HTMLFormElement>,poll:Poll){
     event.preventDefault();if(pending.current||!snapshot?.canClose||new FormData(event.currentTarget).get('close')!=='on')return;
     send({id:poll.id,question:poll.question,choices:poll.choices,path:ref(poll.id)+'/close',kind:'close',body:{advisoryOnlyConfirmed:true}});
+  }
+
+  async function cancel(event:FormEvent<HTMLFormElement>,poll:Poll){
+    event.preventDefault();if(pending.current||active.current||!snapshot?.canClose||!globalThis.crypto?.subtle)return;
+    const fields=new FormData(event.currentTarget),reason=String(fields.get('reason')??'');
+    if(fields.get('cancel')!=='on'||!Object.prototype.hasOwnProperty.call(cancelLabels,reason))return;
+    const data=new TextEncoder().encode(JSON.stringify(['hoa-advisory-cancel-v1',poll.id,poll.question,poll.choices.map(c=>[c.id,c.label])]));
+    const expectedDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
+    if(getActiveTenantId()!==tenantId||pending.current||active.current)return;
+    send({id:poll.id,question:poll.question,choices:poll.choices,path:ref(poll.id)+'/cancel',kind:'cancel',cancellationReason:reason,body:{expectedDigest,reason,advisoryOnlyConfirmed:true}});
   }
   const locked=busy||Boolean(retry),poll=snapshot?.poll;
   return <section aria-label="Internal nonbinding advisory polls" style={card}>
@@ -173,7 +184,13 @@ function Desk({tenantId}:{tenantId:string}){
         <label><input name="close" type="checkbox" required disabled={locked}/> Close this advisory poll. It cannot be reopened.</label>
         <button style={buttonStyles.secondary} disabled={locked}>Close nonbinding poll</button>
       </form>}
-      {poll.status==='closed'&&<section aria-label="Aggregate advisory results" style={card}>
+      {snapshot.canClose&&<form style={field} aria-label="Cancel nonbinding advisory poll" onSubmit={e=>void cancel(e,poll)}>
+        <label style={field}>Cancellation reason<select name="reason" required defaultValue="" disabled={locked}><option value="">Select a reason</option>{Object.entries(cancelLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
+        <label><input type="checkbox" name="cancel" required disabled={locked}/> Cancel this exact poll without tallying or exposing responses. It cannot be reopened.</label>
+        <button type="submit" style={buttonStyles.secondary} disabled={locked}>Cancel without publishing results</button>
+      </form>}
+      {poll.status==='closed'&&poll.result?.cancelled===true&&<section aria-label="Cancelled advisory poll" style={card}><h4>Advisory poll cancelled</h4><p>Responses were not tallied or published. Reason: {cancelLabels[poll.result.cancellationReason as keyof typeof cancelLabels]??'Internal cancellation'}</p></section>}
+      {poll.status==='closed'&&poll.result?.cancelled!==true&&<section aria-label="Aggregate advisory results" style={card}>
         <h4 style={{margin:0}}>Closed advisory results</h4>
         {poll.result?.suppressed?<p>Aggregate results are withheld because too few people responded or a choice group was too small.</p>:
           <ul style={{paddingInlineStart:20}}>{poll.result?.counts?.map(row=><li key={row.choiceId} style={wrap}>
