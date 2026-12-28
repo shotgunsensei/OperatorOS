@@ -289,6 +289,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [day, setDay] = useState(localDate);
   const dispatchDesk=useRef<PetDispatchHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
+  const [exceptionRevision,setExceptionRevision]=useState(0);
   const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
   const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
   const showAllDays = agendaRange === 'all';
@@ -422,6 +423,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const q=store.records.find(v=>v.kind==='worker_qualification'&&v.id===match.data.workerQualificationId&&v.tenantId===tenantId);
     const own=match.status==='arrived'&&(!match.data.workerQualificationId&&store.canManage||q?.status==='qualified'&&q.data.workerId===user.id);
     if(action==='complete'&&own)setEditing({id:match.id,kind:'complete'});
+    if(action==='arrival-scheduling'&&store.canManage&&match.status==='booked')setEditing({id:match.id,kind:'move',tenantId,version:match.version});
     setWorkdayTarget({tenantId,id:match.id,version:match.version,action});
   }
   useEffect(()=>{
@@ -430,9 +432,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const row=agenda.find(v=>v.id===workdayTarget.id&&v.version===workdayTarget.version&&v.tenantId===tenantId);
     if(!row){setWorkdayTarget(null);return;}
     const article=document.getElementById('pet-agenda-booking-'+row.id);
-    const target=workdayTarget.action==='training'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Training follow-up plan"]'):
+    const target=workdayTarget.action==='arrival'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Pre-service access or assignment exception"]'):
+      workdayTarget.action==='training'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Training follow-up plan"]'):
       workdayTarget.action==='training-outcome'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Completed training plan outcome"]'):null;
     if(target){target.open=true;target.querySelector('summary')?.focus();}
+    else if(workdayTarget.action==='arrival-scheduling'){const field=article?.querySelector<HTMLInputElement>('form[aria-label="Reschedule visit"] input[name=date]');if(field)field.focus();else article?.focus();}
     else if(workdayTarget.action==='care'){const button=article?.querySelector<HTMLButtonElement>('section[aria-label="Internal completed-care handoff"] button');if(button)button.focus();else article?.focus();}
     else if(workdayTarget.action==='complete'){const field=article?.querySelector<HTMLTextAreaElement>('form[aria-label="Complete visit"] textarea');if(field)field.focus();else article?.focus();}
     else article?.focus();
@@ -763,7 +767,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <div style={css.grid}>
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
-        {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} onOpen={openWorkdayVisit}/>}
+        {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} exceptionRevision={exceptionRevision} onOpen={openWorkdayVisit}/>}
         <div style={css.fields}>
           <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}
             maxLength={120} placeholder="Service, pet or household" disabled={editingVisible}
@@ -822,7 +826,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
                 <PetBookedHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
                   version={row.version} ready={ready&&!store.refreshRequired}/>}
-              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&<PetArrivalException key={tenantId+':arrival-exception:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&<PetArrivalException key={tenantId+':arrival-exception:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired} onChange={()=>setExceptionRevision(v=>v+1)}/>}
               {canWrite&&row.status==='booked'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
                 <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
