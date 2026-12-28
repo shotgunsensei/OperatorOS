@@ -94,9 +94,10 @@ export async function reviewIntake(s:Scope,id:string){
   });
 }
 export async function convertIntake(s:Scope,id:string,c:Conversion){
-  const convertedDigest=digest({id,...c});
-  return db.transaction(async tx=>{
-    await locked(tx,s);
+ return db.transaction(async tx=>{await locked(tx,s);return convertIntakeLocked(tx,s,id,c);});
+}
+async function convertIntakeLocked(tx:Tx,s:Scope,id:string,c:Conversion){
+ const convertedDigest=digest({id,...c});
     const lead=await findLead(tx,s,id);
     if(lead.status!=='pending'){
       if(lead.data.conversionRequestId===c.requestId&&lead.data.conversionDigest===convertedDigest&&lead.data.receiptBy===s.userId)
@@ -128,7 +129,6 @@ export async function convertIntake(s:Scope,id:string,c:Conversion){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadType,entityId:saved.id,
       action:'permit_job_lead_'+status,metadata:{jobId,version:saved.version}});
     return {lead:represent(saved),replayed:false};
-  });
 }
 
 export type IntakeDisposition={requestId:string;expectedVersion:number;confirmed:true;reason:string}&
@@ -159,6 +159,44 @@ async function exactDisposition(tx:Tx,s:Scope,lead:Lead,requestId:string,expecte
    successor=represent(next);
  }
  return {lead:represent(lead),closure:c,successor};
+}
+/** Review independent accepted leads together; connected duplicate groups stay in individual review. */
+export async function reviewIntakeBatch(s:Scope,ids:string[]){
+ if(ids.length<2||ids.length>10||new Set(ids).size!==ids.length)throw conflict('Choose two to ten distinct pending leads.');
+ return db.transaction(async tx=>{
+  await locked(tx,s);await verifyDispositionManager(tx,s);
+  const reviews=[];
+  for(const id of ids){
+   const lead=await findLead(tx,s,id);if(lead.status!=='pending')throw conflict('A selected lead is no longer pending.');
+   const review=await matches(tx,s,lead);
+   if(!review.reviewToken||review.matches.some(m=>ids.includes(m.id)))throw conflict('Related or saturated duplicate candidates must be reviewed individually.');
+   reviews.push({lead:represent(lead),...review});
+  }
+  return {reviews};
+ });
+}
+export async function convertIntakeBatch(s:Scope,commands:{id:string;command:Conversion}[]){
+ if(commands.length<2||commands.length>10||new Set(commands.map(r=>r.id)).size!==commands.length||
+  new Set(commands.map(r=>r.command.requestId)).size!==commands.length)throw conflict('Choose two to ten distinct accepted leads.');
+ return db.transaction(async tx=>{
+  await locked(tx,s);await verifyDispositionManager(tx,s);
+  const chosen=commands.map(r=>r.id),receipts=[];
+  // Check every live source before writing; never convert a connected group by ordering its changes.
+  for(const r of commands){
+   const lead=await findLead(tx,s,r.id);
+   if(lead.status==='pending'){
+    const review=await matches(tx,s,lead);
+    if(!review.reviewToken||review.reviewToken!==r.command.reviewToken||review.matches.some(m=>chosen.includes(m.id)))
+      throw conflict('Selected lead or duplicate matches changed. Review independent leads again.');
+   }
+  }
+  for(const r of commands){
+   const result=await convertIntakeLocked(tx,s,r.id,r.command);
+   receipts.push({id:r.id,requestId:r.command.requestId,...result});
+  }
+  if(receipts.some(r=>r.replayed)&&!receipts.every(r=>r.replayed))throw conflict('Recover the original selection separately; do not mix previously converted and new leads.');
+  return {receipts,replayed:receipts.every(r=>r.replayed)};
+ });
 }
 export async function readIntakeDisposition(s:Scope,id:string,requestId:string,expectedVersion:number){
  return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);const lead=await findLead(tx,s,id);
