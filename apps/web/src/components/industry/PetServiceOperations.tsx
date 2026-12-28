@@ -13,6 +13,7 @@ import {PetTrainingOutcome} from './PetTrainingOutcome';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {PetCareQueue} from './PetCareQueue';
 import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
+import {PetDayMove} from './PetDayMove';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {verifiesPetOwnerReport} from './pet-owner-report-proof';
@@ -998,6 +999,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
       <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>

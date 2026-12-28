@@ -1,3 +1,4 @@
+import {registerPetDayMove} from './pet-day-move-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
@@ -502,6 +503,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetDayMove(app,path+'/day-move',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==null)throw badState('Only ordinary uncredited current appointments may move.');
+            await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetReadinessVisitRelease(app,path+'/readiness-visit-release',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
