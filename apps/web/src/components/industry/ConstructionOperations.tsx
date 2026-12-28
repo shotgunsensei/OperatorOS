@@ -14,6 +14,7 @@ import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
 import { ConstructionWarrantyResolutionWork } from './ConstructionWarrantyResolutionWork';
+import { ConstructionMyWarrantyService } from './ConstructionMyWarrantyService';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
@@ -79,6 +80,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
+  const [showMyWarrantyService,setShowMyWarrantyService]=useState(false);
   const [showFieldDay,setShowFieldDay]=useState(false);
   const [showCrewReview,setShowCrewReview]=useState(false);
   const [showPunchAgenda,setShowPunchAgenda]=useState(false);
@@ -238,6 +240,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
         <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} onClick={()=>setShowFieldDay(v=>!v)}>{showFieldDay?'Hide my field day':'My field day'}</button>
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWarrantyService} onClick={()=>setShowMyWarrantyService(v=>!v)}>{showMyWarrantyService?'Hide my warranty visits':'My assigned warranty visits'}</button>
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
@@ -284,6 +287,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       if(task.kind==='scope')setShowWorkOrders(true);
     }}/>}
     {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}
+    {showMyWarrantyService&&<ConstructionMyWarrantyService key={'my-warranty:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,claim)=>{setProjectId(job);setTab('warranty');setActiveServiceClaim(claim);setShowMyWarrantyService(false);setJump({id:claim});}}/>}
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
     {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}

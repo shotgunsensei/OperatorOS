@@ -172,6 +172,12 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(expectStatus(list,200).visits[0].canArrive,true);
     assert.doesNotMatch(list.body,/Synthetic customer|Private generic claim note/);
     assert.deepEqual(expectStatus(await call(unassigned,'GET',scope),200).visits,[]);
+    const myService='/my-warranty-service';
+    const mine=await call(staff,'GET',myService);assert.equal(mine.headers['cache-control'],'private, no-store');
+    const exact=expectStatus(mine,200).work.find((w:any)=>w.visitId===assigned.id);assert.ok(exact);
+    assert.equal(exact.claimId,original.id);assert.equal(exact.projectId,job.id);assert.equal(exact.canArrive,true);
+    assert.doesNotMatch(mine.body,/Synthetic customer|Private generic claim note/);
+    for(const actor of [owner,unassigned,other])assert.ok(!expectStatus(await call(actor,'GET',myService),200).work.some((w:any)=>w.visitId===assigned.id));
     const firstPath=scope+'/'+assigned.id;
     expectStatus(await call(unassigned,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),404);
     expectStatus(await call(owner,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),403);
@@ -180,6 +186,7 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
       repairSummary:'Synthetic repaired bracket',proofReference:'TOO-EARLY'}),409);
     const arrived=expectStatus(await call(staff,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),200).visit;
     assert.equal(arrived.data.arrivedBy,staff.id);
+    assert.equal(expectStatus(await call(staff,'GET',myService),200).work.find((w:any)=>w.visitId===assigned.id).canSubmit,true);
     assert.match(arrived.data.arrivedAt,/^\d{4}-\d{2}-\d{2}T/);
     expectStatus(await call(staff,'PATCH',firstPath,{action:'hand_back',expectedVersion:arrived.version,
       reasonCode:'scheduled_window_missed',detail:'Do not replace a recorded arrival.'}),409);
@@ -187,12 +194,14 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const proof=expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:arrived.version,
       repairSummary:'Synthetic repaired bracket',proofReference:'REPAIR-REFERENCE-1'}),200).visit;
     assert.equal(proof.data.proofSubmittedBy,staff.id);
+    assert.equal(expectStatus(await call(staff,'GET',myService),200).work.find((w:any)=>w.visitId===assigned.id).status,'proof_submitted');
     assert.equal(proof.data.proofReference,'REPAIR-REFERENCE-1');
     const accept={action:'accept',expectedVersion:proof.version,ackDate:String(proof.data.proofSubmittedAt).slice(0,10),ackReference:'RECORDED-ACK-1'};
     expectStatus(await call(staff,'PATCH',firstPath,accept),403);
     expectStatus(await call(owner,'PATCH',firstPath,{...accept,ackDate:'2000-01-01'}),409);
     const accepted=expectStatus(await call(owner,'PATCH',firstPath,accept),200).visit;
     assert.equal(accepted.data.acceptedBy,owner.id);
+    assert.ok(!expectStatus(await call(staff,'GET',myService),200).work.some((w:any)=>w.visitId===assigned.id));
     assert.equal(accepted.data.ackReference,'RECORDED-ACK-1');
     expectStatus(await call(owner,'POST',scope,{...data,requestId:randomUUID()}),409);
     expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:accepted.version,
