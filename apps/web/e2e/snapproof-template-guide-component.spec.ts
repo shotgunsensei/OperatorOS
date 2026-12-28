@@ -22,7 +22,7 @@ test.beforeAll(async () => {
         const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
-          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={location.hash === '#custom-guide'}/>
+          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide'].includes(location.hash)}/>
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
@@ -46,15 +46,18 @@ test.beforeAll(async () => {
           import {snapProofStarterTemplates} from '../api/src/lib/snapproof-starter-templates.ts';
           export const getActiveTenantId=()=> 'fixture-tenant';
           const templates=snapProofStarterTemplates.map(({default_job_type,is_system,...item})=>({...item,defaultJobType:default_job_type,isSystem:is_system}));
+          if(location.hash==='#edit-guide')templates.push({id:'00000000-0000-4000-8000-000000000001',name:'Warehouse guide revision',description:'Reusable instructions',defaultJobType:'field_service',icon:'clipboard',isSystem:false,version:1,sections:[{key:'before',label:'Before',guidance:'Observe baseline'},{key:'after',label:'After',guidance:'Observe result'}]});
           let jobs=[
             {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft',version:2},
             {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft',version:7,
               ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{}),
+              ...(location.hash==='#edit-guide'?{templateId:templates.at(-1).id,jobType:'field_service',sourceContext:{templateVersion:1,templateName:templates.at(-1).name,templateSections:templates.at(-1).sections}}:{}),
               ...(location.hash.startsWith('#report-handoff-')?{sourceContext:{sourceModule:'tradeflowkit',jobId:'b9000000-0000-4000-8000-000000000001'}}:{})},
           ];
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
-            createTemplate:async payload=>{window.customGuideWrites=(window.customGuideWrites??0)+1;const existing=templates.find(t=>t.id===payload.templateId);if(!existing)templates.push({...payload,id:payload.templateId,isSystem:false});throw Error('Synthetic lost response');},
+            createTemplate:async payload=>{window.customGuideWrites=(window.customGuideWrites??0)+1;const existing=templates.find(t=>t.id===payload.templateId);if(!existing)templates.push({...payload,id:payload.templateId,isSystem:false,version:1});throw Error('Synthetic lost response');},
+            updateTemplate:async(id,payload)=>{window.guideEdits=(window.guideEdits??0)+1;const guide=templates.find(t=>t.id===id);if(!guide||guide.version!==payload.expectedVersion)throw Error('Wrong guide revision');Object.assign(guide,{name:payload.name,description:payload.description,defaultJobType:payload.defaultJobType,sections:payload.sections,version:guide.version+1});throw Error('Synthetic lost edit response');},
             jobs:async()=>({jobs}),
             job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
               [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
@@ -91,13 +94,14 @@ test.beforeAll(async () => {
               const value=['#report-wrong-bytes','#report-history'].includes(location.hash)?'%PDF-1.4 synthetic unit fixturE':'%PDF-1.4 synthetic unit fixture';
               return new Blob([value],{type:'application/pdf'});
             },
-            applyTemplate:async (jobId,templateId,expectedVersion)=>{
+            applyTemplate:async (jobId,templateId,expectedVersion,expectedTemplateVersion)=>{
               window.applications=(window.applications??0)+1;
-              if(jobId!=='boiler'||templateId!==(location.hash==='#food-close-guide'?'builtin-sp-food-shift-close-1':location.hash==='#custom-guide'?templates.find(t=>t.name==='Warehouse handoff custom')?.id:location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
+              if(jobId!=='boiler'||templateId!==(location.hash==='#food-close-guide'?'builtin-sp-food-shift-close-1':location.hash==='#edit-guide'?templates.at(-1).id:location.hash==='#custom-guide'?templates.find(t=>t.name==='Warehouse handoff custom')?.id:location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
               if(location.hash==='#replacement'&&expectedVersion!==7)throw Error('Wrong reviewed revision');
               window.guideSubmission={jobId,templateId,expectedVersion};
               const template=templates.find(item=>item.id===templateId);
-              jobs=jobs.map(job=>job.id===jobId?{...job,templateId,sourceContext:{templateSections:template.sections}}:job);
+              if(location.hash==='#edit-guide'&&(expectedTemplateVersion!==2||expectedVersion!==7))throw Error('Wrong guide or job version');
+              jobs=jobs.map(job=>job.id===jobId?{...job,templateId,sourceContext:{templateSections:template.sections,...(location.hash==='#edit-guide'?{templateVersion:template.version,templateName:template.name}:{})}}:job);
               return {job:jobs.find(job=>job.id===jobId),template};
             },
           }};
@@ -377,5 +381,26 @@ test('industry category and search lead to the exact food-truck shift close guid
  await expect(page.getByRole('status').filter({hasText:'Guide attached'})).toContainText('Food truck shift close evidence');
  await page.getByRole('button',{name:'Open this job in Mobile Capture'}).click();await page.getByText('What to capture for this job',{exact:true}).click();
  const guide=page.getByTestId('snapproof-capture-guide');await expect(guide).toContainText('Stock and cleanup exceptions');await expect(guide).toContainText('native register close and inventory records');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile organization manager revises reusable guide steps without silently rewriting attached evidence instructions',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'#edit-guide');
+ await page.getByRole('button',{name:/Warehouse guide revision/}).click();
+ await page.getByRole('button',{name:'Edit organization guide'}).click();
+ await page.getByRole('button',{name:'Move step 2 up'}).click();
+ await expect(page.getByLabel('Step 1 title')).toHaveValue('After');
+ await page.getByLabel('Guide name').fill('Warehouse revised guide');
+ await page.getByRole('button',{name:'Review reusable guide'}).click();
+ await page.getByRole('button',{name:'Save reviewed guide revision'}).click();
+ await expect(page.getByText('Current organization guide revision verified.',{exact:false})).toBeVisible();
+ expect(await page.evaluate(()=>Number((window as any).guideEdits))).toBe(1);
+ expect(await page.evaluate(()=>Number((window as any).applications||0))).toBe(0);
+ await page.getByLabel('Job to update').selectOption('boiler');
+ await page.getByRole('button',{name:'Review guide replacement'}).click();
+ await expect(page.getByText(/previous revision/)).toBeVisible();
+ await page.getByRole('button',{name:'Replace guide on this job'}).click();
+ await expect(page.getByText(/Guide attached:/)).toBeVisible();
+ expect(await page.evaluate(()=>Number((window as any).applications))).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

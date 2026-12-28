@@ -1342,12 +1342,14 @@ function Templates({
   const template = visibleTemplates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
-  const attached = Boolean(template && target?.templateId === template.id);
+  const templateVersion=template&&Number.isSafeInteger(template.version)&&template.version>0?Number(template.version):undefined;
+  const sameTemplate=Boolean(template&&target?.templateId===template.id);
+  const attached=Boolean(sameTemplate&&(template?.isSystem||templateVersion===undefined||target?.sourceContext?.templateVersion===templateVersion||templateVersion===1&&target?.sourceContext?.templateVersion===undefined));
   const replacing = Boolean(template && target?.templateId && !attached);
   const existingGuide = replacing ? templates.find(item => item.id === target?.templateId) : null;
   const targetVersion: unknown = target?.version;
   const version = typeof targetVersion === 'number' && Number.isSafeInteger(targetVersion) && targetVersion > 0 ? targetVersion : undefined;
-  const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id, template?.name, template?.defaultJobType, template?.sections]);
+  const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id,templateVersion, template?.name, template?.defaultJobType, template?.sections]);
   const reviewing = replacing && reviewKey === selectionKey;
   useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
   useEffect(() => {
@@ -1360,7 +1362,7 @@ function Templates({
     const id = target.id;
     const guide = template.id;
     setReviewKey('');
-    mutate(() => moduleShellApi.snapproofos.applyTemplate(id, guide, expectedVersion));
+    mutate(() => moduleShellApi.snapproofos.applyTemplate(id, guide, expectedVersion,templateVersion));
   }
 
   const icons = { wrench: Wrench, house: House, shield: ShieldCheck, clipboard: ClipboardCheck, camera: Camera };
@@ -1406,6 +1408,7 @@ function Templates({
               <Icon size={20} aria-hidden="true" style={{ flexShrink: 0, color: active ? colors.green : colors.muted }} />
               <span>
                 <strong style={{ display: 'block' }}>{item.name}</strong>
+                {!item.isSystem&&Number.isSafeInteger(item.version)&&<small>Organization guide · revision {item.version}</small>}
                 <span style={{ display: 'block', marginTop: 6, fontWeight: 500, color: colors.muted }}>
                   {item.description || 'Reusable field workflow'}
                 </span>
@@ -1435,7 +1438,7 @@ function Templates({
                       <section aria-labelledby="snapproof-replace-guide-heading" style={{ ...card, marginTop: 12 }}>
                         <h4 id="snapproof-replace-guide-heading" ref={reviewHeading} tabIndex={-1}>Review guide replacement</h4>
                         <p><strong>{target.reference} · {target.title}</strong></p>
-                        <p>Replace {existingGuide?.name || 'the current guide'} with <strong>{template.name}</strong>{template.defaultJobType ? <> (job type: {String(template.defaultJobType).replaceAll('_', ' ')})</> : null}. Existing evidence stays in place.</p>
+                        <p>Replace {target.sourceContext?.templateName||existingGuide?.name || 'the current guide'}{sameTemplate?' (previous revision)':''} with <strong>{template.name}</strong>{template.defaultJobType ? <> (job type: {String(template.defaultJobType).replaceAll('_', ' ')})</> : null}. Existing evidence stays in place.</p>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                           <button type="button" style={button} disabled={saving} onClick={() => apply(version)}>Replace guide on this job</button>
                           <button type="button" style={quiet} onClick={() => { setReviewKey(''); reviewButton.current?.focus(); }}>Keep existing guide</button>
@@ -1467,12 +1470,14 @@ function Templates({
   );
 }
 type GuideStep = { key: string; label: string; guidance: string };
-type GuideDraft = { templateId: string; name: string; description: string; defaultJobType: string; icon: string; sections: GuideStep[] };
+type GuideDraft = { templateId: string; expectedVersion?:number; name: string; description: string; defaultJobType: string; icon: string; sections: GuideStep[] };
 function CaptureGuideEditor({ selected, saving, mutate, ownsWorkspace }: { selected?: Row; saving: boolean; mutate: (task: () => Promise<unknown>) => void; ownsWorkspace: () => boolean }) {
   const [draft, setDraft] = useState<GuideDraft | null>(null), [review, setReview] = useState(false), [attempted, setAttempted] = useState(false), [notice,setNotice] = useState('');
-  const start = (source?: Row) => {
-    const sections = Array.isArray(source?.sections) ? source.sections.filter((x: unknown): x is GuideStep => !!x && typeof x === 'object' && 'label' in x && 'guidance' in x && typeof x.label === 'string' && typeof x.guidance === 'string').slice(0,12).map((x: GuideStep, n: number) => ({key:'step-'+(n+1),label:x.label,guidance:x.guidance})) : [];
-    setDraft({templateId:crypto.randomUUID(),name:source ? String(source.name).slice(0,144)+' - Custom' : '',description:source?.description || '',defaultJobType:source?.defaultJobType || 'field_service',icon:source?.icon || 'clipboard',sections:sections.length ? sections : [{key:'step-1',label:'',guidance:''}]});setReview(false);setAttempted(false);setNotice('');
+  const start = (source?: Row,edit=false) => {
+    const raw=Array.isArray(source?.sections)?source.sections:[];
+    const sections=raw.filter((x:unknown):x is GuideStep=>!!x&&typeof x==='object'&&'key' in x&&typeof x.key==='string'&&'label' in x&&typeof x.label==='string'&&'guidance' in x&&typeof x.guidance==='string').map((x:GuideStep,n:number)=>({key:edit?x.key:'step-'+(n+1),label:x.label,guidance:x.guidance}));
+    if(edit&&(!source||source.isSystem||!Number.isSafeInteger(source.version)||source.version<1||!sections.length||sections.length!==raw.length||sections.length>40)){setNotice('Exact editable guide could not be verified. Reload or create a new guide.');return;}
+    setDraft({templateId:edit?source!.id:crypto.randomUUID(),...(edit?{expectedVersion:source!.version}:{}),name:source ? edit?String(source.name):String(source.name).slice(0,144)+' - Custom' : '',description:source?.description || '',defaultJobType:source?.defaultJobType || 'field_service',icon:source?.icon || 'clipboard',sections:sections.length ? sections : [{key:'step-1',label:'',guidance:''}]});setReview(false);setAttempted(false);setNotice('');
   };
   function change(next: GuideDraft) { if(!attempted){setDraft(next);setReview(false);} }
   const valid = !!draft?.name.trim() && !!draft.sections.length && draft.sections.every(s=>s.label.trim()&&s.guidance.trim());
@@ -1482,31 +1487,34 @@ function CaptureGuideEditor({ selected, saving, mutate, ownsWorkspace }: { selec
     setAttempted(true);setNotice('Checking the exact saved guide.');
     mutate(async()=>{
       if(!ownsWorkspace())throw Error('Workspace changed.');
-      try { await moduleShellApi.snapproofos.createTemplate(exact); } catch { /* Recover by exact ID, never generate a second ID. */ }
+      try { if(exact.expectedVersion!==undefined)await moduleShellApi.snapproofos.updateTemplate(exact.templateId,{expectedVersion:exact.expectedVersion,name:exact.name,description:exact.description,defaultJobType:exact.defaultJobType,sections:exact.sections});else await moduleShellApi.snapproofos.createTemplate(exact); } catch { /* Recover by exact ID, never generate a second ID. */ }
       if(!ownsWorkspace())throw Error('Workspace changed.');
       const {templates}=await moduleShellApi.snapproofos.templates();
       if(!ownsWorkspace())return;
-      const verified=templates.find(t=>t.id===exact.templateId&&!t.isSystem&&t.name===exact.name&&(t.description||'')===exact.description&&t.defaultJobType===exact.defaultJobType&&t.icon===exact.icon&&JSON.stringify(t.sections?.map((s:GuideStep)=>({key:s.key,label:s.label,guidance:s.guidance})))===JSON.stringify(exact.sections));
-      if(!verified){setNotice('Save not confirmed. Retry the same reviewed guide; no new command is created.');throw Error('Custom guide not confirmed.');}
-      setDraft(null);setReview(false);setAttempted(false);setNotice('Reusable guide saved to this organization. Choose it from the capture guides below and attach it to a job.');
+      const verified=templates.find(t=>t.id===exact.templateId&&!t.isSystem&&(exact.expectedVersion===undefined||t.version===exact.expectedVersion+1)&&t.name===exact.name&&(t.description||'')===exact.description&&t.defaultJobType===exact.defaultJobType&&(exact.expectedVersion!==undefined||t.icon===exact.icon)&&JSON.stringify(t.sections?.map((s:GuideStep)=>({key:s.key,label:s.label,guidance:s.guidance})))===JSON.stringify(exact.sections));
+      if(!verified){setNotice(exact.expectedVersion!==undefined?'Revision not confirmed. Recover the same reviewed revision or cancel and reload the guide before a new edit.':'Save not confirmed. Retry the same reviewed guide; no new command is created.');throw Error('Custom guide not confirmed.');}
+      setDraft(null);setReview(false);setAttempted(false);setNotice(exact.expectedVersion!==undefined?'Current organization guide revision verified. Previously attached jobs keep their own capture instructions until explicitly replaced.':'Reusable guide saved to this organization. Choose it from the capture guides below and attach it to a job.');
     });
   }
   return <section style={{...card,display:'grid',gap:10,minWidth:0}} aria-label="Organization capture guide editor">
     <h3 style={{margin:0}}>Your organization's capture guides</h3>
     <p style={{color:colors.muted,margin:0}}>Create reusable instructions for your crew. Keep customer data, passwords, actual evidence and private job details out of templates.</p>
-    {!draft && <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" style={quiet} disabled={saving} onClick={()=>start()}>Build a custom capture guide</button>{selected&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected)}>Customize selected guide</button>}</div>}
+    {!draft && <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" style={quiet} disabled={saving} onClick={()=>start()}>Build a custom capture guide</button>{selected&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected)}>Customize selected guide</button>}{selected&&!selected.isSystem&&Number.isSafeInteger(selected.version)&&selected.version>0&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected,true)}>Edit organization guide</button>}</div>}
     {draft&&<>
+      {draft.expectedVersion!==undefined&&<p>Editing revision {draft.expectedVersion}. Existing job snapshots and evidence will not change.</p>}
       <fieldset disabled={saving||attempted} style={{display:'grid',gap:10,minWidth:0,border:0,padding:0}}>
         <label>Guide name<input style={input} maxLength={160} value={draft.name} onChange={e=>change({...draft,name:e.target.value})}/></label>
         <label>Guide description<textarea style={{...input,width:'100%'}} maxLength={5000} value={draft.description} onChange={e=>change({...draft,description:e.target.value})}/></label>
         <label>Job type<input style={input} maxLength={80} value={draft.defaultJobType} onChange={e=>change({...draft,defaultJobType:e.target.value})}/></label>
         {draft.sections.map((step,n)=><fieldset key={step.key} style={{...card,display:'grid',gap:8,minWidth:0}}><legend>Capture step {n+1}</legend><label>Step {n+1} title<input style={input} maxLength={160} value={step.label} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,label:e.target.value}:s)})}/></label><label>Step {n+1} instructions<textarea style={{...input,width:'100%'}} maxLength={2000} value={step.guidance} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,guidance:e.target.value}:s)})}/></label>
+          <button type="button" style={quiet} disabled={n===0} onClick={()=>{const steps=[...draft.sections];[steps[n-1],steps[n]]=[steps[n],steps[n-1]];change({...draft,sections:steps});}}>Move step {n+1} up</button>
+          <button type="button" style={quiet} disabled={n===draft.sections.length-1} onClick={()=>{const steps=[...draft.sections];[steps[n],steps[n+1]]=[steps[n+1],steps[n]];change({...draft,sections:steps});}}>Move step {n+1} down</button>
           <button type="button" style={quiet} disabled={draft.sections.length===1} onClick={()=>change({...draft,sections:draft.sections.filter(s=>s.key!==step.key)})}>Remove step {n+1}</button></fieldset>)}
-        <button type="button" style={quiet} disabled={draft.sections.length>=12} onClick={()=>change({...draft,sections:[...draft.sections,{key:crypto.randomUUID(),label:'',guidance:''}]})}>Add capture step</button>
+        <button type="button" style={quiet} disabled={draft.sections.length>=40} onClick={()=>change({...draft,sections:[...draft.sections,{key:crypto.randomUUID(),label:'',guidance:''}]})}>Add capture step</button>
       </fieldset>
       {!review&&<button type="button" style={button} disabled={!valid||!draft.defaultJobType.trim()||saving} onClick={()=>setReview(true)}>Review reusable guide</button>}
-      {review&&<section aria-label="Review custom capture guide" style={card}><strong>{draft.name}</strong><TemplateSteps sections={draft.sections}/><button type="button" style={button} disabled={saving} onClick={save}>{attempted?'Retry exact guide save':'Save organization capture guide'}</button></section>}
-      {!attempted&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setDraft(null);setReview(false);}}>Cancel guide editor</button>}
+      {review&&<section aria-label="Review custom capture guide" style={card}><strong>{draft.name}</strong><TemplateSteps sections={draft.sections}/><button type="button" style={button} disabled={saving} onClick={save}>{attempted?'Retry exact guide save':draft.expectedVersion!==undefined?'Save reviewed guide revision':'Save organization capture guide'}</button></section>}
+      {(!attempted||draft.expectedVersion!==undefined)&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setDraft(null);setReview(false);}}>Cancel guide editor</button>}
     </>}
     {notice&&<p role="status">{notice}</p>}
   </section>;
