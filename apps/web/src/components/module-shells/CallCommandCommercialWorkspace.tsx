@@ -20,6 +20,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
+import CallCommandFailureFollowup from './CallCommandFailureFollowup';
 import CallCommandExistingLine from './CallCommandExistingLine';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { buildCallCommandWorkflowFocus } from '@/lib/companion-workflow';
@@ -783,7 +784,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     </div>}
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
-    {view === 'actions' && <FollowUpWorkspace product={commercialProduct} canWrite={canWrite} busy={busy} onAdvance={(type, item) => void run(`work:${item.id}`, () => moduleShellApi.callcommand.productUpdateObject(type, item.id, { status: type === 'leads' ? 'contacted' : 'completed' }), `${type === 'leads' ? 'Lead' : type === 'tickets' ? 'Ticket' : 'Task'} updated.`)}/>}
+    {view === 'actions' && <FollowUpWorkspace product={commercialProduct} canWrite={canWrite} busy={busy} hrefFor={hrefFor} onAdvance={(type, item) => void run(`work:${item.id}`, () => moduleShellApi.callcommand.productUpdateObject(type, item.id, { status: type === 'leads' ? 'contacted' : 'completed' }), `${type === 'leads' ? 'Lead' : type === 'tickets' ? 'Ticket' : 'Task'} updated.`)}/>}
 
     {view === 'usage' && <UsageWorkspace commercial={commercial} lanePrice={lanePrice} canAdmin={canAdmin} busy={busy} onCheckout={quantity => void requestLaneQuantity(quantity)}/>}
 
@@ -992,6 +993,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
               <a href={hrefFor('/health')} style={{...quiet,minHeight:44,textDecoration:'none'}}>Review connection health</a>
             </div>
           </div>}
+          {call.direction==='inbound'&&canWrite&&<CallCommandFailureFollowup key={callId} callId={callId}
+            disabled={!!busy||!historyVerified} hrefFor={hrefFor} onRecorded={onRefresh}/>}
           <h3>Transcript</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: '#061117', border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, color: '#d8f3ef', fontFamily: 'inherit', lineHeight: 1.55 }}>{call.transcript ?? 'No transcript was retained for this call.'}</pre>
           <Timeline title="Call timeline" items={rows(detail.events)} label={friendlyEventLabel} detail={friendlyEventDetail}/>
@@ -1166,7 +1169,7 @@ function friendlyActionLabel(item: Row): string {
   return mapped[type] ?? (words(type) || 'Follow-up action').replace(/^./, character => character.toUpperCase());
 }
 
-function FollowUpWorkspace({ product, canWrite, busy, onAdvance }: { product: ProductWorkspace | null; canWrite: boolean; busy: string; onAdvance: (type: 'tickets' | 'leads' | 'tasks', item: Row) => void }) {
+function FollowUpWorkspace({ product, canWrite, busy, hrefFor,onAdvance }: { product: ProductWorkspace | null; canWrite: boolean; busy: string; hrefFor:(path:string)=>string; onAdvance: (type: 'tickets' | 'leads' | 'tasks', item: Row) => void }) {
   const groups: Array<{ type: 'tickets' | 'leads' | 'tasks'; title: string; items: Row[] }> = [
     { type: 'tickets', title: 'Tickets', items: product?.tickets ?? [] },
     { type: 'leads', title: 'Leads', items: product?.leads ?? [] },
@@ -1179,6 +1182,7 @@ function FollowUpWorkspace({ product, canWrite, busy, onAdvance }: { product: Pr
         const terminal = ['completed', 'won', 'lost', 'canceled'].includes(String(item.status));
         return <article key={item.id} style={{ padding: 10, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', justifyContent: 'space-between' }}><strong>{item.title ?? item.name ?? item.company ?? 'Call follow-up'}</strong><Badge tone={terminal ? 'good' : 'neutral'}>{item.status}</Badge></div>
+          {group.type==='tasks'&&item.title==='Review unsuccessful inbound call'&&<><p style={{color:semantic.textMuted}}>{item.description}</p>{item.callId&&<a href={hrefFor('/calls/'+encodeURIComponent(String(item.callId)))}>Open original recorded call</a>}</>}
           {!terminal && <button style={{ ...quiet, marginTop: 8, ...disabledStyle(canWrite && !busy) }} disabled={!canWrite || !!busy} onClick={() => onAdvance(group.type, item)}>Advance</button>}
         </article>;
       })}</div> : <span style={{ color: semantic.textMuted }}>No {group.title.toLowerCase()} have been generated.</span>}
