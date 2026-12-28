@@ -1,6 +1,7 @@
 'use client';
 import { useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import ChurchCampusBatch from './ChurchCampusBatch';
 import {matchesCampusReview,matchesCampusService,type CampusReview} from './church-campus-schedule-receipt';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
@@ -50,6 +51,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   }
   return <details>
     <summary>Campus schedules and one-date exceptions</summary>
+    <ChurchCampusBatch tenantId={tenantId} records={records} disabled={disabled||working} onCreated={onCreated}/>
     <p>Services follow the campus’s local clock. Review each date before creating it. New versions and exceptions never rewrite a saved service, roster or receipt. Volunteer overlap is checked when staffing the service; room availability is not checked here.</p>
     <form aria-label="Add campus" onSubmit={e=>form(e,'church_campus','active',f=>field(f,'title'),f=>({
       code:field(f,'code').trim().toUpperCase(),timeZone:field(f,'timeZone'),

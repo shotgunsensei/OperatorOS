@@ -335,6 +335,7 @@ try {
       'e2e/church-volunteer-private-calendar.spec.ts',
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',
+      'e2e/church-campus-batch.spec.ts',
       'e2e/church-group-availability.spec.ts',
       'e2e/church-no-show.spec.ts',
       'e2e/church-coverage-shortlist.spec.ts',
