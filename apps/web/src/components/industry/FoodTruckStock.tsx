@@ -7,6 +7,7 @@ import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
 import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
+import FoodTruckModifierRecipe from './FoodTruckModifierRecipe';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -201,7 +202,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   return <details>
     <summary>Stock and recipes</summary>
     <section style={panel} aria-label="Stock and recipes">
-      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, no modifiers, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
+      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, an exact configured modifier recipe where applicable, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
       {pending&&<button type="button" style={button} disabled={busy} onClick={()=>attempt(pending)}>Retry original stock action</button>}
       <div style={row}>
@@ -285,6 +286,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           </li>)}</ul>}
           {history?.nextCursor&&<button style={button} type="button" disabled={disabled} onClick={()=>showHistory(history.nextCursor??undefined)}>More movements</button>}
         </section>}
+        {menu&&<FoodTruckModifierRecipe key={menu.id} tenant={tenant} station={station} menu={menu} ingredients={stock.ingredients} disabled={disabled}/>}
         <section style={panel} aria-label="Menu recipes">
           <h3>Menu recipes</h3>
           <p>Publish quantities for one menu-item variant. Modifiers are not included. Draft edits here are not saved until you publish.</p>
