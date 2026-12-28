@@ -75,6 +75,7 @@ import { registerConsignmentStoreCredit } from '../lib/industry/consignment-stor
 import { registerConsignmentPhysicalHandback } from '../lib/industry/consignment-physical-handback.js';
 import { registerConsignmentPayoutException } from '../lib/industry/consignment-payout-exception.js';
 import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-payout-subset.js';
+import { registerConsignmentPayoutReadback } from '../lib/industry/consignment-payout-readback.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
@@ -306,6 +307,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
+  registerConsignmentPayoutReadback(app,hasManagerAccess);
   registerConsignmentPayoutException(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStoreCredit(app,hasManagerAccess);
   registerConsignmentPhysicalHandback(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
