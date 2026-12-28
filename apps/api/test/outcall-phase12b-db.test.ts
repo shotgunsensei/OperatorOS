@@ -723,6 +723,17 @@ test('OutCall pages older pending calls and binds cursors, detail and cancellati
     assert.equal(detail.statusCode, 200, detail.body);
     const foreignDetail = await app.inject({ method: 'GET', url: `/v1/modules/outcall/calls/${pending.id}`, headers: headers(ownerB, ownerB.currentTenantId) });
     assert.equal(foreignDetail.statusCode, 404, foreignDetail.body);
+    const outcomeUrl='/v1/modules/outcall/calls/'+pending.id+'/outcome';
+    const result=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+    assert.equal(result.statusCode,200,result.body);assert.equal(result.headers['cache-control'],'private, no-store');
+    assert.equal(result.json().call.id,pending.id);assert.equal(result.json().call.category,'scheduled');
+    assert.equal(result.json().providerContacted,false);assert.equal(result.json().tenantId,ownerA.currentTenantId);assert.equal(result.json().userId,ownerA.id);
+    assert.doesNotMatch(result.body,/destination|profileId|providerCallSid|idempotencyKey|failureCode/);
+    const denied=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(denied.statusCode,404);
+    const unknown=await db.execute(sql`UPDATE outcall_call_requests SET status='processing',failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId} RETURNING id`);
+    assert.equal(unknown.rows.length,1);
+    const withheld=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(withheld.json().call.category,'unconfirmed');
+    await db.execute(sql`UPDATE outcall_call_requests SET status='scheduled',failure_code=NULL WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId}`);
     const canceled = await app.inject({ method: 'POST', url: `/v1/modules/outcall/calls/${pending.id}/cancel`, headers: headers(ownerA, ownerA.currentTenantId) });
     assert.equal(canceled.statusCode, 200, canceled.body);
     assert.equal(canceled.json().call.status, 'canceled');
