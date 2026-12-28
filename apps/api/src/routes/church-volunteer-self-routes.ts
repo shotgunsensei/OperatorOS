@@ -87,7 +87,7 @@ async function originalResponse(tx:Tx,actor:Actor,identity:LinkedIdentity,input:
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchSelfAvailabilityRoutes(app);
   registerChurchPrivateCalendarSubscription(app,linkedIdentity);
-  await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess);
+  await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess,linkedIdentity);
   const noCache=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const sameModule=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
