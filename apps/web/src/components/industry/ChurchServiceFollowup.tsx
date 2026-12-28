@@ -20,7 +20,9 @@ const dueReasons={
 } as const;
 type DueReason=keyof typeof dueReasons;
 type DueRevision={receiptId:string;previousDue:string;reason:DueReason};
-type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;dueRevision?:DueRevision;verifiedReceiptId?:string;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
+const transferReasons={'owner-unavailable':'Owner unavailable','owner-left-organization':'Owner left the organization','coverage-handoff':'Staff coverage handoff'} as const;
+type OwnerTransfer={receiptId:string;previousStage:string;reason:keyof typeof transferReasons};
+type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;dueRevision?:DueRevision;ownerTransfer?:OwnerTransfer;verifiedReceiptId?:string;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
   const response=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -152,7 +154,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
 type QueueTask={
   id:string;version:number;title:string;team:string;task:string;status:'assigned'|'acknowledged';
   ownerUserId:string;ownerCurrentMember:boolean;assignedAt:string;acknowledgedAt:string|null;
-  reassignment?:{archiveId:string;closeoutId:string}|null;lastReassignmentReceiptId?:string|null;lastDueRevision?:DueRevision;
+  reassignment?:{archiveId:string;closeoutId:string}|null;operationalTransfer?:{archiveId:string}|null;lastReassignmentReceiptId?:string|null;lastDueRevision?:DueRevision;
   due:{state:'overdue'|'due-today'|'upcoming'|'clock-unverified'|'date-unverified';dueDate:string|null;localToday:string|null;timeZone:string|null};
   source:{serviceId:string;archiveId:string;title:string;serviceVersion:number;date:string;time:string;closedAt:string}|null;
 };
@@ -195,13 +197,24 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
   }
   function reassign(event:FormEvent<HTMLFormElement>,row:QueueTask){
     event.preventDefault();const values=new FormData(event.currentTarget);
-    if(!ownerReview||ownerReview.taskId!==row.id||ownerReview.version!==row.version||!row.reassignment||values.get('verifiedAdult')!=='on')return;
+    const source=row.reassignment??row.operationalTransfer;
+    if(!ownerReview||ownerReview.taskId!==row.id||ownerReview.version!==row.version||!source||values.get('verifiedAdult')!=='on')return;
     void load(async()=>{
-      const result=await api<{reassignmentReceiptId:string}>(tenantId,'/manager/task/'+row.id+'/reassign',{
-        expectedVersion:row.version,expectedOwnerId:row.ownerUserId,newOwnerId:String(values.get('newOwnerId')).trim(),
-        ...row.reassignment,requestId:ownerReview.requestId,verifiedAdult:true,confirmed:true,reason:String(values.get('reason')),
-      });
-      setOwnerReceipt(result.reassignmentReceiptId);setOwnerReview(null);
+      const input={expectedVersion:row.version,expectedOwnerId:row.ownerUserId,newOwnerId:String(values.get('newOwnerId')).trim(),
+        ...source,requestId:ownerReview.requestId,verifiedAdult:true,confirmed:true,reason:String(values.get('reason'))};
+      if(row.reassignment){
+        const result=await api<{reassignmentReceiptId:string}>(tenantId,'/manager/task/'+row.id+'/reassign',input);
+        if(!result.reassignmentReceiptId)throw Error('Could not confirm exact staffing transfer.');
+        setOwnerReceipt(result.reassignmentReceiptId);
+      }else{
+        const {receipt}=await api<{receipt:{id:string;taskId:string;requestId:string;archiveId:string;oldOwnerId:string;newOwnerId:string;previousStage:string;resultVersion:number;reason:string}}>(
+          tenantId,'/manager/task/'+row.id+'/reassign-operational',input);
+        if(!receipt?.id||receipt.taskId!==row.id||receipt.requestId!==input.requestId||receipt.archiveId!==source.archiveId||
+          receipt.oldOwnerId!==row.ownerUserId||receipt.newOwnerId!==input.newOwnerId||receipt.previousStage!==row.status||
+          receipt.resultVersion!==row.version+1||receipt.reason!==input.reason)throw Error('Could not confirm exact operational transfer. Retry the same reviewed request.');
+        setOwnerReceipt(receipt.id);
+      }
+      setOwnerReview(null);
       // A persisted reassignment makes the preceding owner and archive view stale.
       setQueue(null);setArchive(null);
       setQueue(await api(tenantId,'/manager/queue'));
@@ -273,10 +286,10 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
               <button type="button" disabled={working} onClick={()=>setDueReview(null)}>Keep current deadline</button>
             </form>}
           {row.lastReassignmentReceiptId&&<p>Previous owner and acknowledgment retained in receipt {row.lastReassignmentReceiptId}.</p>}
-          {row.reassignment&&row.source&&!(ownerReview?.taskId===row.id&&ownerReview.version===row.version)&&
+          {(row.reassignment||row.operationalTransfer)&&row.source&&!(ownerReview?.taskId===row.id&&ownerReview.version===row.version)&&
             <button type="button" disabled={disabled||working||!!ownerReview||!!dueReview} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
-              Review staffing follow-up owner change</button>}
-          {row.reassignment&&row.source&&ownerReview?.taskId===row.id&&ownerReview.version===row.version&&
+              {row.reassignment?'Review staffing follow-up owner change':'Review operational handoff owner change'}</button>}
+          {(row.reassignment||row.operationalTransfer)&&row.source&&ownerReview?.taskId===row.id&&ownerReview.version===row.version&&
             <form aria-label="Review exact follow-up reassignment" onSubmit={event=>reassign(event,row)}>
               <p>Replace the current owner of task v{row.version}. The original workspace archive, prior acknowledgment and due date are kept.
                 The new owner must acknowledge. No notice is sent.</p>
@@ -384,6 +397,7 @@ export default function ChurchServiceFollowupOwner(){
     {rows?.length===0&&<p>No tasks are assigned to this account.</p>}
     {rows?.map(row=><article key={row.id} aria-label={row.title}>
       <h2>{row.title}</h2><p>{row.team} · due {row.due} · {row.status}</p><p>{row.task}</p>
+      {row.ownerTransfer&&<p>Transferred operational handoff. Prior owner stage: {row.ownerTransfer.previousStage}. {transferReasons[row.ownerTransfer.reason]} · Receipt {row.ownerTransfer.receiptId}. Acknowledge this assignment yourself.</p>}
       {row.dueRevision&&<p>Deadline changed from {row.dueRevision.previousDue}. {dueReasons[row.dueRevision.reason]} · Receipt {row.dueRevision.receiptId}.</p>}
       {row.verifiedReceiptId&&<p role="status">Independently verified · Receipt {row.verifiedReceiptId}</p>}
       {row.returned&&<section aria-label="Recorded return of previous completion">

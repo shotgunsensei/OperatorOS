@@ -20,6 +20,8 @@ const reassignKind='church_service_staffing_followup_reassignment';
 const reassignment=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),expectedOwnerId:id,
   newOwnerId:id,archiveId:id,closeoutId:id,requestId:id,verifiedAdult:z.literal(true),confirmed:z.literal(true),
   reason:z.enum(['owner-unavailable','owner-left-organization','coverage-handoff'])}).strict();
+const operationalTransferKind='church_service_followup_owner_transfer';
+const transferOperational=reassignment.omit({closeoutId:true});
 const returnKind='church_service_staffing_followup_return';
 const returnTask=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),
   expectedCompletedAt:z.string().datetime(),archiveId:id,closeoutId:id,requestId:id,
@@ -56,6 +58,8 @@ const scope=(actor:Actor)=>[...churchScope(actor.tenantId,'church_service_follow
 function task(row:typeof items.$inferSelect) {
   return {id:row.id,title:row.title,status:row.status,version:row.version,team:row.data.team,due:row.data.due,task:row.data.task,
     acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null,
+    ...(row.data.followupOwnerTransferId?{ownerTransfer:{receiptId:row.data.followupOwnerTransferId,
+      previousStage:row.data.followupPriorOwnerStage,reason:row.data.followupOwnerTransferReason}}:{}),
     ...(row.data.followupDueRevisionId?{dueRevision:{receiptId:row.data.followupDueRevisionId,previousDue:row.data.followupPreviousDue,
       reason:row.data.followupDueReason}}:{}),
     ...(row.data.staffingVerificationReceiptId?{verifiedReceiptId:row.data.staffingVerificationReceiptId}:{}),
@@ -137,11 +141,15 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
           // Recurring campus provenance and its IANA clock are immutable in the regular write paths.
           const clock=anchor&&service?.status==='completed'?campuses.find(entry=>entry.id===service.data.recurringCampusId)?.timeZone:null;
           return {id:row.id,version:row.version,title:row.title,team:row.data.team,task:row.data.task,status:row.status,
-            ownerUserId,ownerCurrentMember:memberSet.has(ownerUserId),assignedAt:row.data.staffingReassignedAt||row.createdAt,
+            ownerUserId,ownerCurrentMember:memberSet.has(ownerUserId),assignedAt:row.data.staffingReassignedAt||row.data.followupOwnerTransferredAt||row.createdAt,
             reassignment:anchor&&anchor.id===row.data.staffingArchiveId&&typeof row.data.staffingCloseoutId==='string'&&
               row.data.adultStaffOwnerVerified===true&&!row.data.staffingReturnReceiptId?{archiveId:anchor.id,closeoutId:row.data.staffingCloseoutId}:null,
-            lastReassignmentReceiptId:row.data.staffingReassignmentReceiptId||null,
-            ...(row.data.followupDueRevisionId?{lastDueRevision:{receiptId:row.data.followupDueRevisionId,
+            operationalTransfer:anchor&&!row.data.staffingCloseoutId&&!row.data.staffingArchiveId&&!row.data.staffingReturnReceiptId?
+              {archiveId:anchor.id}:null,
+            lastReassignmentReceiptId:row.data.staffingReassignmentReceiptId||row.data.followupOwnerTransferId||null,
+            ...(row.data.followupOwnerTransferId?{ownerTransfer:{receiptId:row.data.followupOwnerTransferId,
+      previousStage:row.data.followupPriorOwnerStage,reason:row.data.followupOwnerTransferReason}}:{}),
+    ...(row.data.followupDueRevisionId?{lastDueRevision:{receiptId:row.data.followupDueRevisionId,
               previousDue:row.data.followupPreviousDue,reason:row.data.followupDueReason}}:{}),
             acknowledgedAt:row.data.acknowledgedAt||null,due:churchFollowupDue(row.data.due,clock,now),
             source:anchor?{serviceId,archiveId:anchor.id,title:anchor.title,serviceVersion:anchor.data.serviceVersion,
@@ -210,6 +218,57 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
         }}).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id),eq(items.version,existing.version))).returning({id:items.id});
         if(!saved)throw stale();
         return {reassignmentReceiptId:receipt.id};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  // Explicit transfer for ordinary archived operational handoffs. Existing
+  // sealed staffing tasks must continue to use their stricter exact-source path.
+  app.post(base+'/manager/task/:id/reassign-operational',managers,async(request,reply)=>{
+    try{
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))
+        throw missing();
+      const who=auth(request),{id:taskId}=keys.parse(request.params),input=transferOperational.parse(request.body);
+      if(input.newOwnerId===input.expectedOwnerId||input.newOwnerId===who.userId)
+        throw new Refusal(409,'Select a different owner from the current owner and reviewing manager.');
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);await member(tx,who);
+        const [existing]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,taskId))).limit(1);
+        if(!existing||existing.data.staffingCloseoutId||existing.data.staffingArchiveId||existing.data.staffingReturnReceiptId||
+          existing.data.staffingVerificationReceiptId||existing.data.adultStaffOwnerVerified===true)throw missing();
+        const projection=(row:typeof items.$inferSelect)=>({id:row.id,taskId:row.data.taskId,requestId:row.data.requestId,
+          archiveId:row.data.archiveId,oldOwnerId:row.data.expectedOwnerId,newOwnerId:row.data.newOwnerId,
+          previousStage:row.data.previousStage,resultVersion:row.data.resultVersion,reason:row.data.reason});
+        const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,operationalTransferKind),
+          eq(items.createdByUserId,who.userId),sql`${items.data}->>'requestId' = ${input.requestId}`)).limit(1);
+        if(prior){
+          if(prior.data.taskId!==taskId||!Object.entries(input).every(([key,value])=>prior.data[key]===value))throw stale();
+          return {receipt:projection(prior)};
+        }
+        if(!['assigned','acknowledged'].includes(existing.status)||existing.version!==input.expectedVersion||
+          existing.data.ownerUserId!==input.expectedOwnerId||existing.data.completedAt||
+          (existing.status==='acknowledged'&&typeof existing.data.acknowledgedAt!=='string')||
+          (existing.status==='assigned'&&existing.data.acknowledgedAt))throw stale();
+        const serviceId=String(existing.data.serviceId),
+          archive=await getChurchArchive(tx,who.tenantId,serviceId);
+        if(!archive||archive.id!==input.archiveId||archive.status!=='recorded')throw stale();
+        const target=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(
+          eq(tenantUsers.tenantId,who.tenantId),eq(tenantUsers.userId,input.newOwnerId),eq(users.status,'active'),isNull(users.deletedAt),
+          inArray(tenantUsers.role,['owner','admin','member']))).limit(2).for('share');
+        if(target.length!==1)throw missing();
+        const now=new Date();
+        const [saved]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:slug,createdByUserId:who.userId,
+          itemType:'industry_v1:'+operationalTransferKind,title:'Reviewed operational handoff transfer',status:'recorded',
+          data:{...input,taskId,serviceId,serviceVersion:archive.data.serviceVersion,previousStage:existing.status,
+            previousAcknowledgedAt:existing.data.acknowledgedAt||null,previousDue:existing.data.due,
+            previousTransferId:existing.data.followupOwnerTransferId||null,resultVersion:existing.version+1}}).returning();
+        const [updated]=await tx.update(items).set({status:'assigned',version:existing.version+1,updatedAt:now,data:{...existing.data,
+          ownerUserId:input.newOwnerId,acknowledgedAt:'',followupOwnerTransferId:saved.id,followupPriorOwnerStage:existing.status,
+          followupOwnerTransferReason:input.reason,followupOwnerTransferredAt:now.toISOString()}}).where(and(
+            ...churchScope(who.tenantId,'church_service_followup'),eq(items.id,taskId),eq(items.version,existing.version))).returning({id:items.id});
+        if(!updated)throw stale();
+        return {receipt:projection(saved)};
       });
     }catch(e){return fail(reply,e);}
   });
