@@ -76,9 +76,10 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
   await db.transaction(tx=>checkProject(tx,s));
   const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug);
   if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
-  const inputDigest=createHash('sha256').update(JSON.stringify({c,replacing:replacing??null}),'utf8').digest('hex');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return scheduleCrewLocked(tx,s,c,replacing);});
+}
+async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replacement){
+    const inputDigest=createHash('sha256').update(JSON.stringify({c,replacing:replacing??null}),'utf8').digest('hex');
     const [prior]=await tx.select().from(items).where(and(matchDispatch(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(prior){
       if(prior.data.inputDigest!==inputDigest||prior.createdByUserId!==s.actorId)throw blocked('This appointment request was already used.');
@@ -122,7 +123,6 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
     }
     await audit(tx,s,saved,'scheduled');
     return {appointment:view(saved,s),replayed:false};
-  });
 }
 export async function changeCrew(s:Scope,id:string,c:Action){
   if(c.action==='cancel'&&!s.manager)throw new DispatchError(403,'A manager cancels field appointments.');
@@ -354,9 +354,29 @@ export async function reviewWrittenCrewShiftLocked(tx:Tx,s:Scope,appointmentId:s
   if(!actualInstant(proposed.startsAt)||!actualInstant(proposed.endsAt))throw blocked('The proposed UTC window is out of bounds.');
   timeBounds(proposed.startsAt,proposed.endsAt);
   const report=await reviewCrewWindowLocked(tx,s,{milestoneId,assigneeId,...proposed,replacing:{id:existing.id,expectedVersion}});
-  return {appointment:{id:existing.id,version:existing.version},original,proposed,windowStatus:report.windowStatus,
+  const m=await nativeMilestone(tx,s,milestoneId);
+  const involved=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_subcontractor_work_order_v1'),
+    sql`${items.status} in ('issued','acknowledged','clarification_requested','unable_to_accept')`,sql`${items.data}->>'dispatchId'=${existing.id}`)).limit(1);
+  const canApply=existing.status==='scheduled'&&!existing.data.acknowledgedAt&&!existing.data.acknowledgedBy&&m?.status==='scheduled'&&
+    !involved.length&&deltaDays!==0&&Date.parse(original.startsAt)>Date.now()&&Date.parse(proposed.startsAt)>Date.now()&&report.windowStatus==='no_recorded_overlap'&&
+    report.unverifiedSources===0&&report.predecessorReady&&report.milestone.stage==='available_for_internal_review'&&!!report.milestone.planning&&
+    proposed.startsAt.slice(0,10)>=report.milestone.planning.start&&proposed.endsAt.slice(0,10)<=report.milestone.planning.due;
+  return {appointment:{id:existing.id,version:existing.version,status:existing.status,assigneeId,milestoneId},original,proposed,windowStatus:report.windowStatus,
     overlaps:report.overlaps,unverifiedSources:report.unverifiedSources,predecessorReady:report.predecessorReady,
-    milestone:report.milestone,authorityAppointmentVerified:false as const,dispatched:false as const};
+    milestone:report.milestone,canApply,activeWorkOrder:!!involved.length,authorityAppointmentVerified:false as const,dispatched:false as const};
+}
+
+/** Caller owns exact approval review and module tenant lock; preserve the normal native replacement path. */
+export async function applyWrittenCrewShiftLocked(tx:Tx,s:Scope,review:Awaited<ReturnType<typeof reviewWrittenCrewShiftLocked>>,requestId:string,reason:string){
+  if(!s.manager||!review.canApply)throw blocked('Only a current untouched future slot with verified planning and no recorded overlap can be shifted.');
+  const old=await getAppointment(tx,s,review.appointment.id);
+  if(old.version!==review.appointment.version||old.status!=='scheduled'||old.data.assigneeId!==review.appointment.assigneeId||old.data.milestoneId!==review.appointment.milestoneId)
+    throw blocked('The exact original appointment changed.');
+  const access=await resolveTenantModuleAccess(review.appointment.assigneeId,s.tenantId,slug);
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('The assigned worker is no longer eligible.');
+  const result=await scheduleCrewLocked(tx,s,{requestId,milestoneId:review.appointment.milestoneId,assigneeId:review.appointment.assigneeId,
+    ...review.proposed,assignmentNote:String(old.data.assignmentNote??'')},{id:old.id,expectedVersion:old.version,reason});
+  if(result.replayed)throw blocked('That native appointment request was already used.');return result.appointment;
 }
 
 const dependencyType='construction_crew_predecessor_link_v1';

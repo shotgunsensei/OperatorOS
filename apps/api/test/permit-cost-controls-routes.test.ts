@@ -151,7 +151,7 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const finish=new Date(+begin+3600000).toISOString(),starts=begin.toISOString();
     const day=starts.slice(0,10);
     const crew=await add('crew_milestone','Exact schedule target',{projectId:project.id,crew:'Electrical',workArea:'Synthetic zone',
-      start:day,due:day,completed:'',blocker:'',completionNote:'',proofRef:''});
+      start:day,due:new Date(+begin+3*86400000).toISOString().slice(0,10),completed:'',blocker:'',completionNote:'',proofRef:''});
     const planned=expectStatus(crew,201);
     const crewPath='/projects/'+project.id+'/crew-dispatch';
     const visit=expectStatus(await call(owner,'POST',crewPath,{requestId:randomUUID(),milestoneId:planned.id,assigneeId:staff.id,
@@ -167,7 +167,7 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(impact.proposed.startsAt,new Date(+begin+2*86400000).toISOString());
     assert.equal(impact.windowStatus,'no_recorded_overlap');
     assert.equal(impact.authorityAppointmentVerified,false);
-    assert.equal(impact.dispatched,false);
+    assert.equal(impact.dispatched,false);assert.equal(impact.canApply,true);
     const otherDay=impact.proposed.startsAt.slice(0,10);
     const pm=expectStatus(await add('crew_milestone','Other job milestone',{projectId:sibling.id,crew:'Electrical',workArea:'Synthetic zone',
       start:otherDay,due:otherDay,completed:'',blocker:'',completionNote:'',proofRef:''}),201);
@@ -209,6 +209,23 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const retained=expectStatus(await call(owner,'GET',turnoverPath),200);
     assert.equal(retained.current.targetDate,'2026-12-27');assert.deepEqual(retained.receipt,receipt);assert.equal(retained.review,null);
     assert.deepEqual(expectStatus(await call(owner,'POST',turnoverPath,exact),200).receipt,receipt);
+    const crewApply=impactPath+'/apply',shift={approvalVersion:approved.version,appointmentId:visit.id,appointmentVersion:visit.version,requestId:randomUUID(),expectedReviewSha256:impact.reviewSha256,reason:'Verified written approval applies to this exact internal crew slot.',confirmed:true};
+    expectStatus(await call(staff,'POST',crewApply,shift),404);expectStatus(await call(owner,'POST',crewApply,shift),409);
+    assert.equal(blocked.canApply,false);
+    expectStatus(await call(owner,'PATCH','/projects/'+sibling.id+'/crew-dispatch/'+overlap.id,{action:'cancel',expectedVersion:overlap.version,reason:'Synthetic overlap cancelled'}),200);
+    const freshShift=expectStatus(await call(owner,'GET',impactPath+qs(visit.version)),200);assert.equal(freshShift.canApply,true);
+    const exactShift={...shift,expectedReviewSha256:freshShift.reviewSha256};
+    const shiftRace=await Promise.all([call(owner,'POST',crewApply,exactShift),call(owner,'POST',crewApply,exactShift)]);assert.deepEqual(shiftRace.map(r=>r.statusCode).sort(),[200,201],shiftRace.map(r=>r.body).join(' / '));
+    const shiftReceipt=shiftRace[0].json().receipt;assert.deepEqual(shiftRace[1].json().receipt,shiftReceipt);
+    assert.equal(shiftReceipt.original.id,visit.id);assert.equal(shiftReceipt.costChanged,false);assert.deepEqual(shiftReceipt.proposedWindow,impact.proposed);
+    const dispatchRows=expectStatus(await call(owner,'GET',crewPath),200).appointments;
+    const original=dispatchRows.find((r:{id:string})=>r.id===visit.id),successor=dispatchRows.find((r:{id:string})=>r.id===shiftReceipt.successorId);
+    assert.equal(original.status,'replaced');assert.equal(original.data.replacementId,successor.id);assert.equal(successor.status,'scheduled');assert.equal(successor.data.assigneeId,staff.id);
+    assert.equal(successor.data.startsAt,impact.proposed.startsAt);assert.equal(successor.data.milestoneId,planned.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',crewApply),200).receipt,shiftReceipt);
+    expectStatus(await call(owner,'POST',crewApply,{...exactShift,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'GET',cost),200).budgetCents,112550);
+
 
     const credit={...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,approvalReference:'WRITTEN-CREDIT-2'};
     expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:stale.sha256}),409);
