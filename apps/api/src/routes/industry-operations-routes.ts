@@ -4,7 +4,7 @@ import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
 import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/industry/consignment-payout.js';
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
-import {registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPosSaleBatch,registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
 import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
 import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
@@ -355,6 +355,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerChurchGroupScheduleChangeRoutes(app,hasManagerAccess);
   registerConsignmentLocationCount(app,hasManagerAccess);
   registerPosReconciliation(app,hasManagerAccess);
+  registerPosSaleBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
