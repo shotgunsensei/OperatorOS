@@ -236,14 +236,14 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const scheduledDay=new Date().toISOString().slice(0,10);
     const scheduled=expectStatus(await add('inspection','Scheduled electrical site readiness',{permitId:permit.id,date:scheduledDay,inspector:'',result:''}),201);
     const planPath='/projects/'+project.id+'/inspections/'+scheduled.id+'/preinspection-plan';
-    const current=expectStatus(await call(owner,'GET',planPath),200);assert.equal(current.head.canPrepare,true);
+    const scheduledHead=expectStatus(await call(owner,'GET',planPath),200);assert.equal(scheduledHead.head.canPrepare,true);
     expectStatus(await call(staff,'GET',planPath),404);expectStatus(await call(other,'GET',planPath),404);
     const templateInput={requestId:randomUUID(),templateId:null,expectedVersion:0,title:'Electrical readiness',trade:'Electrical',requirements:[{label:'Panel photo reference',category:'photo_reference'},{label:'Test report reference',category:'report_reference'}]};
     const template=expectStatus(await call(owner,'POST',planPath+'/templates',templateInput),201).template;
     assert.deepEqual(expectStatus(await call(owner,'POST',planPath+'/templates',templateInput),200).template,template);
     const successor=expectStatus(await call(owner,'POST',planPath+'/templates',{...templateInput,requestId:randomUUID(),templateId:template.id,expectedVersion:1,requirements:[...template.requirements,{label:'Field notes',category:'field_note'}]}),201).template;
     assert.equal(successor.version,2);
-    const planInput={requestId:randomUUID(),templateId:template.id,templateVersion:template.version,templateSha256:template.sha256,expectedInspectionVersion:current.head.inspectionVersion,expectedPermitVersion:current.head.permitVersion,previousPlanId:null};
+    const planInput={requestId:randomUUID(),templateId:template.id,templateVersion:template.version,templateSha256:template.sha256,expectedInspectionVersion:scheduledHead.head.inspectionVersion,expectedPermitVersion:scheduledHead.head.permitVersion,previousPlanId:null};
     expectStatus(await call(owner,'POST',planPath,{...planInput,expectedInspectionVersion:999}),409);
     const planned=expectStatus(await call(owner,'POST',planPath,planInput),201).plan;
     assert.equal(expectStatus(await call(owner,'POST',planPath,planInput),200).plan.id,planned.id);
@@ -260,8 +260,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     expectStatus(await call(owner,'POST',planPath+'/decision',decision),409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),eq(tenantUserModuleAccess.userId,nextWorker.id),eq(tenantUserModuleAccess.moduleId,fixtureModule.id)));
     assert.equal(expectStatus(await call(nextWorker,'GET',planPath),200).current.canReview,true);
-    const returned=expectStatus(await call(nextWorker,'POST',planPath+'/decision',{...decision,decision:'return',note:'Need corrected panel evidence reference'}),201).decision;
-    assert.equal(returned.facts.decision,'return');
+    const prepReturned=expectStatus(await call(nextWorker,'POST',planPath+'/decision',{...decision,decision:'return',note:'Need corrected panel evidence reference'}),201).decision;
+    assert.equal(prepReturned.facts.decision,'return');
     const replacementPlan=expectStatus(await call(owner,'POST',planPath,{...planInput,requestId:randomUUID(),previousPlanId:planned.id}),201).plan;
     const replacementPrep={...prep,requestId:randomUUID(),planId:replacementPlan.id,planSha256:replacementPlan.sha256};
     expectStatus(await call(owner,'POST',planPath+'/prepare',replacementPrep),409);
