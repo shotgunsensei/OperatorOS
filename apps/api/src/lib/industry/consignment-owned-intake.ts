@@ -7,7 +7,7 @@ import {BATCH_CONDITIONS} from './consignment-batch-intake.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
-type Line={title:string;sku:string;condition:string;binCode:string;askingCents:number;acquisitionCostCents:number};
+export type OwnedIntakeLine={title:string;sku:string;condition:string;binCode:string;askingCents:number;acquisitionCostCents:number};
 const slug='consignment',receiptType='industry_v1:owned_intake',stockType='industry_v1:owned_stock_item';
 const invalid=():never=>{throw new Error('CONSIGNMENT_OWNED_INTAKE_INVALID');};
 const whole=(v:unknown,min:number,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -39,18 +39,25 @@ export function parseConsignmentOwnedIntake(raw:unknown):Data{
   });
   return {reference,acquiredOn,ownershipBasis:String(body.ownershipBasis),requestedRows:JSON.stringify(lines)};
 }
+/** Acquisition basis never follows the mutable physical condition/bin. */
+export function ownedIntakeBasisMatches(row:{version:number;status:string;title:string;data:Data},receiptId:string,receipt:Data,line:OwnedIntakeLine){
+  const d=row.data,initial=row.version===1;
+  return row.version>=1&&['received','quarantined','retired'].includes(row.status)&&row.title===line.title&&d.ownership==='shop_owned'&&d.ownedIntakeId===receiptId&&d.sku===line.sku&&
+    (initial?d.condition:d.intakeCondition)===line.condition&&(initial?d.binCode:d.intakeBinCode)===line.binCode&&
+    d.acquisitionCostCents===line.acquisitionCostCents&&d.askingPriceCents===line.askingCents&&d.acquiredOn===receipt.acquiredOn&&d.ownershipBasis===receipt.ownershipBasis;
+}
 const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
 /** Under the same tenant/module lock as ordinary consignment receiving. No sale, payment or consignor obligation. */
 export async function recordConsignmentOwnedIntake(tx:Tx,scope:{tenantId:string;actorId:string},data:Data,badState:(s:string)=>Error){
-  const filters=lane(scope.tenantId),lines=JSON.parse(String(data.requestedRows)) as Line[];
+  const filters=lane(scope.tenantId),lines=JSON.parse(String(data.requestedRows)) as OwnedIntakeLine[];
   const [prior]=await tx.select().from(items).where(and(...filters,eq(items.itemType,receiptType),sql`${items.data}->>'reference'=${data.reference}`)).limit(1);
   if(prior){
     if(prior.createdByUserId!==scope.actorId||!Object.entries(data).every(([key,value])=>prior.data[key]===value))throw badState('This reference already identifies a different ownership intake.');
-    let original:Array<Line&{id:string}>;
+    let original:Array<OwnedIntakeLine&{id:string}>;
     try{original=JSON.parse(String(prior.data.receiptRows));}catch{throw badState('Original acquisition receipt cannot be verified.');}
-    if(!Array.isArray(original)||original.length!==lines.length||new Set(original.map(l=>l.id)).size!==lines.length||!original.every((l,i)=>typeof l.id==='string'&&Object.entries(lines[i]).every(([k,v])=>l[k as keyof Line]===v)))throw badState('Original acquisition receipt cannot be verified.');
+    if(!Array.isArray(original)||original.length!==lines.length||new Set(original.map(l=>l.id)).size!==lines.length||!original.every((l,i)=>typeof l.id==='string'&&Object.entries(lines[i]).every(([k,v])=>l[k as keyof OwnedIntakeLine]===v)))throw badState('Original acquisition receipt cannot be verified.');
     const retained=await tx.select().from(items).where(and(...filters,eq(items.itemType,stockType),inArray(items.id,original.map(l=>l.id))));
-    if(retained.length!==lines.length||!retained.every(r=>{const i=original.findIndex(l=>l.id===r.id),l=lines[i];return l&&r.version===1&&r.status==='received'&&r.createdByUserId===scope.actorId&&r.title===l.title&&r.data.ownedIntakeId===prior.id&&r.data.sku===l.sku&&r.data.condition===l.condition&&r.data.binCode===l.binCode&&r.data.acquisitionCostCents===l.acquisitionCostCents&&r.data.askingPriceCents===l.askingCents&&r.data.acquiredOn===data.acquiredOn&&r.data.ownershipBasis===data.ownershipBasis&&r.data.ownership==='shop_owned';}))throw badState('Original acquisition records are incomplete. No duplicate stock was received.');
+    if(retained.length!==lines.length||!retained.every(r=>{const i=original.findIndex(l=>l.id===r.id),l=lines[i];return l&&r.createdByUserId===scope.actorId&&ownedIntakeBasisMatches(r,prior.id,data,l);}))throw badState('Original acquisition records are incomplete. No duplicate stock was received.');
     return {record:prior,replay:true};
   }
   if(!consignmentOwnedIntakeEnabled())throw badState('Shop-owned intake is not enabled. Do not register these items as consigned stock.');
