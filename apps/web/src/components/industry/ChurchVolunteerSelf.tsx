@@ -217,6 +217,7 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     {review&&(review.briefId?
       <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
       <button type="button" disabled={working||disabled||!steps.length||!adult} onClick={()=>void run(()=>change('publish'))}>Publish checked steps</button>)}
+    {review?.briefId&&review.acknowledgment&&<RolePreparationDesk key={tenantId+':'+review.briefId+':manager'} tenantId={tenantId} coverageId={slot.id} coverageVersion={slot.version} serviceVersion={service.version} briefId={review.briefId} managerView disabled={working||disabled}/>}
     <ChurchRoleMaterialRequest key={tenantId+':'+slot.id+':'+slot.version+':'+service.version} tenantId={tenantId} coverageId={slot.id}
       coverageVersion={slot.version} serviceVersion={service.version} managerView disabled={working||disabled}/>
     <p role="status">{message}</p>
@@ -481,6 +482,7 @@ export default function ChurchVolunteerSelf() {
           <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps{brief.materialPack?' and the assigned role guide':''}.</label>
           <button type="button" disabled={working||!briefChecked||responseLocked} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
         </>}
+        {brief.acknowledgment&&<RolePreparationDesk key={scope+':'+brief.briefId} tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion} briefId={brief.briefId} managerView={false} disabled={working||responseLocked}/>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
       <button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
@@ -489,4 +491,62 @@ export default function ChurchVolunteerSelf() {
     </article>)}
     {pending&&reviewRow&&!visibleAssignments?.some(row=>exactReviewAssignment(row,pending))&&responseReview(reviewRow)}
   </main>;
+}
+
+type PrepState='ready'|'needs-help'|'not-ready'|'assistance-ready';
+const prepNames:Record<PrepState,string>={ready:'Prepared for this instruction','needs-help':'Needs coordinator help','not-ready':'Not ready yet','assistance-ready':'Coordinator reports help available'};
+type PrepProgress={id:string;requestId:string;step:Step;state:PrepState;previousId:string|null;sequence:number;recordedAt:string};
+type PrepDesk={coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;mayAssist:boolean;steps:{step:Step;current:PrepProgress|null}[]};
+type PrepCommand={coverageVersion:number;serviceVersion:number;briefId:string;step:Step;previousId:string|null;requestId:string;state:PrepState;confirmed:true};
+function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion,briefId,managerView,disabled}:{tenantId:string;coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;managerView:boolean;disabled:boolean}){
+ const [desk,setDesk]=useState<PrepDesk|null>(null),[pending,setPending]=useState<{command:PrepCommand;sequence:number}|null>(null);
+ const [choice,setChoice]=useState<{step:Step;state:PrepState}|null>(null),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const inflight=useRef<AbortController|null>(null);
+ const path=(managerView?'/role-preparation-admin/':'/role-preparation/')+coverageId,query='?'+new URLSearchParams({coverageVersion:String(coverageVersion),serviceVersion:String(serviceVersion)});
+ useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setDesk(null);setChoice(null);setConfirm(false);setMessage('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
+  window.addEventListener('offline',wipe);window.addEventListener('storage',wipe);document.addEventListener('visibilitychange',hide);
+  return()=>{inflight.current?.abort();window.removeEventListener('offline',wipe);window.removeEventListener('storage',wipe);document.removeEventListener('visibilitychange',hide);};},[]);
+ async function run(work:(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>)=>Promise<void>){
+  if(disabled||inflight.current||getActiveTenantId()!==tenantId||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();inflight.current=c;setBusy(true);setMessage('');
+  async function read<T>(suffix:string,body?:PrepCommand):Promise<T>{
+   const r=await fetch(base+path+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   if(c.signal.aborted||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!r.headers.get('cache-control')?.includes('no-store'))throw Error('The exact preparation reply could not be verified.');
+   const v=await r.json();if(!r.ok)throw new Failure(r.status,typeof v.error==='string'?v.error:'Preparation unavailable.');return v;
+  }
+  try{await work(read);}catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Preparation could not be verified.');}
+  finally{if(inflight.current===c){inflight.current=null;setBusy(false);}}
+ }
+ async function load(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>){
+  setDesk(null);const result=await read<PrepDesk>(query);
+  if(result.coverageId!==coverageId||result.coverageVersion!==coverageVersion||result.serviceVersion!==serviceVersion||result.briefId!==briefId||
+    !Array.isArray(result.steps)||result.steps.length>4||new Set(result.steps.map(s=>s.step)).size!==result.steps.length||
+    result.steps.some(s=>!Object.hasOwn(stepLabels,s.step)||s.current&&(s.current.step!==s.step||!s.current.id||!Object.hasOwn(prepNames,s.current.state)||!Number.isInteger(s.current.sequence))))throw Error('Wrong preparation scope.');
+  setDesk(result);
+ }
+ function select(step:Step,state:PrepState){setChoice({step,state});setConfirm(false);setMessage('');}
+ function save(){
+  const prior=desk?.steps.find(s=>s.step===choice?.step);
+  const work=pending??(choice&&confirm&&prior?{command:{coverageVersion,serviceVersion,briefId,step:choice.step,previousId:prior.current?.id??null,requestId:crypto.randomUUID(),state:choice.state,confirmed:true as const},sequence:(prior.current?.sequence??0)+1}:null);
+  if(!work)return;setPending(work);void run(async read=>{
+    const {progress}=await read<{progress:PrepProgress}>('',work.command);
+    if(!progress.id||progress.requestId!==work.command.requestId||progress.previousId!==work.command.previousId||progress.step!==work.command.step||progress.state!==work.command.state||progress.sequence!==work.sequence)
+      throw Error('Exact preparation action not confirmed. Retry only this request.');
+    setPending(null);setChoice(null);setConfirm(false);setMessage(managerView?'Help availability recorded. The adult must verify their own preparation.':'Your exact preparation status recorded. Duty confirmation and qualification remain separate.');await load(read);
+  });
+ }
+ return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>{managerView?'Review volunteer preparation and help needs':'Prepare for my assigned role'}</summary><section aria-label="Exact role preparation">
+  <p>{managerView?'See the assigned adult’s current preparation and mark only verified help availability.':'Privately review each published instruction, record whether you are prepared, or ask for coordinator help. This is not actual check-in, equipment operation, duty completion or certification.'}</p>
+  <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(load)}>Load exact role preparation</button>
+  {desk?.steps.map(row=><article key={row.step} style={{marginBlock:10}}><strong>{stepLabels[row.step]}</strong><p>{row.current?prepNames[row.current.state]:'Not reviewed yet'}</p>
+   {!pending&&!choice&&(managerView?(desk.mayAssist&&row.current?.state==='needs-help'?<button type="button" disabled={disabled||busy} onClick={()=>select(row.step,'assistance-ready')}>Confirm help available for {stepLabels[row.step]}</button>:null):
+    (['ready','needs-help','not-ready'] as const).filter(state=>state!==row.current?.state).map(state=><button key={state} type="button" disabled={disabled||busy} onClick={()=>select(row.step,state)}>{prepNames[state]}: {stepLabels[row.step]}</button>))}
+  </article>)}
+  {choice&&!pending&&<section aria-label="Review exact preparation step"><p>{stepLabels[choice.step]}: {prepNames[choice.state]}. {managerView?'Confirm actual available help, not that the volunteer has completed the instruction.':'Record your own honest preparation status for this instruction only.'}</p>
+   <label><input type="checkbox" checked={confirm} disabled={disabled||busy} onChange={e=>setConfirm(e.target.checked)}/> I reviewed this exact instruction and status.</label>
+   <button type="button" disabled={disabled||busy||!confirm} onClick={save}>Record exact preparation step</button><button type="button" disabled={busy} onClick={()=>setChoice(null)}>Cancel preparation review</button></section>}
+  {pending&&<><button type="button" disabled={disabled||busy} onClick={save}>Retry exact preparation action</button><button type="button" disabled={busy} onClick={()=>{setPending(null);setChoice(null);setDesk(null);setConfirm(false);}}>Close uncertain review and reload</button></>}
+  {message&&<p role="status">{message}</p>}
+ </section></details>;
 }
