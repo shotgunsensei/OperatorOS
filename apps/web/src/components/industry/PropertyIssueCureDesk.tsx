@@ -13,12 +13,15 @@ type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number
   representedOn?:string|null;ownerReceiptId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
   outcome?:'cure_recorded'|'insufficient_evidence'|null};
 type TimelineBasis={unitId:Row['unitId'];revision?:number};
-type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;
+type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvidenceId:string;appealEvidenceDigest:string;reviewDigest:string;
+  resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
+type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
+type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection';expectedUnitId?:string;
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal';expectedUnitId?:string;appealCommand?:AppealCommand;
   evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
-type IssueWriteResult=Row|{issue:Row;evidence?:Evidence};
+type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
   const expected=draft.evidenceReceipt;
   return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
@@ -111,6 +114,16 @@ function Desk({tenantId}:{tenantId:string}){
         result=await request<IssueWriteResult>(tenantId,draft.path,signal,draft.body);
         if(draft.kind==='evidence'&&(!result||!('issue' in result)||!matchesEvidence(draft,result.issue,result.evidence)))
           throw Error('Unconfirmed evidence receipt');
+        if(draft.kind==='appeal'){
+          const receipt='issue' in result?result.appealDisposition:null,item='issue' in result?result.issue:null,command=draft.appealCommand;
+          if(!receipt||!item||!command||item.id!==draft.id||item.unitId!==draft.expectedUnitId||item.status!=='reviewed'||
+            item.outcome!==command.outcome||item.resolutionReason!==command.reason||item.revision!==command.revision||
+            receipt.issueId!==item.id||receipt.unitId!==item.unitId||receipt.revision!==item.revision||
+            receipt.appealEvidenceId!==command.appealEvidenceId||receipt.reviewDigest!==command.digest||receipt.outcome!==command.outcome||
+            receipt.resolutionHash!==item.resolutionHash||!/^[a-f0-9]{64}$/.test(receipt.appealEvidenceDigest)||
+            !/^[a-f0-9]{64}$/.test(receipt.resolutionHash))
+            throw new Error('Could not verify the exact internal appeal disposition.');
+        }
         if(draft.kind==='reinspection'){
           const successor='issue' in result?result.issue:null;
           if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId)
@@ -137,7 +150,7 @@ function Desk({tenantId}:{tenantId:string}){
       const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
       setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
       setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
-        resolve:'Independent internal resolution recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
+        resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
     });
   }
@@ -198,6 +211,15 @@ function Desk({tenantId}:{tenantId:string}){
     const body=kind==='route'?{revision:current.revision,investigatorId:value('investigator'),reviewerId:value('reviewer')}:
       {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
     save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
+  }
+  function disposeAppeal(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!current.digest||!details?.canResolve||pending.current||active.current)return;
+    const data=new FormData(event.currentTarget),selected=String(data.get('appeal')??''),outcome=String(data.get('outcome')??'');
+    if(data.get('confirm')!=='on'||!current.evidence?.some(e=>e.id===selected&&e.kind==='appeal_record')||
+      !(outcome==='cure_recorded'||outcome==='insufficient_evidence'))return;
+    const body:AppealCommand={revision:current.revision,digest:current.digest,appealEvidenceId:selected,outcome,
+      reason:String(data.get('reason')??'').trim(),internalOnlyConfirmed:true};
+    save({id:current.id,expectedUnitId:current.unitId,path:ref(current.id)+'/appeal-disposition',kind:'appeal',body,appealCommand:body});
   }
   return <section style={card} aria-label="Private issue and cure reviews">
     <h2 style={{margin:0}}>Internal issue and cure review</h2>
@@ -292,6 +314,22 @@ function Desk({tenantId}:{tenantId:string}){
         <label><input type="checkbox" name="internal" required disabled={locked}/> I independently reviewed this evidence. This does not authorize enforcement.</label>
         <button style={buttonStyles.primary} disabled={locked}>Record internal resolution</button>
       </form>}
+      {details.canResolve&&current.evidence?.some(e=>e.kind==='appeal_record')&&<form style={field} onSubmit={disposeAppeal}
+        aria-label="Independent internal appeal disposition">
+        <h4>Disposition of recorded appeal evidence</h4>
+        <p>Choose the exact recorded appeal; review all issue evidence before recording the existing internal cure or insufficient-evidence outcome. This is not a legal hearing ruling or authorization to enforce.</p>
+        <label style={field}>Recorded appeal evidence<select name="appeal" required defaultValue="" disabled={locked}>
+          <option value="">Choose the existing appeal record</option>{current.evidence.filter(e=>e.kind==='appeal_record').map(e=><option key={e.id} value={e.id}>{e.sourceRef} · Entry {e.order}</option>)}</select></label>
+        <label style={field}>Internal appeal disposition<select name="outcome" required defaultValue="" disabled={locked}>
+          <option value="">Select an internal outcome</option>
+          {current.evidence.some(e=>e.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          <option value="insufficient_evidence">Insufficient evidence</option>
+        </select></label>
+        <label style={field}>Independent disposition reason<textarea name="reason" rows={3} minLength={5} maxLength={600} required disabled={locked}/></label>
+        <label><input type="checkbox" name="confirm" required disabled={locked}/> I independently reviewed the exact appeal and all current evidence. Internal only; no enforcement.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Record internal appeal disposition</button>
+      </form>}
+      {details.appealDisposition&&<p style={wrap}>Recorded appeal disposition: {current.evidence?.find(e=>e.id===details.appealDisposition?.appealEvidenceId)?.sourceRef??'Retained appeal reference'} · {details.appealDisposition.outcome==='cure_recorded'?'Cure documented internally':'Insufficient evidence'} · Exact receipt {details.appealDisposition.resolutionHash}</p>}
       {current.resolutionHash&&<p style={wrap}>Resolution receipt: {current.resolutionHash} · {current.resolutionReason}</p>}
       {details.reinspection?.canOpen&&current.unitId&&current.digest&&current.resolutionHash&&
         <ReinspectionForm key={current.id+':'+current.resolutionHash} earliestDue={details.reinspection.earliestDue} disabled={locked}
