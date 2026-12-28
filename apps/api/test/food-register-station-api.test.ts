@@ -2918,6 +2918,32 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',base+'/close',cashier,{...closeInput,countedCents:1201}),409);
     }
 
+    {
+      const fleet=[{id:randomUUID(),menu:randomUUID(),drawer:randomUUID()},{id:randomUUID(),menu:randomUUID(),drawer:randomUUID()}].sort((a,b)=>a.id.localeCompare(b.id));
+      const orders=[];
+      for(const [i,st] of fleet.entries()){
+        check(await call('PUT','/stations/'+st.id,manager,{...setup,label:'Fleet synthetic '+i}),201);
+        check(await call('PUT','/stations/'+st.id+'/menus/'+st.menu,manager,definition),201);
+        check(await call('PUT','/stations/'+st.id+'/drawers/'+st.drawer,cashier,{floatCents:100}),201);
+        const path='/drawers/'+st.drawer+'/orders/'+randomUUID(),held=check(await call('PUT',path,cashier,{...orderInput,expectedMenuId:st.menu}),201);
+        orders.push({path,held});
+      }
+      const itemId=definition.items[0].id,entries=fleet.map(st=>({stationId:st.id,expectedMenuId:st.menu,itemId,revision:0,soldOut:true}));
+      const command='/stations/fleet-availability/'+randomUUID(),input={entries,reviewed:true};
+      check(await call('PUT',command,cashier,input),403);check(await call('PUT',command,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',command,manager,{...input,entries:[entries[0],{...entries[1],revision:1}]}),409);
+      for(const st of fleet)assert.equal(check(await call('GET','/stations/'+st.id+'/menus/active',manager),200).availability.some((a:{itemId:string;soldOut:boolean})=>a.itemId===itemId&&a.soldOut),false);
+      const saved=check(await call('PUT',command,manager,input),201);
+      assert.deepEqual(saved.items,entries.map(e=>({...e,revision:1})));
+      for(const [i,st] of fleet.entries()){
+        assert.deepEqual(check(await call('GET',orders[i].path,cashier),200),orders[i].held);
+        check(await call('PUT','/drawers/'+st.drawer+'/orders/'+randomUUID(),cashier,{...orderInput,expectedMenuId:st.menu}),409);
+      }
+      check(await call('PUT','/stations/'+fleet[0].id+'/availability/'+itemId,manager,{expectedMenuId:fleet[0].menu,revision:1,soldOut:false,commandId:randomUUID()}),200);
+      assert.deepEqual(check(await call('PUT',command,manager,input),200),saved);
+      check(await call('PUT',command,manager,{...input,entries:[{...entries[0],soldOut:false},entries[1]]}),409);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {

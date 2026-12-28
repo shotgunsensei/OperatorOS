@@ -25,6 +25,7 @@ import FoodTruckShiftJournal from './FoodTruckShiftJournal';
 import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
+import FoodTruckFleetAvailability from './FoodTruckFleetAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckVoidRequest,{FoodTruckVoidRequestDesk} from './FoodTruckVoidRequest';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
@@ -146,6 +147,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
       </select></label>
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
+      {canWrite&&canManage&&!controlsBlocked&&stations.length>=2&&<FoodTruckFleetAvailability key={'fleet:'+tenantId} tenant={tenantId} stations={stations} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}

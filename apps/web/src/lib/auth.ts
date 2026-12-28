@@ -3343,6 +3343,8 @@ export interface FoodRegisterMenuDefinition {
   label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
 }
 export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number;countedUnits?:number;countedAt?:string};
+export type FoodFleetAvailabilityInput={reviewed:true;entries:{stationId:string;expectedMenuId:string;itemId:string;revision:number;soldOut:boolean}[]};
+export type FoodFleetAvailabilityReceipt={commandId:string;actorId:string;input:FoodFleetAvailabilityInput;items:FoodFleetAvailabilityInput['entries']};
 export type FoodRegisterAvailabilityBatchInput={expectedMenuId:string;reviewed:true;entries:{itemId:string;revision:number;soldOut:boolean}[]};
 export type FoodRegisterAvailabilityBatchReceipt={commandId:string;stationId:string;actorId:string;input:FoodRegisterAvailabilityBatchInput;items:{itemId:string;soldOut:boolean;revision:number}[]};
 export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string;countedUnits?:number};
@@ -3903,6 +3905,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<{stationId:string;stop:FoodRegisterReviewedStop|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/reviewed-stop','GET',undefined,signal),
   menu: (tenant: string, station: string, signal?: AbortSignal) =>
     foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
+  setFleetAvailability:(tenant:string,id:string,input:FoodFleetAvailabilityInput)=>foodRegisterFetch<FoodFleetAvailabilityReceipt>(tenant,'/stations/fleet-availability/'+encodeURIComponent(id),'PUT',input),
   setAvailabilityBatch:(tenant:string,station:string,id:string,input:FoodRegisterAvailabilityBatchInput)=>
     foodRegisterFetch<FoodRegisterAvailabilityBatchReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/availability-batches/'+encodeURIComponent(id),'PUT',input),
   setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>
