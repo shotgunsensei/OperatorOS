@@ -1,3 +1,4 @@
+import {createHash,randomUUID} from 'node:crypto';
 import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,asc,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -21,6 +22,15 @@ const command=z.discriminatedUnion('action',[
   z.object({...trace,action:z.literal('depart'),deskId:id,deskVersion:version,presenceId:id,presenceVersion:version}).strict(),
   z.object({...trace,action:z.literal('close'),deskId:id,deskVersion:version}).strict(),
 ]);
+const batchKind='church_adult_service_door_batch';
+const batchCommon=z.object({requestId:id,deskId:id,deskVersion:version,confirmed:z.literal(true)}).strict();
+const batchCommand=z.discriminatedUnion('action',[
+ batchCommon.extend({action:z.literal('admit'),entries:z.array(z.object({rosterId:id,accountId:id,adultPresentVerified:z.literal(true)}).strict()).min(2).max(12)}),
+ batchCommon.extend({action:z.literal('depart'),entries:z.array(z.object({presenceId:id,presenceVersion:version,rosterId:id,departureObserved:z.literal(true)}).strict()).min(2).max(12)}),
+]);
+const batchStored=z.object({requestId:id,deskId:id,deskVersion:version,resultVersion:version,serviceId:id,actorId:id,membershipId:id,
+ action:z.enum(['admit','depart']),commandDigest:z.string().regex(/^[a-f0-9]{64}$/),entries:z.array(z.object({receiptId:id,rosterId:id,presenceId:id,presenceVersion:version}).strict()).min(2).max(12)}).strict();
+const hashBatch=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -172,4 +182,96 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
       return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
+ // Deliberately selected, personally observed adults only, never a blanket
+ // roster check-in or inferred departure. Native receipt per exact person.
+ async function batchActor(request:unknown,tx:Tx){
+  manager(request);const r=request as {authTokenFingerprint?:string;tenantContext:{status:string;viaPlatformRole?:boolean;membershipRole?:string}};
+  if(!r.authTokenFingerprint||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();
+  const actor=auth(request);
+  const rows=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+    eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']),
+    eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+  if(rows.length!==1)throw missing();return {...actor,membershipId:rows[0].id};
+ }
+ async function batchReceipt(tx:Tx,actor:Actor&{membershipId:string},row:Row){
+  const stored=batchStored.parse(JSON.parse(String(row.data.receipt)));
+  if(stored.actorId!==actor.userId||stored.membershipId!==actor.membershipId)throw missing();
+  for(const entry of stored.entries){
+   const [record]=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(items.id,entry.receiptId))).limit(1);
+   if(!record||record.data.deskId!==stored.deskId||record.data.serviceId!==stored.serviceId||record.data.resultVersion!==stored.resultVersion||
+     record.data.action!==stored.action||record.data.resultPresenceId!==entry.presenceId||record.data.resultRosterId!==entry.rosterId)throw conflict('The exact batch receipt is incomplete.');
+  }
+  const {actorId:_,membershipId:__,commandDigest:___,...visible}=stored;return {id:row.id,...visible};
+ }
+ async function findBatch(tx:Tx,actor:Actor,serviceId:string,requestId:string){
+  const rows=await tx.select().from(items).where(and(...scope(actor,batchKind),eq(field('serviceId'),serviceId),eq(field('requestId'),requestId))).limit(2);
+  if(rows.length>1)throw conflict('Ambiguous batch receipt.');return rows[0];
+ }
+ async function exactAdult(tx:Tx,actor:Actor,accountId:string,rosterId:string){
+  const valid=await linkedAdults(tx,actor,accountId);
+  if(valid.length!==1||valid[0].rosterId!==rosterId)throw missing();
+  const links=await tx.select().from(items).where(and(...scope(actor,'volunteer_identity_link'),eq(items.status,'active'),
+    eq(field('volunteerId'),rosterId))).limit(2);
+  const memberships=await tx.select({id:tenantUsers.id}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,accountId),inArray(tenantUsers.role,['owner','admin','member']))).limit(2).for('share');
+  if(links.length!==1||memberships.length!==1||links[0].data.userId!==accountId||links[0].data.membershipId!==memberships[0].id)throw missing();
+ }
+ app.post(base+'/:serviceId/batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try {
+   const {serviceId}=params.parse(request.params),input=batchCommand.parse(request.body);
+   const result=await db.transaction(async tx=>{
+    const actor=await batchActor(request,tx);await lock(tx,actor.tenantId);
+    const ordered=[...input.entries].sort((a,b)=>('presenceId'in a?a.presenceId:a.rosterId).localeCompare('presenceId'in b?b.presenceId:b.rosterId));
+    const commandDigest=hashBatch({...input,entries:ordered}),previous=await findBatch(tx,actor,serviceId,input.requestId);
+    if(previous){const d=batchStored.parse(JSON.parse(String(previous.data.receipt)));if(d.commandDigest!==commandDigest)throw conflict('This exact batch reference was already used.');return {created:false,batch:await batchReceipt(tx,actor,previous)};}
+    const service=await source(tx,actor,serviceId),[desk]=await tx.select().from(items).where(and(...scope(actor,deskKind),eq(field('serviceId'),serviceId),
+      eq(items.id,input.deskId),eq(items.status,'open'),eq(items.version,input.deskVersion))).limit(1);
+    if(!desk)throw conflict('The exact staffed door changed. Reload observed occupancy.');
+    const room=await occupancy(tx,actor,desk.id);if(room.length>300)throw conflict('The operational occupancy record requires manager review.');
+    const resultVersion=desk.version+1,entries=[];
+    if(input.action==='admit'){
+     if(service.status!=='planned'||service.version!==desk.data.serviceVersion)throw conflict('The exact service changed. No new arrivals may be entered.');
+     await confirmServiceDate(tx,actor,service);
+     if(new Set(input.entries.map(e=>e.rosterId)).size!==input.entries.length||new Set(input.entries.map(e=>e.accountId)).size!==input.entries.length)throw conflict('Select distinct linked adults.');
+     if(!Number.isSafeInteger(Number(desk.data.capacity))||Number(desk.data.capacity)>300||room.length+input.entries.length>Number(desk.data.capacity))throw conflict('The entire reviewed batch does not fit the operational adult headcount cap.');
+     for(const e of input.entries){
+      if(room.some(r=>r.data.rosterId===e.rosterId||r.data.accountId===e.accountId))throw conflict('At least one selected adult is already recorded inside.');
+      await exactAdult(tx,actor,e.accountId,e.rosterId);
+     }
+    }else if(new Set(input.entries.map(e=>e.presenceId)).size!==input.entries.length||input.entries.some(e=>!room.some(r=>r.id===e.presenceId&&r.version===e.presenceVersion&&r.data.rosterId===e.rosterId)))throw conflict('At least one exact observed adult presence changed.');
+    for(const e of input.entries){
+     let presence:Row;
+     if('accountId'in e){
+      [presence]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:'+presenceKind,
+        title:'Private staffed adult presence',status:'inside',data:{deskId:desk.id,accountId:e.accountId,rosterId:e.rosterId}}).returning();
+     }else{
+      [presence]=await tx.update(items).set({status:'departed',version:e.presenceVersion+1,updatedAt:new Date()}).where(and(
+        ...scope(actor,presenceKind),eq(items.id,e.presenceId),eq(field('deskId'),desk.id),eq(items.version,e.presenceVersion),eq(items.status,'inside'))).returning();
+      if(!presence)throw conflict('An exact selected presence changed.');
+     }
+     const [individual]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:'+receiptKind,
+       title:'Private adult door action receipt',status:'recorded',data:{...e,requestId:randomUUID(),action:input.action,serviceId,deskId:desk.id,deskVersion:desk.version,resultVersion,
+        resultRosterId:e.rosterId,resultPresenceId:presence.id,batchRequestId:input.requestId}}).returning();
+     entries.push({receiptId:individual.id,rosterId:e.rosterId,presenceId:presence.id,presenceVersion:presence.version});
+    }
+    const [updated]=await tx.update(items).set({version:resultVersion,updatedAt:new Date()}).where(and(...scope(actor,deskKind),
+      eq(items.id,desk.id),eq(items.version,desk.version),eq(items.status,'open'))).returning();
+    if(!updated)throw conflict('The exact staffed door changed.');
+    const stored=batchStored.parse({requestId:input.requestId,deskId:desk.id,deskVersion:desk.version,resultVersion,serviceId,actorId:actor.userId,
+      membershipId:actor.membershipId,action:input.action,commandDigest,entries});
+    const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,
+      title:'Private individually verified adult door batch',status:'recorded',data:{serviceId,requestId:input.requestId,receipt:JSON.stringify(stored)}}).returning();
+    return {created:true,batch:await batchReceipt(tx,actor,saved)};
+   });
+   return reply.code(result.created?201:200).send({batch:result.batch});
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/:serviceId/batch/receipt/:requestId',opts,async(request,reply)=>{
+  try{
+   const {serviceId,requestId}=params.extend({requestId:id}).parse(request.params);
+   return await db.transaction(async tx=>{const actor=await batchActor(request,tx);await lock(tx,actor.tenantId);
+    const prior=await findBatch(tx,actor,serviceId,requestId);if(!prior)throw missing();return {batch:await batchReceipt(tx,actor,prior)};});
+  }catch(e){return fail(reply,e);}
+ });
+
 }
