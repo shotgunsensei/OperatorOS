@@ -34,6 +34,14 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     calls.push(route.request().method()+' '+url.pathname);
+    if(url.pathname===path+'/manager/task/late/revise-due'){
+      const input=route.request().postDataJSON();
+      expect(input).toMatchObject({expectedVersion:2,expectedDue:'2027-12-04',newDue:'2027-12-07',reason:'agreed-work-window',confirmed:true,archiveId:'archive'});
+      Object.assign(tasks[0],{version:3,due:{...tasks[0].due,state:'upcoming',dueDate:input.newDue},
+        lastDueRevision:{receiptId:'due-receipt',previousDue:input.expectedDue,reason:input.reason}});
+      return route.fulfill({json:{receipt:{id:'due-receipt',taskId:'late',requestId:input.requestId,archiveId:input.archiveId,
+        previousDue:input.expectedDue,newDue:input.newDue,reason:input.reason,resultVersion:3}}});
+    }
     if(url.pathname===path+'/manager/queue')return route.fulfill({json:{tasks,nextDueId:'next'}});
     if(url.pathname===path+'/manager/service/archive')return route.fulfill({json:{archive:{...source,id:'archive',
       serviceVersion:staleArchive?4:source.serviceVersion,cueArchiveTruncated:false,cues:[{id:'cue',status:'done',version:2,time:'09:20'}]}}});
@@ -65,4 +73,16 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
   await expect(open).toBeFocused();
   await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toHaveCount(0);
   expect(calls).toEqual(['GET '+path+'/manager/queue','GET '+path+'/manager/service/archive','GET '+path+'/manager/service/archive']);
+  await expect(legacy.getByRole('button',{name:/Review revised deadline/})).toHaveCount(0);
+  await late.getByRole('button',{name:'Review revised deadline for Recorded late task'}).click();
+  const deadline=late.getByRole('form',{name:'Review exact revised deadline'});
+  await deadline.getByLabel('New due date').fill('2027-12-07');
+  await deadline.getByLabel('Reason for deadline revision').selectOption('agreed-work-window');
+  await deadline.getByRole('checkbox').check();
+  await deadline.getByRole('button',{name:'Save revised deadline'}).click();
+  await expect(page.getByText(/Deadline revised.*due-receipt/)).toBeVisible();
+  await expect(late).toContainText('2027-12-07');
+  await expect(late).toContainText('Previous due date 2027-12-04 retained');
+  await expect(late).toContainText('Owner acknowledged');
+  expect(calls.slice(3)).toEqual(['POST '+path+'/manager/task/late/revise-due','GET '+path+'/manager/queue']);
 });

@@ -14,7 +14,13 @@ const returnReasons:Record<ReturnReason,string>={
   'wrong-source-reviewed':'Wrong source reviewed',
   'operational-clarification-needed':'Operational clarification needed',
 };
-type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;verifiedReceiptId?:string;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
+const dueReasons={
+  'resource-unavailable':'Required resource unavailable','service-priority-changed':'Service priority changed',
+  'agreed-work-window':'Agreed revised work window','incorrect-recorded-date':'Incorrect recorded date',
+} as const;
+type DueReason=keyof typeof dueReasons;
+type DueRevision={receiptId:string;previousDue:string;reason:DueReason};
+type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;dueRevision?:DueRevision;verifiedReceiptId?:string;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
   const response=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -146,7 +152,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
 type QueueTask={
   id:string;version:number;title:string;team:string;task:string;status:'assigned'|'acknowledged';
   ownerUserId:string;ownerCurrentMember:boolean;assignedAt:string;acknowledgedAt:string|null;
-  reassignment?:{archiveId:string;closeoutId:string}|null;lastReassignmentReceiptId?:string|null;
+  reassignment?:{archiveId:string;closeoutId:string}|null;lastReassignmentReceiptId?:string|null;lastDueRevision?:DueRevision;
   due:{state:'overdue'|'due-today'|'upcoming'|'clock-unverified'|'date-unverified';dueDate:string|null;localToday:string|null;timeZone:string|null};
   source:{serviceId:string;archiveId:string;title:string;serviceVersion:number;date:string;time:string;closedAt:string}|null;
 };
@@ -169,6 +175,24 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
   }
   const [ownerReview,setOwnerReview]=useState<{taskId:string;version:number;requestId:string}|null>(null);
   const [ownerReceipt,setOwnerReceipt]=useState('');
+  const [dueReview,setDueReview]=useState<{taskId:string;version:number;requestId:string}|null>(null);
+  const [dueReceipt,setDueReceipt]=useState('');
+  function reviseDate(event:FormEvent<HTMLFormElement>,row:QueueTask){
+    event.preventDefault();const fields=new FormData(event.currentTarget);
+    if(!dueReview||dueReview.taskId!==row.id||dueReview.version!==row.version||!row.source||!row.due.dueDate||
+      fields.get('confirmed')!=='on')return;
+    const input={expectedVersion:row.version,expectedOwnerId:row.ownerUserId,archiveId:row.source.archiveId,expectedDue:row.due.dueDate,
+      newDue:String(fields.get('newDue')),requestId:dueReview.requestId,reason:String(fields.get('reason')),confirmed:true};
+    void load(async()=>{
+      const {receipt}=await api<{receipt:{id:string;taskId:string;requestId:string;archiveId:string;previousDue:string;newDue:string;reason:string;resultVersion:number}}>(
+        tenantId,'/manager/task/'+row.id+'/revise-due',input);
+      if(!receipt?.id||receipt.taskId!==row.id||receipt.requestId!==input.requestId||receipt.archiveId!==input.archiveId||
+        receipt.previousDue!==input.expectedDue||receipt.newDue!==input.newDue||receipt.reason!==input.reason||receipt.resultVersion!==row.version+1)
+        throw new Error('Deadline revision receipt did not match the review. Retry the exact request.');
+      setDueReceipt(receipt.id);setDueReview(null);setQueue(null);setArchive(null);
+      setQueue(await api(tenantId,'/manager/queue'));
+    });
+  }
   function reassign(event:FormEvent<HTMLFormElement>,row:QueueTask){
     event.preventDefault();const values=new FormData(event.currentTarget);
     if(!ownerReview||ownerReview.taskId!==row.id||ownerReview.version!==row.version||!row.reassignment||values.get('verifiedAdult')!=='on')return;
@@ -197,9 +221,10 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
     <summary>Manager after-service handoff queue</summary>
     <p>Only recorded due dates are used. A task is overdue after its due date ends in the verified campus clock. No due time is assumed. Legacy services without a verified clock are listed separately.</p>
     <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
-      setQueue(null);setArchive(null);setOwnerReview(null);setQueue(await api(tenantId,'/manager/queue'));
+      setQueue(null);setArchive(null);setOwnerReview(null);setDueReview(null);setQueue(await api(tenantId,'/manager/queue'));
     })}>Load manager handoff queue</button>
     {error&&<p role="alert">{error}</p>}
+    {dueReceipt&&<p role="status">Deadline revised. Owner, acknowledgment and archive retained. Receipt {dueReceipt}.</p>}
     {ownerReceipt&&<p role="status">Owner changed. Original archive and due date retained. Receipt {ownerReceipt}.</p>}
     {queue&&<section aria-label="Open after-service handoffs">
       <h3>Open after-service handoffs</h3>
@@ -209,7 +234,7 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
           :<p>No verified upcoming campus due date in this queue.</p>}
         <div style={{display:'flex',flexWrap:'wrap',gap:12}}>
           <label style={{display:'grid',gap:4,minWidth:0,maxWidth:'100%'}}>Show handoffs
-            <select value={lane} disabled={working||!!ownerReview} style={{minHeight:44,maxWidth:'100%'}}
+            <select value={lane} disabled={working||!!ownerReview||!!dueReview} style={{minHeight:44,maxWidth:'100%'}}
               onChange={event=>{setLane(event.currentTarget.value as typeof lane);setArchive(null);}}>
               <option value="all">All open handoffs</option><option value="overdue">Verified overdue</option>
               <option value="due-today">Due today</option><option value="upcoming">Verified upcoming</option>
@@ -218,11 +243,11 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
           </label>
           <label style={{display:'grid',gap:4,minWidth:0,maxWidth:'100%'}}>Find handoffs
             <input type="search" value={find} maxLength={120} placeholder="Title, team, service, or task reference"
-              disabled={working||!!ownerReview} style={{minHeight:44,minWidth:0,maxWidth:'100%'}}
+              disabled={working||!!ownerReview||!!dueReview} style={{minHeight:44,minWidth:0,maxWidth:'100%'}}
               onChange={event=>{setFind(event.currentTarget.value);setArchive(null);}}/>
           </label>
         </div>
-        {(lane!=='all'||term)&&<button type="button" disabled={working||!!ownerReview} onClick={clearFilters}>Clear handoff filters</button>}
+        {(lane!=='all'||term)&&<button type="button" disabled={working||!!ownerReview||!!dueReview} onClick={clearFilters}>Clear handoff filters</button>}
         <p role="status">{shown.length===0?'No handoffs match these filters.':`Showing ${shown.length} of ${queue.tasks.length} open handoffs.`}</p>
         {shown.map(row=><article key={row.id} aria-label={row.title} style={{paddingBlock:'0.7rem',borderBottom:'1px solid currentColor',overflowWrap:'anywhere'}}>
           <h4>{row.title}</h4>
@@ -232,9 +257,24 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
           <p>Exact owner account: {row.ownerUserId}{row.ownerCurrentMember?'':' · No current organization membership verified'}</p>
           <p>Assigned UTC: <time dateTime={row.assignedAt}>{row.assignedAt}</time>{row.acknowledgedAt&&<> · Acknowledged UTC: <time dateTime={row.acknowledgedAt}>{row.acknowledgedAt}</time></>}</p>
           <p>{row.task}</p>
+          {row.lastDueRevision&&<p>Previous due date {row.lastDueRevision.previousDue} retained. {dueReasons[row.lastDueRevision.reason]} · Receipt {row.lastDueRevision.receiptId}.</p>}
+          {row.source&&row.ownerCurrentMember&&row.due.dueDate&&row.due.localToday&&!(dueReview?.taskId===row.id&&dueReview.version===row.version)&&
+            <button type="button" style={{minHeight:44}} disabled={disabled||working||!!ownerReview||!!dueReview}
+              onClick={()=>setDueReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>Review revised deadline for {row.title}</button>}
+          {row.source&&row.due.localToday&&dueReview?.taskId===row.id&&dueReview.version===row.version&&
+            <form aria-label="Review exact revised deadline" onSubmit={event=>reviseDate(event,row)} style={{display:'grid',gap:8}}>
+              <p>Current deadline: {row.due.dueDate}. Campus clock: {row.due.timeZone}. This does not mark work complete or acknowledge a new deadline on behalf of the owner.</p>
+              <label>New due date <input type="date" name="newDue" required min={row.due.localToday} defaultValue={row.due.state==='overdue'?row.due.localToday:row.due.dueDate??''}/></label>
+              <label>Reason for deadline revision <select name="reason" required defaultValue=""><option value="">Choose reason</option>
+                {Object.entries(dueReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+              </select></label>
+              <label><input name="confirmed" type="checkbox" required/> Confirm the reviewed deadline for this exact task. No notice is sent.</label>
+              <button type="submit" disabled={disabled||working}>Save revised deadline</button>
+              <button type="button" disabled={working} onClick={()=>setDueReview(null)}>Keep current deadline</button>
+            </form>}
           {row.lastReassignmentReceiptId&&<p>Previous owner and acknowledgment retained in receipt {row.lastReassignmentReceiptId}.</p>}
           {row.reassignment&&row.source&&!(ownerReview?.taskId===row.id&&ownerReview.version===row.version)&&
-            <button type="button" disabled={disabled||working||!!ownerReview} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
+            <button type="button" disabled={disabled||working||!!ownerReview||!!dueReview} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
               Review staffing follow-up owner change</button>}
           {row.reassignment&&row.source&&ownerReview?.taskId===row.id&&ownerReview.version===row.version&&
             <form aria-label="Review exact follow-up reassignment" onSubmit={event=>reassign(event,row)}>
@@ -250,7 +290,7 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
               <button type="button" disabled={working} onClick={()=>setOwnerReview(null)}>Keep current owner</button>
             </form>}
           {row.source?<><p>Archived source: {row.source.title} · {row.source.date} at {row.source.time} · source v{row.source.serviceVersion}</p>
-            <button type="button" disabled={disabled||working||!!ownerReview} aria-expanded={!disabled&&archive?.taskId===row.id}
+            <button type="button" disabled={disabled||working||!!ownerReview||!!dueReview} aria-expanded={!disabled&&archive?.taskId===row.id}
               style={{minHeight:44}} onClick={()=>void load(async()=>{
                 const source=row.source!;
                 setArchive(null);
@@ -344,6 +384,7 @@ export default function ChurchServiceFollowupOwner(){
     {rows?.length===0&&<p>No tasks are assigned to this account.</p>}
     {rows?.map(row=><article key={row.id} aria-label={row.title}>
       <h2>{row.title}</h2><p>{row.team} · due {row.due} · {row.status}</p><p>{row.task}</p>
+      {row.dueRevision&&<p>Deadline changed from {row.dueRevision.previousDue}. {dueReasons[row.dueRevision.reason]} · Receipt {row.dueRevision.receiptId}.</p>}
       {row.verifiedReceiptId&&<p role="status">Independently verified · Receipt {row.verifiedReceiptId}</p>}
       {row.returned&&<section aria-label="Recorded return of previous completion">
         <p>{returnReasons[row.returned.reason]} · Return receipt {row.returned.receiptId}</p>
