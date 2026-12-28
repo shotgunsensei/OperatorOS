@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyReviewedAdvisoryDrafts from './PropertyReviewedAdvisoryDrafts';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchesAdvisoryRead,matchesAdvisoryWrite,type AdvisoryProof} from './property-advisory-poll-proof';
@@ -129,6 +130,7 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>send(retry)}>{retry.writeVerified?'Check the saved advisory operation':'Retry the same advisory operation'}</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload advisory polls</button>
+    {overview&&<PropertyReviewedAdvisoryDrafts tenantId={tenantId} officers={overview.officers} disabled={locked} onFrozen={refresh}/>}
     <button type="button" style={buttonStyles.secondary} disabled={locked||!overview}
       onClick={()=>{setSnapshot(null);setSelected([]);setChoices(['','']);setCreating(true);}}>Create advisory poll</button>
     <label style={field}>Open eligible poll<select style={{minWidth:0,width:'100%'}} value={poll?.id??''} disabled={locked} onChange={e=>choose(e.target.value)}>
