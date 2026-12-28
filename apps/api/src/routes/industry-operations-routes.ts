@@ -1,5 +1,6 @@
 import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/industry/consignment-payout.js';
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
+import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
@@ -416,6 +417,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerWaiver(app,path+'/owner-waiver',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetSummaryRevision(app,path+'/summary-revision',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerReports(app,path+'/owner-reports',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerTiming(app,path+'/owner-timing',writeGuards,hasManagerAccess,
