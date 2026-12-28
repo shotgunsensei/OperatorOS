@@ -1,3 +1,4 @@
+import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
 import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/industry/consignment-payout.js';
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
@@ -433,6 +434,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await tx.insert(activityFeed).values({tenantId,userId:actorId,action:slug+'_industry_created',
               entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status,source:'owner_class_review'}});
             return created;
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetSeriesExtension(app,path+'/series-extension',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,kind,next,current)=>{
+          try{
+            const contract=kinds[kind];
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The native series stage changed.');
+            await enforce(tx,tenantId,slug,kind,contract,next,actorId,current,true);
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
