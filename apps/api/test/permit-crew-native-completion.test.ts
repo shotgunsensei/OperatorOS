@@ -50,11 +50,19 @@ test('Native crew milestone finalization pins the independently ready worker han
   const w=await create('Exact reviewed work',worker,0);
   assert.equal(check(await call(owner,'GET',w.final),200).canFinalize,false);
   const first=await offer(w,worker,'FIELD-INITIAL-01');
+  const inbox=root+'/crew-completion-review-work';
+  const queued=await call(owner,'GET',inbox),queue=check(queued,200);
+  assert.equal(queued.headers['cache-control'],'private, no-store');
+  assert.deepEqual(queue.work.map((row:any)=>[row.id,row.stage,row.reference]),[[w.a.id,'review','FIELD-INITIAL-01']]);
+  check(await call(worker,'GET',inbox),404);assert.deepEqual(check(await call(foreign,'GET',inbox),200).work,[]);
+
   check(await patch(owner,w.m,'complete',{completed:today,completionNote:'Generic bypass attempt.',proofRef:'WRONG'}),409);
   check(await call(owner,'PATCH',base+'/'+w.m.id,{expectedVersion:w.m.version,title:'Trivial version bypass'}),409);
   const returned=await review(w,first,reviewer,'return_for_new_reference');
   check(await patch(owner,w.m,'complete',{completed:today,completionNote:'Generic returned bypass.',proofRef:'WRONG'}),409);
   const second=await offer(w,worker,'FIELD-READY-02',returned.id),ready=await review(w,second,reviewer);
+  assert.deepEqual(check(await call(owner,'GET',inbox),200).work.map((row:any)=>[row.id,row.stage,row.reference]),[[w.a.id,'complete','FIELD-READY-02']]);
+
   const get=await call(owner,'GET',w.final),snapshot=check(get,200);
   assert.equal(get.headers['cache-control'],'private, no-store');
   assert.equal(snapshot.canFinalize,true);assert.equal(snapshot.source.reference,'FIELD-READY-02');assert.equal(snapshot.source.reviewId,ready.id);
@@ -78,6 +86,7 @@ test('Native crew milestone finalization pins the independently ready worker han
   assert.deepEqual(recovered.receipt,receipt);assert.equal(recovered.milestoneVersion,w.m.version+1);
   check(await call(reviewer,'GET',w.final+'/receipt/'+c.requestId),404);
   assert.deepEqual(check(await call(reviewer,'GET',w.final),200).receipt,receipt);
+  assert.deepEqual(check(await call(owner,'GET',inbox),200).work,[]);
   const completed=await lookup(w.m);assert.equal(completed.status,'complete');assert.equal(completed.data.completed,today);
   assert.equal(completed.data.proofRef,'FIELD-READY-02');assert.equal(completed.data.completionNote,c.completionNote);
   const a=check(await call(owner,'GET',dispatch),200).appointments.find((r:any)=>r.id===w.a.id);

@@ -833,6 +833,42 @@ async function verifyReady(tx:Tx,s:Scope,b:Awaited<ReturnType<typeof handoffCont
  if(!actualInstant(b.row.data.startsAt)||Date.now()<Date.parse(b.row.data.startsAt))throw blocked('The recorded appointment has not begun.');
  return {offer:b.offer,review:b.review};
 }
+/** Manager-only daily inbox. Existing signed native handoff and completion commands remain the write authority. */
+export async function listCrewCompletionReviewWork(scope:{tenantId:string;actorId:string}){
+ const tenantScope={...scope,projectId:'',manager:true};
+ return db.transaction(async tx=>{
+  await lock(tx,tenantScope);await eligibleParticipant(tx,tenantScope,scope.actorId,true);
+  const candidates=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT a.id, p.id AS "projectId", p.title AS "projectTitle"
+   FROM module_workflow_items a
+   JOIN module_workflow_items p ON p.id::text=a.data->>'projectId' AND p.tenant_id=a.tenant_id AND p.module_slug=a.module_slug
+    AND p.item_type='industry_v1:project' AND p.status='active' AND p.deleted_at IS NULL
+   JOIN module_workflow_items m ON m.id::text=a.data->>'milestoneId' AND m.tenant_id=a.tenant_id AND m.module_slug=a.module_slug
+    AND m.item_type='industry_v1:crew_milestone' AND m.status='in_progress' AND m.deleted_at IS NULL AND m.data->>'projectId'=p.id::text
+   WHERE a.tenant_id=${scope.tenantId} AND a.module_slug=${slug} AND a.item_type=${type} AND a.status='acknowledged'
+    AND a.deleted_at IS NULL AND a.data->>'assigneeId'<> ${scope.actorId}
+    AND EXISTS(SELECT 1 FROM module_workflow_items h WHERE h.tenant_id=a.tenant_id AND h.module_slug=a.module_slug
+      AND h.item_type=${crewHandoffType} AND h.deleted_at IS NULL AND h.data->>'appointmentId'=a.id::text AND h.data->>'projectId'=p.id::text)
+   ORDER BY a.data->>'startsAt',a.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const r of candidates.rows.slice(0,100)){
+   const s={...tenantScope,projectId:r.projectId};
+   try{
+    const b=await handoffContext(tx,s,r.id);
+    if(!b.current){unverified++;continue;}
+    if(!b.offer)continue; // returned, or no current offer: worker must act first
+    let stage:'review'|'complete';
+    if(b.canReview)stage='review';
+    else if(b.review?.fact.status==='ready'){await verifyReady(tx,s,b);stage='complete';}
+    else continue;
+    work.push({id:r.id,projectId:r.projectId,projectTitle:r.projectTitle,milestoneId:b.m.id,milestoneTitle:b.m.title,
+     appointmentVersion:b.row.version,milestoneVersion:b.m.version,stage,workOn:b.offer.fact.workOn,reference:b.offer.fact.reference,
+     submittedAt:b.offer.recordedAt,workArea:b.m.data.workArea,crew:b.m.data.crew});
+   }catch(e){if(!(e instanceof DispatchError))throw e;unverified++;}
+  }
+  return {work,truncated:candidates.rows.length>100,unverified};
+ });
+}
 export async function readCrewFinalization(s:Scope,appointmentId:string,requestId?:string){
  if(!s.manager)throw missing();
  return db.transaction(async tx=>{
