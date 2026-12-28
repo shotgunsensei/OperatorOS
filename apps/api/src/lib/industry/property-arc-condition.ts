@@ -10,6 +10,7 @@ type Condition={condition_id:string;case_id:string;unit_id:string|null;source_re
 type Attempt={attempt_id:string;attempt_no:number;scheduled_due:string;inspected_on:string;outcome:'satisfied_internally'|'needs_reinspection';
   next_due:string|null;reference_code:string;finding:string;receipt_hash:string};
 type Open={caseId:string;revision:number;decisionHash:string;title:string;directive:string;inspectorId:string;dueOn:string};
+type PlanInput=Pick<Open,'caseId'|'revision'|'decisionHash'>&{conditions:Array<Pick<Open,'title'|'directive'|'inspectorId'|'dueOn'>>};
 type Inspect={expectedCount:number;snapshotDigest:string;inspectedOn:string;outcome:Attempt['outcome'];nextDue:string|null;referenceCode:string;finding:string};
 const sourceFields="c.case_id,c.unit_id,c.title,c.author_id,p.reviewer_id,p.revision,p.decision_hash,((p.decided_at AT TIME ZONE 'UTC')::date)::text AS decided_on";
 const fields='condition_id,case_id,unit_id,source_revision,source_hash,title,directive,inspector_id,recorded_by,initial_due::text,next_due::text,state,attempt_count AS count';
@@ -20,6 +21,12 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const digest=(c:Condition,previous:Attempt|null)=>hash([c.condition_id,c.case_id,c.unit_id,c.source_revision,c.source_hash,c.title,c.directive,
   c.inspector_id,c.initial_due,c.next_due,c.count,previous?.receipt_hash??null]);
+// Slots depend on the original request rather than row contents. Scanning all five
+// slots detects a changed, truncated or extended replay without a deletable sidecar.
+function planSlot(tenant:string,requestId:string,index:number){
+  const key=hash(['hoa-arc-condition-plan-v1',tenant,requestId,index]);
+  return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+}
 const summary=(c:Condition)=>({id:c.condition_id,caseId:c.case_id,unitId:c.unit_id,sourceRevision:c.source_revision,title:c.title,
   nextDue:c.next_due,state:c.state,count:c.count});
 const viewAttempt=(a:Attempt)=>({id:a.attempt_id,attempt:a.attempt_no,scheduledDue:a.scheduled_due,inspectedOn:a.inspected_on,
@@ -240,6 +247,50 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
         const raced=await condition(db,actor.tenantId,id,'plain');
         if(!raced||!same(raced))throw conflict();
         return {created:false,condition:summary(raced)};
+      });
+    },
+    openPlan(actor:PropertyActor,requestId:string,input:PlanInput){
+      return managed(actor,async db=>{
+        const proposed=input.conditions;
+        const unique=new Set(proposed.map(row=>row.title.toLowerCase()));
+        if(proposed.length<2||proposed.length>5||unique.size!==proposed.length)throw conflict();
+        const slots=Array.from({length:5},(_,index)=>planSlot(actor.tenantId,requestId,index));
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['hoa-arc-plan:'+actor.tenantId+':'+requestId]);
+        const existing=(await db.query<Condition>(`SELECT ${fields} FROM hoa_arc_conditions
+          WHERE tenant_id=$1 AND condition_id=ANY($2::uuid[])`,[actor.tenantId,slots])).rows;
+        const same=(c:Condition,row:PlanInput['conditions'][number])=>c.recorded_by===actor.userId&&c.case_id===input.caseId&&
+          c.source_revision===input.revision&&c.source_hash===input.decisionHash&&c.title===row.title&&c.directive===row.directive&&
+          c.inspector_id===row.inspectorId&&c.initial_due===row.dueOn;
+        const receipt=(c:Condition)=>({...summary(c),directive:c.directive,inspectorId:c.inspector_id,initialDue:c.initial_due,sourceHash:c.source_hash});
+        if(existing.length){
+          if(existing.length!==proposed.length)throw conflict();
+          const ordered=proposed.map((row,index)=>{
+            const found=existing.find(c=>c.condition_id===slots[index]);if(!found||!same(found,row))throw conflict();return receipt(found);
+          });
+          return {created:false,requestId,conditions:ordered};
+        }
+        // The existing source-case lock serializes against ordinary condition creation and a changed recommendation.
+        const s=await source(db,actor.tenantId,input.caseId,true);
+        if(!s||!(s.author_id===actor.userId||s.reviewer_id===actor.userId))throw missing();
+        if(s.revision!==input.revision||s.decision_hash!==input.decisionHash||!await unit(db,actor.tenantId,s.unit_id))throw conflict();
+        // Sort independent eligibility locks to avoid inconsistent ordering when officers differ.
+        const inspectors=[...new Set(proposed.map(row=>row.inspectorId))].sort();
+        for(const inspector of inspectors)if(!await eligible(db,actor.tenantId,s,inspector))throw conflict();
+        if(proposed.some(row=>row.dueOn<s.decided_on))throw conflict();
+        const history=(await db.query<{title:string}>(`SELECT title FROM hoa_arc_conditions WHERE tenant_id=$1 AND case_id=$2`,
+          [actor.tenantId,input.caseId])).rows;
+        if(history.length+proposed.length>25||history.some(row=>unique.has(row.title.toLowerCase())))throw conflict();
+        const saved=[];
+        for(const [index,row] of proposed.entries()){
+          const result=await db.query<Condition>(`INSERT INTO hoa_arc_conditions
+            (tenant_id,condition_id,case_id,unit_id,source_revision,source_hash,title,directive,inspector_id,recorded_by,initial_due,next_due)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$11::date) ON CONFLICT DO NOTHING RETURNING ${fields}`,
+            [actor.tenantId,slots[index],input.caseId,s.unit_id,input.revision,input.decisionHash,row.title,row.directive,
+             row.inspectorId,actor.userId,row.dueOn]);
+          if(!result.rows[0])throw conflict();
+          saved.push(receipt(result.rows[0]));
+        }
+        return {created:true,requestId,conditions:saved};
       });
     },
     inspect(actor:PropertyActor,id:string,key:string,input:Inspect){
