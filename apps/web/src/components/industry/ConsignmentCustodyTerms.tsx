@@ -32,7 +32,7 @@ export default function ConsignmentCustodyTerms({ops,consignors,canEdit,today}:{
   return <section aria-label="Consignor custody terms" style={panel}>
     <h2>Consignor custody terms</h2>
     <p>Enter terms already approved outside OperatorOS. A new revision applies only to new intake on or after its effective UTC date. It never sends notices or transfers ownership.</p>
-    <form aria-label="Record approved custody terms" onSubmit={record} style={panel}>
+    {consignors.length>0&&<form aria-label="Record approved custody terms" onSubmit={record} style={panel}>
       <label>Custody consignor <select name="party" defaultValue="" required><option value="">Choose consignor</option>
         {consignors.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
       <label>Custody effective date (UTC) <input name="effective" type="date" min={today} required/></label>
@@ -43,7 +43,7 @@ export default function ConsignmentCustodyTerms({ops,consignors,canEdit,today}:{
       <label>Approved terms reference <input name="reference" minLength={3} maxLength={80} required/></label>
       <label><input type="checkbox" name="reviewed" required/> I verified these terms against the approved source. This does not authorize a handoff.</label>
       <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Record approved custody terms</button>
-    </form>
+    </form>}
     {status&&<p role="status">{status}</p>}
     {error&&<p role="alert">{error}</p>}
     <section aria-label="Custody terms history">

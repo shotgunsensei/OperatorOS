@@ -771,7 +771,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Consignors' && <div style={grid}>
       <section style={panel} aria-label="Consignor directory">
         <h2 style={{margin:0}}>Consignor directory</h2>
-        {!consignors.length && <p>No consignors are recorded.</p>}
+        {!consignors.length && <p>{canWrite?(ops.canManage?'Add a consignor first. Their split agreement and custody terms become available after saving.':'Add a consignor first to begin recording stock.'):'No consignors are recorded.'}</p>}
         {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>
       {canWrite && <form className="cs-add-consignor" style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
@@ -781,7 +781,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
-      {ops.canManage&&canWrite&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
+      {ops.canManage&&canWrite&&consignors.length>0&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
         kind:'consignor_agreement',title:'Consignor agreement '+text(form,'start'),status:'recorded',
         data:{consignorId:text(form,'party'),effectiveOn:text(form,'start'),consignorShareBps:amount(text(form,'share'),10_000,0)},
       }))}>
@@ -792,15 +792,15 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Starts at midnight UTC. To change an agreement, record a later date. Earlier inventory keeps its original split.</small>
         <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Save agreement</button>
       </form>}
-      {ops.canManage&&<ConsignmentCustodyTerms key={tenantId} ops={ops} canEdit={canEdit} consignors={consignors} today={shopDate}/>}
-      <section style={panel} aria-label="Consignment agreement history">
+      {ops.canManage&&(consignors.length>0||ops.records.some(row=>row.kind==='custody_terms'))&&<ConsignmentCustodyTerms key={tenantId} ops={ops} canEdit={canEdit} consignors={consignors} today={shopDate}/>}
+      {(consignors.length>0||agreements.length>0)&&<section style={panel} aria-label="Consignment agreement history">
         <h2 style={{margin:0}}>Agreement history</h2>
         {agreements.length===0&&<p>No written split revisions are recorded.</p>}
         {agreements.slice().sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn))).map(agreement=><div key={agreement.id}>
           <strong>{consignors.find(c=>c.id===agreement.data.consignorId)?.title??'Consignor'}</strong>
           <span> · {(Number(agreement.data.consignorShareBps)/100).toFixed(2)}% · {String(agreement.data.effectiveOn)} UTC</span>
         </div>)}
-      </section>
+      </section>}
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
       <div style={panel}>
