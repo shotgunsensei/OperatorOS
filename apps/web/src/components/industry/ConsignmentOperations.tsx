@@ -43,6 +43,7 @@ import {intakePricePreview} from './consignment-intake-price-preview';
 import {latestPayoutStatement,exactPayoutWorksheet,exactPayoutReceipt,type PayoutEvidence} from './consignment-payout-exact-receipt';
 import ConsignmentPayoutApproval,{payoutApprovalAllowsRecording} from './ConsignmentPayoutApproval';
 import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
+import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -555,6 +556,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             setScan('');setScannedSku('');setSelected(null);scanInput.current?.focus();
           }}>Clear tag lookup</button>}
         </form>
+        <ConsignmentCameraScan key={tenantId} tenantId={tenantId} disabled={ops.refreshRequired||ops.working} onTag={tag=>{setScan(tag);setScannedSku(tag);setSelected(null);}}/>
         {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
