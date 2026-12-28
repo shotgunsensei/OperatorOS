@@ -6,7 +6,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError} from '../lib/industry/property-cases.js';
-import {propertyVisitProposalService} from '../lib/industry/property-vendor-visit-proposals.js';
+import {propertyVisitProposalService,resolvePropertyVisitLocal} from '../lib/industry/property-vendor-visit-proposals.js';
 import {manager,resident,type Scope,type Binding} from './property-resident-arc-intake-routes.js';
 
 const base='/v1/modules/'+slug+'/resident-visit-availability';
@@ -17,7 +17,8 @@ const disposition=z.enum(['reviewed','seek_new_window']);
 const datetime=z.string().datetime();
 const bind=z.object({unitId:id,unitVersion:version,membershipId:id,grantEpoch:z.string(),principalEpoch:z.string(),moduleGrantKey:digest}).strict();
 const windowShape=z.object({revision:version,localStart:z.string().regex(/^20\d\d-\d\d-\d\dT\d\d:\d\d$/),localEnd:z.string().regex(/^20\d\d-\d\d-\d\dT\d\d:\d\d$/),zone:z.string().max(100)}).strict();
-const responseShape=z.object({id,choice,recordedAt:datetime}).strict();
+const preferredWindow=z.object({localStart:windowShape.shape.localStart,localEnd:windowShape.shape.localEnd}).strict();
+const responseShape=z.object({id,choice,recordedAt:datetime,preferredWindow:preferredWindow.optional()}).strict();
 const reviewShape=z.object({id,disposition,actorId:id,reviewedAt:datetime}).strict();
 const stored=z.object({jobId:id,recipientId:id,sourceDigest:digest,binding:bind,window:windowShape,priorId:id.nullable(),expiresAt:datetime,releasedAt:datetime,
  response:responseShape.nullable(),review:reviewShape.nullable(),revokedAt:datetime.nullable(),revokedBy:id.nullable()}).strict();
@@ -25,7 +26,7 @@ const release=z.object({action:z.literal('release'),jobId:id,recipientId:id,gran
 const review=z.object({action:z.literal('review'),jobId:id,recipientId:id,grantId:id,expectedVersion:version,responseId:id,reviewId:id,disposition,confirmed:z.literal(true)}).strict();
 const revoke=z.object({action:z.literal('revoke'),jobId:id,recipientId:id,grantId:id,expectedVersion:version,confirmed:z.literal(true)}).strict();
 const command=z.discriminatedUnion('action',[release,review,revoke]);
-const answer=z.object({grantId:id,expectedVersion:z.literal(1),responseId:id,choice,confirmed:z.literal(true)}).strict();
+const answer=z.object({grantId:id,expectedVersion:z.literal(1),responseId:id,choice,preferredWindow:preferredWindow.optional(),confirmed:z.literal(true)}).strict();
 const empty=z.object({}).strict(),pair=z.object({jobId:id,recipientId:id}).strict();
 type Row={id:string;status:string;version:number;created_by_user_id:string;data:unknown};
 type Data=z.infer<typeof stored>;
@@ -42,10 +43,19 @@ function scope(r:FastifyRequest):Scope{
  return {tenant:c.tenantId,actor:a.user.id,portal,manager:!portal&&(a.tenantModuleAccessLevel==='manager'||a.tenantModuleAccessLevel==='user'&&['owner','admin'].includes(c.membershipRole)),level:a.tenantModuleAccessLevel};
 }
 async function tx<T>(fn:(db:PoolClient)=>Promise<T>){const db=await databasePool.connect();try{await db.query('BEGIN');const result=await fn(db);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}}
+// A preference is intentionally not a vendor proposal. Resolve in the already verified
+// property zone and refuse DST gaps/folds, unreasonable or identical windows.
+function validPreference(pref:z.infer<typeof preferredWindow>,window:Window,recordedAt:number){
+ if(pref.localEnd<=pref.localStart||pref.localStart===window.localStart&&pref.localEnd===window.localEnd)return false;
+ const start=resolvePropertyVisitLocal(pref.localStart,window.zone),end=resolvePropertyVisitLocal(pref.localEnd,window.zone);
+ if(!start||!end)return false;
+ const a=Date.parse(start),b=Date.parse(end);
+ return a>recordedAt&&a<=recordedAt+30*86400000&&b>a&&b-a<=12*3600000;
+}
 function parse(row:Row):Data{
  const d=stored.parse(row.data);
  const expected=1+Number(!!d.response)+Number(!!d.review)+Number(!!d.revokedAt);
- if(row.version!==expected||row.status!==(d.revokedAt?'revoked':'active')||!!d.revokedAt!==!!d.revokedBy||d.review&&!d.response||
+ if(row.version!==expected||row.status!==(d.revokedAt?'revoked':'active')||!!d.revokedAt!==!!d.revokedBy||d.review&&!d.response||d.response?.preferredWindow&&(d.response.choice!=='different_window'||d.response.preferredWindow.localEnd<=d.response.preferredWindow.localStart)||
    Date.parse(d.expiresAt)<=Date.parse(d.releasedAt)||Date.parse(d.expiresAt)-Date.parse(d.releasedAt)>7*86400000)throw changed();
  return d;
 }
@@ -134,9 +144,12 @@ export function registerPropertyResidentVisitAvailability(app:FastifyInstance){
   const found=await byId(db,s.tenant,i.grantId);if(!found||found.data.recipientId!==s.actor)throw missing();
   const p=await source(db,s,found.data.jobId,s.actor),old=await latest(db,s.tenant,found.data.jobId,s.actor);
   if(!old||old.row.id!==i.grantId||!active(old.row,old.data)||!same(old.data,p))throw changed();
-  if(old.data.response){if(old.data.response.id===i.responseId&&old.data.response.choice===i.choice)return safe(old.row,old.data);throw changed();}
+  if(old.data.response){if(old.data.response.id===i.responseId&&old.data.response.choice===i.choice&&
+    sha(old.data.response.preferredWindow??null)===sha(i.preferredWindow??null))return safe(old.row,old.data);throw changed();}
   if(old.row.version!==i.expectedVersion)throw changed();
-  const d:Data={...old.data,response:{id:i.responseId,choice:i.choice,recordedAt:new Date().toISOString()}};
+  const recordedAt=new Date().toISOString();
+  if(i.preferredWindow&&(i.choice!=='different_window'||!validPreference(i.preferredWindow,old.data.window,Date.parse(recordedAt))))throw changed();
+  const d:Data={...old.data,response:{id:i.responseId,choice:i.choice,recordedAt,...(i.preferredWindow?{preferredWindow:i.preferredWindow}:{})}};
   return safe(await update(db,s.tenant,old.row,d),d);
  });}catch(e){return failure(r,reply,e);}});
 }

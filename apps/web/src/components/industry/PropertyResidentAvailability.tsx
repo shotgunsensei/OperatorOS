@@ -11,14 +11,17 @@ const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}(?:-[a-f0-
 type Choice='available'|'not_available'|'different_window';
 type Disposition='reviewed'|'seek_new_window';
 type Window={revision:number;localStart:string;localEnd:string;zone:string};
-type Response={id:string;choice:Choice;recordedAt:string};
+type Preference={localStart:string;localEnd:string};
+type Response={id:string;choice:Choice;recordedAt:string;preferredWindow?:Preference};
 type Request={id:string;version:number;window:Window;expiresAt:string;purpose:'Maintenance visit availability';response:Response|null;disposition:Disposition|null};
 type Management={tenantId:string;jobId:string;recipientId:string;source:{sourceDigest:string;window:Window;unitId:string;unitLabel:string;recipientName:string}|null;
  priorId:string|null;canRelease:boolean;grant:{id:string;version:number;state:'current'|'stale'|'revoked';exactByMe:boolean;revokedByMe:boolean;response:Response|null;review:{id:string;disposition:Disposition;actorId:string;reviewedAt:string}|null}|null};
 const labels={available:'Available',not_available:'Not available',different_window:'Need a different window'};
 const decisions={reviewed:'Availability reviewed',seek_new_window:'Manager will seek a new proposed window'};
 const validWindow=(w:Window)=>!!w&&Number.isSafeInteger(w.revision)&&w.revision>0&&[w.localStart,w.localEnd].every(x=>typeof x==='string'&&/^20\d\d-\d\d-\d\dT\d\d:\d\d$/.test(x))&&w.localEnd>w.localStart&&typeof w.zone==='string'&&w.zone.length>0&&w.zone.length<=100;
-const validResponse=(v:Response|null)=>v===null||!!v&&uuid(v.id)&&Object.hasOwn(labels,v.choice)&&Number.isFinite(Date.parse(v.recordedAt));
+const validPreference=(v:Preference)=>!!v&&[v.localStart,v.localEnd].every(x=>typeof x==='string'&&/^20\d\d-\d\d-\d\dT\d\d:\d\d$/.test(x))&&v.localEnd>v.localStart;
+const validResponse=(v:Response|null)=>v===null||!!v&&uuid(v.id)&&Object.hasOwn(labels,v.choice)&&Number.isFinite(Date.parse(v.recordedAt))&&
+ (v.preferredWindow===undefined||v.choice==='different_window'&&validPreference(v.preferredWindow));
 const validRequest=(v:Request)=>!!v&&uuid(v.id)&&Number.isSafeInteger(v.version)&&v.version>=1&&v.version<=3&&validWindow(v.window)&&Number.isFinite(Date.parse(v.expiresAt))&&Date.parse(v.expiresAt)>Date.now()&&v.purpose==='Maintenance visit availability'&&validResponse(v.response)&&(v.disposition===null||Object.hasOwn(decisions,v.disposition));
 async function api(t:string,path:string,signal:AbortSignal,body?:object){
  if(signal.aborted||getActiveTenantId()!==t)throw Error();
@@ -26,6 +29,7 @@ async function api(t:string,path:string,signal:AbortSignal,body?:object){
  if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||signal.aborted||getActiveTenantId()!==t)throw Error();
  return await r.json();
 }
+function PreferenceView({p,zone}:{p:Preference;zone:string}){return <p>Suggested alternative: {p.localStart} to {p.localEnd} ({zone}). Preference only, not an appointment.</p>;}
 function WindowView({w}:{w:Window}){return <p>Proposed maintenance window: {w.localStart} to {w.localEnd} ({w.zone}). This is not a booking, dispatch or consent to enter.</p>;}
 export function PropertyResidentAvailabilityManager({tenantId,jobId}:{tenantId:string;jobId:string}){
  return <Manager key={tenantId+'/'+jobId} tenantId={tenantId} jobId={jobId}/>;
@@ -51,7 +55,7 @@ function Manager({tenantId,jobId}:{tenantId:string;jobId:string}){
     if(!payload)throw Error();
     try{await api(tenantId,'/admin',c.signal,payload);}catch{/* recover exclusively from readback */}
    }
-   const v:Management=await api(tenantId,'/admin'+query,c.signal);if(!ok()||v.tenantId!==tenantId||v.jobId!==jobId||v.recipientId!==pair.recipientId||typeof v.canRelease!=='boolean'||v.source&&!validWindow(v.source.window)||v.grant&&!uuid(v.grant.id))throw Error();
+   const v:Management=await api(tenantId,'/admin'+query,c.signal);if(!ok()||v.tenantId!==tenantId||v.jobId!==jobId||v.recipientId!==pair.recipientId||typeof v.canRelease!=='boolean'||v.source&&!validWindow(v.source.window)||v.grant&&(!uuid(v.grant.id)||!validResponse(v.grant.response)))throw Error();
    setData(v);setConfirm(false);
    if(action==='release')setMessage(v.grant?.id===commandId&&v.grant?.exactByMe&&v.grant.state==='current'&&v.source?.sourceDigest===data?.source?.sourceDigest?'Exact availability request released. Nothing was booked or sent.':'Release not confirmed. Recheck before another action.');
    if(action==='review')setMessage(v.grant?.id===data?.grant?.id&&v.grant?.review?.id===commandId&&v.grant?.review?.actorId===user.id&&v.grant?.review?.disposition===decision?'Exact availability response reviewed. No visit was booked.':'Review not confirmed. Recheck before another action.');
@@ -63,7 +67,8 @@ function Manager({tenantId,jobId}:{tenantId:string;jobId:string}){
   <label>Verified resident account ID<input value={person} style={field} disabled={busy} onChange={e=>{setPerson(e.target.value);clear();}}/></label>
   <button style={button} disabled={busy||!uuid(person.trim())} onClick={()=>void run('load')}>Review exact resident and window</button>
   {data&&<>{data.source?<><p>Verified resident: {data.source.recipientName} ({data.source.unitLabel})</p><WindowView w={data.source.window}/></>:<p>No exact current vendor-acknowledged window for this authorized resident.</p>}
-   {data.grant&&<p>Authorization: {data.grant.state}</p>}{data.grant?.response&&<p>Resident response: {labels[data.grant.response.choice]}</p>}{data.grant?.review&&<p>{decisions[data.grant.review.disposition]}</p>}
+   {data.grant&&<p>Authorization: {data.grant.state}</p>}{data.grant?.response&&<p>Resident response: {labels[data.grant.response.choice]}</p>}
+   {data.grant?.response?.preferredWindow&&data.source&&<PreferenceView p={data.grant.response.preferredWindow} zone={data.source.window.zone}/>}{data.grant?.review&&<p>{decisions[data.grant.review.disposition]}</p>}
    {data.canRelease&&<><label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> I reviewed this exact recipient and window.</label><button style={button} disabled={!confirm||busy} onClick={()=>void run('release')}>Release availability request</button></>}
    {!data.canRelease&&data.grant&&data.grant.state!=='revoked'&&<>{data.grant.state==='current'&&data.grant.response&&!data.grant.review&&<label>Review disposition<select style={field} value={decision} onChange={e=>{setDecision(e.target.value as Disposition);setConfirm(false);}}><option value="reviewed">Availability reviewed</option><option value="seek_new_window">Seek a new proposed window</option></select></label>}
     <label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> Confirm exact availability action only.</label>
@@ -73,16 +78,17 @@ function Manager({tenantId,jobId}:{tenantId:string;jobId:string}){
 }
 export function PropertyResidentAvailability({tenantId}:{tenantId:string}){
  const {user,captureIdentity}=useAuth();const [requests,setRequests]=useState<Request[]|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const [choices,setChoices]=useState<Record<string,Choice>>({});const [checked,setChecked]=useState<Record<string,boolean>>({});
- const current=useRef<AbortController|null>(null);const clear=useCallback(()=>{current.current?.abort();current.current=null;setRequests(null);setBusy(false);setMessage('');setChoices({});setChecked({});},[]);
- const run=useCallback(async(answer?:{request:Request;choice:Choice})=>{
+ const [choices,setChoices]=useState<Record<string,Choice>>({});const [preferences,setPreferences]=useState<Record<string,Preference>>({});const [checked,setChecked]=useState<Record<string,boolean>>({});
+ const current=useRef<AbortController|null>(null);const clear=useCallback(()=>{current.current?.abort();current.current=null;setRequests(null);setBusy(false);setMessage('');setChoices({});setPreferences({});setChecked({});},[]);
+ const run=useCallback(async(answer?:{request:Request;choice:Choice;preferredWindow?:Preference})=>{
   if(!user||current.current||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine)return;
   const c=new AbortController(),identity=captureIdentity(user);current.current=c;if(answer)setBusy(true);
   const ok=()=>!c.signal.aborted&&identity()&&getActiveTenantId()===tenantId&&navigator.onLine&&document.visibilityState==='visible';
   let commandId:string|undefined;try{
-   if(answer){commandId=crypto.randomUUID();try{await api(tenantId,'/mine',c.signal,{grantId:answer.request.id,expectedVersion:1,responseId:commandId,choice:answer.choice,confirmed:true});}catch{/* read-only exact recovery */}}
+   if(answer){commandId=crypto.randomUUID();try{await api(tenantId,'/mine',c.signal,{grantId:answer.request.id,expectedVersion:1,responseId:commandId,choice:answer.choice,confirmed:true,...(answer.preferredWindow?{preferredWindow:answer.preferredWindow}:{})});}catch{/* read-only exact recovery */}}
    const v=await api(tenantId,'/mine',c.signal);if(!ok()||v.tenantId!==tenantId||v.recipientId!==user.id||!Array.isArray(v.requests)||v.requests.length>20||!v.requests.every(validRequest))throw Error();
-   setRequests(v.requests);if(answer){setChecked({});const found=v.requests.find((r:Request)=>r.id===answer.request.id&&r.response?.id===commandId&&r.response?.choice===answer.choice);
+   setRequests(v.requests);if(answer){setChecked({});const found=v.requests.find((r:Request)=>r.id===answer.request.id&&r.response?.id===commandId&&r.response?.choice===answer.choice&&
+      (answer.preferredWindow?r.response?.preferredWindow?.localStart===answer.preferredWindow.localStart&&r.response?.preferredWindow?.localEnd===answer.preferredWindow.localEnd:r.response?.preferredWindow===undefined));
     setMessage(found?'Exact availability response received. No visit was booked.':'Response not confirmed. Recheck without resubmitting.');}
   }catch{if(ok())setRequests(null);}finally{if(current.current===c){current.current=null;setBusy(false);}}
  },[tenantId,user,captureIdentity]);
@@ -94,9 +100,18 @@ export function PropertyResidentAvailability({tenantId}:{tenantId:string}){
  if(!visible.length)return null;
  return <section aria-label="My maintenance availability" style={panel}><h3>Maintenance visit availability</h3>
   <button style={button} onClick={()=>void run()} disabled={busy}>Refresh availability requests</button>
-  {visible.map(r=><article key={r.id} style={panel}><WindowView w={r.window}/>{r.response?<><p>Your response: {labels[r.response.choice]}</p>{r.disposition&&<p>{decisions[r.disposition]}</p>}</>:
-   <><label>Your availability<select style={field} value={choices[r.id]??'available'} onChange={e=>{setChoices(prior=>({...prior,[r.id]:e.target.value as Choice}));setChecked(prior=>({...prior,[r.id]:false}));}}><option value="available">Available</option><option value="not_available">Not available</option><option value="different_window">Need a different window</option></select></label>
+  {visible.map(r=>{const pref=preferences[r.id],choice=choices[r.id]??'available',hasPreference=!!pref&&(!!pref.localStart||!!pref.localEnd),
+    preferenceValid=!hasPreference||!!pref&&validPreference(pref)&&!(pref.localStart===r.window.localStart&&pref.localEnd===r.window.localEnd);
+   return <article key={r.id} style={panel}><WindowView w={r.window}/>{r.response?<><p>Your response: {labels[r.response.choice]}</p>{r.response.preferredWindow&&<PreferenceView p={r.response.preferredWindow} zone={r.window.zone}/>}
+    {r.disposition&&<p>{decisions[r.disposition]}</p>}</>:
+   <><label>Your availability<select style={field} value={choices[r.id]??'available'} onChange={e=>{setChoices(prior=>({...prior,[r.id]:e.target.value as Choice}));setPreferences(prior=>({...prior,[r.id]:{localStart:'',localEnd:''}}));setChecked(prior=>({...prior,[r.id]:false}));}}><option value="available">Available</option><option value="not_available">Not available</option><option value="different_window">Need a different window</option></select></label>
+   {choice==='different_window'&&<><small>Optionally suggest another window in property time ({r.window.zone}). No entry permission or booking is given.</small>
+    <label>Preferred start<input style={field} type="datetime-local" value={pref?.localStart??''} disabled={busy}
+      onChange={e=>{const value=e.target.value;setPreferences(prior=>({...prior,[r.id]:{localStart:value,localEnd:prior[r.id]?.localEnd??''}}));setChecked(prior=>({...prior,[r.id]:false}));}}/></label>
+    <label>Preferred end<input style={field} type="datetime-local" value={pref?.localEnd??''} disabled={busy}
+      onChange={e=>{const value=e.target.value;setPreferences(prior=>({...prior,[r.id]:{localStart:prior[r.id]?.localStart??'',localEnd:value}}));setChecked(prior=>({...prior,[r.id]:false}));}}/></label>
+    {!preferenceValid&&<small>Enter both times in order and choose a window different from the current proposal.</small>}</>}
    <label><input type="checkbox" checked={!!checked[r.id]} onChange={e=>setChecked(prior=>({...prior,[r.id]:e.target.checked}))}/> Confirm my availability for this exact window, not entry permission.</label>
-   <button style={button} disabled={busy||!checked[r.id]} onClick={()=>void run({request:r,choice:choices[r.id]??'available'})}>Submit availability response</button></>}
-  </article>)}{message&&<p role="status">{message}</p>}</section>;
+   <button style={button} disabled={busy||!checked[r.id]||!preferenceValid} onClick={()=>void run({request:r,choice,...(choice==='different_window'&&hasPreference&&pref?{preferredWindow:pref}:{})})}>Submit availability response</button></>}
+  </article>;})}{message&&<p role="status">{message}</p>}</section>;
 }
