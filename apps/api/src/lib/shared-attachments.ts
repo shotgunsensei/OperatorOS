@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { sql } from 'drizzle-orm';
-import { permitWarrantyPrivateProofObjectType } from './private-proof-attachment.js';
+import { permitWarrantyPrivateProofObjectType,consignmentPrivateIntakePhotoObjectType } from './private-proof-attachment.js';
 import { db } from '../db.js';
 import { enqueueSharedJob, registerSharedJobHandler } from './shared-background-jobs.js';
 import { isOperatorOSTestEnvironment } from './shared-service-safety.js';
@@ -254,6 +254,7 @@ export async function listAttachments(input: {
     FROM shared_attachments
     WHERE tenant_id = ${input.tenantId} AND module_id = ${input.moduleId}
       AND object_type = ${input.objectType} AND object_id = ${input.objectId}
+      AND object_type <> ${consignmentPrivateIntakePhotoObjectType}
       AND (${input.includeDeleted === true} OR deleted_at IS NULL)
     ORDER BY created_at DESC, id DESC
     LIMIT ${limit}
@@ -274,6 +275,7 @@ export async function getAttachmentContent(input: {
     WHERE tenant_id = ${input.tenantId} AND module_id = ${input.moduleId}
       AND id = ${input.attachmentId} AND deleted_at IS NULL
       AND object_type <> ${permitWarrantyPrivateProofObjectType}
+      AND object_type <> ${consignmentPrivateIntakePhotoObjectType}
       AND (${input.objectType ?? null}::text IS NULL OR object_type = ${input.objectType ?? null})
       AND (${input.objectId ?? null}::text IS NULL OR object_id = ${input.objectId ?? null})
     LIMIT 1
@@ -310,6 +312,7 @@ export async function softDeleteAttachment(input: {
       version = version + 1, updated_at = NOW()
     WHERE id = ${input.attachmentId} AND tenant_id = ${input.tenantId}
       AND module_id = ${input.moduleId} AND version = ${input.version} AND deleted_at IS NULL
+      AND object_type <> ${consignmentPrivateIntakePhotoObjectType}
       AND (${input.objectType ?? null}::text IS NULL OR object_type = ${input.objectType ?? null})
       AND (${input.objectId ?? null}::text IS NULL OR object_id = ${input.objectId ?? null})
     RETURNING id, version, deleted_at, retention_until
@@ -363,7 +366,7 @@ async function scanAttachmentJob(context: {
   if (!content) throw Object.assign(new Error('Attachment blob is missing'), { code: 'ATTACHMENT_BLOB_MISSING' });
   // The private proof verdict must belong to the immutable uploaded bytes.
   // An integrity mismatch cannot advance custody even if a scanner says clean.
-  const privateProof=metadata.object_type===permitWarrantyPrivateProofObjectType;
+  const privateProof=metadata.object_type===permitWarrantyPrivateProofObjectType||metadata.object_type===consignmentPrivateIntakePhotoObjectType;
   if(privateProof&&(content.length!==Number(metadata.size_bytes)||createHash('sha256').update(content).digest('hex')!==metadata.sha256))
     throw Object.assign(new Error('Stored private proof failed integrity verification'), {code:'ATTACHMENT_STORAGE_INTEGRITY'});
   const status = await attachmentScanner().scan({
