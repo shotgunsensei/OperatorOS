@@ -19,6 +19,7 @@ function validReceipt(r:Receipt,projectId:string){return r&&typeof r.id==='strin
 export function ConstructionWarrantyClock({tenantId,projectId,canWrite,openClaim}:{tenantId:string;projectId:string;canWrite:boolean;openClaim?:(id:string)=>void}){
  const [opened,setOpened]=useState(false),[report,setReport]=useState<Report>(),[kind,setKind]=useState<'trade'|'asset'>('trade'),[termId,setTermId]=useState(''),[assetId,setAssetId]=useState(''),[eventId,setEventId]=useState(''),[note,setNote]=useState('');
  const [review,setReview]=useState<Review>(),[receipt,setReceipt]=useState<Receipt>(),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<Command>(),[working,setWorking]=useState(false),[error,setError]=useState('');
+ const [queue,setQueue]=useState<Review[]>([]),[batchConfirmed,setBatchConfirmed]=useState(false),[batchPending,setBatchPending]=useState<Command[]>(),[batchNotice,setBatchNotice]=useState('');
  const flight=useRef<AbortController>(),busy=useRef(false);
  const path='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/warranty-clock';
  const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal' as const};
@@ -33,7 +34,7 @@ export function ConstructionWarrantyClock({tenantId,projectId,canWrite,openClaim
  const term=report?.terms.find(t=>t.id===termId),source=report?.source,event=source?.events.find(e=>e.id===eventId);
  const eligibleAssets=report?.assets.filter(a=>source&&term&&a.sourceId===source.packet.id&&a.sourceSha256===source.packet.digest&&a.reference===term.reference&&a.startsOn===term.startsOn&&a.endsOn===term.endsOn)??[];
  const asset=eligibleAssets.find(a=>a.id===assetId);
- const locked=working||!!pending;
+ const locked=working||!!pending||!!batchPending;
  function build():Choice|undefined{if(!term||!source||!event||event.date!==term.startsOn||(kind==='asset'&&!asset)||note.trim().length<6)return undefined;return {termId:term.id,expectedTermVersion:term.version,targetKind:kind,assetEditionId:kind==='asset'?asset!.id:null,packetId:source.packet.id,packetDigest:source.packet.digest,eventId:event.id,note:note.trim()};}
  function compare(){const choice=build();if(!choice)return;clear();void run(async signal=>{const result=await api('/review',{signal,method:'POST',body:JSON.stringify(choice)});const r=result.review as Review;
  if(!validReview(r,projectId)||r.target.kind!==choice.targetKind||(r.target.asset?.id??null)!==choice.assetEditionId||r.term.id!==choice.termId||r.term.version!==choice.expectedTermVersion||r.source.packet.id!==choice.packetId||r.source.packet.digest!==choice.packetDigest||r.event.id!==choice.eventId||r.note!==choice.note)throw Error('The exact reviewed warranty clock did not match the selected records.');if(!signal.aborted)setReview(r);});}
@@ -44,12 +45,30 @@ export function ConstructionWarrantyClock({tenantId,projectId,canWrite,openClaim
  const result=await read(signal);if(signal.aborted)return;const retained=result.activations.find(exact);
  if(!retained||(saved&&saved.id!==retained.id))throw Error('The activation is not confirmed. Retry the exact request or reload the current sources before reviewing again.');
  setReport(result);setReceipt(retained);setPending(undefined);setReview(undefined);setConfirmed(false);setNote('');});}
- function close(){setOpened(false);setReport(undefined);setTermId('');setAssetId('');setEventId('');setNote('');setPending(undefined);setWorking(false);clear();}
+ function addReview(){if(!review||!confirmed||!canWrite||queue.length>=10||queue.some(q=>q.target.key===review.target.key)||locked)return;
+  setQueue(old=>[...old,review]);setBatchConfirmed(false);setBatchNotice('');setReview(undefined);setConfirmed(false);setNote('');
+ }
+ function activateGroup(){if(queue.length<2||!canWrite||(!batchConfirmed&&!batchPending))return;const basis=queue;
+  const commands=batchPending??basis.map(r=>({choice:{termId:r.term.id,expectedTermVersion:r.term.version,targetKind:r.target.kind,assetEditionId:r.target.asset?.id??null,packetId:r.source.packet.id,packetDigest:r.source.packet.digest,eventId:r.event.id,note:r.note},requestId:crypto.randomUUID(),expectedSha256:r.sha256,confirmedInternalClock:true as const}));
+  setBatchPending(commands);void run(async signal=>{
+   const exact=(r:Receipt,i:number)=>validReceipt(r,projectId)&&r.requestId===commands[i].requestId&&JSON.stringify(r.review)===JSON.stringify(basis[i]);
+   let saved:Receipt[]|undefined;
+   try{const result=await api('/batch',{signal,method:'POST',body:JSON.stringify({confirmedInternalClock:true,items:commands.map(c=>({choice:c.choice,requestId:c.requestId,expectedSha256:c.expectedSha256}))})});
+    if(Array.isArray(result.receipts)&&result.receipts.length===commands.length&&result.receipts.every(exact))saved=result.receipts;
+   }catch{/* Confirm from current authorized history without another write. */}
+   const result=await read(signal);if(signal.aborted)return;
+   const retained=commands.map((_c,i)=>result.activations.find(r=>exact(r,i)));
+   if(retained.some((r,i)=>!r||(saved&&saved[i].id!==r.id)))throw Error('The complete activation group is not confirmed. Retry the exact group only.');
+   setReport(result);setQueue([]);setBatchPending(undefined);setBatchConfirmed(false);setReview(undefined);setConfirmed(false);setNote('');
+   setBatchNotice('Recorded '+retained.length+' exact internal coverage clocks. Actual written dates and original event references retained.');
+  });
+ }
+ function close(){setQueue([]);setBatchPending(undefined);setBatchConfirmed(false);setBatchNotice('');setOpened(false);setReport(undefined);setTermId('');setAssetId('');setEventId('');setNote('');setPending(undefined);setWorking(false);clear();}
  return <section aria-label="Warranty coverage clock" style={{display:'grid',gridTemplateColumns:'minmax(0,1fr)',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
- <button type="button" style={button} disabled={working} aria-expanded={opened} onClick={()=>opened?close():setOpened(true)}>{opened?'Close coverage clocks':'Activate a typed warranty coverage clock'}</button>
+ <button type="button" style={button} disabled={working||!!batchPending} aria-expanded={opened} onClick={()=>opened?close():setOpened(true)}>{opened?'Close coverage clocks':'Activate a typed warranty coverage clock'}</button>
  {opened&&<><p>Link a written term to a named trade or current equipment edition, then verify its actual start date against independent internal handoff review or recorded completed installation. The written expiry is retained, not inferred; no claim is automatically covered.</p>
  {working&&<p role="status">Checking exact written terms and accepted internal handoff.</p>}{error&&<p role="alert">{error}</p>}
- <button type="button" style={button} disabled={working} onClick={()=>{setPending(undefined);clear();load();}}>Reload written terms and handoff</button>
+ <button type="button" style={button} disabled={working||!!batchPending} onClick={()=>{setQueue([]);setBatchConfirmed(false);setPending(undefined);clear();load();}}>Reload written terms and handoff</button>
  {report&&<><p>{report.sourceStatus}</p>{!source&&<p>Complete the current closeout packet and have a different manager record its internal handoff review in Closeout first.</p>}
  {source&&canWrite&&<><p>Current attested packet V{source.packet.serial}; independent review {source.handoff.reviewedAt.slice(0,10)}.</p>
  <label>Coverage target <select style={selectStyle} value={kind} disabled={locked} onChange={e=>{setKind(e.target.value as 'trade'|'asset');setAssetId('');clear();}}><option value="trade">Trade / system named in written term</option><option value="asset">Exact equipment asset edition</option></select></label>
@@ -63,7 +82,15 @@ export function ConstructionWarrantyClock({tenantId,projectId,canWrite,openClaim
  {review&&<section aria-label="Exact reviewed coverage clock"><h4>{review.target.label}</h4><p>{review.term.provider} · {review.term.reference}</p><p>{review.term.terms}</p><p>Actual recorded start: {review.startsOn} · Written expiry: {review.endsOn}</p><p>{review.event.title} · Packet V{review.source.packet.serial} · {review.event.kind==='installation'?review.event.reference:'Independent review recorded'}.</p>
  {review.previousId&&<p>This creates a successor activation; the earlier recorded clock remains in history.</p>}<p>{review.statement}</p>
  <label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I verified the actual event, written dates and target relationship. This is an internal clock, not a coverage or customer acceptance decision.</label>
- <button type="button" style={buttonStyles.primary} disabled={!confirmed||working} onClick={activate}>{pending?'Retry exact activation':'Activate reviewed warranty clock'}</button></section>}
+ <button type="button" style={buttonStyles.primary} disabled={!confirmed||working||!!batchPending||queue.length>0} onClick={activate}>{pending?'Retry exact activation':'Activate reviewed warranty clock'}</button>
+ <button type="button" style={button} disabled={!confirmed||locked||queue.length>=10||queue.some(q=>q.target.key===review.target.key)} onClick={addReview}>Add exact clock to activation group</button></section>}
+ {queue.length>0&&<section aria-label="Reviewed warranty activation group" style={{display:'grid',gap:space.sm,minWidth:0}}><h4>Reviewed warranty activation group</h4>
+  {queue.map(r=><article key={r.target.key}><strong>{r.target.label}</strong><p>{r.startsOn} through {r.endsOn}; {r.term.reference}; {r.event.title} / {r.event.date}</p>
+   <button type="button" style={button} disabled={locked} onClick={()=>{setQueue(old=>old.filter(q=>q.target.key!==r.target.key));setBatchConfirmed(false);}}>Remove {r.target.label}</button></article>)}
+  <label><input type="checkbox" checked={batchConfirmed} disabled={locked} onChange={e=>setBatchConfirmed(e.target.checked)}/> I confirm every exact written term and event in this group only as internal coverage clocks.</label>
+  <button type="button" style={buttonStyles.primary} disabled={working||queue.length<2||(!batchConfirmed&&!batchPending)} onClick={activateGroup}>{batchPending?'Recover exact warranty activation group':'Activate reviewed warranty group'}</button>
+ </section>}
+ {batchNotice&&<p role="status">{batchNotice}</p>}
  </>}
  {receipt&&<p role="status">Recorded {receipt.review.target.label} coverage clock from {receipt.review.startsOn} through {receipt.review.endsOn}. Exact historical activation retained.</p>}
  {canWrite&&source&&report.activations.some(r=>r.review.source.packet.id===source.packet.id)&&<ConstructionClockCallback key={'callback-clock:'+tenantId+':'+projectId+':'+source.packet.id} tenantId={tenantId} projectId={projectId}

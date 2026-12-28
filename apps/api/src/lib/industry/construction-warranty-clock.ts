@@ -67,13 +67,28 @@ async function reviewClock(tx:Tx,s:Scope,c:ClockChoice){
 }
 export async function previewWarrantyClock(s:Scope,c:ClockChoice){return db.transaction(async tx=>{await lock(tx,s);return {review:await reviewClock(tx,s,c)};});}
 export async function activateWarrantyClock(s:Scope,c:ClockChoice,requestId:string,expectedSha256:string){return db.transaction(async tx=>{
- await lock(tx,s);await project(tx,s);const commandHash=hash({c,expectedSha256});const history=await activations(tx,s),prior=history.find(r=>r.data.requestId===requestId);
+ await lock(tx,s);return activateWarrantyClockLocked(tx,s,c,requestId,expectedSha256);
+});}
+async function activateWarrantyClockLocked(tx:Tx,s:Scope,c:ClockChoice,requestId:string,expectedSha256:string,batchBinding?:string){
+ await project(tx,s);const commandHash=hash({c,expectedSha256,...(batchBinding?{batchBinding}:{})});const history=await activations(tx,s),prior=history.find(r=>r.data.requestId===requestId);
  if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('That activation request was already used.');return {receipt:receipt(prior),replayed:true};}
  if(history.length>=200)throw blocked('Warranty activation history capacity exceeded.');
  const review=await reviewClock(tx,s,c);if(review.sha256!==expectedSha256)throw blocked('The written term, asset or accepted handoff changed. Review the exact clock again.');
  const receiptSha256=hash(review);const [record]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Reviewed warranty clock activation',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,targetKey:review.target.key,requestId,commandHash,review:JSON.stringify(review),receiptSha256}}).returning();
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:record.id,action:'permit_warranty_clock_activated',metadata:{projectId:s.projectId,targetKind:review.target.kind,termId:review.term.id,sourceId:review.source.packet.id,startsOn:review.startsOn,endsOn:review.endsOn}});return {receipt:receipt(record),replayed:false};
-});}
+}
+type ClockBatchCommand={choice:ClockChoice;requestId:string;expectedSha256:string};
+export async function activateWarrantyClockBatch(s:Scope,commands:ClockBatchCommand[]){
+ if(new Set(commands.map(c=>c.requestId)).size!==commands.length)throw blocked('Select distinct exact activation requests.');
+ return db.transaction(async tx=>{
+  await lock(tx,s);
+  const batchBinding=hash([s.tenantId,s.projectId,s.actorId,commands]),results=[];
+  for(const c of commands)results.push(await activateWarrantyClockLocked(tx,s,c.choice,c.requestId,c.expectedSha256,batchBinding));
+  if(new Set(results.map(x=>x.receipt.review.target.key)).size!==results.length)throw blocked('Choose a distinct trade or asset target for every clock.');
+  if(results.some(x=>x.replayed)&&results.some(x=>!x.replayed))throw blocked('Recover the exact original group separately from new clock activations.');
+  return {receipts:results.map(x=>x.receipt),replayed:results.every(x=>x.replayed)};
+ });
+}
 
 // Actual reported callback intake from a current written clock, not a coverage ruling.
 const callbackLinkType='construction_warranty_clock_callback_v1';
