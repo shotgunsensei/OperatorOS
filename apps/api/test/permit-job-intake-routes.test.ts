@@ -176,6 +176,23 @@ test('signed manager lead intake requires a fresh duplicate review and creates o
     assert.deepEqual(allAfter.sort((a:any,b:any)=>a.id.localeCompare(b.id)),after.sort((a:any,b:any)=>a.id.localeCompare(b.id)));
     const allLeads=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,owner.currentTenantId));
     assert.equal(allLeads.filter(r=>r.data.correctedFromId===source.id).length,1);
+    const a=await makeLead('Accepted batch work A','Independent site A','Independent contact A');
+    const b=await makeLead('Accepted batch work B','Independent site B','Independent contact B');
+    const related=await makeLead('Related batch work','Independent site A','Independent contact A');
+    expectStatus(await call(owner,'POST',intake+'/batch-review',{ids:[a.id,related.id]}),409);
+    expectStatus(await call(staff,'POST',intake+'/batch-review',{ids:[a.id,b.id]}),404);
+    expectStatus(await call(other,'POST',intake+'/batch-review',{ids:[a.id,b.id]}),404);
+    const reviewBatch=expectStatus(await call(owner,'POST',intake+'/batch-review',{ids:[a.id,b.id]}),200).reviews;
+    assert.equal(reviewBatch[0].matches[0].id,related.id);
+    const commandBatch=reviewBatch.map((r:any)=>({id:r.lead.id,command:{requestId:randomUUID(),reviewToken:r.reviewToken,disposition:'new_job',reason:'Reviewed actual distinct accepted request.'}}));
+    expectStatus(await call(owner,'POST',intake+'/batch-convert',{items:[commandBatch[0],{...commandBatch[1],command:{...commandBatch[1].command,reviewToken:'0'.repeat(64)}}]}),409);
+    assert.equal(expectStatus(await call(owner,'GET',intake+'/'+a.id),200).lead.status,'pending');
+    const batchReceipt=expectStatus(await call(owner,'POST',intake+'/batch-convert',{items:commandBatch}),201);
+    assert.equal(new Set(batchReceipt.receipts.map((r:any)=>r.lead.receipt.jobId)).size,2);
+    const batchReplay=expectStatus(await call(owner,'POST',intake+'/batch-convert',{items:commandBatch}),200);
+    assert.deepEqual(batchReplay.receipts.map((r:any)=>r.lead),batchReceipt.receipts.map((r:any)=>r.lead));
+    assert.equal(expectStatus(await call(owner,'GET',intake+'/'+related.id),200).lead.status,'pending');
+
   }finally{
     await app.close();
     if(membership){

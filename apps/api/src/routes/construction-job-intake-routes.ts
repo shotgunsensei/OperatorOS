@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {convertIntake,createIntake,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake} from '../lib/industry/construction-job-intake.js';
+import {convertIntake,convertIntakeBatch,createIntake,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -64,6 +64,18 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     const p=id.safeParse(r.params),b=disposition.safeParse(r.body);
     if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await disposeIntake(scope(r),p.data.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/batch-review',{onRequest,preHandler:read,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
+    const v=z.object({ids:z.array(uuid).min(2).max(10)}).strict().safeParse(r.body);
+    if(!v.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await reviewIntakeBatch(scope(r),v.data.ids);}catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/batch-convert',{onRequest,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
+    const v=z.object({items:z.array(id.extend({command:conversion}).strict()).min(2).max(10)}).strict().safeParse(r.body);
+    if(!v.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await convertIntakeBatch(scope(r),v.data.items);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
   });
   app.post(base+'/:id/convert',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r))return hidden(reply);

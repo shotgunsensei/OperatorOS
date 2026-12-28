@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionIntakeBatch} from './ConstructionIntakeBatch';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -156,6 +157,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   const linkable=review?.matches.filter(m=>m.kind==='job'&&m.sameSite)??[];
   return <section aria-label="Lead intake and duplicate review" style={desk}>
     <h3>Lead intake &amp; duplicate review</h3>
+    {canWrite&&<ConstructionIntakeBatch tenantId={tenantId} openJob={openJob}/>}
     <small>Private to managers. This records a potential job without sending any messages, booking work, or filing permits.</small>
     {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {canWrite&&!!queue&&<details><summary>Record a lead</summary>
