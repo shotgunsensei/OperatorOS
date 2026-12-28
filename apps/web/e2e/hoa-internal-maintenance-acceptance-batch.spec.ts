@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-test('390px manager reviews each native resolution before accepting the exact cohort and reads the lost receipt',async({page})=>{
+for(const correction of [false,true])test(correction?'390px manager returns reviewed completion cohort with individually entered correction directions':'390px manager reviews each native resolution before accepting the exact cohort and reads the lost receipt',async({page})=>{
  const origin='https://hoa-accept-cohort.invalid',tenant=randomUUID(),manager=randomUUID();
  const units=[{id:randomUUID(),tenantId:tenant,version:1,status:'active',data:{propertyName:'Pine',unitCode:'A'}},{id:randomUUID(),tenantId:tenant,version:2,status:'active',data:{propertyName:'Pine',unitCode:'B'}}];
  const reviews=units.map((u,i)=>({id:randomUUID(),tenantId:tenant,version:3,status:'awaiting_acceptance',title:'Repair '+(i+1),data:{unitId:u.id}}));
@@ -13,23 +13,29 @@ test('390px manager reviews each native resolution before accepting the exact co
   bundle:true,write:false,outfile:'hoa-acceptance-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
   nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))},
   plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const state={user:{id:'"+manager+"'},captureIdentity:()=>()=>true};export function useAuth(){return state}"}));}}]});
- let receipt:{id:string;requestId:string;accepted:unknown[]}|undefined,writes=0,reads=0;
+ let receipt:{id:string;requestId:string;accepted?:unknown[];returned?:unknown[]}|undefined,writes=0,reads=0;
  await page.route('**/*',route=>{
   const r=route.request(),u=new URL(r.url()),answer=(json:unknown)=>route.fulfill({json,headers:{'Cache-Control':'private, no-store'}});
   if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
   expect(r.headers()['x-tenant-id']).toBe(tenant);
   if(u.pathname===base+'/accept-batch-review'){const input=r.postDataJSON();expect(input.orders).toHaveLength(2);return answer({review:{tenantId:tenant,digest:'a'.repeat(64),selected:input.orders.map((o:{workId:string},i:number)=>({...o,title:reviews[i].title,property:'Pine',unit:units[i].data.unitCode,taskId:taskIds[i],taskVersion:3,ownerName:'Worker',resolution:'Verified actual work '+(i+1)}))}});}
-  if(u.pathname===base+'/accept-batch'){writes++;const cmd=r.postDataJSON();expect(cmd.independentlyReviewed).toBe(true);expect(cmd.reviewedWorkIds).toHaveLength(2);expect(cmd.expectedDigest).toBe('a'.repeat(64));receipt={id:randomUUID(),requestId:cmd.requestId,accepted:cmd.orders.map((o:{workId:string;unitId:string;workVersion:number},i:number)=>({workId:o.workId,unitId:o.unitId,workVersion:o.workVersion+1,taskId:taskIds[i],taskVersion:4,receiptId:randomUUID()}))};return route.abort('failed');}
-  if(u.pathname===base+'/accept-batch-receipts/'+receipt?.requestId){reads++;return answer({receipt});}return route.abort();
+  const decisionPath=correction?'/return-batch':'/accept-batch';
+  if(u.pathname===base+decisionPath){writes++;const cmd=r.postDataJSON();expect(cmd.independentlyReviewed).toBe(true);
+   if(correction)expect(cmd.corrections).toEqual(reviews.map((r,i)=>({workId:r.id,reason:'Correct item '+(i+1)+' and verify.'})));else expect(cmd.reviewedWorkIds).toHaveLength(2);
+   expect(cmd.expectedDigest).toBe('a'.repeat(64));
+   const entries=cmd.orders.map((o:{workId:string;unitId:string;workVersion:number},i:number)=>({workId:o.workId,unitId:o.unitId,workVersion:o.workVersion+1,taskId:taskIds[i],taskVersion:4,receiptId:randomUUID()}));
+   receipt={id:randomUUID(),requestId:cmd.requestId,...(correction?{returned:entries}:{accepted:entries})};return route.abort('failed');}
+  if(u.pathname===base+decisionPath+'-receipts/'+receipt?.requestId){reads++;return answer({receipt});}return route.abort();
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.getByText('Review and accept several completed internal orders',{exact:true}).click();
  await page.getByRole('checkbox',{name:/Repair 1/}).check();await page.getByRole('checkbox',{name:/Repair 2/}).check();
  await page.getByRole('button',{name:'Load exact completion evidence'}).click();
  await expect(page.getByText('Verified actual work 1')).toBeVisible();await expect(page.getByText('Verified actual work 2')).toBeVisible();
- const accept=page.getByRole('button',{name:'Accept 2 reviewed internal orders together'}),checks=page.getByRole('checkbox',{name:'I independently reviewed this exact completion.'});
- await expect(accept).toBeDisabled();await checks.nth(0).check();await expect(accept).toBeDisabled();await checks.nth(1).check();await accept.click();
- await expect(page.getByText(/Accepted 2 independently reviewed native work orders/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);
+ if(correction)await page.getByLabel('Reviewed cohort action').selectOption('return');
+ const accept=page.getByRole('button',{name:correction?'Return 2 reviewed internal orders for correction':'Accept 2 reviewed internal orders together'}),checks=page.getByRole('checkbox',{name:'I independently reviewed this exact completion.'});
+ await expect(accept).toBeDisabled();await checks.nth(0).check();await expect(accept).toBeDisabled();await checks.nth(1).check();if(correction){await expect(accept).toBeDisabled();await page.getByLabel('Correction needed for Repair 1').fill('Correct item 1 and verify.');await expect(accept).toBeDisabled();await page.getByLabel('Correction needed for Repair 2').fill('Correct item 2 and verify.');}await accept.click();
+ await expect(page.getByText(correction?/Returned 2 independently reviewed internal orders for correction/:/Accepted 2 independently reviewed native work orders/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);
  await page.getByRole('button',{name:'Refresh current visit agenda'}).click();await expect(page.locator('body')).toHaveAttribute('data-refreshed','true');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

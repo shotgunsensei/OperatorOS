@@ -179,6 +179,29 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    const done=check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'submit',2,resolution)),201).receipt;
    submittedBulk.push({...update(current,done),completion:resolution,taskId:boundNow.taskId});
   }
+  // Every returned order has its own correction direction and remains the same native assignment.
+  const returnInput={orders:submittedBulk.map(b=>({...b.source,workId:b.work.id}))};
+  const correctionPreview=check(await call(reviewer,'POST',internal+'/accept-batch-review',returnInput),200).review;
+  const correctionCommand={...returnInput,requestId:randomUUID(),expectedDigest:correctionPreview.digest,independentlyReviewed:true,
+   corrections:submittedBulk.map((b,index)=>({workId:b.work.id,reason:'Synthetic correction needed for item '+(index+1)}))};
+  check(await call(staff,'POST',internal+'/return-batch',correctionCommand),404);
+  check(await call(reviewer,'POST',internal+'/return-batch',{...correctionCommand,expectedDigest:'0'.repeat(64)}),409);
+  check(await call(reviewer,'POST',internal+'/return-batch',{...correctionCommand,corrections:[correctionCommand.corrections[0],correctionCommand.corrections[0]]}),409);
+  const returnedCohort=check(await call(reviewer,'POST',internal+'/return-batch',correctionCommand),201).receipt;
+  assert.deepEqual(check(await call(reviewer,'GET',internal+'/return-batch-receipts/'+correctionCommand.requestId),200).receipt,returnedCohort);
+  assert.deepEqual(check(await call(reviewer,'POST',internal+'/return-batch',correctionCommand),200).receipt,returnedCohort);
+  check(await call(manager,'GET',internal+'/return-batch-receipts/'+correctionCommand.requestId),404);
+  assert.equal(JSON.stringify(returnedCohort).includes('Synthetic correction needed'),false);
+  for(const [index,b] of submittedBulk.entries()){
+   const evidence=returnedCohort.returned.find((r:any)=>r.workId===b.work.id);
+   const next=update(b,{nativeWorkVersion:evidence.workVersion,nativeStatus:'scheduled'});
+   assert.equal(check(await view(staff,next),200).task.canAcknowledge,true);
+   const [actual]=await db.select().from(items).where(eq(items.id,b.work.id));
+   assert.equal(actual.status,'scheduled');assert.equal(actual.data.resolution,null);assert.equal(actual.data.reviewNote,correctionCommand.corrections[index].reason);
+   check(await call(staff,'POST',next.url,command(next,b.taskId,'acknowledge',evidence.taskVersion)),201);
+   const resubmitted=check(await call(staff,'POST',next.url,command(next,b.taskId,'submit',evidence.taskVersion+1,b.completion)),201).receipt;
+   submittedBulk[index]={...update(next,resubmitted),completion:b.completion,taskId:b.taskId};
+  }
   const closeInput={orders:submittedBulk.map(b=>({...b.source,workId:b.work.id}))};
   const closeReview=internal+'/accept-batch-review',close=internal+'/accept-batch';
   check(await call(staff,'POST',closeReview,closeInput),404);
