@@ -1,3 +1,4 @@
+import {parseLocationCount,parseLocationReview} from './consignment-location-count.js';
 import {parseOwnedMovement} from './consignment-owned-movement.js';
 import {parseConsignmentOwnedIntake} from './consignment-owned-intake.js';
 import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
@@ -340,6 +341,8 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  location_cycle_count:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseLocationCount},
+  location_count_review:{initial:'reviewed',managerOnly:true,transitions:{reviewed:[]},parse:parseLocationReview},
   owned_stock_movement:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseOwnedMovement},
   owned_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentOwnedIntake},
   owned_stock_item:{initial:'received',managerOnly:true,transitions:{received:[]},parse:(_raw:unknown):Data=>{throw new Error('CONSIGNMENT_OWNED_INTAKE_INVALID');}},
