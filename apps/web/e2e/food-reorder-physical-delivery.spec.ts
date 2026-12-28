@@ -9,9 +9,9 @@ const web=resolve(import.meta.dirname,'..'),origin='https://food-reorder-deliver
 test('manager receives actual partial reorder goods and exact net invoice cost once on phone',async({page,context,request})=>{
   const ingredient=randomUUID(),worksheet=randomUUID();
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
-    import React from 'react';import {createRoot} from 'react-dom/client';import Reorder from './src/components/industry/FoodTruckReorderWorksheet';
+    import React from 'react';import {createRoot} from 'react-dom/client';import Reorder from './src/components/industry/FoodTruckReorderWorksheet';import Batch from './src/components/industry/FoodTruckReorderDeliveryBatch';
     import {setActiveTenantId} from '@/lib/auth';const {tenant,station}=document.documentElement.dataset;setActiveTenantId(tenant);
-    createRoot(document.getElementById('root')).render(<Reorder tenant={tenant} station={station} ingredient="${ingredient}"/>);
+    createRoot(document.getElementById('root')).render(<><Reorder tenant={tenant} station={station} ingredient="${ingredient}"/><Batch tenant={tenant} station={station} disabled={false} onBlocked={()=>{}} onRecorded={()=>{}}/></>);
   `},bundle:true,write:false,outfile:'food-reorder-delivery.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
   const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--modifier-recipe'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
@@ -93,6 +93,32 @@ test('manager receives actual partial reorder goods and exact net invoice cost o
     expect(closed.wire.receipts).toEqual([secondReceipt.wire]);
     expect((await call('PUT',secondDelivery+'/'+randomUUID(),{...secondInput,stockRevision:5,quantity:4,sourceRef:'INV-004'})).status).toBe(409);
     expect(await call('PUT',cancelPath+cancelledWire.id,cancelBody)).toEqual({status:200,wire:cancelledWire});
+    const batchStock=root.slice(0,root.lastIndexOf('/ingredients/')),batchPlans=[{ingredient:randomUUID(),worksheet:randomUUID(),name:'Batch napkins',unit:'each'},{ingredient:randomUUID(),worksheet:randomUUID(),name:'Batch flour',unit:'g'}];
+    for(const r of batchPlans){const path=batchStock+'/ingredients/'+r.ingredient,plan=path+'/reorder-worksheets/'+r.worksheet;
+      expect((await call('PUT',path,{name:r.name,unit:r.unit,lowStockAt:5})).status).toBe(201);
+      expect((await call('PUT',path+'/movements/'+randomUUID(),{kind:'count',revision:0,quantity:5,reason:'Measured batch receiving'})).status).toBe(201);
+      expect((await call('PUT',plan,{stockRevision:1,targetQuantity:15,sourceRef:'PLAN-BATCH-'+r.unit,note:'Reviewed supply need'})).status).toBe(201);
+      expect((await call('PUT',plan+'/reviews/'+randomUUID(),{reason:'Review batch supplies',reviewed:true})).status).toBe(201);
+    }
+    await page.getByText('Receive multiple reviewed reorder lines',{exact:true}).click();const receiving=page.getByRole('region',{name:'Receive multiple reviewed reorder lines'});
+    await receiving.getByRole('button',{name:'Load reviewed delivery worksheets'}).click();
+    for(const [i,r] of batchPlans.entries()){
+      await receiving.getByLabel(new RegExp(r.name+' / PLAN-BATCH')).check();
+      await receiving.getByLabel('Measured received quantity for '+r.name).fill(String(i+3));
+      await receiving.getByLabel('Net invoice goods cost for '+r.name+' ($)',{exact:true}).fill(i?'3.50':'2.50');
+      await receiving.getByLabel('Invoice date for '+r.name).fill(date);
+      await receiving.getByLabel('Invoice line reference for '+r.name).fill('INV-BATCH-'+i);
+      await receiving.getByLabel(new RegExp('I physically received the measured usable quantity and checked the invoice line for '+r.name)).check();
+    }
+    let originalBatch:unknown;await page.route('**/reorder-delivery-batches/*',async route=>{
+      const res=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});expect(res.status()).toBe(201);originalBatch=await res.json();await route.abort();
+    },{times:1});
+    await receiving.getByRole('button',{name:'Record reviewed multi-line physical delivery'}).click();
+    await expect(receiving.getByRole('button',{name:'Retry original multi-line delivery'})).toBeVisible();
+    const batchReplay=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/reorder-delivery-batches/'));
+    await receiving.getByRole('button',{name:'Retry original multi-line delivery'}).click();const recoveredBatch=await batchReplay;
+    expect(recoveredBatch.status()).toBe(200);expect(await recoveredBatch.json()).toEqual(originalBatch);
+    await expect(receiving).toContainText('Physical deliveries recorded together.');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });

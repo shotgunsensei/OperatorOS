@@ -3,6 +3,7 @@
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
   type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+import FoodTruckReorderDeliveryBatch from './FoodTruckReorderDeliveryBatch';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
 import FoodTruckStockCountBatch from './FoodTruckStockCountBatch';
@@ -61,6 +62,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [wasteMarker,setWasteMarker]=useState<{id:string;input:FoodStockWasteBatchInput}|null>(null);
   const markerKey='food-measured-spoilage:'+tenant+':'+station;
   useEffect(()=>{try{const saved=sessionStorage.getItem(markerKey);setWasteMarker(saved?JSON.parse(saved):null);}catch{setWasteMarker(null);}},[markerKey]);
+  const [deliveryBatchBlocked,setDeliveryBatchBlocked]=useState(false);
   const [countMarker,setCountMarker]=useState<{id:string;input:FoodStockCountBatchInput}|null>(null);
   const countMarkerKey='food-physical-count-sheet:'+tenant+':'+station;
   useEffect(()=>{try{const saved=sessionStorage.getItem(countMarkerKey);setCountMarker(saved?JSON.parse(saved):null);}catch{setCountMarker(null);}},[countMarkerKey]);
@@ -71,7 +73,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [formEpoch,setFormEpoch]=useState(0);
   const lock=useRef(false);
   const current=stock?.ingredients.find(i=>i.id===selected);
-  const disabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker;
+  const disabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker||deliveryBatchBlocked;
   const [itemId,variantId]=pair.split(':');
   const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
   const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
@@ -258,6 +260,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     <section style={panel} aria-label="Stock and recipes">
       <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, an exact configured modifier recipe where applicable, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+      <FoodTruckReorderDeliveryBatch tenant={tenant} station={station} disabled={busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker} onBlocked={setDeliveryBatchBlocked} onRecorded={()=>{setHistory(null);setWaste(null);loadStock();}}/>
       {countMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryCountBatch(countMarker)}>Retry original atomic physical count sheet</button>}
       {wasteMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryWasteBatch(wasteMarker)}>Retry original measured spoilage batch</button>}
       {pending&&<button type="button" style={button} disabled={busy} onClick={()=>attempt(pending)}>Retry original stock action</button>}

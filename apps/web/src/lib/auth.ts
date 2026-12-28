@@ -3456,6 +3456,10 @@ export type FoodReorderDraft={stockRevision:number;targetQuantity:number;sourceR
 export type FoodReorderWorksheet=FoodReorderDraft & {worksheetId:string;ingredientLabel:string;unit:FoodStockUnit;physicalCountId:string;
   countedAt:string;countedQuantity:number;onHand:number;lowStockAt:number;reorderQuantity:number;createdAt:string;
   reviewId?:string|null;reviewedAt:string|null;reviewReason:string|null;status:'draft'|'reviewed'|'stale'};
+export type FoodReorderDeliveryBatchLine={ingredientId:string;worksheetId:string;name:string;sourceRef:string;reviewId:string;basis:string;unit:FoodStockUnit;plannedQuantity:number;currentRevision:number;currentOnHand:number|null;canReceive:boolean;received:number;remaining:number;cancelled:boolean};
+export type FoodReorderDeliveryBatchDesk={entries:FoodReorderDeliveryBatchLine[];nextCursor:string|null};
+export type FoodReorderDeliveryBatchInput={entries:{ingredientId:string;worksheetId:string;input:FoodReorderDeliveryInput}[];reviewed:true};
+export type FoodReorderDeliveryBatchReceipt={id:string;stationId:string;actorId:string;input:FoodReorderDeliveryBatchInput;receipts:FoodReorderDelivery[]};
 export type FoodReorderDeliveryInput={basis:string;stockRevision:number;quantity:number;netCents:number;purchaseDate:string;sourceRef:string;witnessed:true};
 export type FoodReorderDelivery=Omit<FoodReorderDeliveryInput,'witnessed'>&{id:string;worksheetId:string;reviewId:string;stationId:string;ingredientId:string;actorId:string;
   unit:'g'|'mL'|'each';plannedQuantity:number;receivedBefore:number;receivedAfter:number;remaining:number;movementId:string;receivedAt:string;onHand:number;movementRevision:number};
@@ -3687,6 +3691,10 @@ export const foodRegisterApi = {
 
   reorderDesk:(tenant:string,station:string,ingredient:string)=>
     foodRegisterFetch<FoodReorderDesk>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets'),
+  reorderDeliveryBatchDesk:(tenant:string,station:string,after?:string)=>
+    foodRegisterFetch<FoodReorderDeliveryBatchDesk>(tenant,stockPath(station)+'/reorder-delivery-batches'+registerParams(after)),
+  receiveReorderDeliveryBatch:(tenant:string,station:string,id:string,input:FoodReorderDeliveryBatchInput)=>
+    foodRegisterFetch<FoodReorderDeliveryBatchReceipt>(tenant,stockPath(station)+'/reorder-delivery-batches/'+encodeURIComponent(id),'PUT',input),
   reorderDeliveries:(tenant:string,station:string,ingredient:string,worksheet:string)=>
     foodRegisterFetch<FoodReorderDeliveryDesk>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(worksheet)+'/deliveries'),
   receiveReorderDelivery:(tenant:string,station:string,ingredient:string,worksheet:string,id:string,input:FoodReorderDeliveryInput)=>
