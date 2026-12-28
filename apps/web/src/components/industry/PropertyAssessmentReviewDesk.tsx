@@ -13,10 +13,14 @@ const printableCents=(c:number)=>'$'+Math.floor(c/100)+'.'+String(c%100).padStar
 type Unit={id:string;name:string};
 type NamedAssessment={id:string;label:string;effectiveOn:string};
 type Pin={unitId:string;ownershipReceiptId:string};
+const scopeReasons={outside_scope:'Outside this planning scenario',ownership_review_needed:'Ownership review needed',unit_record_review_needed:'Unit record review needed',separate_scenario:'Separate planning scenario'};
+type ScopeReason=keyof typeof scopeReasons;
+type Exclusion={unitId:string;reason:ScopeReason};
+type PlanningScope={scopeDigest:string;excluded:(Exclusion&{unitVersion:number;unitLabel:string})[];planningOnly:true};
 type Review={id:string;effectiveOn:string;label:string;centsPerUnit:number;totalCents:number;units:Pin[];state:'previewed'|'approved';
-  reviewDigest:string;createdAt:string;approvedAt:string|null;receivableSourceReviewAvailable?:true};
-type Preview={label:string;effectiveOn:string;centsPerUnit:number;unitIds:string[]};
-type Pending={kind:'preview';id:string;body:Preview}|{kind:'confirm';id:string;body:{reviewDigest:string;internalOnlyConfirmed:true}};
+  reviewDigest:string;createdAt:string;approvedAt:string|null;receivableSourceReviewAvailable?:true;planningScope?:PlanningScope};
+type Preview={label:string;effectiveOn:string;centsPerUnit:number;unitIds:string[];excludedUnits?:Exclusion[]};
+type Pending={kind:'preview';id:string;body:Preview}|{kind:'confirm';id:string;body:{reviewDigest:string;scopeDigest?:string;internalOnlyConfirmed:true}};
 class ReviewError extends Error{
   constructor(readonly status:number){super(({
     400:'Check the date, unit selection and dollar amount.',
@@ -50,7 +54,7 @@ async function downloadApprovedReceipt(tenantId:string,reviewId:string,signal:Ab
   const approved={kind:'HOA_INTERNAL_ASSESSMENT_REVIEW_RECEIPT',heading:'Internal review only. No billing or accounting posting.',
     id:receipt.id,label:receipt.label,effectiveOn:receipt.effectiveOn,centsPerUnit:receipt.centsPerUnit,totalCents:receipt.totalCents,
     approvedAt:receipt.approvedAt,reviewDigest:receipt.reviewDigest,
-    units:receipt.units.map(unit=>({unitId:unit.unitId,ownershipReceiptId:unit.ownershipReceiptId}))};
+    units:receipt.units.map(unit=>({unitId:unit.unitId,ownershipReceiptId:unit.ownershipReceiptId})),...(receipt.planningScope?{planningScope:receipt.planningScope}:{})};
   const url=URL.createObjectURL(new Blob([JSON.stringify(approved,null,2)+'\n'],{type:'application/json'}));
   const a=document.createElement('a');
   a.href=url;a.download='hoa-internal-review-'+receipt.id+'.json';document.body.append(a);a.click();a.remove();
@@ -65,6 +69,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [agingChoices,setAgingChoices]=useState<{items:NamedAssessment[];more:boolean}>({items:[],more:false});
   const [units,setUnits]=useState<Unit[]|null>(null);
   const [selected,setSelected]=useState<string[]>([]);
+  const [excluded,setExcluded]=useState<Record<string,ScopeReason>>({});
   const [current,setCurrent]=useState<Review|null>(null);
   const [stale,setStale]=useState(false);
   const [retry,setRetry]=useState<Pending|null>(null);
@@ -79,14 +84,14 @@ function Desk({tenantId}:{tenantId:string}){
     try{await fn(controller.signal);}
     catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof ReviewError&&[401,403].includes(cause.status)){setCurrent(null);setUnits(null);setAgingChoices({items:[],more:false});setSelected([]);setRetry(null);pending.current=null;}
+        if(cause instanceof ReviewError&&[401,403].includes(cause.status)){setCurrent(null);setUnits(null);setAgingChoices({items:[],more:false});setSelected([]);setExcluded({});setRetry(null);pending.current=null;}
         setError(cause instanceof ReviewError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
     }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
   },[]);
   const loadUnits=useCallback(()=>void run(async signal=>{
     const result=await request<{units:Unit[];agingAssessments?:NamedAssessment[];moreAgingAssessments?:boolean}>(tenantId,'/routing-options',signal);
-    if(!signal.aborted){setUnits(result.units);setAgingChoices({items:result.agingAssessments??[],more:result.moreAgingAssessments===true});setSelected(ids=>ids.filter(id=>result.units.some(unit=>unit.id===id)));}
+    if(!signal.aborted){setUnits(result.units);setAgingChoices({items:result.agingAssessments??[],more:result.moreAgingAssessments===true});setSelected(ids=>ids.filter(id=>result.units.some(unit=>unit.id===id)));setExcluded(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>result.units.some(unit=>unit.id===id))));}
   }),[run,tenantId]);
   useEffect(()=>{loadUnits();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadUnits]);
   function reset(){
@@ -100,6 +105,13 @@ function Desk({tenantId}:{tenantId:string}){
         const path=reference(draft.id)+(draft.kind==='confirm'?'/confirm':'');
         const review=await request<Review>(tenantId,path,signal,draft.body);
         if(signal.aborted)return;
+        if(draft.kind==='preview'&&draft.body.excludedUnits){
+          const scope=review.planningScope;
+          if(review.id!==draft.id||!scope||scope.planningOnly!==true||!Array.isArray(scope.excluded)||
+            scope.excluded.length!==draft.body.excludedUnits.length||!draft.body.excludedUnits.every(e=>scope.excluded.filter(p=>p.unitId===e.unitId&&p.reason===e.reason).length===1))
+            throw Error('Exact planning scope not confirmed.');
+        }
+        if(draft.kind==='confirm'&&draft.body.scopeDigest&&review.planningScope?.scopeDigest!==draft.body.scopeDigest)throw Error('Exact planning scope approval not confirmed.');
         pending.current=null;setRetry(null);setStale(false);setCurrent(review);
         setNotice(review.state==='approved'?'Internal review approved. No charges or balances were created.':'Preview sealed. Review the inputs before approving.');
       }catch(cause){
@@ -119,12 +131,13 @@ function Desk({tenantId}:{tenantId:string}){
     if(centsPerUnit===null){setError('Enter a per-unit amount from $0.01 to $10,000.00 with no more than two decimal places.');return;}
     save({kind:'preview',id:crypto.randomUUID(),body:{
       label:String(data.get('label')??'').trim(),effectiveOn:String(data.get('effective')??''),centsPerUnit,unitIds:[...selected],
+      ...(Object.keys(excluded).length?{excludedUnits:Object.entries(excluded).map(([unitId,reason])=>({unitId,reason}))}:{})
     }});
   }
   function confirm(event:FormEvent<HTMLFormElement>,review:Review){
     event.preventDefault();if(pending.current||stale||review.state!=='previewed')return;
     if(new FormData(event.currentTarget).get('internal')!=='on')return;
-    save({kind:'confirm',id:review.id,body:{reviewDigest:review.reviewDigest,internalOnlyConfirmed:true}});
+    save({kind:'confirm',id:review.id,body:{reviewDigest:review.reviewDigest,internalOnlyConfirmed:true,...(review.planningScope?{scopeDigest:review.planningScope.scopeDigest}:{})}});
   }
   function openExisting(id:string){
     if(!id||pending.current)return;
@@ -154,10 +167,19 @@ function Desk({tenantId}:{tenantId:string}){
         {!units.length&&<p>No active property units are available.</p>}
         {units.map(unit=><label key={unit.id} style={{display:'block',marginBlock:6,overflowWrap:'anywhere'}}>
           <input type="checkbox" checked={selected.includes(unit.id)}
-            disabled={busy||Boolean(retry)||(selected.length>=100&&!selected.includes(unit.id))}
-            onChange={event=>{const checked=event.target.checked;setSelected(ids=>checked?[...ids,unit.id]:ids.filter(id=>id!==unit.id));}}/> {unit.name}
+            disabled={busy||Boolean(retry)||(selected.length+Object.keys(excluded).length>=100&&!selected.includes(unit.id)&&!excluded[unit.id])}
+            onChange={event=>{const checked=event.target.checked;setSelected(ids=>checked?[...ids,unit.id]:ids.filter(id=>id!==unit.id));if(checked)setExcluded(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>id!==unit.id)));}}/> {unit.name}
         </label>)}
       </fieldset>
+      <details style={card}><summary>Explicit planning exclusions ({Object.keys(excluded).length})</summary>
+        <p>Optional named units considered but excluded from this scenario only. These are not exemptions, waivers or decisions about liability.</p>
+        {units.filter(unit=>!selected.includes(unit.id)).map(unit=><label key={unit.id} style={field}>{unit.name} planning reason
+          <select value={excluded[unit.id]??''} disabled={busy||Boolean(retry)||selected.length+Object.keys(excluded).length>=100&&!excluded[unit.id]}
+            onChange={e=>{const value=e.target.value as ScopeReason|'';setExcluded(previous=>value?{...previous,[unit.id]:value}:Object.fromEntries(Object.entries(previous).filter(([id])=>id!==unit.id)));}}>
+            <option value="">Not part of this scenario</option>{Object.entries(scopeReasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+          </select></label>)}
+        <small>Only explicitly selected planning exclusions are saved. No ownership or payment information is inferred for these units.</small>
+      </details>
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||!selected.length}>Create sealed preview</button>
     </form>}
     {!current&&agingChoices.items.length>0&&<div style={card}>
@@ -185,8 +207,13 @@ function Desk({tenantId}:{tenantId:string}){
       <ul style={{paddingInlineStart:18}}>{current.units.map(pin=><li key={pin.unitId} style={wrap}>
         {units?.find(unit=>unit.id===pin.unitId)?.name??pin.unitId}<br/>Ownership receipt: {pin.ownershipReceiptId}
       </li>)}</ul>
+      {current.planningScope&&<section style={card} aria-label="Confirmed planning exclusions">
+        <h4>Explicit planning exclusions only</h4><p>No legal exemption, amount owed or charge is inferred. This scoped planning scenario cannot enter receivable source review.</p>
+        <ul>{current.planningScope.excluded.map(p=><li key={p.unitId}>{p.unitLabel}: {scopeReasons[p.reason]} (unit version {p.unitVersion})</li>)}</ul>
+        <p style={wrap}>Planning scope digest: {current.planningScope.scopeDigest}</p>
+      </section>}
       {current.state==='previewed'&&!stale&&<form style={field} onSubmit={event=>confirm(event,current)}>
-        <label><input type="checkbox" name="internal" required disabled={busy||Boolean(retry)}/> I verified these selected units, ownership receipts and amounts. Approval records an internal review only.</label>
+        <label><input type="checkbox" name="internal" required disabled={busy||Boolean(retry)}/> I verified these selected units, ownership receipts and amounts{current.planningScope?', and the explicit planning exclusions':''}. Approval records an internal review only.</label>
         <button style={buttonStyles.primary} disabled={busy||Boolean(retry)}>Approve internal review</button>
       </form>}
       {stale&&<p>Approval is locked for this snapshot. Recheck the effective ownership before making a new preview.</p>}

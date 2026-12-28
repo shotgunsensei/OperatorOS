@@ -116,3 +116,42 @@ test('manager on a 390px screen rejects stale ownership and exports only an appr
   expect(JSON.stringify(exported)).not.toContain(pin2.ownerAccountId);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px manager seals explicit planning exclusions without treating them as liability waivers',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const pin={unitId:unit.id,ownershipReceiptId:randomUUID()},scope={scopeDigest:'b'.repeat(64),planningOnly:true,excluded:[{unitId:unit2.id,
+    reason:'ownership_review_needed',unitVersion:1,unitLabel:unit2.name}]};let current:Record<string,unknown>|null=null;
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/routing-options')return {status:200,body:{units:[unit,unit2]}};
+    if(method==='PUT'&&!path.endsWith('/confirm')){
+      expect(body).toMatchObject({label:'Internal scenario',effectiveOn:'2026-09-01',centsPerUnit:4267,unitIds:[unit.id],
+        excludedUnits:[{unitId:unit2.id,reason:'ownership_review_needed'}]});
+      current={id:path.slice(1),label:'[Scope plan] Internal scenario',effectiveOn:'2026-09-01',centsPerUnit:4267,totalCents:4267,units:[pin],
+        reviewDigest:'a'.repeat(64),planningScope:scope,state:'previewed',createdAt:'2026-12-13T04:00:00.000Z',approvedAt:null};
+      return {status:201,body:current};
+    }
+    if(method==='PUT'&&path.endsWith('/confirm')&&current){
+      expect(body).toEqual({reviewDigest:'a'.repeat(64),scopeDigest:scope.scopeDigest,internalOnlyConfirmed:true});
+      current={...current,state:'approved',approvedAt:'2026-12-13T04:05:00.000Z'};return {status:200,body:current};
+    }
+    if(method==='GET'&&current)return {status:200,body:current};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Review title',{exact:true}).fill('Internal scenario');
+  await page.getByLabel('Ownership effective date',{exact:true}).fill('2026-09-01');
+  await page.getByLabel('Amount per selected unit (USD)',{exact:true}).fill('42.67');
+  await page.getByRole('checkbox',{name:unit.name,exact:true}).check();
+  await page.getByText('Explicit planning exclusions (0)',{exact:true}).click();
+  await page.getByLabel(unit2.name+' planning reason').selectOption('ownership_review_needed');
+  await page.getByRole('button',{name:'Create sealed preview'}).click();
+  const scopePane=page.getByRole('region',{name:'Confirmed planning exclusions'});
+  await expect(scopePane.getByText(/Ownership review needed/)).toBeVisible();
+  await expect(scopePane.getByText(/No legal exemption/)).toBeVisible();
+  await page.getByRole('checkbox',{name:/I verified these selected units/}).check();
+  await page.getByRole('button',{name:'Approve internal review'}).click();
+  await expect(page.getByText('Approved internal review',{exact:true})).toBeVisible();
+  await expect(scopePane).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
