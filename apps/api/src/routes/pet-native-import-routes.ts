@@ -1,3 +1,5 @@
+import {readPetPackageReconciliation} from '../lib/industry/pet-package-reconciliation.js';
+import {parsePetCreditReview,exactDate,type CreditReview,type CreditReviewReceipt,type CreditRow,type ReversalRow} from '../../../../packages/sdk/src/pet-credit-review.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -11,6 +13,9 @@ import {parsePetNativeImport,petImportReference,PET_NATIVE_IMPORT_MAX_BYTES,type
 
 const slug='pet-service-manager',bindingKind='industry_v1:private_pet_import_binding',receiptKind='industry_v1:private_pet_import_receipt';
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),ref=z.string().regex(petImportReference),count=z.number().int().min(0).max(100),version=z.number().int().positive().max(2147483646);
+const creditReviewKind='industry_v1:private_pet_credit_review';
+const creditInput=z.object({importRequestId:id,asOf:z.string().refine(exactDate),csv:z.string().max(PET_NATIVE_IMPORT_MAX_BYTES),expectedCredits:z.number().int().min(0).max(100000)}).strict();
+const creditCommand=creditInput.extend({requestId:id,sourceDigest:digest,previewDigest:digest,confirmed:z.literal(true)}).strict();
 const input=z.object({namespace:ref,csv:z.string().min(1).max(PET_NATIVE_IMPORT_MAX_BYTES),expectedHouseholds:count,expectedPets:count}).strict();
 const command=input.extend({requestId:id,previewDigest:digest,sourceDigest:digest,confirmed:z.literal(true)}).strict();
 const bindingSchema=z.object({namespace:ref,ref,kind:z.enum(['household','pet']),nativeId:id,householdId:id.nullable(),sourceFingerprint:digest}).strict();
@@ -167,6 +172,107 @@ export function registerPetNativeImport(app:FastifyInstance,path:string,guards:p
   if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the bounded source, exact reference, totals and confirmation.'});
   return reply.code(503).send({error:'Could not verify the exact intake. Reopen its receipt before retrying.'});
  }
+ async function creditPlan(tx:Tx,a:Actor,p:z.infer<typeof creditInput>):Promise<CreditReview>{
+  const original=await savedReceipt(tx,a,p.importRequestId);if(!original)throw missing();
+  const clock=await tx.execute<{day:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as day`);
+  if(p.asOf!==clock.rows[0]?.day)throw changed('Use the current UTC reconciliation date; historical opening balances require a separate period review.');
+  let parsed:ReturnType<typeof parsePetCreditReview>;
+  try{parsed=parsePetCreditReview(p.csv);}catch(e){throw new Refusal(400,e instanceof Error?e.message:'Invalid credit source.');}
+  if(parsed.total!==p.expectedCredits)throw changed('Independent source credit total differs; correct the source before reviewing.');
+  // Include tombstones and private bindings/receipts, not just visible active roster.
+  // Bound this full native scope and refuse incomplete dependency conclusions.
+  const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug))).limit(5001).for('share');
+  if(all.length>5000)throw changed('Roster exceeds bounded dependency review. Review individual native records instead.');
+  const byId=new Map(all.map(row=>[row.id,row]));
+  const binding=new Map<string,Binding>();
+  for(const row of all.filter(row=>row.itemType===bindingKind&&!row.deletedAt&&row.data.namespace===original.namespace)){
+   const b=bindingSchema.safeParse(row.data);
+   if(!b.success||row.status!=='recorded'||row.version!==1||binding.has(b.data.ref))throw changed('Source bindings require separate review.');
+   binding.set(b.data.ref,b.data);
+  }
+  const rows:CreditRow[]=[];
+  for(const row of parsed.rows){
+   const h=binding.get(row.householdRef),pet=binding.get(row.petRef);
+   const household=h?byId.get(h.nativeId):undefined,animal=pet?byId.get(pet.nativeId):undefined,pack=byId.get(row.packageId);
+   const valid=household&&animal&&pack&&h?.kind==='household'&&pet?.kind==='pet'&&pet.householdId===household.id&&
+    !household.deletedAt&&!animal.deletedAt&&!pack.deletedAt&&household.itemType===typeName('household')&&animal.itemType===typeName('pet')&&
+    household.status==='active'&&animal.status==='active'&&animal.data.householdId===household.id&&
+    pack.itemType==='industry_v1:visit_package'&&pack.status==='issued'&&pack.data.petId===animal.id&&pack.data.serviceType===row.service&&
+    pack.data.validFrom===row.validFrom&&pack.data.validThrough===row.validThrough&&row.validFrom<=p.asOf&&row.validThrough>=p.asOf;
+   const result:CreditRow={...row,householdId:valid?household!.id:null,petId:valid?animal!.id:null,packageVersion:valid?pack!.version:null,
+    nativeUnits:null,delta:null,state:'unverified',reason:'No exact active mapped household, pet and dated native package with matching service terms.'};
+   if(valid){
+    const proof=await readPetPackageReconciliation(tx,a.tenantId,pack!.id,pack!.version,p.asOf,p.asOf);
+    if(proof.state==='checked'&&proof.complete&&proof.currentUnallocated!==null){
+     result.nativeUnits=proof.currentUnallocated;result.delta=row.units-proof.currentUnallocated;result.state=result.delta===0?'matched':'discrepancy';
+     result.reason=result.delta===0?'Exact current unallocated credit units match.':'Source minus current native unallocated units; investigate before any separate authorized correction.';
+    }else result.reason='Native booking/credit audit chain incomplete; do not infer a balance.';
+   }
+   rows.push(result);
+  }
+  // Conservative identifier scan includes scalar values, serialized ID arrays and
+  // historical receipts. References may be transitive through dependent objects.
+  // No native deletion authority is implied, even with no visible dependencies.
+  const reversal:ReversalRow[]=original.rows.map(r=>{
+   const n=byId.get(r.nativeId);
+   const deps=all.filter(x=>x.id!==r.nativeId&&x.id!==original.receiptId&&x.id!==r.bindingId&&
+    JSON.stringify(x.data).toLowerCase().includes(r.nativeId.toLowerCase())).sort((a,b)=>a.id.localeCompare(b.id));
+   if(deps.length>30)throw changed('An imported record has more than 30 retained dependencies; review individually.');
+   return {ref:r.ref,nativeId:r.nativeId,kind:r.kind,created:r.created,originalVersion:r.version,currentVersion:n&&!n.deletedAt?n.version:null,
+    state:!r.created?'retain_existing':!n||n.deletedAt?'missing':deps.length?'review_dependencies':'manual_review',
+    dependencies:deps.map(d=>({id:d.id,kind:d.itemType,status:d.deletedAt?'deleted':d.status,version:d.version}))};
+  });
+  const sourceDigest=hash(['pet-credit-review-source-v1',original.receiptId,original.sourceDigest,p]);
+  const verifiedRows=rows.filter(r=>r.nativeUnits!==null).length;
+  const base={tenantId:a.tenantId,namespace:original.namespace,importRequestId:p.importRequestId,asOf:p.asOf,sourceDigest,sourceTotal:parsed.total,
+   nativeTotal:verifiedRows===rows.length?rows.reduce((n,r)=>n+(r.nativeUnits??0),0):null,verifiedRows,repeated:parsed.repeated,rows,reversal};
+  // Pin exact current native versions and full relevant dependency versions;
+  // do not expose unrelated private content in the receipt.
+  const linked=all.filter(n=>rows.some(r=>[r.householdId,r.petId,r.packageId].includes(n.id)||n.data.packageId===r.packageId)||
+   reversal.some(r=>r.nativeId===n.id||r.dependencies.some(d=>d.id===n.id))||
+   n.itemType===bindingKind&&n.data.namespace===original.namespace).sort((x,y)=>x.id.localeCompare(y.id));
+  const previewDigest=hash(['pet-credit-review-v1',a.userId,base,linked.map(x=>[x.id,x.version,x.status,x.deletedAt,x.data])]);
+  return {...base,previewDigest};
+ }
+ async function creditReceipt(tx:Tx,a:Actor,requestId:string,expected?:{sourceDigest:string;previewDigest:string}):Promise<CreditReviewReceipt|null>{
+  const found=await tx.select().from(items).where(and(scope(a.tenantId,creditReviewKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+  if(!found.length)return null;
+  const [row]=found,body=row.data;
+  if(found.length!==1||row.createdByUserId!==a.userId||row.version!==1||row.status!=='recorded'||typeof body.reviewJson!=='string'||
+   typeof body.recordedAt!=='string'||body.requestId!==requestId)throw changed('The exact actor-bound review cannot be reopened.');
+  const view=JSON.parse(body.reviewJson) as CreditReview;
+  if(hash(view)!==body.reviewDigest||view.tenantId!==a.tenantId||expected&&(view.sourceDigest!==expected.sourceDigest||view.previewDigest!==expected.previewDigest))throw changed();
+  return {...view,requestId,receiptId:row.id,recordedAt:body.recordedAt};
+ }
+ app.post(path+'/credits/preview',options,async(request,reply)=>{
+  try{const a=actor(request),p=creditInput.parse(request.body);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return creditPlan(tx,a,p);});
+  }catch(e){return fail(reply,e);}
+ });
+ app.post(path+'/credits/record',options,async(request,reply)=>{
+  try{const a=actor(request),p=creditCommand.parse(request.body);
+   const result=await db.transaction(async tx=>{
+    await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+    const {requestId,sourceDigest,previewDigest,confirmed,...source}=p;void confirmed;
+    const original=await savedReceipt(tx,a,source.importRequestId);if(!original||hash(['pet-credit-review-source-v1',original.receiptId,original.sourceDigest,source])!==sourceDigest)throw changed();
+    const prior=await creditReceipt(tx,a,p.requestId,p);if(prior)return {receipt:prior,replayed:true};
+    const view=await creditPlan(tx,a,source);
+    if(view.sourceDigest!==sourceDigest||view.previewDigest!==previewDigest)throw changed('Current source, balances or imported record dependencies changed; preview again.');
+    const clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);
+    const [row]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:creditReviewKind,
+     title:'Opening credit and intake correction review (no posting)',status:'recorded',data:{requestId,recordedAt:clock.rows[0]?.at??'',reviewJson:JSON.stringify(view),reviewDigest:hash(view)}}).returning({id:items.id});
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_credit_migration_review_recorded',entityType:creditReviewKind,entityId:row.id,metadata:{moduleSlug:slug,requestId,reviewOnly:true}});
+    const receipt=await creditReceipt(tx,a,requestId,p);if(!receipt)throw changed();return {receipt,replayed:false};
+   });
+   return reply.code(result.replayed?200:201).send({tenantId:a.tenantId,...result});
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(path+'/credits/receipt',options,async(request,reply)=>{
+  try{const a=actor(request),p=z.object({requestId:id}).strict().parse(request.query);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+    const receipt=await creditReceipt(tx,a,p.requestId);if(!receipt)throw missing();return {tenantId:a.tenantId,receipt};});
+  }catch(e){return fail(reply,e);}
+ });
  app.post(path+'/preview',options,async(request,reply)=>{
   try{const a=actor(request),p=input.parse(request.body),source=normalize(p);
    return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await plan(tx,a,p,source)).view;});
