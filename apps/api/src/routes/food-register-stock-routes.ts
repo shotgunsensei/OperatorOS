@@ -1,7 +1,7 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError,readReorderDeliveries,receiveReorderDelivery,reorderDeliveryInput} from '../lib/industry/food-stock-reorder.js';
+import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError,readReorderDeliveries,receiveReorderDelivery,reorderDeliveryInput,cancelReorderRemainder,reorderCancellationInput} from '../lib/industry/food-stock-reorder.js';
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
 import {createPrepRun,listPrepRuns,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
@@ -117,6 +117,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=reorderScope(request,p.data.stationId,p.data.ingredientId);if(!s)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
     try{const out=await receiveReorderDelivery(s,p.data.worksheetId,p.data.movementId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId/delivery-cancellations/:commandId',guard,async(request,reply)=>{
+    const p=reorder.extend({commandId:stockId}).safeParse(request.params),b=reorderCancellationInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);if(!s)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{const out=await cancelReorderRemainder(s,p.data.worksheetId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(reorderPath,guard,async(request,reply)=>{
     const p=ingredient.safeParse(request.params);

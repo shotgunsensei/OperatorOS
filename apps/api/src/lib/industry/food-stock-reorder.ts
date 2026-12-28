@@ -144,9 +144,9 @@ async function deliveryHistory(tx:Tx,s:Scope,w:Awaited<ReturnType<typeof reviewe
   return {receipts,received,remaining:w.reorderQuantity-received};
 }
 export async function readReorderDeliveries(s:Scope,id:string){return db.transaction(async tx=>{
-  const current=await stock(tx,s,false),w=await reviewedWorksheet(tx,s,id),h=await deliveryHistory(tx,s,w);
+  const current=await stock(tx,s,false),w=await reviewedWorksheet(tx,s,id),h=await deliveryHistory(tx,s,w),cancellation=await deliveryCancellation(tx,s,w,h);
   return {worksheetId:id,reviewId:w.reviewId,basis:worksheetBasis(s,w),unit:w.unit,plannedQuantity:w.reorderQuantity,
-    currentRevision:current.revision,currentOnHand:current.onHand,canReceive:current.onHand!==null&&current.unit===w.unit&&h.remaining>0&&h.receipts.length<100,...h};
+    currentRevision:current.revision,currentOnHand:current.onHand,canReceive:current.onHand!==null&&current.unit===w.unit&&h.remaining>0&&h.receipts.length<100&&!cancellation,...h,cancellation};
 });}
 export async function receiveReorderDelivery(s:Scope,id:string,command:string,input:DeliveryInput){return db.transaction(async tx=>{
   const current=await stock(tx,s,true),w=await reviewedWorksheet(tx,s,id);
@@ -159,6 +159,7 @@ export async function receiveReorderDelivery(s:Scope,id:string,command:string,in
     return {created:false,value:r};
   }
   const basis=worksheetBasis(s,w),h=await deliveryHistory(tx,s,w);
+  if(await deliveryCancellation(tx,s,w,h))throw reject('STOCK_REORDER_CONFLICT');
   if(input.basis!==basis||current.revision!==input.stockRevision||current.onHand===null||current.unit!==w.unit||input.quantity>h.remaining||h.receipts.length>=100||
     input.purchaseDate>new Date().toISOString().slice(0,10))throw reject('STOCK_REORDER_CHANGED');
   if((await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE ${deliveryScope(s)} AND lower(data->>'sourceRef')=lower(${input.sourceRef}) LIMIT 1`)).rows.length)throw reject('STOCK_REORDER_CONFLICT');
@@ -172,4 +173,43 @@ export async function receiveReorderDelivery(s:Scope,id:string,command:string,in
     VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${deliveryKind},'Private measured reorder delivery','received',${JSON.stringify(data)}::jsonb,1)
     ON CONFLICT DO NOTHING RETURNING ${deliveryFields}`)).rows[0];
   if(!row)throw reject('STOCK_REORDER_CONFLICT');return {created:true,value:parseDelivery(row)};
+});}
+
+const cancellationKind='private_food_reorder_delivery_cancellation_v1';
+const cancellationReason=z.string().trim().min(5).max(240).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127||c==='@'));
+export const reorderCancellationInput=z.object({basis:digest,expectedReceived:nonnegative,expectedRemaining:whole,reason:cancellationReason,confirmed:z.literal(true)}).strict();
+type CancellationInput=z.infer<typeof reorderCancellationInput>;
+const cancellationShape=reorderCancellationInput.omit({confirmed:true}).extend({worksheetId:deliveryId,reviewId:deliveryId,stationId:deliveryId,ingredientId:deliveryId,actorId:deliveryId,
+  unit:z.enum(['g','mL','each']),plannedQuantity:whole,cancelledAt:z.string().datetime(),deliveryIds:z.array(deliveryId).max(100)}).strict();
+const cancellationScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${cancellationKind} AND deleted_at IS NULL AND data->>'stationId'=${s.station} AND data->>'ingredientId'=${s.ingredient}`;
+function parseCancellation(row:Row){
+  const v=cancellationShape.safeParse(row.data);
+  if(!v.success||row.actorId!==v.data.actorId||row.status!=='cancelled'||row.version!==1||
+    v.data.expectedReceived+v.data.expectedRemaining!==v.data.plannedQuantity||new Set(v.data.deliveryIds).size!==v.data.deliveryIds.length)throw reject('STOCK_REORDER_CONFLICT');
+  return {id:row.id,...v.data};
+}
+async function deliveryCancellation(tx:Tx,s:Scope,w:Awaited<ReturnType<typeof reviewedWorksheet>>,h:Awaited<ReturnType<typeof deliveryHistory>>){
+  const rows=(await tx.execute<Row>(sql`SELECT ${deliveryFields} FROM module_workflow_items WHERE ${cancellationScope(s)}
+    AND data->>'worksheetId'=${w.worksheetId} LIMIT 2`)).rows;
+  if(rows.length>1)throw reject('STOCK_REORDER_CONFLICT');if(!rows.length)return null;
+  const r=parseCancellation(rows[0]);
+  if(r.reviewId!==w.reviewId||r.unit!==w.unit||r.plannedQuantity!==w.reorderQuantity||r.basis!==worksheetBasis(s,w)||
+    r.expectedReceived!==h.received||r.expectedRemaining!==h.remaining||JSON.stringify(r.deliveryIds)!==JSON.stringify(h.receipts.map(d=>d.id)))throw reject('STOCK_REORDER_CONFLICT');
+  return r;
+}
+/** Abandon only the unreceived portion of an internal plan. This neither cancels a supplier order nor reverses stock or a payment. */
+export async function cancelReorderRemainder(s:Scope,id:string,command:string,input:CancellationInput){return db.transaction(async tx=>{
+  await stock(tx,s,true);const w=await reviewedWorksheet(tx,s,id),h=await deliveryHistory(tx,s,w),saved=await deliveryCancellation(tx,s,w,h);
+  if(saved){
+    if(saved.id!==command||saved.actorId!==s.actor||saved.basis!==input.basis||saved.expectedReceived!==input.expectedReceived||saved.expectedRemaining!==input.expectedRemaining||saved.reason!==input.reason)throw reject('STOCK_REORDER_CONFLICT');
+    return {created:false,value:saved};
+  }
+  if(input.basis!==worksheetBasis(s,w)||input.expectedReceived!==h.received||input.expectedRemaining!==h.remaining||h.remaining<=0)throw reject('STOCK_REORDER_CHANGED');
+  const {confirmed:_confirmed,...review}=input;
+  const data={...review,worksheetId:id,reviewId:w.reviewId,stationId:s.station,ingredientId:s.ingredient,actorId:s.actor,unit:w.unit,
+    plannedQuantity:w.reorderQuantity,cancelledAt:new Date().toISOString(),deliveryIds:h.receipts.map(r=>r.id)};
+  const row=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${cancellationKind},'Private unreceived reorder remainder cancellation','cancelled',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${deliveryFields}`)).rows[0];
+  if(!row)throw reject('STOCK_REORDER_CONFLICT');return {created:true,value:parseCancellation(row)};
 });}
