@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHash } from 'node:crypto';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -123,17 +123,31 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     assert.deepEqual(expectStatus(await call(owner,'GET',packets+suffix),200).reviewReceipt,receipt);
     assert.equal(receipt.digest,final.digest);assert.equal(receipt.version,final.serial);
     assert.deepEqual(Object.keys(receipt).sort(),['digest','id','reviewedAt','version']);
+    const pdfPath=packets+'/'+final.id+'/reviewed-pdf?digest='+final.digest+'&receiptId='+receipt.id;
+    expectStatus(await call(owner,'GET',pdfPath.replace(receipt.id,randomUUID())),409);
+    expectStatus(await call(staff,'GET',pdfPath),404);expectStatus(await call(other,'GET',pdfPath),404);
+    expectStatus(await call(owner,'GET',pdfPath.replace(project.id,neighborJob.id)),404);
+    const pdf=await call(owner,'GET',pdfPath),again=await call(reviewer,'GET',pdfPath);
+    assert.equal(pdf.statusCode,200);assert.equal(pdf.headers['content-type'],'application/pdf');assert.equal(pdf.headers['cache-control'],'private, no-store');
+    assert.equal(pdf.headers['x-closeout-packet-digest'],final.digest);assert.equal(pdf.headers['x-closeout-review-receipt'],receipt.id);
+    assert.equal(pdf.headers['x-closeout-pdf-sha256'],createHash('sha256').update(pdf.rawPayload).digest('hex'));
+    assert.deepEqual(pdf.rawPayload,again.rawPayload);assert.match(pdf.body,/^%PDF-1.4/);assert.match(pdf.body,/xref[\s\S]*%%EOF/);
+    assert.match(pdf.body,/INTERNAL TURNOVER REVIEW - REFERENCE INDEX|REFERENCE ONLY - original bytes not included/);
+    assert.ok(pdf.body.includes(final.digest));assert.ok(pdf.body.includes(receipt.id));assert.ok(pdf.body.includes('REFERENCE ONLY - original bytes not included'));
+    assert.doesNotMatch(pdf.body,/Example address|SYN-123|Synthetic Crew|Synthetic internal recorder|Synthetic closeout job|SYN-CREW-PROOF|Synthetic private notes/);
     assert.deepEqual(expectStatus(await call(owner,'GET',packets+'/'+final.id),200).packet,final);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+project.id,{expectedVersion:project.version,title:'Updated synthetic project'}),200);
     const changed=expectStatus(await call(owner,'GET',packets+suffix),200);
     assert.equal(changed.state,'changed');assert.equal(changed.summary,null);
     assert.equal(changed.reviewReceipt,null);
+    expectStatus(await call(owner,'GET',pdfPath),409);
     expectStatus(await call(reviewer,'POST',handoffPath,command),409);
     const newer=expectStatus(await call(owner,'GET',packets+'/review'),200);
     expectStatus(await call(owner,'POST',packets,{expectedVersion:newer.expectedVersion,expectedSourceSha256:newer.sourceSha256,
       expectedPreviousSha256:newer.expectedPreviousSha256,requestId:randomUUID()}),201);
     const superseded=expectStatus(await call(owner,'GET',packets+suffix),200);
     assert.equal(superseded.state,'superseded');assert.equal(superseded.summary,null);
+    expectStatus(await call(owner,'GET',pdfPath),409);
   }finally{
     await app.close();
     for(const membership of memberships){

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportVerifiedCloseoutZip} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
@@ -125,6 +125,17 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
       if(error instanceof ConstructionCloseoutError)return failure(reply,error);
       return reply.code(500).send({code:'CLOSEOUT_HANDOFF_UNAVAILABLE',error:'The selected handoff could not be verified.'});
     }
+  });
+  app.get(base+'/:packetId/reviewed-pdf',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess]},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=packetPath.safeParse(request.params),query=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),receiptId:z.string().uuid()}).strict().safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{
+      const result=await exportReviewedCloseoutPdf(scope(request,path.data.projectId),path.data.packetId,query.data.digest,query.data.receiptId);
+      return reply.type('application/pdf').header('Content-Disposition','attachment; filename="reviewed-internal-closeout-v'+result.serial+'.pdf"')
+        .header('X-Content-Type-Options','nosniff').header('X-Closeout-Packet-Digest',result.digest).header('X-Closeout-Review-Receipt',result.receiptId)
+        .header('X-Closeout-Pdf-Sha256',result.pdfDigest).send(result.content);
+    }catch(error){return failure(reply,error);}
   });
   // The export is mounted only under the same explicit private-proof pilot as native correction downloads.
   if(privateProof.mounted)app.get(base+'/:packetId/zip',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess]},async(request,reply)=>{

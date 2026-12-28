@@ -80,6 +80,25 @@ async function saveVerifiedZip(tenantId:string,projectId:string,packet:Packet,st
   document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(download),1000);
 }
 
+async function saveReviewedPdf(tenantId:string,projectId:string,packet:Packet,receipt:InternalReceipt,stillSelected:()=>boolean){
+  const current=()=>stillSelected()&&getActiveTenantId()===tenantId;
+  if(!current()||!hasReviewReceipt(receipt,packet))throw new Error('Reopen the exact reviewed packet.');
+  const url='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/closeout-packets/'+encodeURIComponent(packet.id)+'/reviewed-pdf?'+new URLSearchParams({digest:packet.digest,receiptId:receipt.id});
+  const response=await fetch(url,{credentials:'include',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+  if(!current())throw new Error('Your organization changed. Reopen the job.');
+  if(!response.ok){const data=await response.json().catch(()=>null);throw new RequestFailure(response.status,typeof data?.error==='string'?data.error:'The reviewed internal PDF is unavailable.');}
+  const expected=response.headers.get('x-closeout-pdf-sha256'),length=Number(response.headers.get('content-length'));
+  if(response.headers.get('content-type')!=='application/pdf'||!response.headers.get('cache-control')?.includes('no-store')||response.headers.get('x-closeout-packet-digest')!==packet.digest||
+    response.headers.get('x-closeout-review-receipt')!==receipt.id||!expected||!/^[a-f0-9]{64}$/.test(expected)||!Number.isSafeInteger(length)||length<100||length>2*1024*1024)throw new Error('The reviewed PDF reply could not be verified.');
+  const bytes=await response.arrayBuffer(),text=new TextDecoder().decode(bytes);
+  if(bytes.byteLength!==length||!text.startsWith('%PDF-')||!text.trimEnd().endsWith('%%EOF'))throw new Error('The reviewed PDF reply could not be verified.');
+  const hash=await crypto.subtle.digest('SHA-256',bytes),hex=[...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');
+  if(hex!==expected)throw new Error('The reviewed PDF did not match its fingerprint.');
+  if(!current())throw new Error('Your organization changed. Reopen the job.');
+  const download=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'})),a=document.createElement('a');a.href=download;a.download='reviewed-internal-closeout-v'+packet.serial+'.pdf';
+  document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(download),1000);
+}
+
 export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
   tenantId:string;projectId:string;canAttest:boolean;
 }) {
@@ -213,6 +232,12 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
           <ul>{handoff.summary.requirements.map(r=><li key={r.kind}>{handoffLabels[r.kind]}: {r.count}</li>)}</ul>
           <p>No original files, external signatures or delivery confirmation. Internal review only.</p>
           {handoff.reviewReceipt&&<p>Independent internal review · {stamp(handoff.reviewReceipt.reviewedAt)} · Receipt {handoff.reviewReceipt.id}</p>}
+          {handoff.reviewReceipt&&canAttest&&<div><p>Printable reviewed turnover index with exact entry fingerprints and missing-original indicators. No original files or source reference text.</p>
+            <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(async()=>{
+              await saveReviewedPdf(tenantId,projectId,packet,handoff.reviewReceipt!,()=>visible.current===scopeKey);
+              if(visible.current===scopeKey)setStatus('Verified reviewed internal PDF downloaded.');
+            })}>Download reviewed internal PDF v{packet.serial}</button>
+          </div>}
           {handoff.privateBundleAvailable&&handoff.reviewReceipt&&canAttest&&<div>
             <p>Internal ZIP: available only when every referenced file has exact retained clean correction evidence. No external signature or delivery approval is implied.</p>
             <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(async()=>{
