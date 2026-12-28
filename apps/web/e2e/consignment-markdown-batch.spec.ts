@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390px manager reviews two exact on-floor tags; batch receipt '+receipt,async({page})=>{
+for(const receipt of ['exact','wrong-price','duplicate-plan','policy'] as const)test('390px manager reviews two exact on-floor tags; batch receipt '+receipt,async({page})=>{
  const origin='https://desk.invalid',tenant='consignment-markdown-fixture';
  const stock=['TAG-A','TAG-B'].map((sku,i)=>({id:'a1000000-0000-4000-8000-00000000000'+(i+1),version:i+2,
   tenantId:tenant,kind:'stock_item',title:'Floor item '+(i+1),status:'on_floor',data:{sku,askingPriceCents:i?2200:1475}}));
@@ -36,15 +36,16 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
    submitted++;
    const command=route.request().postDataJSON();
    expect(command).toMatchObject({kind:'markdown_batch_plan',data:{effectiveOn:day,reference:'WINTER-STAFF',reviewed:true}});
-   expect(JSON.parse(command.data.lines)).toEqual(stock.map((row,i)=>({stockId:row.id,expectedVersion:row.version,oldCents:row.data.askingPriceCents,newCents:i?(receipt==='exact'?1626:1625):1050})));
+   expect(JSON.parse(command.data.lines)).toEqual(stock.map((row,i)=>({stockId:row.id,expectedVersion:row.version,oldCents:row.data.askingPriceCents,newCents:receipt==='policy'?(i?1650:1106):i?(receipt==='exact'?1626:1625):1050})));
    const data=command.data;
+   if(receipt==='policy')expect(JSON.parse(data.policy)).toEqual({reference:'WINTER-POLICY',version:2,percent:25,minimumCents:1000});
    const ids=['a2000000-0000-4000-8000-000000000001','a2000000-0000-4000-8000-000000000002'];
    const lines=JSON.parse(data.lines);
    if(receipt==='wrong-price')lines[1].newCents=1700;
    if(receipt==='duplicate-plan')ids[1]=ids[0];
    return route.fulfill({json:{id:'a3000000-0000-4000-8000-000000000001',tenantId:tenant,version:1,status:'scheduled',
      kind:'markdown_batch_plan',data:{effectiveOn:data.effectiveOn,reference:data.reference,reason:data.reason,
-       lines:JSON.stringify(lines),planIds:JSON.stringify(ids)}}});
+       lines:JSON.stringify(lines),planIds:JSON.stringify(ids),...(data.policy?{policy:data.policy,policyReference:'WINTER-POLICY',policyVersion:2}:{})}}});
  });
  await page.setViewportSize({width:390,height:844});
  await page.goto(origin);
@@ -69,7 +70,13 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
    expect(submitted).toBe(0);
    await page.getByLabel('Shop tag 2').fill('TAG-A');
  }
- await page.getByLabel('Batch price 1 (USD)').fill('10.50');
+ if(receipt==='policy'){
+   await page.getByLabel('Apply a reviewed shop markdown policy').check();
+   await page.getByLabel('Policy reference').fill('WINTER-POLICY');
+   await page.getByLabel('Policy revision').fill('2');
+   await page.getByLabel('Policy discount (%)').fill('25');
+   await page.getByLabel('Policy minimum price (USD)').fill('12.00');
+ }else await page.getByLabel('Batch price 1 (USD)').fill('10.50');
  await page.getByLabel('Batch effective date (UTC)').fill(day);
  const reference=page.getByLabel('Batch reference');
  await reference.fill('WINTER/STAFF');
@@ -78,12 +85,20 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
  expect(await reference.evaluate((input:HTMLInputElement)=>input.checkValidity())).toBe(true);
  await page.getByLabel('Batch reason').fill('Reviewed seasonal floor items.');
  await page.getByRole('button',{name:'Review selected tags'}).click();
- await expect(page.getByRole('alert')).toContainText('distinct exact on-floor tags');
+ await expect(page.getByRole('alert')).toContainText(receipt==='policy'?'falls below the policy minimum':'distinct exact on-floor tags');
  expect(submitted).toBe(0);
  await page.getByLabel('Shop tag 2').fill('TAG-B');
  await page.getByRole('button',{name:'Review selected tags'}).click();
+ if(receipt==='policy'){
+   await expect(page.getByRole('alert')).toContainText('falls below the policy minimum');
+   await page.getByLabel('Policy minimum price (USD)').fill('10.00');
+   await page.getByRole('button',{name:'Review selected tags'}).click();
+   await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('Policy WINTER-POLICY revision 2: 25% discount, minimum $10.00');
+   await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('$11.06');
+ }else{
  await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('TAG-A: $14.75 → $10.50');
  await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('TAG-B: $22.00 → $16.25');
+ }
  expect(submitted).toBe(0);
  if(receipt==='exact'){
    await page.getByLabel('I reviewed all selected tags and amounts.').check();
@@ -102,7 +117,7 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
  }
  await page.getByLabel('I reviewed all selected tags and amounts.').check();
  await page.getByRole('button',{name:'Schedule all reviewed markdowns'}).click();
- if(receipt==='exact'){
+ if(receipt==='exact'||receipt==='policy'){
    await expect(page.getByRole('status')).toContainText('2 markdowns scheduled. No prices changed.');
  }else{
    await expect(page.getByRole('alert')).toContainText('Reload and verify this batch reference',{timeout:3000});
