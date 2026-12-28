@@ -76,6 +76,12 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         if (fixture.cancelResponseLost) throw new Error('Response lost');
         return { call };
       },
+      callOutcome: async(id:string)=>{
+        fixture.outcomeReads??=[];fixture.outcomeReads.push(id);
+        const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        return {tenantId:fixture.fixtureTenant,userId:fixture.wrongOutcomeOwner?'foreign-user':fixture.workspace.settings.userId,
+          call:{id:c.id,status:'processing',category:'unconfirmed',scheduledAt:c.scheduledAt,startedAt:c.scheduledAt,completedAt:null,canceledAt:null,updatedAt:c.scheduledAt},checkedAt:new Date().toISOString(),providerContacted:false};
+      },
       callRecord: async (id: string) => {
         fixture.callReads.push(id);
         const call = fixture.workspace.calls.find((row: any) => row.id === id) ?? fixture.olderCall;
@@ -389,4 +395,20 @@ test('390px blocked session storage stops callback before creating a provider re
  await expect(page.getByRole('alert')).toContainText('No new call was requested.');
  await expect(page.getByTestId('button-outcall-schedule')).toBeDisabled();
  expect(await page.evaluate(()=>(window as any).scheduleKeys)).toHaveLength(0);
+});
+
+
+test('390px actual delivery desk checks one exact owned call and never requests a replacement',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'delivery');
+ const desk=page.getByRole('region',{name:'Actual callback outcome'});await expect(desk).toBeVisible();
+ await desk.getByLabel('Saved callback request').selectOption('call-1');
+ await desk.getByRole('button',{name:'Check exact callback outcome'}).click();
+ await expect(desk.getByRole('region',{name:'Verified retained callback evidence'})).toContainText('Do not request a replacement call');
+ await expect(desk.getByText(/Private support reference: call-1/)).toBeVisible();
+ expect(await page.evaluate(()=>({reads:(window as any).outcomeReads,schedules:(window as any).scheduleKeys,verification:(window as any).verificationRequests}))).toEqual({reads:['call-1'],schedules:[],verification:[]});
+ await page.evaluate(()=>{(window as any).wrongOutcomeOwner=true;});
+ await desk.getByRole('button',{name:'Check exact callback outcome'}).click();
+ await expect(desk.getByRole('alert')).toContainText('exact owner-bound outcome could not be verified');
+ await expect(desk.getByRole('region',{name:'Verified retained callback evidence'})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
