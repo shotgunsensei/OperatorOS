@@ -247,6 +247,54 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    if(!row)throw missing();return {receipt:closeReceiptView(row,a)};
   });}catch(e){return fail(reply,e);}
  });
+ const returnBatchKind='private_hoa_internal_maintenance_return_batch_v1';
+ const returnApply=closeInput.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  corrections:z.array(z.object({workId:id,reason:z.string().trim().min(8).max(500)}).strict()).min(2).max(20),
+  independentlyReviewed:z.literal(true)}).strict();
+ function returnReceiptView(row:Row,a:Actor&{membershipId:string}){
+  if(row.createdByUserId!==a.userId||row.data.actorMembershipId!==a.membershipId||row.status!=='recorded')throw missing();
+  const returned=closeReceiptSchema.parse(JSON.parse(String(row.data.returned)));
+  if(batchHash(returned)!==row.data.receiptDigest)throw stale();
+  return {id:row.id,requestId:id.parse(row.data.requestId),returned};
+ }
+ app.post(base+'/return-batch',{...opts,bodyLimit:32768},async(request,reply)=>{
+  try{const p=returnApply.parse(request.body),orders=sortedClose(p),corrections=[...p.corrections].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(corrections.length!==orders.length||corrections.some((c,index)=>c.workId!==orders[index].workId)||
+    new Set(corrections.map(c=>c.workId)).size!==corrections.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const commandDigest=batchHash([orders,p.expectedDigest,corrections,a.membershipId]);
+    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,returnBatchKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {replayed:true,receipt:returnReceiptView(prior,a)};}
+    const reviewed=await prepareClose(tx,a,p);if(reviewed.digest!==p.expectedDigest)throw stale();
+    const returned=[];
+    for(const [index,{order,actual,task,d}] of reviewed.records.entries()){
+     const native=await nativeUpdate(tx,a,actual.work,'scheduled',{resolution:null,reviewNote:corrections[index].reason});
+     const [saved]=await tx.update(items).set({status:'bound',data:{...d,unitVersion:order.unitVersion,workVersion:native.version},
+       version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,order.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const commandForReceipt={action:'return' as const,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+       taskId:task.id,taskVersion:task.version,requestId:randomUUID(),confirmed:true as const,reason:corrections[index].reason};
+     const receipt=receiptData.parse({workId:order.workId,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+      requestId:commandForReceipt.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'return',taskStatus:saved.status,
+      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(commandForReceipt),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     returned.push({workId:order.workId,unitId:order.unitId,workVersion:native.version,taskId:saved.id,taskVersion:saved.version,receiptId:event.id});
+    }
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:returnBatchKind,title:'Reviewed internal maintenance correction cohort',
+      status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,actorMembershipId:a.membershipId,commandDigest,
+       returned:JSON.stringify(returned),receiptDigest:batchHash(returned)}}).returning();
+    return {replayed:false,receipt:returnReceiptView(record,a)};
+   });return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/return-batch-receipts/:requestId',opts,async(request,reply)=>{
+  try{const {requestId}=z.object({requestId:id}).strict().parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();
+   const [row]=await tx.select().from(items).where(and(...scope(a.tenantId,returnBatchKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+   if(!row)throw missing();return {receipt:returnReceiptView(row,a)};
+  });}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
