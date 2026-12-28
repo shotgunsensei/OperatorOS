@@ -217,6 +217,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [handoffCode,setHandoffCode]=useState('');
   const [queueRevision,setQueueRevision]=useState(0);
+  const [batchBlocked,setBatchBlocked]=useState(false);
   const [disposition,setDisposition]=useState<Terminal>('collected');
   const [offline,setOffline]=useState(false);
   const handoffField=useRef<HTMLInputElement>(null);
@@ -287,7 +288,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   }
 
   async function record(work:(signal:AbortSignal)=>Promise<void>){
-    if(lock.current||offline||storageBlocked||!current())return;
+    if(lock.current||offline||storageBlocked||batchBlocked||!current())return;
     const controller=new AbortController();commandWork.current=controller;
     lock.current=true;setBusy(true);setProblem('');setNotice('');
     try{await work(controller.signal);}
@@ -374,23 +375,23 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     {originalStation&&<p role="alert">A saved pickup action belongs to another station. Return to the original station before recording another handoff.</p>}
     <form aria-label="Admit paid pickup" onSubmit={admit} style={{display:'grid',gap:6}}>
       <label>Original paid receipt ID<input style={field} name="receipt" required minLength={36} maxLength={36}
-        disabled={busy||!!pending||offline||storageBlocked} autoComplete="off"/></label>
-      <button style={button} disabled={busy||!!pending||offline||storageBlocked}>Add paid pickup</button>
+        disabled={busy||!!pending||offline||storageBlocked||batchBlocked} autoComplete="off"/></label>
+      <button style={button} disabled={busy||!!pending||offline||storageBlocked||batchBlocked}>Add paid pickup</button>
     </form>
-    <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked}
-      onChoose={(code,action)=>{if(lock.current||pending||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
-    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked}
+    <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked} onBatchBlocked={setBatchBlocked} onBatchRecorded={()=>setQueueRevision(n=>n+1)}
+      onChoose={(code,action)=>{if(lock.current||pending||batchBlocked||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
+    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked&&!batchBlocked}
       onUseReadyCode={code=>{if(lock.current||pending||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
       {pending?<><p>Saved action: {pending.code} · {pending.command.action}. Do not repeat physical handoff. Check the original record first.</p>
         <button type="button" style={button} disabled={busy||offline||storageBlocked||originalStation} onClick={checkSaved}>Check saved pickup action</button></>:<>
-        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline} ref={handoffField}
+        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline||batchBlocked} ref={handoffField}
           value={handoffCode} onChange={event=>setHandoffCode(event.target.value.toUpperCase())} autoComplete="off"/></label>
-        <label>Disposition<select style={field} name="action" disabled={busy||offline} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
+        <label>Disposition<select style={field} name="action" disabled={busy||offline||batchBlocked} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
           <option value="collected">Collected by customer</option><option value="dismissed">Remove without handoff</option>
         </select></label>
       </>}
-      <button style={button} disabled={busy||offline||storageBlocked||originalStation||(pending?!retryAllowed:!pickupCode(handoffCode))}>{pending?'Retry saved pickup action':'Record disposition'}</button>
+      <button style={button} disabled={busy||offline||storageBlocked||batchBlocked||originalStation||(pending?!retryAllowed:!pickupCode(handoffCode))}>{pending?'Retry saved pickup action':'Record disposition'}</button>
     </form>
   </section>;
 }

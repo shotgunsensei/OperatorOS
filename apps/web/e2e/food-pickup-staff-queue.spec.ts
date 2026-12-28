@@ -59,7 +59,38 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   await form.getByRole('button',{name:'Record disposition'}).click();await expect(queue.getByRole('group',{name:'Completed',exact:true})).toContainText(refunded.code);expect(terminalWrites).toHaveLength(2);
   const final=(await call('GET',queuePath)).wire;expect(final.entries).toEqual(expect.arrayContaining([expect.objectContaining({code:ready.code,state:'collected',canCollect:false,canDismiss:false}),expect.objectContaining({code:refunded.code,state:'dismissed',canCollect:false,canDismiss:false})]));
   expect((await call('GET',desk+'/board')).wire).toEqual({ready:[]});expect((await call('GET',ready.path)).wire).toMatchObject({remainingCents:0,quote:{totalCents:216}});
-  await context.setOffline(true);await expect(queue.getByRole('status')).toContainText('Queue paused');await expect(queue.getByText(preparing.code,{exact:true})).toHaveCount(0);
+  const readyA=await pickup(true),readyB=await pickup(true),remove=await pickup(true);
+  expect((await call('PUT',root+'/drawers/'+drawer+'/receipts/'+remove.receiptId+'/cash-refunds/'+randomUUID(),{amountCents:100,reason:'Synthetic cancelled pickup'},f.managerSession)).status).toBe(201);
+  const batchPath=desk+'/disposition-batches/'+randomUUID();
+  const invalid={expectedActorId:f.cashierId,entries:[{code:readyA.code,action:'collected',commandId:randomUUID(),physicallyChecked:true},
+    {code:preparing.code,action:'collected',commandId:randomUUID(),physicallyChecked:true}]};
+  expect((await call('PUT',batchPath,invalid)).status).toBe(409);
+  expect((await call('GET',desk+'/entries/'+readyA.code)).wire).toEqual({state:'ready'});
+  expect((await call('PUT',batchPath,invalid,f.foreignSession,f.foreignTenant)).status).toBe(404);
+  await queue.getByRole('button',{name:/Load staff queue|Refresh staff queue/}).click();
+  await queue.getByText('Batch pickup dispositions',{exact:true}).click();
+  const batch=queue.getByRole('region',{name:'Batch pickup dispositions'});
+  await batch.getByLabel('Select '+readyA.code+' for batch handoff').check();
+  await batch.getByLabel('Select '+readyB.code+' for batch handoff').check();
+  await batch.getByLabel('Select '+remove.code+' for batch removal').check();
+  await batch.getByRole('button',{name:'Review selected pickup dispositions'}).click();
+  for(const code of [readyA.code,readyB.code])await batch.getByLabel(code+': Physically verified customer code and completed handoff').check();
+  await batch.getByLabel(remove.code+': Verified removal without handoff').check();
+  await expect(form.getByRole('button',{name:'Record disposition'})).toBeDisabled();
+  let lost:unknown;
+  await page.route('**/disposition-batches/*',async route=>{
+    const r=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+    expect(r.status()).toBe(201);lost=await r.json();await route.abort();},{times:1});
+  await batch.getByRole('button',{name:'Record verified pickup disposition batch'}).click();
+  await expect(batch.getByRole('button',{name:'Retry original pickup disposition batch'})).toBeVisible();
+  const replay=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/disposition-batches/'));
+  await batch.getByRole('button',{name:'Retry original pickup disposition batch'}).click();const replayed=await replay;
+  expect(replayed.status()).toBe(200);expect(await replayed.json()).toEqual(lost);
+  await expect(batch).toContainText('Original batch verified: 3 pickup dispositions.');
+  const dispositions=(await call('GET',queuePath)).wire.entries;
+  expect(dispositions).toEqual(expect.arrayContaining([expect.objectContaining({code:readyA.code,state:'collected'}),expect.objectContaining({code:readyB.code,state:'collected'}),expect.objectContaining({code:remove.code,state:'dismissed'})]));
+  expect((await call('GET',readyA.path)).wire).toMatchObject({remainingCents:0,quote:{totalCents:216}});
+  await context.setOffline(true);await expect(queue.getByText('Queue paused. Refresh when online.',{exact:true})).toBeVisible();await expect(queue.getByText(preparing.code,{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
