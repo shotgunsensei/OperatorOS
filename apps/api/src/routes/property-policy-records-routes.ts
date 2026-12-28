@@ -25,7 +25,7 @@ const batch=z.object({documents:z.array(z.object({documentId:uuid,revision,diges
 const move=z.object({expectedVersion:revision,state:z.enum(['working','closed','withdrawn']),note:z.string().trim().min(5).max(600),
   responseRef:reference.nullable()}).strict();
 const transfer=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),officerId:uuid,
-  reason:z.string().trim().min(8).max(600),transferConfirmed:z.literal(true)}).strict();
+  reason:z.string().trim().min(8).max(600),closedEventId:uuid.optional(),transferConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&!auth.tenantContext.viaPlatformRole&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
