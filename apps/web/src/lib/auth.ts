@@ -3573,6 +3573,13 @@ export type FoodCateringWitnessState={quoteId:string;quoteSubtotalCents:number;q
 export type FoodCateringCase={costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
+export type FoodCateringDispatchInput={stationId:string;reference:string;physicallyChecked:true;lines:{lineNo:number;basis:string;dispatchedUnits:number;reason:string}[]};
+type FoodCateringDispatchEvidence={lineNo:number;item:string;lane:'hot'|'cold'|'pack';plannedUnits:number;receivedUnits:number;originalShortfall:number;reviewRevision:number;
+  handoffCommandId:string;handoffActorId:string;handoffReference:string;handoffRecordedAt:string;basis:string};
+export type FoodCateringDispatchReceipt={id:string;inquiryId:string;quoteId:string;stationId:string;actorId:string;reference:string;recordedAt:string;
+  lines:(FoodCateringDispatchEvidence&{dispatchedUnits:number;undispatchedUnits:number;reason:string})[]};
+export type FoodCateringDispatchDesk={inquiryId:string;quoteId:string;matchCode:string;history:FoodCateringDispatchReceipt[];
+  lines:(FoodCateringDispatchEvidence&{stationId:string;stationLabel:string;canDispatch:boolean;status:'recorded'|'readiness-changed'|'different-manager-required'|'eligible'})[]};
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
 export type FoodCateringHandoffBatchInput={stationId:string;reference:string;internalOnly:true;lines:(Pick<FoodCateringHandoffInput,'reviewRevision'|'readyUnits'|'shortfall'>&{lineNo:number})[]};
 export type FoodCateringHandoffBatchReceipt={inquiryId:string;quoteId:string;batchId:string;lines:FoodCateringHandoff[]};
@@ -3683,6 +3690,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
+  cateringDispatch:(tenant:string,id:string,quote:string)=>
+    foodRegisterFetch<FoodCateringDispatchDesk>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-dispatch')),
+  recordCateringDispatch:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDispatchInput)=>
+    foodRegisterFetch<FoodCateringDispatchReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-dispatch')+'/'+encodeURIComponent(command),'PUT',input),
   cateringPrepHandoffs:(tenant:string,id:string,quote:string)=>foodRegisterFetch<{handoffs:FoodCateringHandoff[];eligible:number[]}>(tenant,
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')),
   recordCateringHandoffBatch:(tenant:string,id:string,quote:string,key:string,input:FoodCateringHandoffBatchInput)=>
