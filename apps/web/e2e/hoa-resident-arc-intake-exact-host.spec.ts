@@ -265,10 +265,42 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   expect((await api(page,tenant,base+'/'+withdrawId+'/forward','PUT',{expectedVersion:1,digest:managerBasis.body.digest,confirmed:true})).status).toBe(409);
   expect((await api(page,tenant,base+'/'+withdrawId)).body).toMatchObject({status:'withdrawn',canForward:false});
   expect((await pg.query('SELECT case_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2',[tenant,withdrawId])).rowCount).toBe(0);
+  // A revised proposal is a separate, deterministically linked intake. The withdrawal stays intact.
+  const revisedIntakeTitle='Synthetic revised patio proposal';
+  const revisedIntakeSummary='A smaller fictional patio with revised placement.';
+  const resubmitPath=base+'/'+withdrawId+'/resubmit',replacementPath=base+'/'+withdrawId+'/replacement';
+  const resubmitBody={expectedVersion:2,title:revisedIntakeTitle,summary:revisedIntakeSummary,confirmed:true};
+  const originalWithdrawal=(await pg.query('SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,withdrawId])).rows[0];
+  expect((await api(npage,tenant,resubmitPath,'PUT',resubmitBody)).status).toBe(404);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',{...resubmitBody,title:withdrawTitle,summary:withdrawBody.summary})).status).toBe(409);
+  await withdrawArticle.getByRole('button',{name:'Revise and resubmit'}).click();
+  await withdrawArticle.getByLabel('Revised proposed change title').fill(revisedIntakeTitle);
+  await withdrawArticle.getByLabel('Revised proposed change details').fill(revisedIntakeSummary);
+  await withdrawArticle.getByRole('checkbox',{name:'I confirm the revised facts and want a new internal request.'}).check();
+  let resubmitWrites=0;
+  residentTraffic.arm('PUT',app+resubmitPath,async (rt,headers)=>{
+   resubmitWrites++;const response=await rt.fetch({url:webUrl+resubmitPath,maxRedirects:0,headers:{...headers,
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
+   expect(response.status()).toBe(201);await rt.abort('failed');
+  });
+  await withdrawArticle.getByRole('button',{name:'Submit revised request'}).click();
+  await expect(desk.getByText(/Exact revised architectural request received/)).toBeVisible();expect(resubmitWrites).toBe(1);
+  const replacement=await api(rpage,tenant,replacementPath);
+  expect(replacement.body).toMatchObject({status:'received',version:1,replacesRequestId:withdrawId,title:revisedIntakeTitle,summary:revisedIntakeSummary});
+  expect(replacement.body.id).not.toBe(withdrawId);
+  expect(JSON.stringify(replacement.body)).not.toMatch(/priorWithdrawalDigest|convertedBy|grantEpoch/);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',resubmitBody)).body).toEqual(replacement.body);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',{...resubmitBody,summary:'Another changed successor must not overwrite.'})).status).toBe(409);
+  expect((await api(npage,tenant,replacementPath)).status).toBe(404);
+  expect((await api(page,tenant,base+'/'+replacement.body.id)).body).toMatchObject({status:'received',canForward:true,replacesRequestId:withdrawId});
+  expect((await pg.query('SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,withdrawId])).rows[0]).toEqual(originalWithdrawal);
+  expect((await pg.query('SELECT case_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=ANY($2::uuid[])',[tenant,[withdrawId,replacement.body.id]])).rowCount).toBe(0);
+  await expect(withdrawArticle.getByRole('button',{name:'Revise and resubmit'})).toHaveCount(0);
   expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect((await grant(first.id,resident.id,false)).status).toBe(200);
   expect((await api(rpage,tenant,base+'/'+submittedId)).status).toBe(404);
   expect((await api(rpage,tenant,base+'/'+withdrawId)).status).toBe(404);
+  expect((await api(rpage,tenant,replacementPath)).status).toBe(404);
   await desk.getByRole('button',{name:'Refresh architectural intake'}).click();
   await expect(desk.getByText(title,{exact:true})).toHaveCount(0);
   expect((await grant(first.id,resident.id,true)).status).toBe(200);
