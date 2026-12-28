@@ -2733,6 +2733,10 @@ export const moduleShellApi = {
       apiFetch('/modules/callcommand-ai/product/profiles', { method: 'POST', body: JSON.stringify(input) }),
     productUpdateProfile: (id: string, input: Record<string, unknown>) =>
       apiFetch(`/modules/callcommand-ai/product/profiles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+    productArchiveProfile: (id: string) =>
+      apiFetch(`/modules/callcommand-ai/product/profiles/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({}) }),
+    productArchiveFlow: (id: string) =>
+      apiFetch(`/modules/callcommand-ai/product/flows/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({}) }),
     productCreateTarget: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/transfer-targets', { method: 'POST', body: JSON.stringify(input) }),
     productStartTargetVerification: (id: string, input: Record<string, unknown> = {}) =>
