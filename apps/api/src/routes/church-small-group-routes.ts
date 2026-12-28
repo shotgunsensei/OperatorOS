@@ -309,6 +309,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
           eq(items.id,input.meetingId),eq(field('groupId'),input.groupId))).limit(1);
         if(!meeting)throw missing();
         if(meeting.version!==input.meetingVersion)throw conflict('The meeting changed. Refresh the current record.');
+        if(meeting.status==='cancelled')throw conflict('This meeting was cancelled. No attendance can be recorded or corrected.');
         if(input.action==='close') {
           if(meeting.status!=='planned')throw conflict('This meeting has already been closed.');
           await tx.update(items).set({status:'closed',version:meeting.version+1,updatedAt:new Date()}).where(eq(items.id,meeting.id));

@@ -14,7 +14,8 @@ const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646
 const day=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
 const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const source=z.object({groupId:id,groupVersion:version,meetingId:id,meetingVersion:version}).strict();
-const proposal=source.extend({requestId:id,date:day,time:clock,confirmed:z.literal(true)}).strict();
+const cancellationReason=z.enum(['leader-unavailable','venue-unavailable','schedule-withdrawn']);
+const proposal=source.extend({requestId:id,date:day,time:clock,cancelReason:cancellationReason.optional(),confirmed:z.literal(true)}).strict();
 const decision=z.object({changeId:id,changeVersion:version,requestId:id,action:z.enum(['approve','reject','withdraw']),confirmed:z.literal(true)}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string};
@@ -52,20 +53,20 @@ async function verifyDate(tx:Tx,actor:Actor,meeting:Row,date:string,time:string)
  if(!await canChange(tx,actor,meeting)||!safelyFuture(date,time))
    throw new Refusal(409,'Only future planned meetings without attendance can change here; both recorded starts must be in the future even at the earliest possible UTC occurrence.');
  if(meeting.data.date===date&&meeting.data.time===time)throw new Refusal(409,'Choose a changed recorded date or start time.');
- const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),ne(items.id,meeting.id),
+ const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),ne(items.id,meeting.id),ne(items.status,'cancelled'),
    eq(field('groupId'),String(meeting.data.groupId)),eq(field('date'),date),eq(field('time'),time))).limit(1);
  if(rows.length)throw new Refusal(409,'This group already has a meeting at that exact recorded date and time.');
 }
 function summary(row:Row){
  return {id:row.id,version:row.version,status:row.status,groupId:row.data.groupId,groupVersion:row.data.groupVersion,
   meetingId:row.data.meetingId,meetingVersion:row.data.meetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,
-  date:row.data.date,time:row.data.time,requestId:row.data.requestId};
+  date:row.data.date,time:row.data.time,requestId:row.data.requestId,...(row.data.cancelReason?{cancelReason:row.data.cancelReason}:{})};
 }
 function receipt(row:Row){
  return {id:row.id,changeId:row.data.changeId,fromVersion:row.data.changeVersion,resultVersion:row.data.resultVersion,
   meetingId:row.data.meetingId,originalMeetingVersion:row.data.originalMeetingVersion,resultMeetingVersion:row.data.resultMeetingVersion,
   oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time,action:row.data.action,requestId:row.data.requestId,
-  recordedAt:row.createdAt.toISOString()};
+  recordedAt:row.createdAt.toISOString(),...(row.data.cancelReason?{cancelReason:row.data.cancelReason,resultMeetingStatus:row.data.resultMeetingStatus}:{})};
 }
 export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasManagerAccess:(r:unknown)=>boolean){
  const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember],bodyLimit:4096};
@@ -110,7 +111,9 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
       return {change:summary(known[0])};
     }
     if(group.version!==input.groupVersion||meeting.version!==input.meetingVersion)throw stale();
-    await verifyDate(tx,actor,meeting,input.date,input.time);
+    if(input.cancelReason){
+      if(!await canChange(tx,actor,meeting)||input.date!==meeting.data.date||input.time!==meeting.data.time)throw stale();
+    }else await verifyDate(tx,actor,meeting,input.date,input.time);
     const pending=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.status,'pending'),
       eq(field('meetingId'),meeting.id),eq(field('meetingVersion'),String(meeting.version)))).limit(1);
     if(pending.length)throw new Refusal(409,'This exact meeting already has a proposed change.');
@@ -159,17 +162,20 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
       return {receipt:receipt(known[0])};
      }
      if(row.status!=='pending'||row.version!==input.changeVersion)throw stale();
-     let resultMeetingVersion=null;
+     let resultMeetingVersion=null,resultMeetingStatus:string|null=null;
      if(input.action==='approve'){
       const {group,meeting}=await exact(tx,actor,String(row.data.groupId),String(row.data.meetingId));
       if(group.version!==row.data.groupVersion||group.data.leaderUserId!==row.createdByUserId||meeting.version!==row.data.meetingVersion||
         meeting.data.date!==row.data.oldDate||meeting.data.time!==row.data.oldTime||!row.createdByUserId||
         await membership(tx,actor,row.createdByUserId)!==row.data.leaderMembershipId)throw stale();
-      await verifyDate(tx,actor,meeting,String(row.data.date),String(row.data.time));
+      const cancelling=cancellationReason.safeParse(row.data.cancelReason);
+      if(row.data.cancelReason&&!cancelling.success)throw stale();
+      if(cancelling.success){if(!await canChange(tx,actor,meeting)||row.data.date!==meeting.data.date||row.data.time!==meeting.data.time)throw stale();}
+      else await verifyDate(tx,actor,meeting,String(row.data.date),String(row.data.time));
       const data=churchContract.church_group_meeting.parse({...meeting.data,date:row.data.date,time:row.data.time});
-      const [saved]=await tx.update(items).set({data,version:meeting.version+1,updatedAt:new Date()}).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
+      const [saved]=await tx.update(items).set({data,...(cancelling.success?{status:'cancelled'}:{}),version:meeting.version+1,updatedAt:new Date()}).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
         eq(items.id,meeting.id),eq(items.version,meeting.version),eq(items.status,'planned'))).returning({version:items.version});
-      if(!saved)throw stale();resultMeetingVersion=saved.version;
+      if(!saved)throw stale();resultMeetingVersion=saved.version;resultMeetingStatus=cancelling.success?'cancelled':'planned';
      }
      const status=input.action==='approve'?'approved':input.action==='reject'?'rejected':'withdrawn';
      const [next]=await tx.update(items).set({status,version:row.version+1,updatedAt:new Date()}).where(and(...churchScope(actor.tenantId,kind),
@@ -177,7 +183,7 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
      if(!next)throw stale();
      const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,itemType:'industry_v1:'+receiptKind,
        title:'Private group schedule decision',status:'recorded',data:{...input,actorMembershipId:actorMembership,resultVersion:next.version,meetingId:row.data.meetingId,
-       originalMeetingVersion:row.data.meetingVersion,resultMeetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time}}).returning();
+       originalMeetingVersion:row.data.meetingVersion,resultMeetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time,...(row.data.cancelReason?{cancelReason:row.data.cancelReason,resultMeetingStatus}:{})}}).returning();
      return {receipt:receipt(saved)};
     });
    }catch(e){return fail(reply,e);}
@@ -208,7 +214,7 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
  }
  async function newDate(tx:Tx,actor:Actor,groupId:string,date:string,time:string){
    if(!safelyFuture(date,time))throw new Refusal(409,'Choose a future recorded local date and time, even at the earliest possible UTC occurrence.');
-   const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
+   const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),ne(items.status,'cancelled'),
      eq(field('groupId'),groupId),eq(field('date'),date),eq(field('time'),time))).limit(1);
    if(rows.length)throw new Refusal(409,'This group already has a meeting at that exact recorded date and time.');
  }

@@ -125,6 +125,29 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.equal(newMeeting.meeting.date,dates[1]);assert.equal(newMeeting.meeting.time,'15:30');assert.deepEqual(newMeeting.history,[]);
     assert.equal(check(await api(a,'/'+primary.id),200).meetings.filter((m:any)=>m.date===dates[1]&&m.time==='15:30').length,1);
     assert.equal(check(await schedule(a,newBase+'/leader/'+primary.id),200).proposals[0].meetingId,approved.meetingId);
+    // A leader may request exact future cancellation, not silently delete a scheduled record.
+    const cancelPath='/leader/'+primary.id+'/'+approved.meetingId;
+    const cancelBasis=check(await schedule(a,cancelPath),200).basis;
+    const cancel={...cancelBasis,requestId:randomUUID(),date:dates[1],time:'15:30',cancelReason:'venue-unavailable',confirmed:true};
+    check(await schedule(b,'/leader/request',cancel),404);
+    check(await schedule(a,'/leader/request',{...cancel,time:'15:31'}),409);
+    check(await schedule(a,'/leader/request',{...withAttendance.basis,requestId:randomUUID(),date:dates[1],time:'10:00',cancelReason:'venue-unavailable',confirmed:true}),409);
+    const cancellation=check(await schedule(a,'/leader/request',cancel),200).change;
+    assert.equal(cancellation.cancelReason,'venue-unavailable');
+    assert.equal(check(await api(a,'/'+primary.id+'/'+approved.meetingId),200).meeting.status,'planned');
+    const cancelCmd={changeId:cancellation.id,changeVersion:cancellation.version,requestId:randomUUID(),action:'approve',confirmed:true};
+    check(await schedule(a,'/manager/decision',cancelCmd),403);
+    const cancelled=check(await schedule(owner,'/manager/decision',cancelCmd),200).receipt;
+    assert.equal(cancelled.resultMeetingStatus,'cancelled');assert.equal(cancelled.cancelReason,'venue-unavailable');
+    assert.deepEqual(check(await schedule(owner,'/manager/receipt/'+cancelCmd.requestId),200).receipt,cancelled);
+    const oldMeeting=check(await api(a,'/'+primary.id+'/'+approved.meetingId),200);
+    assert.equal(oldMeeting.meeting.status,'cancelled');assert.equal(oldMeeting.meeting.version,newMeeting.meeting.version+1);assert.deepEqual(oldMeeting.history,[]);
+    check(await api(a,'/record',{groupId:primary.id,meetingId:approved.meetingId,meetingVersion:oldMeeting.meeting.version,action:'mark',memberId:aMember.id,state:'present',requestId:randomUUID()}),409);
+    check(await api(a,'/record',{groupId:primary.id,meetingId:approved.meetingId,meetingVersion:oldMeeting.meeting.version,action:'close',requestId:randomUUID()}),409);
+    const replacementMeeting=check(await post('church_group_meeting','Separately scheduled replacement',{groupId:primary.id,date:dates[1],time:'15:30'}),201);
+    assert.notEqual(replacementMeeting.id,approved.meetingId);
+    assert.equal(check(await api(a,'/'+primary.id+'/'+approved.meetingId),200).meeting.status,'cancelled');
+
     const path='/'+primary.id+'/'+meeting.id;
     assert.deepEqual(check(await api(a,path),200).members,[{id:aMember.id,name:'Synthetic A Member'}]);
     const keys={groupId:primary.id,meetingId:meeting.id,meetingVersion:meeting.version};
