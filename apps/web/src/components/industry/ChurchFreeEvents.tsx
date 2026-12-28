@@ -128,7 +128,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       {row.status!=='draft'&&<ChurchFreeEventAttendance key={tenantId+'-'+row.id} tenantId={tenantId} eventId={row.id} disabled={disabled}/>}
       {queue?.eventId===row.id&&<section aria-label="Coordinator queue">
         <p>{queue.rows.filter(r=>r.status==='confirmed').length} confirmed · {queue.rows.filter(r=>r.status==='waitlisted').length} waitlisted</p>
-        {queue.rows.some(r=>(r.seatCount??1)>1)&&<p>{queue.rows.filter(r=>r.status==='confirmed').reduce((n,r)=>n+(r.seatCount??1),0)} reserved seats � {queue.rows.filter(r=>r.status==='waitlisted').reduce((n,r)=>n+(r.seatCount??1),0)} waiting seats. Whole households are promoted together in FIFO order.</p>}
+        {queue.rows.some(r=>(r.seatCount??1)>1)&&<p>{queue.rows.filter(r=>r.status==='confirmed').reduce((n,r)=>n+(r.seatCount??1),0)} reserved seats · {queue.rows.filter(r=>r.status==='waitlisted').reduce((n,r)=>n+(r.seatCount??1),0)} waiting seats. Whole households are promoted together in FIFO order.</p>}
         <ul>{queue.rows.map(r=><li key={r.id}>Account {r.userId} · {r.status}{(r.seatCount??1)>1&&` - Household ${r.seatCount} seats`}
           <button type="button" disabled={disabled||queueWorking||queue.eventVersion!==row.version||!Number.isSafeInteger(r.version)||r.version<1} onClick={()=>setConfirm(r.id)}>Review removal</button>
           {confirm===r.id&&<section aria-label="Confirm exact registration removal">
@@ -206,7 +206,7 @@ export default function ChurchFreeEventMember() {
     {events?.length===0&&<p>No organization events to show.</p>}
     {events?.map(row=><article key={row.id} aria-label={row.title}>
       <h2>{row.title}</h2><p>{row.date} at {row.time} · {row.location} · {row.status==='closed'?'Registration closed':'Registration open'}</p>
-      {row.registrationStatus&&<p>Your registration: {row.registrationStatus}{(row.seatCount??1)>1?` � Household ${row.seatCount} seats`:''}</p>}
+      {row.registrationStatus&&<p>Your registration: {row.registrationStatus}{(row.seatCount??1)>1?` · Household ${row.seatCount} seats`:''}</p>}
       {(row.registrationStatus||row.status==='open')&&<button type="button" disabled={working||!!pending||!!cohort} onClick={()=>{
         const exact={eventId:row.id,eventVersion:row.version,requestId:crypto.randomUUID()};
         if(row.registrationStatus&&(row.seatCount??1)>1){if(!row.registrationId||!row.registrationVersion||!row.seatCount)return;setPending({...exact,action:'cancel-cohort',registrationId:row.registrationId,registrationVersion:row.registrationVersion,expectedStatus:row.registrationStatus,seatCount:row.seatCount,confirmed:true});}
@@ -215,7 +215,7 @@ export default function ChurchFreeEventMember() {
       {cohortAvailable&&row.status==='open'&&!row.registrationStatus&&(row.capacity??1)>=2&&<button type="button" disabled={working||!!pending||!!cohort} onClick={()=>{setCohort(row);setPartySize(2);setAdult(false);}}>Request household seats</button>}
     </article>)}
     {cohort&&!pending&&<section aria-label="Review household reservation" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
-      <h3>{cohort.title} � Household reservation</h3><p>Reserve the total number of places for your group, including yourself. No names, ages, contacts or information about companions is collected. If all places are not available, your entire household waits together.</p>
+      <h3>{cohort.title} · Household reservation</h3><p>Reserve the total number of places for your group, including yourself. No names, ages, contacts or information about companions is collected. If all places are not available, your entire household waits together.</p>
       <label>Total seats including you <select style={{minHeight:44,width:'100%'}} value={partySize} onChange={e=>{setPartySize(Number(e.target.value));setAdult(false);}}>{Array.from({length:Math.min(6,cohort.capacity??2)-1},(_,i)=>i+2).map(n=><option key={n} value={n}>{n}</option>)}</select></label>
       <label><input type="checkbox" checked={adult} onChange={e=>setAdult(e.target.checked)}/> I am the adult lead of this household and am requesting these places for our group.</label>
       <button type="button" style={{minHeight:44}} disabled={!adult||working} onClick={()=>setPending({eventId:cohort.id,eventVersion:cohort.version,requestId:crypto.randomUUID(),action:'register-cohort',seatCount:partySize,adultLeadAttested:true,confirmed:true})}>Review exact household request</button>
