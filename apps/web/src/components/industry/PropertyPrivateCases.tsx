@@ -6,6 +6,7 @@ import { getActiveTenantId } from '@/lib/auth';
 import {exactPrivateReport,exactPrivateFollowup,exactPrivateReview} from './property-private-exact-receipts';
 import PropertyCaseAcknowledgment from './PropertyCaseAcknowledgment';
 import PropertyOperations from './PropertyOperations';
+import {useIndustryRecords} from './useIndustryRecords';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
@@ -691,14 +692,15 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
   const [preventiveOrder,setPreventiveOrder]=useState<PreventiveNativeOrder|null>(null);
-  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
+  const [dailyMaintenanceFilter,setDailyMaintenanceFilter]=useState('all');
+  const [view,setView]=useState<'daily'|'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
   const [moreOpen,setMoreOpen]=useState(false);
   const secondaryId=useId();
   const secondaryLabel: string|undefined=({'routing':'Private case routing','ownership':'Primary ownership','assessment':'Assessment review','board-minutes':'Board minutes','vendor-closeout':'Vendor closeout review','arc':'Architectural review','issue-cure':'Issue and cure review','board-followthrough':'Board follow-through','policy-records':'Policy and records','dispatch':'Dispatch vendor work','review':'Assigned private reviews'} as Partial<Record<typeof view,string>>)[view];
 
   useEffect(()=>{
     const controller=new AbortController();
-    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setView('operations');setMoreOpen(false);
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');setMoreOpen(false);
     void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setAccess(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
@@ -732,7 +734,8 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
           .hoa-workspaces .hoa-secondary-actions[data-expanded='true'] {display:flex;flex-basis:100%;gap:8px;flex-wrap:wrap}
         }
       `}</style>
-      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setView('operations');}}>Property operations</button>
+      {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='daily'} onClick={()=>setView('daily')}>Daily property work</button>}
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');}}>Property operations</button>
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
       <button type="button" className="hoa-more-button" style={{...buttonStyles.secondary,display:undefined}}
         aria-expanded={moreOpen} aria-controls={secondaryId} onClick={()=>setMoreOpen(open=>!open)}>More property tools</button>
@@ -756,14 +759,16 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {access.canRoute&&canWrite&&<PropertyVendorHistoricalReferenceEntry key={'vendor-ref:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyArcConditionEntry key={'arc-conditions:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyMaintenanceHandoffEntry key={'maintenance-handoff:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
-    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite} preventiveOrder={preventiveOrder}/>{renderLegacy?.()}</>}
+    {view==='daily'&&access.canRoute&&<PropertyDailyWork key={tenantId} tenantId={tenantId} canWrite={canWrite} access={access}
+      onOpen={next=>{setPreventiveOrder(null);setDirectoryError('');if(next==='assign'||next==='schedule'||next==='accept'){setDailyMaintenanceFilter(({assign:'reported',schedule:'assigned',accept:'awaiting_acceptance'})[next]);setView('operations');}else{setDailyMaintenanceFilter('all');setView(next);}}}/>}
+    {view==='operations'&&<><PropertyOperations key={tenantId+':'+dailyMaintenanceFilter} tenantId={tenantId} canWrite={canWrite} preventiveOrder={preventiveOrder} initialFilter={dailyMaintenanceFilter}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}
       {!choices&&!directoryError&&<p role="status">Loading authorized routing choices…</p>}
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
-    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={order=>{setPreventiveOrder(order);setView('operations');}}/>}
+    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={order=>{setPreventiveOrder(order);setDailyMaintenanceFilter('all');setView('operations');}}/>}
     {view==='ownership'&&access.canRoute&&canWrite&&<PropertyOwnershipDesk tenantId={tenantId}/>}
     {view==='assessment'&&access.canRoute&&canWrite&&<PropertyAssessmentReviewDesk tenantId={tenantId}/>}
     {view==='board-minutes'&&access.canRoute&&canWrite&&<PropertyBoardMinutes tenantId={tenantId}/>}
@@ -775,6 +780,65 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='dispatch'&&access.canDispatchVendorWork&&<VendorWorkWithOffers tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
+}
+
+
+type DailyView='assign'|'schedule'|'accept'|'routing'|'review'|'dispatch'|'preventive';
+type DailyCount={state:'loading'|'unavailable'|'ready';count?:number};
+const dailyPending:DailyCount={state:'loading'};
+function PropertyDailyWork({tenantId,canWrite,access,onOpen}:{tenantId:string;canWrite:boolean;access:CaseAccess;onOpen:(view:DailyView)=>void}){
+ const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
+ const [revision,setRevision]=useState(0),[routing,setRouting]=useState<DailyCount>(dailyPending),[review,setReview]=useState<DailyCount>(dailyPending),[vendor,setVendor]=useState<DailyCount>(dailyPending),[hidden,setHidden]=useState(false);
+ const batch=useRef<AbortController|null>(null);
+ useEffect(()=>{
+  const clear=()=>{batch.current?.abort();setHidden(true);setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);};
+  const visibility=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',visibility);
+  return()=>{batch.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',visibility);};
+ },[tenantId]);
+ useEffect(()=>{
+  const controller=new AbortController();batch.current=controller;
+  setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);
+  if(hidden||!access.canRoute||access.portalOnly)return()=>controller.abort();
+  const publish=(setter:(value:DailyCount)=>void,count?:number)=>{if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setter(count===undefined?{state:'unavailable'}:{state:'ready',count});};
+  void request<RouteItem[]>(tenantId,'/routing?attention=unassigned',controller.signal).then(rows=>{
+   if(!Array.isArray(rows))throw Error();publish(setRouting,rows.filter(row=>row.reviewerId===null&&row.status!=='closed').length);
+  }).catch(()=>publish(setRouting));
+  if(access.canReview)void request<Overview>(tenantId,'/assigned',controller.signal).then(result=>{
+   if(!Array.isArray(result.assigned))throw Error();publish(setReview,result.assigned.filter(row=>row.status!=='closed').length);
+  }).catch(()=>publish(setReview));
+  if(access.canDispatchVendorWork)void (async()=>{
+   if(getActiveTenantId()!==tenantId)throw Error();
+   const response=await fetch('/api/modules/hoa-property-management/vendor-work/routing',{signal:controller.signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+   if(!response.ok)throw Error();
+   const result=await response.json() as {work?:{state:string;revokedAt?:string|null}[]};
+   if(!Array.isArray(result.work))throw Error();publish(setVendor,result.work.filter(row=>row.state==='proof_submitted'&&row.revokedAt===null).length);
+  })().catch(()=>publish(setVendor));
+  return()=>controller.abort();
+ },[tenantId,access,revision,hidden]);
+ const nativeReady=!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
+ const active=ops.records.filter(row=>row.tenantId===tenantId&&row.kind==='maintenance'&&row.status!=='accepted');
+ const count=(n:number):DailyCount=>nativeReady?{state:'ready',count:n}:ops.loading?dailyPending:{state:'unavailable'};
+ const items:{title:string;description:string;result:DailyCount;view:DailyView;action:string}[]=[
+  {title:'New private reports',description:'Route unassigned reports to an eligible reviewer. No private descriptions are loaded here.',result:routing,view:'routing',action:'Open unassigned case routing'},
+  {title:'Maintenance assignments',description:'Open reported work needing a responsible staff member or vendor.',result:count(active.filter(row=>row.status==='reported').length),view:'assign',action:canWrite?'Assign reported maintenance':'View reported maintenance'},
+  {title:'Maintenance scheduling',description:'Open assigned work needing a scheduled work date.',result:count(active.filter(row=>row.status==='assigned').length),view:'schedule',action:canWrite?'Schedule assigned maintenance':'View assigned maintenance'},
+  {title:'Maintenance completion review',description:'Inspect current work awaiting independent acceptance.',result:count(active.filter(row=>row.status==='awaiting_acceptance').length),view:'accept',action:'Open maintenance acceptance desk'},
+ ];
+ if(access.canReview)items.push({title:'My private reviews',description:'Review reports already assigned to this login.',result:review,view:'review',action:'Open my assigned reviews'});
+ if(access.canDispatchVendorWork)items.push({title:'Vendor proof review',description:'Inspect submitted proof from current, non-revoked assignments.',result:vendor,view:'dispatch',action:'Open vendor proof desk'});
+ const visible=!hidden&&getActiveTenantId()===tenantId;
+ return <section aria-label="Daily property work desk" style={{...card,gap:space.md}}>
+  <header><small>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0'}}>What needs attention?</h1><p>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
+  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
+  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:<div style={split}>{items.map(item=><article key={item.title} style={{...card,borderInlineStart:'3px solid #0f766e'}}>
+   <h2 style={{fontSize:'1rem',margin:0}}>{item.title}</h2>
+   <strong style={{fontSize:'1.5rem'}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
+   <p style={{margin:0,color:semantic.textMuted}}>{item.description}</p>
+   <button type="button" style={buttonStyles.secondary} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
+  </article>)}</div>}
+  {visible&&canWrite&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen('preventive');}}>Open preventive scheduling</button>}
+ </section>;
 }
 
 
