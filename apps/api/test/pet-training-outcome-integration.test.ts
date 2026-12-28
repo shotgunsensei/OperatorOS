@@ -70,6 +70,17 @@ test('signed acknowledged training plan reconciles only actual completed measure
   check(await call('POST',outcome,worker,review),404);check(await call('POST',outcome,other,review),404);
   const reviewed=check(await call('POST',outcome,manager,review),201);assert.equal(reviewed.state,'reviewed');assert.equal(reviewed.review.decision,'followup_required');
   assert.deepEqual(check(await call('POST',outcome,manager,review),200),reviewed);assert.equal(check(await call('GET',outcomeUrl,worker),200).review.decision,'followup_required');
+  const workerReturned=check(await call('GET',outcomeUrl,worker),200);assert.equal(workerReturned.canCorrect,true);
+  const correction={...pin,action:'correct',planId:before.planId,resultId:result.result.id,reviewId:reviewed.review.id,sourceDigest:before.sourceDigest,
+   correctedOutcome:'measured_planned_goal',reason:'practice_adjustment_needed',nextAction:'adapt_practice',confirmed:true};
+  check(await call('POST',outcome,manager,correction),404);
+  check(await call('POST',outcome,worker,{...correction,correctedOutcome:'adapted_session',reason:'correct_nonmeasurement_disposition'}),404);
+  const amended=check(await call('POST',outcome,worker,correction),201);assert.equal(amended.correction.nextAction,'adapt_practice');assert.deepEqual(amended.result,result.result);assert.deepEqual(amended.review,reviewed.review);
+  assert.deepEqual(check(await call('POST',outcome,worker,correction),200),amended);
+  const rereview={...pin,action:'rereview',planId:before.planId,resultId:result.result.id,reviewId:reviewed.review.id,correctionId:amended.correction.id,sourceDigest:before.sourceDigest,decision:'record_reviewed',confirmed:true};
+  check(await call('POST',outcome,worker,rereview),404);check(await call('POST',outcome,manager,{...rereview,correctionId:result.result.id}),404);
+  const final=check(await call('POST',outcome,manager,rereview),201);assert.equal(final.finalReview.decision,'record_reviewed');assert.deepEqual(final.correction,amended.correction);
+  assert.deepEqual(check(await call('POST',outcome,manager,rereview),200),final);
   const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,completedNext.id));assert.equal(same.version,completedNext.version);assert.deepEqual(same.data,completedNext.data);
   const ordinary=check(await call('GET',ops),200).records;assert.equal(ordinary.find((r:any)=>r.id===goal.id).status,'working');assert.equal(ordinary.some((r:any)=>r.kind.startsWith('private_training_followup')),false);
   // A later completed session without matching native measurement cannot claim measured training.
@@ -82,7 +93,12 @@ test('signed acknowledged training plan reconciles only actual completed measure
   assert.equal(tv.measurement,null);
   const taction={...tkey,action:'record',planId:tv.planId,sourceDigest:tv.sourceDigest,confirmed:true};
   check(await call('POST',outcome,worker,{...taction,outcome:'measured_planned_goal'}),404);
-  assert.equal(check(await call('POST',outcome,worker,{...taction,outcome:'adapted_session'}),201).result.outcome,'adapted_session');
+  const tresult=check(await call('POST',outcome,worker,{...taction,outcome:'adapted_session'}),201);
+  assert.equal(tresult.result.outcome,'adapted_session');
+  const tr=check(await call('POST',outcome,manager,{...tkey,action:'review',planId:tv.planId,resultId:tresult.result.id,sourceDigest:tv.sourceDigest,decision:'followup_required',confirmed:true}),201);
+  const tc={...tkey,action:'correct',planId:tv.planId,resultId:tresult.result.id,reviewId:tr.review.id,sourceDigest:tv.sourceDigest,correctedOutcome:'not_performed',reason:'correct_nonmeasurement_disposition',nextAction:'repeat_same_goal',confirmed:true};
+  check(await call('POST',outcome,worker,{...tc,reason:'clarify_observation'}),404);
+  const corrected=check(await call('POST',outcome,worker,tc),201);assert.equal(corrected.result.outcome,'adapted_session');assert.equal(corrected.correction.correctedOutcome,'not_performed');assert.equal(corrected.measurement,null);
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
