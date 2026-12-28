@@ -380,3 +380,53 @@ export async function applyPunchWalkthrough(s:Scope,input:WalkInput,requestId:st
     return {receipt:walkReceipt(record),replayed:false};
   });
 }
+
+// Cross-job daily desk: same native punch rows, with no unassigned worker visibility.
+type AgendaScope=Omit<Scope,'projectId'>;
+type AgendaRow={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;submittedBy:string|null};
+export async function listPunchAgenda(s:AgendaScope){
+  const result=await db.execute<AgendaRow>(sql`
+    SELECT punch.id,job.id AS "projectId",job.title AS "jobTitle",punch.title,punch.version,punch.status,
+      punch.data->>'location' AS location,punch.data->>'trade' AS trade,punch.data->>'assigneeId' AS "assigneeId",
+      punch.data->>'instructions' AS instructions,punch.data->>'beforeReference' AS "beforeReference",
+      punch.data->>'afterReference' AS "afterReference",punch.data->>'reviewNote' AS "reviewNote",punch.data->>'submittedBy' AS "submittedBy"
+    FROM module_workflow_items punch JOIN module_workflow_items job ON job.id::text=punch.data->>'projectId'
+    WHERE punch.tenant_id=${s.tenantId} AND punch.module_slug=${slug} AND punch.item_type=${kind} AND punch.deleted_at IS NULL
+      AND job.tenant_id=punch.tenant_id AND job.module_slug=punch.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
+      AND punch.status IN ('open','rework','ready') AND (${s.manager} OR punch.data->>'assigneeId'=${s.actorId})
+    ORDER BY CASE WHEN punch.status='rework' THEN 0 WHEN punch.status='ready' THEN 1 ELSE 2 END,punch.created_at,punch.id LIMIT 201`);
+  const rows=result.rows.slice(0,200).map(({submittedBy,...r})=>({...r,canSubmit:r.assigneeId===s.actorId&&['open','rework'].includes(r.status),
+    canReview:s.manager&&r.status==='ready'&&r.assigneeId!==s.actorId&&submittedBy!==s.actorId}));
+  return {rows,truncated:result.rows.length>200};
+}
+export async function listPunchAgendaProof(s:Scope,id:string,version:number){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
+    if(!row||row.data.assigneeId!==s.actorId)throw missing();
+    if(row.version!==version||!['open','rework'].includes(row.status))throw blocked('The assignment changed. Refresh the daily desk.');
+    const before=await resolveProof(tx,s,String(row.data.beforeEvidenceId));
+    let minimum=before.recordedAt;
+    if(row.status==='rework')minimum=Math.max(minimum,(await resolveProof(tx,s,String(row.data.lastReturnedEvidenceId))).recordedAt);
+    for(const marker of [{id:row.data.lastReopenId,kind:decisionType,state:'reopened'},{id:row.data.lastHandoffId,kind:handoffType,state:'recorded'}]){
+      if(!marker.id)continue;
+      const result=await tx.execute<{recordedAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "recordedAt"
+        FROM ${items} WHERE ${privateRows(s)} AND ${items.itemType}=${marker.kind} AND ${items.status}=${marker.state}
+        AND ${items.id}=${String(marker.id)} AND ${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'punchId'=${id}`);
+      if(!Number.isFinite(result.rows[0]?.recordedAt))throw blocked('The current assignment marker is unavailable.');
+      minimum=Math.max(minimum,result.rows[0].recordedAt);
+    }
+    const result=await tx.execute<{id:string;title:string;reference:string;observed:string}>(sql`
+      SELECT proof.id,proof.title,proof.data->>'reference' AS reference,proof.data->>'observed' AS observed
+      FROM module_workflow_items proof JOIN module_workflow_items inspection ON inspection.id::text=proof.data->>'inspectionId'
+      JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
+      WHERE proof.tenant_id=${s.tenantId} AND proof.module_slug=${slug} AND proof.created_by_user_id=${s.actorId}
+      AND proof.item_type='industry_v1:inspection_evidence' AND proof.status='recorded' AND proof.deleted_at IS NULL
+      AND proof.data->>'category' IN ('photo_reference','report_reference','correction') AND nullif(btrim(proof.data->>'reference'),'') IS NOT NULL
+      AND inspection.tenant_id=proof.tenant_id AND inspection.module_slug=proof.module_slug AND inspection.item_type='industry_v1:inspection' AND inspection.deleted_at IS NULL
+      AND permit.tenant_id=proof.tenant_id AND permit.module_slug=proof.module_slug AND permit.item_type='industry_v1:permit' AND permit.deleted_at IS NULL AND permit.data->>'projectId'=${s.projectId}
+      AND (extract(epoch FROM proof.created_at)*1000000)::double precision>${minimum} AND proof.data->>'observed'>=${before.observed}
+      ORDER BY proof.created_at DESC,proof.id LIMIT 101`);
+    return {id,version,proofs:result.rows.slice(0,100),truncated:result.rows.length>100};
+  });
+}
