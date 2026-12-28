@@ -323,6 +323,21 @@ test('signed field punch list preserves before and after references with indepen
     expectStatus(await call(owner,'POST',workerBatchPath,submissions),409);
     const reviewedQueue=expectStatus(await call(owner,'GET',desk),200).rows;
     assert.ok([batchA.id,batchB.id].every(id=>reviewedQueue.some((r:any)=>r.id===id&&r.canReview)));
+    const managerBatch={requestId:randomUUID(),items:[{id:batchA.id,projectId:project.id,expectedVersion:batchA.version+1,expectedAssigneeId:staff.id,decision:'accept',note:'Actual east repair independently verified.'},
+     {id:batchB.id,projectId:neighboring.id,expectedVersion:batchB.version+1,expectedAssigneeId:staff.id,decision:'return',note:'Actual west reference requires correction.'}]};
+    const managerReviewPath=desk+'/manager-review',managerApplyPath=desk+'/manager-apply';
+    expectStatus(await call(staff,'POST',managerReviewPath,managerBatch),403);
+    const managerBatchReview=expectStatus(await call(owner,'POST',managerReviewPath,managerBatch),200);
+    assert.deepEqual(managerBatchReview.selected.map((r:any)=>[r.before.id,r.after.id]),[[batchBeforeA.id,proofA.id],[batchBeforeB.id,proofB.id]]);
+    expectStatus(await call(owner,'POST',managerApplyPath,{input:managerBatch,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',punch),200).records.find((r:any)=>r.id===batchA.id).status,'ready');
+    const managerBatchSaved=expectStatus(await call(owner,'POST',managerApplyPath,{input:managerBatch,expectedSha256:managerBatchReview.sha256}),201);
+    const managerBatchReplay=expectStatus(await call(owner,'POST',managerApplyPath,{input:managerBatch,expectedSha256:managerBatchReview.sha256}),200);
+    assert.deepEqual(managerBatchSaved.receipt,managerBatchReplay.receipt);
+    assert.deepEqual(managerBatchSaved.receipt.items.map((r:any)=>[r.id,r.status]),[[batchA.id,'accepted'],[batchB.id,'rework']]);
+    const returnedBatchItem=expectStatus(await call(staff,'GET',otherPunch),200).records.find((r:any)=>r.id===batchB.id);
+    assert.equal(returnedBatchItem.canSubmit,true);
+    expectStatus(await call(staff,'PATCH',otherPunch+'/'+batchB.id,{action:'submit',expectedVersion:returnedBatchItem.version,afterEvidenceId:proofB.id}),409);
   }finally{
     await app.close();
     for(const membership of memberships){
