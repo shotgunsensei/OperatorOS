@@ -284,11 +284,20 @@ test('signed subcontractor work orders bind current same-job crew assignment and
       expectStatus(await call(owner,'POST',completion,report),403);expectStatus(await call(staff,'POST',completion,{...report,expectedBasisSha256:'0'.repeat(64)}),409);
       const race=await Promise.all([call(staff,'POST',completion,report),call(staff,'POST',completion,report)]);assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);const first=race[0].json().receipt;assert.deepEqual(race[1].json().receipt,first);
       const review=expectStatus(await call(owner,'GET',completion),200);assert.equal(review.canReview,true);
+      const reviewDesk='/subcontractor-completion-reviews';
+      expectStatus(await call(staff,'GET',reviewDesk),403);
+      expectStatus(await call(unassigned,'GET',reviewDesk),403);
+      const queue=await call(owner,'GET',reviewDesk);assert.equal(queue.headers['cache-control'],'private, no-store');
+      assert.deepEqual(expectStatus(queue,200).work.map((x:any)=>[x.id,x.projectId,x.receiptId]),[[work.id,actualJob.id,first.id]]);
+
       const returned={action:'return',requestId:randomUUID(),expectedBasisSha256:review.basisSha256,previousReceiptId:first.id,note:'Need exact verified fastener evidence.'};
       expectStatus(await call(staff,'POST',completion,returned),403);const sentBack=expectStatus(await call(owner,'POST',completion,returned),201).receipt;
+      assert.deepEqual(expectStatus(await call(owner,'GET',reviewDesk),200).work,[]);
       expectStatus(await call(staff,'POST',completion,{...report,requestId:randomUUID(),previousReceiptId:sentBack.id}),409);
       const corrected=expectStatus(await call(staff,'POST',completion,{...report,requestId:randomUUID(),previousReceiptId:sentBack.id,reference:'SCOPE-PROOF-2'}),201).receipt;
+      assert.equal(expectStatus(await call(owner,'GET',reviewDesk),200).work[0].receiptId,corrected.id);
       const verified=expectStatus(await call(owner,'POST',completion,{...returned,action:'verify',requestId:randomUUID(),previousReceiptId:corrected.id,note:'Independently checked the evidence reference.'}),201).receipt;
+      assert.deepEqual(expectStatus(await call(owner,'GET',reviewDesk),200).work,[]);
       const history=expectStatus(await call(staff,'GET',completion),200);assert.deepEqual(history.history.map((r:{id:string})=>r.id),[first.id,sentBack.id,corrected.id,verified.id]);assert.equal(history.canReport,false);
       assert.equal(expectStatus(await call(owner,'GET',orderPath),200).orders[0].version,acknowledged.version);
       const native=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===m.id);assert.equal(native.version,active.version);assert.equal(native.status,'in_progress');
