@@ -1,4 +1,5 @@
 import type {Pool} from 'pg';
+import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {databasePool,db} from '../../db.js';
@@ -85,5 +86,64 @@ export async function recordCateringPrepHandoff(s:Scope,lineNo:number,commandId:
       ON CONFLICT DO NOTHING RETURNING ${columns}`)).rows[0];
     if(!saved)throw reject('HANDOFF_CONFLICT');
     return {created:true,value:wire(saved)};
+  });
+}
+
+const batchLine=prepHandoffInput.pick({reviewRevision:true,readyUnits:true,shortfall:true}).extend({lineNo:z.number().int().min(1).max(20)}).strict();
+export const prepHandoffBatchInput=prepHandoffInput.pick({stationId:true,reference:true,internalOnly:true}).extend({
+  lines:z.array(batchLine).min(2).max(20).refine(lines=>new Set(lines.map(l=>l.lineNo)).size===lines.length)
+}).strict();
+type BatchInput=z.infer<typeof prepHandoffBatchInput>;
+function commandFor(s:Scope,batchId:string,input:BatchInput,lineNo:number){
+  if(lineNo===input.lines[0].lineNo)return batchId;
+  const b=createHash('sha256').update(JSON.stringify(['food-catering-handoff-batch-v1',s.tenant,s.inquiry,s.quote,s.actor,batchId,input,lineNo])).digest().subarray(0,16);
+  b[6]=(b[6]&15)|80;b[8]=(b[8]&63)|128;const hex=b.toString('hex');return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
+/** All selected physically received lines are sealed in one native transaction.
+ * Same lock as readiness and ordinary handoff, no financial or dispatch action. */
+export async function recordCateringPrepHandoffBatch(s:Scope,batchId:string,raw:BatchInput){
+  const input={...raw,lines:[...raw.lines].sort((a,b)=>a.lineNo-b.lineNo)};
+  return db.transaction(async tx=>{
+    const brief=await findBrief(tx,s,true);
+    const commands=input.lines.map(line=>{
+      const planned=brief.lines.find(l=>l.lineNo===line.lineNo);
+      if(!planned||line.readyUnits+line.shortfall!==planned.quantity)throw reject('HANDOFF_CHANGED');
+      return {...line,commandId:commandFor(s,batchId,input,line.lineNo)};
+    });
+    if(new Set(commands.map(c=>c.commandId)).size!==commands.length)throw reject('HANDOFF_CONFLICT');
+    type BatchSaved=Saved&{stamp:string;inquiryId:string;quoteId:string};
+    const batchCols=sql`${columns},recorded_at::text AS stamp,inquiry_id AS "inquiryId",quote_id AS "quoteId"`;
+    const exact=(rows:BatchSaved[],created:boolean)=>{
+      if(rows.length!==commands.length||new Set(rows.map(r=>r.stamp)).size!==1)throw reject('HANDOFF_CONFLICT');
+      const lines=commands.map(c=>{
+        const row=rows.find(r=>r.commandId===c.commandId);
+        if(!row||row.inquiryId!==s.inquiry||row.quoteId!==s.quote||row.actorId!==s.actor||row.lineNo!==c.lineNo||
+          row.stationId!==input.stationId||row.reference!==input.reference||row.reviewRevision!==c.reviewRevision||
+          row.readyUnits!==c.readyUnits||row.shortfall!==c.shortfall)throw reject('HANDOFF_CONFLICT');
+        const {stamp:_,inquiryId:__,quoteId:___,...value}=row;return wire(value);
+      });
+      return {created,value:{inquiryId:s.inquiry,quoteId:s.quote,batchId,lines}};
+    };
+    const prior=await tx.execute<BatchSaved>(sql`SELECT ${batchCols} FROM food_catering_prep_handoffs
+      WHERE tenant_id=${s.tenant} AND command_id IN (${sql.join(commands.map(c=>sql`${c.commandId}::uuid`),sql`,`)})`);
+    if(prior.rows.length)return exact(prior.rows,false);
+    const latest=await tx.execute<{lineNo:number;revision:number;state:string;shortfall:number|null;actor:string|null}>(sql`
+      SELECT DISTINCT ON(line_no) line_no AS "lineNo",revision,state,shortfall,actor_id AS actor FROM food_catering_prep_reviews
+      WHERE ${scope(s)} ORDER BY line_no,revision DESC`);
+    for(const c of commands){
+      const record=latest.rows.find(r=>r.lineNo===c.lineNo);
+      if(!record||record.revision!==c.reviewRevision||!['ready','shortage'].includes(record.state))throw reject('HANDOFF_CHANGED');
+      if(!record.actor||record.actor===s.actor)throw reject('HANDOFF_INDEPENDENT');
+      if((record.state==='ready'?0:record.shortfall)!==c.shortfall)throw reject('HANDOFF_CHANGED');
+    }
+    const station=(await tx.execute<{label:string}>(sql`SELECT label FROM food_register_stations WHERE tenant_id=${s.tenant}
+      AND id=${input.stationId} FOR SHARE`)).rows[0];
+    if(!station)throw reject('HANDOFF_NOT_FOUND');
+    const rows=await tx.execute<BatchSaved>(sql`INSERT INTO food_catering_prep_handoffs
+      (tenant_id,inquiry_id,quote_id,line_no,readiness_revision,command_id,station_id,station_label,ready_units,shortfall,reference,actor_id)
+      VALUES ${sql.join(commands.map(c=>sql`(${s.tenant},${s.inquiry}::uuid,${s.quote}::uuid,${c.lineNo},${c.reviewRevision},${c.commandId}::uuid,
+      ${input.stationId},${station.label},${c.readyUnits},${c.shortfall},${input.reference},${s.actor})`),sql`,`)}
+      ON CONFLICT DO NOTHING RETURNING ${batchCols}`);
+    return exact(rows.rows,true);
   });
 }

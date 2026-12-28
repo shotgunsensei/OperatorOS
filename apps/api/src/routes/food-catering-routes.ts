@@ -6,7 +6,7 @@ import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPla
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness,cateringPrepBatch} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness,recordCateringPrepBatch} from '../lib/industry/food-catering-readiness.js';
-import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
+import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff,prepHandoffBatchInput,recordCateringPrepHandoffBatch} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
 import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance,readCateringInvoiceDraft} from '../lib/industry/food-catering-witnessed-acceptance.js';
@@ -130,6 +130,14 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const p=readiness.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await listCateringPrepHandoffs({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(handoffEnabled)app.put(handoffPath+'/batch/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.extend({commandId:cateringId}).safeParse(request.params),b=prepHandoffBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringPrepHandoffBatch({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);
+    }catch(e){return fail(request,reply,e);}
   });
   if(handoffEnabled)app.put(handoffPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
