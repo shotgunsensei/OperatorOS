@@ -43,6 +43,7 @@ import {
 } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
+import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
 import { GARAGE_COVERS, GARAGE_STYLES, DEFAULT_GARAGE_APPEARANCE, garageAppearanceScope, readGarageAppearance, saveGarageAppearance, type GarageAppearance } from './torqueshed-profile-appearance';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -524,7 +525,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'community' && <TorqueShedCommunityPanel canWrite={canWriteModule} canManage={canManageModule} />}
       {route.area === 'journal' && <TorqueShedJournalPanel builds={builds} canWrite={canWriteModule} />}
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
-      {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
+      {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} userId={user?.id} tenantId={activeTenant?.id ?? user?.currentTenantId} canWrite={canWriteModule} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
       {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} />}
 
@@ -1254,8 +1255,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
 type TorqueCreditLedger = Awaited<ReturnType<typeof moduleShellApi.torqueshed.getTokenLedger>>;
 
-function TorqueProfilePanel({ email, organization, garageHref, journalHref, preferenceScope }: {
-  email: string; organization: string; garageHref: string; journalHref: string; preferenceScope: string | null;
+function TorqueProfilePanel({ email, organization, garageHref, journalHref, preferenceScope, userId, tenantId, canWrite, vehicleHref }: {
+  email: string; organization: string; garageHref: string; journalHref: string; preferenceScope: string | null;userId?:string|null;tenantId?:string|null;canWrite:boolean;vehicleHref:(id:string)=>string;
 }) {
   const [appearance, setAppearance] = useState<GarageAppearance>(DEFAULT_GARAGE_APPEARANCE);
   const [styleNotice, setStyleNotice] = useState('');
@@ -1335,6 +1336,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>
+      {preferenceScope&&userId&&tenantId&&<TorqueShedFeatureGarage key={preferenceScope} userId={userId} tenantId={tenantId} scope={preferenceScope} appearance={appearance} garageHref={garageHref} vehicleHref={vehicleHref} canWrite={canWrite}/>}
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Your TorqueShed account</h2>
         <p style={{ color: semantic.textMuted }}>TorqueShed uses your OperatorOS sign-in, so you do not need a second account or password.</p>

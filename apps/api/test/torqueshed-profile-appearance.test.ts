@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { garageAppearanceScope, readGarageAppearance, saveGarageAppearance, GARAGE_COVERS, GARAGE_STYLES } from '../../web/src/components/module-shells/torqueshed-profile-appearance.js';
+import { garageAppearanceScope, readGarageAppearance, saveGarageAppearance, readFeaturedVehicle, saveFeaturedVehicle, GARAGE_COVERS, GARAGE_STYLES } from '../../web/src/components/module-shells/torqueshed-profile-appearance.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -43,4 +43,14 @@ test('cover and accent options are distinct and contain only local approved medi
   assert.equal(new Set(GARAGE_COVERS.map(cover => cover.id)).size, 5);
   assert.equal(new Set(GARAGE_STYLES.map(style => style.name)).size, 6);
   assert.ok(GARAGE_COVERS.every(cover => /^\/app-brand\/torqueshed-[a-z-]+\.webp$/.test(cover.image)));
+});
+
+
+test('featured ride preference retains only an opaque exact account/tenant native vehicle ID',()=>{
+ const storage=memoryStorage(),owner=garageAppearanceScope('owner-a','tenant-a'),other=garageAppearanceScope('owner-b','tenant-a'),otherTenant=garageAppearanceScope('owner-a','tenant-b');
+ const id='12345678-1234-1234-1234-123456789abc';
+ assert.equal(saveFeaturedVehicle(storage,owner,id),true);assert.equal(readFeaturedVehicle(storage,owner),id);
+ assert.equal(readFeaturedVehicle(storage,other),null);assert.equal(readFeaturedVehicle(storage,otherTenant),null);
+ assert.equal(saveFeaturedVehicle(storage,owner,'https://untrusted.example/vehicle'),false);assert.equal(readFeaturedVehicle(storage,owner),id);
+ assert.equal(saveFeaturedVehicle(storage,null,id),false);assert.equal(saveFeaturedVehicle(storage,owner,null),true);assert.equal(readFeaturedVehicle(storage,owner),null);
 });
