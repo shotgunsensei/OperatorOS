@@ -10,9 +10,9 @@ import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
 const base='/api/modules/church-ops/industry-operations/free-events';
 type Event={id:string;title:string;date:string;time:string;location:string;version:number;status:'open'|'closed';
-  registrationStatus:'confirmed'|'waitlisted'|null;registrationId:string|null;registrationVersion?:number|null;seatCount?:number|null;capacity?:number};
+  registrationStatus:'confirmed'|'waitlisted'|null;registrationId:string|null;registrationVersion?:number|null;seatCount?:number|null;capacity?:number;household?:boolean};
 type Registration={id:string;version:number;status:'confirmed'|'waitlisted';userId:string;seatCount?:number};
-type Command={eventId:string;eventVersion:number;requestId:string}&({action:'register'|'cancel'}|{action:'register-cohort';seatCount:number;adultLeadAttested:true;confirmed:true}|{action:'cancel-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;confirmed:true});
+type Command={eventId:string;eventVersion:number;requestId:string}&({action:'register'|'cancel'}|{action:'register-cohort';seatCount:number;adultLeadAttested:true;confirmed:true}|{action:'cancel-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;confirmed:true}|{action:'reduce-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;newSeatCount:number;adultLeadAttested:true;confirmed:true});
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
 async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   if(getActiveTenantId()!==tenant)throw new Error('Select this organization again.');
@@ -158,12 +158,13 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
 export default function ChurchFreeEventMember() {
   const [events,setEvents]=useState<Event[]|null>(null),[tenant,setTenant]=useState('');
   const [cohortAvailable,setCohortAvailable]=useState(false),[cohort,setCohort]=useState<Event|null>(null),[partySize,setPartySize]=useState(2),[adult,setAdult]=useState(false);
+  const [resize,setResize]=useState<Event|null>(null),[newSize,setNewSize]=useState(1);
   const [pending,setPending]=useState<Command|null>(null),[result,setResult]=useState(''),[error,setError]=useState('');
   const [working,setWorking]=useState(false),busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setEvents(null);setTenant('');setPending(null);setCohort(null);setCohortAvailable(false);setAdult(false);setResult('');setError('Organization changed. Load events again.');
+      setEvents(null);setTenant('');setPending(null);setCohort(null);setResize(null);setCohortAvailable(false);setAdult(false);setResult('');setError('Organization changed. Load events again.');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -186,17 +187,19 @@ export default function ChurchFreeEventMember() {
     if(!pending)return;
     try {
       let receipt:{receiptId:string;status:string;seatCount?:number};
-      try{receipt=await request(tenant,'/request',pending);}catch(e){if(pending.action!=='register-cohort'&&pending.action!=='cancel-cohort'||e instanceof Failure&&[400,403,404,409].includes(e.status))throw e;
-       const saved=await request<{receiptId:string;status:string;requestId:string;eventId:string;eventVersion:number;action:string;seatCount:number}>(tenant,'/household-receipt/'+pending.requestId);
-       if(saved.requestId!==pending.requestId||saved.eventId!==pending.eventId||saved.eventVersion!==pending.eventVersion||saved.action!==pending.action||saved.seatCount!==pending.seatCount)throw Error('Original reservation receipt not confirmed.');receipt=saved;
+      const household=pending.action==='register-cohort'||pending.action==='cancel-cohort'||pending.action==='reduce-cohort';
+      const expectedSeats=pending.action==='reduce-cohort'?pending.newSeatCount:household?pending.seatCount:undefined;
+      try{receipt=await request(tenant,'/request',pending);}catch(e){if(!household||e instanceof Failure&&[400,403,404,409].includes(e.status))throw e;
+       const saved=await request<{receiptId:string;status:string;requestId:string;eventId:string;eventVersion:number;action:string;seatCount:number;previousSeatCount?:number;registrationId?:string;registrationVersion?:number;expectedStatus?:string;resultRegistrationVersion?:number}>(tenant,'/household-receipt/'+pending.requestId);
+       if(saved.requestId!==pending.requestId||saved.eventId!==pending.eventId||saved.eventVersion!==pending.eventVersion||saved.action!==pending.action||saved.seatCount!==expectedSeats||pending.action==='reduce-cohort'&&(saved.previousSeatCount!==pending.seatCount||saved.registrationId!==pending.registrationId||saved.registrationVersion!==pending.registrationVersion||saved.expectedStatus!==pending.expectedStatus||![pending.registrationVersion+1,pending.registrationVersion+2].includes(saved.resultRegistrationVersion??0)))throw Error('Original reservation receipt not confirmed.');receipt=saved;
       }
-      if((pending.action==='register-cohort'||pending.action==='cancel-cohort')&&receipt.seatCount!==pending.seatCount)throw Error('Exact household seat count was not verified.');
+      if(household&&receipt.seatCount!==expectedSeats)throw Error('Exact household seat count was not verified.');
       if(!receipt.receiptId)throw new Error('The response was not confirmed.');
-      setPending(null);setCohort(null);setAdult(false);
+      setPending(null);setCohort(null);setResize(null);setAdult(false);
       setResult('Request recorded: '+receipt.status+(receipt.seatCount?'; '+receipt.seatCount+' seats':'')+'. Receipt '+receipt.receiptId);
       await refresh();
     } catch(e) {
-      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setEvents(null);setCohort(null);setAdult(false);throw e;}
+      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setEvents(null);setCohort(null);setResize(null);setAdult(false);throw e;}
       throw new Error('Could not confirm the result. Retry this same request before taking a different action.');
     }
   }
@@ -208,14 +211,25 @@ export default function ChurchFreeEventMember() {
     {events?.length===0&&<p>No organization events to show.</p>}
     {events?.map(row=><article key={row.id} aria-label={row.title}>
       <h2>{row.title}</h2><p>{row.date} at {row.time} · {row.location} · {row.status==='closed'?'Registration closed':'Registration open'}</p>
-      {row.registrationStatus&&<p>Your registration: {row.registrationStatus}{(row.seatCount??1)>1?` · Household ${row.seatCount} seats`:''}</p>}
-      {(row.registrationStatus||row.status==='open')&&<button type="button" disabled={working||!!pending||!!cohort} onClick={()=>{
+      {row.registrationStatus&&<p>Your registration: {row.registrationStatus}{(row.household||(row.seatCount??1)>1)?` · Household ${row.seatCount} seats`:''}</p>}
+      {(row.registrationStatus||row.status==='open')&&<button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{
         const exact={eventId:row.id,eventVersion:row.version,requestId:crypto.randomUUID()};
-        if(row.registrationStatus&&(row.seatCount??1)>1){if(!row.registrationId||!row.registrationVersion||!row.seatCount)return;setPending({...exact,action:'cancel-cohort',registrationId:row.registrationId,registrationVersion:row.registrationVersion,expectedStatus:row.registrationStatus,seatCount:row.seatCount,confirmed:true});}
+        if(row.registrationStatus&&(row.household||(row.seatCount??1)>1)){if(!row.registrationId||!row.registrationVersion||!row.seatCount)return;setPending({...exact,action:'cancel-cohort',registrationId:row.registrationId,registrationVersion:row.registrationVersion,expectedStatus:row.registrationStatus,seatCount:row.seatCount,confirmed:true});}
         else setPending({...exact,action:row.registrationStatus?'cancel':'register'});
       }}>{row.registrationStatus?'Review cancellation':'Request a free seat'}</button>}
-      {cohortAvailable&&row.status==='open'&&!row.registrationStatus&&(row.capacity??1)>=2&&<button type="button" disabled={working||!!pending||!!cohort} onClick={()=>{setCohort(row);setPartySize(2);setAdult(false);}}>Request household seats</button>}
+      {cohortAvailable&&row.status==='open'&&!row.registrationStatus&&(row.capacity??1)>=2&&<button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setCohort(row);setPartySize(2);setAdult(false);}}>Request household seats</button>}
+      {cohortAvailable&&row.status==='open'&&row.registrationStatus&&(row.seatCount??1)>1&&row.registrationId&&row.registrationVersion&&
+      <button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setResize(row);setNewSize(Math.max(1,(row.seatCount??2)-1));setAdult(false);}}>Reduce household seats</button>}
     </article>)}
+    {resize&&!pending&&<section aria-label="Review reduced household seats" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
+      <h3>{resize.title}: reduce {resize.seatCount} household seats</h3><p>Keep one seat for yourself and release only the extra seats you no longer need. Your original queue position is preserved. The existing whole-party FIFO queue may fill available seats; no increase or companion identity is allowed.</p>
+      <label>Smaller total including you <select style={{minHeight:44,width:'100%'}} value={newSize} onChange={e=>{setNewSize(Number(e.target.value));setAdult(false);}}>{Array.from({length:(resize.seatCount??2)-1},(_,i)=>i+1).map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+      <label><input type="checkbox" checked={adult} onChange={e=>setAdult(e.target.checked)}/> I am the adult lead and confirm these seats are no longer needed.</label>
+      <button type="button" disabled={!adult||working} onClick={()=>{if(!resize.registrationId||!resize.registrationVersion||!resize.registrationStatus||!resize.seatCount)return;
+        setPending({eventId:resize.id,eventVersion:resize.version,requestId:crypto.randomUUID(),action:'reduce-cohort',registrationId:resize.registrationId,registrationVersion:resize.registrationVersion,expectedStatus:resize.registrationStatus,seatCount:resize.seatCount,newSeatCount:newSize,adultLeadAttested:true,confirmed:true});
+      }}>Review exact reduced household</button>
+      <button type="button" disabled={working} onClick={()=>{setResize(null);setAdult(false);}}>Keep current household seats</button>
+    </section>}
     {cohort&&!pending&&<section aria-label="Review household reservation" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
       <h3>{cohort.title} · Household reservation</h3><p>Reserve the total number of places for your group, including yourself. No names, ages, contacts or information about companions is collected. If all places are not available, your entire household waits together.</p>
       <label>Total seats including you <select style={{minHeight:44,width:'100%'}} value={partySize} onChange={e=>{setPartySize(Number(e.target.value));setAdult(false);}}>{Array.from({length:Math.min(6,cohort.capacity??2)-1},(_,i)=>i+2).map(n=><option key={n} value={n}>{n}</option>)}</select></label>
@@ -224,8 +238,8 @@ export default function ChurchFreeEventMember() {
       <button type="button" style={{minHeight:44}} onClick={()=>{setCohort(null);setAdult(false);}}>Cancel household review</button>
     </section>}
     {pending&&<section aria-label="Confirm event request">
-      <p>{pending.action==='register-cohort'?`Request all ${pending.seatCount} household seats together. No individual companion data is collected.`:pending.action==='cancel-cohort'?`Cancel the entire ${pending.seatCount}-seat household request? This releases all confirmed places if any.`:pending.action==='register'?'Request one seat for your account. You may be waitlisted.':'This cancels your seat or waitlist place.'}</p>
-      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same request':pending.action==='register'||pending.action==='register-cohort'?'Confirm request':'Confirm cancellation'}</button>
+      <p>{pending.action==='register-cohort'?`Request all ${pending.seatCount} household seats together. No individual companion data is collected.`:pending.action==='cancel-cohort'?`Cancel the entire ${pending.seatCount}-seat household request? This releases all confirmed places if any.`:pending.action==='reduce-cohort'?`Reduce your household from ${pending.seatCount} to ${pending.newSeatCount} seats? This may promote the oldest eligible whole party.`:pending.action==='register'?'Request one seat for your account. You may be waitlisted.':'This cancels your seat or waitlist place.'}</p>
+      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same request':pending.action==='reduce-cohort'?'Confirm fewer seats':pending.action==='register'||pending.action==='register-cohort'?'Confirm request':'Confirm cancellation'}</button>
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
     </section>}
   </main>;

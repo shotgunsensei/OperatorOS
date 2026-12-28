@@ -18,7 +18,8 @@ const requestBase=z.object({eventId:uuid,eventVersion:z.number().int().positive(
 const payload=z.discriminatedUnion('action',[
  requestBase.extend({action:z.literal('register')}),requestBase.extend({action:z.literal('cancel')}),
  requestBase.extend({action:z.literal('register-cohort'),seatCount:z.number().int().min(2).max(6),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
- requestBase.extend({action:z.literal('cancel-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(2).max(6),confirmed:z.literal(true)}),
+ requestBase.extend({action:z.literal('cancel-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(1).max(6),confirmed:z.literal(true)}),
+ requestBase.extend({action:z.literal('reduce-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(2).max(6),newSeatCount:z.number().int().min(1).max(5),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
 ]);
 const params=z.object({eventId:uuid}).strict();
 const capacityChangeKind='church_free_event_capacity_increase';
@@ -60,6 +61,7 @@ async function cohortLink(tx:Tx,actor:Actor,membershipId?:string){
  return roster?{membershipId:membership,identityLinkId:link.id}:null;
 }
 const countSeats=(data:Row['data'])=>{try{return churchRegistrationSeatCount(data);}catch{throw new Refusal(409,'Recorded seat count requires coordinator review.');}};
+const isCohort=(data:Row['data'])=>countSeats(data)>1||data.adultLeadAttested===true;
 async function event(tx:Tx,actor:Actor,eventId:string) {
   const [row]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event'),eq(items.id,eventId))).limit(1);
   if(!row||row.status==='draft')throw missing();
@@ -87,7 +89,7 @@ async function promote(tx:Tx,actor:Actor,selected:Row,maximum=200) {
   if(queue.length>200)throw new Refusal(409,'Waitlist requires coordinator review.');
   const next:Row[]=[];
   for(const row of queue){const seats=countSeats(row.data);
-   if(seats>1){if(!row.createdByUserId)continue;const original=await cohortLink(tx,{tenantId:actor.tenantId,userId:row.createdByUserId});if(!original||row.data.membershipId!==original.membershipId||row.data.identityLinkId!==original.identityLinkId||row.data.adultLeadAttested!==true)continue;}
+   if(isCohort(row.data)){if(!row.createdByUserId)continue;const original=await cohortLink(tx,{tenantId:actor.tenantId,userId:row.createdByUserId});if(!original||row.data.membershipId!==original.membershipId||row.data.identityLinkId!==original.identityLinkId||row.data.adultLeadAttested!==true)continue;}
    // Strict FIFO for eligible parties: do not split a household or allow a later single seat to leapfrog it.
    if(seats>available)break;next.push(row);available-=seats;if(!available)break;
   }
@@ -166,7 +168,7 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
           eq(items.status,'closed'),inArray(items.id,activeIds))):[];
         return {cohortAvailable,events:[...open,...closed].map(row=>{const mine=active.find(item=>item.data.eventId===row.id);
           return {id:row.id,title:row.title,date:row.data.date,time:row.data.time,location:row.data.location,
-            version:row.version,status:row.status,registrationStatus:mine?.status??null,registrationId:mine?.id??null,...(cohortAvailable||mine&&countSeats(mine.data)>1?{registrationVersion:mine?.version??null,seatCount:mine?countSeats(mine.data):null,capacity:Number(row.data.capacity)}:{})};
+            version:row.version,status:row.status,registrationStatus:mine?.status??null,registrationId:mine?.id??null,...(cohortAvailable||mine&&isCohort(mine.data)?{registrationVersion:mine?.version??null,seatCount:mine?countSeats(mine.data):null,capacity:Number(row.data.capacity),...(mine&&countSeats(mine.data)===1&&isCohort(mine.data)?{household:true}:{})}:{})};
         }).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.time).localeCompare(String(b.time)))};
       });
     } catch(e) {return fail(reply,e);}
@@ -175,15 +177,15 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.post(base+'/request',members,async(request,reply)=>{
     try {
       const actor=auth(request),input=payload.parse(request.body);
-      if(input.action==='register-cohort'||input.action==='cancel-cohort'){const r=request as unknown as {tenantContext:{viaPlatformRole?:boolean;status:string};authTokenFingerprint?:string};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();}
+      if(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'){const r=request as unknown as {tenantContext:{viaPlatformRole?:boolean;status:string};authTokenFingerprint?:string};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();}
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);const membership=await member(tx,actor);
         const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         if(prior) {
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw new Refusal(409,'This request reference was already used.');
-          if((input.action==='register-cohort'||input.action==='cancel-cohort')&&prior.data.membershipId!==membership)throw missing();
-          return {receiptId:prior.id,status:prior.data.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{seatCount:prior.data.seatCount}:{})};
+          if((input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort')&&prior.data.membershipId!==membership)throw missing();
+          return {receiptId:prior.id,status:prior.data.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{seatCount:input.action==='reduce-cohort'?prior.data.resultSeatCount:prior.data.seatCount}:{})};
         }
         const selected=await event(tx,actor,input.eventId);
         if(selected.version!==input.eventVersion)throw new Refusal(409,'This event changed. Refresh before continuing.');
@@ -192,10 +194,26 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
         let result:Row;
         if(input.action==='cancel'||input.action==='cancel-cohort') {
           if(!mine)throw missing();
-          if(input.action==='cancel'&&countSeats(mine.data)>1)throw new Refusal(409,'Review the exact household cancellation and current queue status.');
+          if(input.action==='cancel'&&isCohort(mine.data))throw new Refusal(409,'Review the exact household cancellation and current queue status.');
           if(input.action==='cancel-cohort'&&(mine.id!==input.registrationId||mine.version!==input.registrationVersion||mine.status!==input.expectedStatus||countSeats(mine.data)!==input.seatCount))throw new Refusal(409,'This household or its queue status changed. Review the current status before cancellation.');
-          if(input.action==='cancel-cohort'&&mine.data.membershipId!==membership)throw missing();
+          if(input.action==='cancel-cohort'&&(!isCohort(mine.data)||mine.data.membershipId!==membership))throw missing();
           result=await cancelRegistration(tx,actor,selected,mine);
+        } else if(input.action==='reduce-cohort'){
+          if(selected.status!=='open')throw new Refusal(409,'Only an open registration may reduce household seats.');
+          if(!mine||!isCohort(mine.data))throw missing();
+          if(input.newSeatCount>=input.seatCount||mine.id!==input.registrationId||mine.version!==input.registrationVersion||
+            mine.status!==input.expectedStatus||countSeats(mine.data)!==input.seatCount)throw new Refusal(409,'This household or its queue status changed. Review the exact current seats.');
+          const linked=await cohortLink(tx,actor,membership);
+          if(!linked||mine.data.membershipId!==linked.membershipId||mine.data.identityLinkId!==linked.identityLinkId||mine.data.adultLeadAttested!==true)throw missing();
+          const [changed]=await tx.update(items).set({data:{...mine.data,seatCount:input.newSeatCount},version:mine.version+1,updatedAt:new Date()})
+            .where(and(...registration(actor,selected.id),eq(items.id,mine.id),eq(items.version,mine.version),eq(items.status,mine.status))).returning();
+          if(!changed)throw new Refusal(409,'The exact household changed. No seats changed.');
+          // Preserve the original createdAt, household identity and FIFO position.
+          // Releasing space or reducing the head party runs the existing whole-party FIFO promotion.
+          await audit(tx,actor,changed,'church_free_event_household_reduced');
+          await promote(tx,actor,selected);
+          [result]=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.id,mine.id))).limit(1);
+          if(!result||countSeats(result.data)!==input.newSeatCount)throw new Refusal(409,'The reduced reservation could not be verified.');
         } else {
           if(selected.status!=='open')throw new Refusal(409,'Registration is closed.');
           if(mine)throw new Refusal(409,'You already have an active registration. Refresh to see its status.');
@@ -218,8 +236,8 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
         }
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:church_free_event_receipt',title:'Free event request receipt',status:'recorded',
-          data:{...input,status:result.status,registrationId:result.id,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{membershipId:membership}:{})}}).returning();
-        return {receiptId:receipt.id,status:result.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{seatCount:countSeats(result.data)}:{})};
+          data:{...input,status:result.status,registrationId:result.id,...(input.action==='reduce-cohort'?{resultSeatCount:countSeats(result.data),resultRegistrationVersion:result.version}:{}),...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{membershipId:membership}:{})}}).returning();
+        return {receiptId:receipt.id,status:result.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{seatCount:countSeats(result.data)}:{})};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -227,8 +245,8 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.get(base+'/household-receipt/:requestId',members,async(request,reply)=>{
     try{const actor=auth(request),p=z.object({requestId:uuid}).strict().parse(request.params);return await db.transaction(async tx=>{
       await lock(tx,actor.tenantId);const membership=await member(tx,actor);const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),eq(items.createdByUserId,actor.userId),eq(field('requestId'),p.requestId))).limit(2);
-      if(rows.length!==1||rows[0].data.membershipId!==membership||!['register-cohort','cancel-cohort'].includes(String(rows[0].data.action)))throw missing();const d=rows[0].data;
-      return {receiptId:rows[0].id,requestId:p.requestId,eventId:d.eventId,eventVersion:d.eventVersion,action:d.action,status:d.status,seatCount:d.seatCount};
+      if(rows.length!==1||rows[0].data.membershipId!==membership||!['register-cohort','cancel-cohort','reduce-cohort'].includes(String(rows[0].data.action)))throw missing();const d=rows[0].data;
+      return {receiptId:rows[0].id,requestId:p.requestId,eventId:d.eventId,eventVersion:d.eventVersion,action:d.action,status:d.status,seatCount:d.action==='reduce-cohort'?d.resultSeatCount:d.seatCount,...(d.action==='reduce-cohort'?{previousSeatCount:d.seatCount,registrationId:d.registrationId,registrationVersion:d.registrationVersion,resultRegistrationVersion:d.resultRegistrationVersion,expectedStatus:d.expectedStatus}:{})};
     });}catch(e){return fail(reply,e);}
   });
 
