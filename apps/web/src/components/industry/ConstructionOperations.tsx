@@ -609,7 +609,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
         {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
-        {canManage&&<ConstructionWarrantyClock key={'clock:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/>}
+        {canManage&&<ConstructionWarrantyClock key={'clock:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} openClaim={id=>{setJump({id});void reload();}}/>}
         <h3>Warranty callback queue</h3>
         <details className={bench.history}><summary>Coverage register ({history?.terms.length ?? 0})</summary>
           <p>Enter the actual dates and terms from a trade's warranty. Dates help triage callbacks; they do not determine whether a claim is covered.</p>

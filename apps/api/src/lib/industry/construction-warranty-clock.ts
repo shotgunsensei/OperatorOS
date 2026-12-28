@@ -74,3 +74,63 @@ export async function activateWarrantyClock(s:Scope,c:ClockChoice,requestId:stri
  const receiptSha256=hash(review);const [record]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Reviewed warranty clock activation',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,targetKey:review.target.key,requestId,commandHash,review:JSON.stringify(review),receiptSha256}}).returning();
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:record.id,action:'permit_warranty_clock_activated',metadata:{projectId:s.projectId,targetKind:review.target.kind,termId:review.term.id,sourceId:review.source.packet.id,startsOn:review.startsOn,endsOn:review.endsOn}});return {receipt:receipt(record),replayed:false};
 });}
+
+// Actual reported callback intake from a current written clock, not a coverage ruling.
+const callbackLinkType='construction_warranty_clock_callback_v1';
+export type ClockCallbackInput={activationId:string;activationSha256:string;title:string;reported:string;due:string;contact:string;note:string;reportReference:string};
+const callbackScope=(s:Scope)=>projectRows(s,callbackLinkType);
+async function callbackFacts(tx:Tx,s:Scope,c:ClockCallbackInput){
+ await project(tx,s);
+ const history=await activations(tx,s),selected=history.find(r=>r.id===c.activationId);
+ if(!selected)throw missing();
+ const basis=receipt(selected);
+ if(basis.receiptSha256!==c.activationSha256||history.find(r=>r.data.targetKey===selected.data.targetKey)?.id!==selected.id)throw blocked('The selected clock is no longer the latest recorded activation.');
+ const r=basis.review;
+ const written=(await terms(tx,s)).find(t=>t.id===r.term.id);
+ if(!written||hash(written)!==hash(r.term))throw blocked('The exact written clock term changed.');
+ const source=await verifiedSource(tx,s,r.source.packet.id,r.source.packet.digest);
+ const event=source.events.find(e=>e.id===r.event.id);
+ if(!event||hash(event)!==hash(r.event)||hash(source.handoff)!==hash(r.source.handoff))throw blocked('The original handoff or installation changed.');
+ if(r.target.kind==='asset'){
+  const current=(await assets(tx,s)).find(a=>a.id===r.target.asset?.id);
+  if(!current||hash(current)!==hash(r.target.asset))throw blocked('The selected equipment edition changed.');
+ }
+ if(!day(c.reported)||!day(c.due)||c.due<c.reported||c.reported>new Date().toISOString().slice(0,10))throw blocked('Enter the actual reported date and a follow-up date on or after it.');
+ const reportKey=c.reportReference.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+ const [prior]=await tx.select({id:items.id}).from(items).where(and(callbackScope(s),sql`${items.data}->>'reportKey'=${reportKey}`)).limit(1);
+ if(prior)throw blocked('This report reference already has a linked native callback. Open the existing report instead.');
+ const nativeData=constructionContract.warranty.parse({projectId:s.projectId,reported:c.reported,due:c.due,contact:c.contact,note:c.note,resolution:''});
+ try{constructionContract.warranty.validateState({status:'reported',data:nativeData});}catch{throw blocked('The reported callback dates or fields are invalid.');}
+ const dateFinding=c.reported<r.startsOn?'before_recorded_start':c.reported>r.endsOn?'after_recorded_end':'within_recorded_dates';
+ const review={projectId:s.projectId,activationId:basis.id,activationSha256:basis.receiptSha256,targetLabel:r.target.label,termReference:r.term.reference,
+  startsOn:r.startsOn,endsOn:r.endsOn,reported:c.reported,due:c.due,title:c.title,contact:c.contact,note:c.note,reportReference:c.reportReference,dateFinding,
+  legalCoverageDetermined:false,dispatchRecorded:false};
+ return {review:{...review,sha256:hash(review)},nativeData,reportKey};
+}
+export async function previewClockCallback(s:Scope,c:ClockCallbackInput){return db.transaction(async tx=>{await lock(tx,s);return {review:(await callbackFacts(tx,s,c)).review};});}
+function callbackReceipt(row:Row){
+ let snapshot;try{snapshot=JSON.parse(String(row.data.snapshot));}catch{throw blocked('The stored linked callback receipt could not be verified.');}
+ if(snapshot.projectId!==row.data.projectId||snapshot.activationId!==row.data.activationId||hash(snapshot)!==row.data.snapshotSha256||typeof row.data.claimId!=='string')throw blocked('The stored linked callback receipt could not be verified.');
+ return {id:row.id,requestId:String(row.data.requestId),claimId:row.data.claimId,recordedAt:row.createdAt.toISOString(),snapshot};
+}
+export async function createClockCallback(s:Scope,c:ClockCallbackInput,requestId:string,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,s);await project(tx,s);
+ const commandHash=hash({c,expectedSha256});
+ const [prior]=await tx.select().from(items).where(and(callbackScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('That callback request was already used.');return {receipt:callbackReceipt(prior),replayed:true};}
+ const reviewed=await callbackFacts(tx,s,c);
+ if(reviewed.review.sha256!==expectedSha256)throw blocked('The exact reported callback or current clock changed. Review again.');
+ const [claim]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:warranty',status:'reported',title:c.title,createdByUserId:s.actorId,data:reviewed.nativeData}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:claim.itemType,entityId:claim.id,action:slug+'_industry_created',metadata:{moduleSlug:slug,status:'reported'}});
+ // Native callback holds the report details. The historical link retains only
+ // reference, originating clock and exact date findings, not contact/note.
+ const {contact:_,note:__,...snapshot}=reviewed.review;
+ const [link]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:callbackLinkType,status:'recorded',title:'Reported native callback linked to written clock',createdByUserId:s.actorId,
+  data:{projectId:s.projectId,claimId:claim.id,activationId:c.activationId,requestId,commandHash,reportKey:reviewed.reportKey,snapshot:JSON.stringify(snapshot),snapshotSha256:hash(snapshot)}}).returning();
+ return {receipt:callbackReceipt(link),replayed:false};
+});}
+export async function readClockCallback(s:Scope,requestId:string){return db.transaction(async tx=>{
+ await project(tx,s);
+ const [row]=await tx.select().from(items).where(and(callbackScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)throw missing();return {receipt:callbackReceipt(row)};
+});}

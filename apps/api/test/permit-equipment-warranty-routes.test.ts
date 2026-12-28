@@ -211,6 +211,27 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     const copies=await Promise.all([call(owner,'POST',clock,request),call(owner,'POST',clock,request)]);assert.deepEqual(copies.map(r=>r.statusCode).sort(),[200,201]);
     const clockReceipt=copies[0].json().receipt;assert.deepEqual(copies[1].json().receipt,clockReceipt);
     expectStatus(await call(owner,'POST',clock,{...request,requestId:randomUUID()}),409);
+    const reportedInput={activationId:clockReceipt.id,activationSha256:clockReceipt.receiptSha256,title:'Synthetic HVAC callback',reported:eventDate,due:relDay(1),contact:'Synthetic verified contact',note:'Synthetic reported noisy air handler',reportReference:'REPORT-CLOCK-001'};
+    const callbackReview=clock+'/callback-review',callbackCreate=clock+'/callback-create';
+    expectStatus(await call(staff,'POST',callbackReview,reportedInput),404);
+    expectStatus(await call(owner,'POST',callbackReview,{...reportedInput,reported:relDay(1),due:relDay(2)}),409);
+    const callbackBasis=expectStatus(await call(owner,'POST',callbackReview,reportedInput),200).review;
+    assert.equal(callbackBasis.dateFinding,'within_recorded_dates');assert.equal(callbackBasis.legalCoverageDetermined,false);
+    const callbackCommand={input:reportedInput,requestId:randomUUID(),expectedSha256:callbackBasis.sha256,confirmedReportedOnly:true};
+    expectStatus(await call(owner,'POST',callbackCreate,{...callbackCommand,expectedSha256:'0'.repeat(64)}),409);
+    const callbackRace=await Promise.all([call(owner,'POST',callbackCreate,callbackCommand),call(owner,'POST',callbackCreate,callbackCommand)]);
+    assert.deepEqual(callbackRace.map(r=>r.statusCode).sort(),[200,201]);
+    const linked=callbackRace[0].json().receipt;assert.deepEqual(callbackRace[1].json().receipt,linked);
+    assert.equal(linked.snapshot.legalCoverageDetermined,false);assert.equal(linked.snapshot.dispatchRecorded,false);
+    assert.ok(!JSON.stringify(linked).includes(reportedInput.contact));assert.ok(!JSON.stringify(linked).includes(reportedInput.note));
+    const [nativeCallback]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linked.claimId));
+    assert.equal(nativeCallback.itemType,'industry_v1:warranty');assert.equal(nativeCallback.status,'reported');assert.equal(nativeCallback.data.projectId,neighborJob.id);assert.equal(nativeCallback.data.contact,reportedInput.contact);
+    assert.deepEqual(expectStatus(await call(owner,'GET',clock+'/callback-receipts/'+callbackCommand.requestId),200).receipt,linked);
+    expectStatus(await call(second,'GET',clock+'/callback-receipts/'+callbackCommand.requestId),404);
+    expectStatus(await call(owner,'POST',callbackReview,reportedInput),409);
+    const priorDate=expectStatus(await call(owner,'POST',callbackReview,{...reportedInput,reported:relDay(-1),reportReference:'REPORT-NEW-2'}),200).review;
+    assert.equal(priorDate.dateFinding,'before_recorded_start');assert.equal(priorDate.legalCoverageDetermined,false);
+
     const assetChoice={...choice,targetKind:'asset',assetEditionId:clockAsset.id};
     const assetReview=expectStatus(await call(owner,'POST',clock+'/review',assetChoice),200).review;assert.equal(assetReview.target.asset.id,clockAsset.id);
     const assetReceipt=expectStatus(await call(owner,'POST',clock,{choice:assetChoice,requestId:randomUUID(),expectedSha256:assetReview.sha256,confirmedInternalClock:true}),201).receipt;
@@ -220,6 +241,8 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     const correctionReview=expectStatus(await call(owner,'POST',clock+'/review',correctionChoice),200).review;assert.equal(correctionReview.previousId,clockReceipt.id);
     const corrected=expectStatus(await call(owner,'POST',clock,{choice:correctionChoice,requestId:randomUUID(),expectedSha256:correctionReview.sha256,confirmedInternalClock:true}),201).receipt;
     assert.equal(corrected.review.previousSha256,clockReceipt.receiptSha256);
+    expectStatus(await call(owner,'POST',callbackReview,{...reportedInput,reportReference:'REPORT-CLOCK-OLD'}),409);
+    assert.deepEqual(expectStatus(await call(owner,'POST',callbackCreate,callbackCommand),200).receipt,linked);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+neighborJob.id,{expectedVersion:neighborJob.version,data:{targetDate:'2026-12-29'}}),200);
     const historical=expectStatus(await call(owner,'GET',clock),200);assert.equal(historical.source,null);assert.equal(historical.activations.length,3);assert.deepEqual(historical.activations.find((r:{id:string})=>r.id===clockReceipt.id),clockReceipt);
     assert.deepEqual(expectStatus(await call(owner,'POST',clock,request),200).receipt,clockReceipt);
