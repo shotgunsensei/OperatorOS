@@ -30,6 +30,8 @@ type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
 type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
+type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
+type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
@@ -104,6 +106,10 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
   const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [batchSelection,setBatchSelection]=useState<string[]>([]);
+  const [batchReviewer,setBatchReviewer]=useState('');
+  const [batchConfirmed,setBatchConfirmed]=useState(false);
+  const [batchRetry,setBatchRetry]=useState<RoutingBatch|null>(null);
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
   const returnActive=useRef(false);
@@ -146,6 +152,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   },[load,run]);
 
   function refresh() {
+    setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);
     setSelected(null);setThread(null);setAnnouncement('');
     void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
@@ -204,7 +211,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   }
   function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
     event.preventDefault();
-    if(routingNeedsRefresh)return;
+    if(routingNeedsRefresh||batchRetry)return;
     const user=text(new FormData(event.currentTarget),'reviewer')||null;
     const same=user===item.reviewerId;
     const version=item.version+(same?0:1);
@@ -244,8 +251,42 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         return;
       }
       // After exact confirmation, never leave the old actionable row on a failed reload.
-      setOverview(null);
+      setOverview(null);setBatchSelection([]);setBatchConfirmed(false);
       setAnnouncement(same?(user?'Reviewer already assigned.':'Case already unassigned.'):user?'Reviewer assigned.':'Assignment removed.');
+      const next=await load(signal);
+      if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
+    });
+  }
+  function routeBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(routingNeedsRefresh||batchRetry||!batchConfirmed||!batchReviewer||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.reviewerId===null&&row.status!=='closed');
+    if(rows.length!==batchSelection.length){setRoutingNeedsRefresh(true);return;}
+    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitBatch(draft:RoutingBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<RoutingBatchReceipt>(tenantId,'/routing-batch'+reference(draft.requestId),signal,'PUT',
+          {reviewerId:draft.reviewerId,entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||saved.reviewerId!==draft.reviewerId||
+          !Array.isArray(saved.assignments)||saved.assignments.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.assignments.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1).length===1))
+          throw new Error('The exact routing batch receipt could not be verified.');
+        setBatchRetry(null);setBatchSelection([]);setBatchConfirmed(false);setOverview(null);
+        setAnnouncement('Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setBatchRetry(null);setBatchConfirmed(false);setRoutingNeedsRefresh(true);
+          if([401,403,404].includes(problem.status))setOverview(null);
+          throw problem;
+        }
+        setBatchRetry(draft);
+        throw new CaseError(503,'The exact batch outcome could not be confirmed. Recheck the same batch below without creating another assignment.');
+      }
       const next=await load(signal);
       if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
     });
@@ -450,22 +491,41 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         </details>}
       </section>
       <section style={card} aria-label="Case routing queue">
-      <label style={label}>Case queue<select value={routingFilter} disabled={busy} onChange={event=>{
-        setOverview(null);setAnnouncement('');setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+      <label style={label}>Case queue<select value={routingFilter} disabled={busy||Boolean(batchRetry)} onChange={event=>{
+        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':'unassigned');
       }}>
         <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
       {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
+      {routingFilter==='unassigned'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+        <h3 style={{margin:0}}>Route several cases together</h3>
+        <small>Choose 2–20 unassigned cases and one eligible reviewer. Every case is checked again; if any is unavailable, none are assigned. No report content or notifications.</small>
+        {overview.routing?.filter(row=>row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
+          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+            onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+          {' '+row.id+' — '+statuses[row.status]}
+        </label>)}
+        <label style={label}>Batch reviewer<select value={batchReviewer} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>{setBatchReviewer(event.target.value);setBatchConfirmed(false);}}>
+          <option value="">Select a reviewer</option>{reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm these exact assignments.</label>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||!batchConfirmed||!batchReviewer||batchSelection.length<2}>
+          Assign {batchSelection.length} selected cases together
+        </button>
+        {batchRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitBatch(batchRetry)}>Recheck same routing batch</button>}
+      </form>}
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh}>
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
           <option value="">No reviewer</option>
           {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
           {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh}>Save reviewer assignment</button>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>Save reviewer assignment</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>

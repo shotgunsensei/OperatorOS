@@ -310,6 +310,35 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     const writeAttempt=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+markers.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not rewrite a private return receipt'}});
     assert.equal(writeAttempt.statusCode,404,writeAttempt.body);
+    // Native routing batches are all-or-none, actor-bound, metadata-only and safely retryable.
+    const batchIds=[randomUUID(),randomUUID()];
+    for(const caseId of batchIds)assert.equal((await call('PUT','/'+caseId,resident,{unitId:unit.id,description:'Private batch report fixture, not manager content'})).statusCode,201);
+    const batchId=randomUUID(),batchPath='/routing-batch/'+batchId;
+    const batch={reviewerId:backupReviewer.id,entries:batchIds.map(id=>({id,expectedVersion:1})),confirmed:true};
+    assert.equal((await call('PUT',batchPath,resident,batch)).statusCode,403);
+    assert.equal((await call('PUT',batchPath,manager,{...batch,reviewerId:resident.id})).statusCode,404);
+    assert.equal((await call('PUT',batchPath,manager,{...batch,entries:[batch.entries[0],{...batch.entries[1],expectedVersion:2}]})).statusCode,409);
+    for(const caseId of batchIds)assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).statusCode,404);
+    const batchWrites=await Promise.all([call('PUT',batchPath,manager,batch),call('PUT',batchPath,manager,batch)]);
+    const expectedBatch={requestId:batchId,reviewerId:backupReviewer.id,assignments:[...batchIds].sort().map(id=>({id,version:2}))};
+    for(const saved of batchWrites){assert.equal(saved.statusCode,200,saved.body);assert.deepEqual(saved.json(),expectedBatch);}
+    for(const caseId of batchIds){
+      assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).statusCode,200);
+      assert.equal((await call('GET','/'+caseId+'/review',reviewer)).statusCode,404);
+      assert.equal((await call('GET','/'+caseId,resident)).json().version,2);
+    }
+    const batchAudit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit WHERE tenant_id=$1
+      AND actor_id=$2 AND case_id=ANY($3::uuid[]) AND event='reviewer_assigned' AND case_version=2`,[tenant,manager.id,batchIds]);
+    assert.equal(batchAudit.rows[0].n,2);
+    const batchMarkers=await databasePool.query<{id:string;data:Record<string,unknown>}>(`SELECT id,data FROM module_workflow_items
+       WHERE tenant_id=$1 AND item_type='private_hoa_case_batch_assignment_v1'`,[tenant]);
+    assert.equal(batchMarkers.rows.length,1);
+    assert.equal(batchMarkers.rows[0].data.requestId,batchId);
+    assert.deepEqual(Object.keys(batchMarkers.rows[0].data).sort(),['digest','requestId']);
+    assert.ok(!(await readGeneric(manager,'industry-operations')).body.includes(batchMarkers.rows[0].id));
+    assert.equal((await call('PUT',batchPath,manager,{...batch,reviewerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:2,reviewerId:null})).statusCode,200);
+    assert.equal((await call('PUT',batchPath,manager,batch)).statusCode,409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     assert.equal((await call('PUT',command,backupReviewer,{expectedVersion:6,returnConfirmed:true})).statusCode,403);
