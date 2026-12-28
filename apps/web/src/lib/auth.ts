@@ -3659,6 +3659,8 @@ export const foodRegisterApi = {
         action:command.action,revision:String(command.revision),commandId:command.commandId,
         ...(command.expectedActorId?{expectedActorId:command.expectedActorId}:{})
       }).toString()),
+  kitchenReadyBatch:(tenant:string,station:string,lane:FoodRegisterPrepLane,id:string,input:import('../components/industry/food-kitchen-ready-batch').KitchenReadyBatchInput)=>
+    foodRegisterFetch<import('../components/industry/food-kitchen-ready-batch').KitchenReadyBatchReceipt>(tenant,kitchenPath(station,lane)+'/ready-batches/'+encodeURIComponent(id),'PUT',input),
   actOnKitchenTicket:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
     foodRegisterFetch<FoodKitchenActionReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action','PUT',command),

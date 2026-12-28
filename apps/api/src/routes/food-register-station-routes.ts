@@ -8,7 +8,7 @@ import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pick
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
-import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
+import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
@@ -160,6 +160,12 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return {...saved,stationId,lane,drawerId,orderId,action:body.data.action,commandId:body.data.commandId,
         ...(body.data.expectedActorId?{actorId:scope.actorId}:{})};
     }
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/ready-batches/:commandId',write,async(request,reply)=>{
+    const p=kitchenPath.extend({commandId:identifier}).safeParse(request.params),b=kitchenReadyBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const out=await changeKitchenReadyBatch(kitchenScope(request),p.data.stationId,p.data.lane,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}
     catch(error){return errorResponse(request,reply,error);}
   });
   const privateExpedite=(request:FastifyRequest)=>!context(request).tenantContext.viaPlatformRole&&manager(request);
