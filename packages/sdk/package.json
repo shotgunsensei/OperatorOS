@@ -33,6 +33,10 @@
       "production": "./dist/church-volunteer-window.js",
       "default": "./src/church-volunteer-window.ts"
     },
+    "./church-role-material-packs": {
+      "production": "./dist/church-role-material-packs.js",
+      "default": "./src/church-role-material-packs.ts"
+    },
     "./church-resource-window": {
       "production": "./dist/church-resource-window.js",
       "default": "./src/church-resource-window.ts"

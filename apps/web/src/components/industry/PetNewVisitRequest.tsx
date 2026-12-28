@@ -26,8 +26,10 @@ type BookingDisposition={id:string;recordedAt:string;duration:number;state:'book
 const declineReasons={schedule_unavailable:'Requested schedule unavailable',service_unavailable:'Requested service unavailable',unable_to_accommodate:'Unable to accommodate the request'} as const;
 type DeclineReason=keyof typeof declineReasons;
 type Closure={id:string;reason:DeclineReason|'owner_withdrew';recordedAt:string;reviewId:string|null};
-type RequestView=Preference&{id:string;digest:string;recordedAt:string;state:'pending'|'reviewed_for_draft'|'declined'|'withdrawn';review:{id:string;recordedAt:string}|null;booking:BookingDisposition|null;closure?:Closure};
+type CorrectionReceipt={id:string;commandId:string;previousDigest:string;previousServiceType:Service;previousDate:string;previousTime:string;recordedAt:string};
+type RequestView=Preference&{id:string;digest:string;recordedAt:string;state:'pending'|'reviewed_for_draft'|'declined'|'withdrawn';review:{id:string;recordedAt:string}|null;booking:BookingDisposition|null;closure?:Closure;correction?:CorrectionReceipt};
 type Withdrawal={grantId:string;requestId:string;requestDigest:string;reviewId:string|null};
+type Correction=Preference&{grantId:string;requestId:string;requestDigest:string;commandId:string};
 const isDeclineReason=(v:unknown):v is DeclineReason=>typeof v==='string'&&Object.hasOwn(declineReasons,v);
 const canClose=(r:RequestView|null|undefined):r is RequestView=>!!r&&!r.booking&&(r.state==='pending'||r.state==='reviewed_for_draft');
 type Grant={grantId:string;expiresAt:string;preview:Preview;request:RequestView|null};
@@ -51,18 +53,22 @@ function bookingView(v:unknown):v is BookingDisposition|null{
  return !!b&&Object.keys(b).length===4&&uuid(b.id)&&iso(b.recordedAt)&&Number.isInteger(b.duration)&&b.duration>=5&&b.duration<=480&&
  ['booked_as_requested','cancelled','booking_changed'].includes(b.state);
 }
+const canCorrect=(r:RequestView|null|undefined):r is RequestView=>!!r&&r.state==='pending'&&!r.review&&!r.booking&&!r.correction;
 function reqView(v:unknown):v is RequestView|null{
  if(v===null)return true;const r=v as RequestView|null;
  if(!r||!uuid(r.id)||!hex(r.digest)||!date(r.preferredDate)||!time(r.preferredTime)||!isService(r.serviceType)||!iso(r.recordedAt))return false;
  const validReview=r.review===null||!!r.review&&Object.keys(r.review).length===2&&uuid(r.review.id)&&iso(r.review.recordedAt);
  if(!validReview||!bookingView(r.booking))return false;
+ const c=r.correction;
+ if(c&&(!uuid(c.id)||!uuid(c.commandId)||!hex(c.previousDigest)||c.previousDigest===r.digest||!isService(c.previousServiceType)||!date(c.previousDate)||!time(c.previousTime)||
+  !iso(c.recordedAt)||c.recordedAt!==r.recordedAt||Object.keys(c).length!==7))return false;
  if(r.state==='declined'||r.state==='withdrawn'){
   const c=r.closure;
-  return Object.keys(r).length===10&&r.booking===null&&!!c&&Object.keys(c).length===4&&uuid(c.id)&&iso(c.recordedAt)&&
+  return Object.keys(r).length===10+(r.correction?1:0)&&r.booking===null&&!!c&&Object.keys(c).length===4&&uuid(c.id)&&iso(c.recordedAt)&&
    c.reviewId===(r.review?.id??null)&&c.recordedAt>=(r.review?.recordedAt??r.recordedAt)&&
    (r.state==='declined'?isDeclineReason(c.reason):c.reason==='owner_withdrew');
  }
- return Object.keys(r).length===9&&(r.state==='pending'?r.review===null&&r.booking===null:r.state==='reviewed_for_draft'&&!!r.review);
+ return Object.keys(r).length===9+(c?1:0)&&(r.state==='pending'?r.review===null&&r.booking===null:r.state==='reviewed_for_draft'&&!!r.review);
 }
 function validGrant(v:unknown):v is Grant{
  const g=v as Grant|null;return !!g&&Object.keys(g).length===4&&uuid(g.grantId)&&iso(g.expiresAt)&&preview(g.preview)&&reqView(g.request);
@@ -128,6 +134,7 @@ function RequestSummary({value}:{value:RequestView}){
  <p>{value.state==='declined'?'Staff declined this request: '+declineReasons[value.closure!.reason as DeclineReason]+'. No appointment reserved.':value.state==='withdrawn'?'The household withdrew this unbooked request. No appointment reserved.':value.booking?(value.booking.state==='booked_as_requested'?'Appointment booked for the requested preference · '+value.booking.duration+' minutes. No payment or credit is confirmed.':value.booking.state==='cancelled'?'The linked appointment is cancelled. Contact staff for a new request.':'A linked appointment was recorded but its current schedule or stage changed. Verify details with staff.'):value.state==='pending'?'Pending staff review. No appointment reserved.':'Reviewed for a staff booking draft. No appointment, credit or payment is confirmed.'}</p>
  {value.booking&&<p>Booking receipt: {value.booking.id}</p>}
  {value.closure&&<p>Closure receipt: {value.closure.id}</p>}
+ {value.correction&&<p>Corrected preference; previous request was {services[value.correction.previousServiceType]} on {value.correction.previousDate} at {value.correction.previousTime}. Correction receipt: {value.correction.id}.</p>}
  <p>Request receipt: {value.id}</p>{value.review&&<p>Draft review receipt: {value.review.id}</p>}</div>;
 }
 export function PetNewVisitDesk({tenantId,records,ready,canPrefill,onPrefill}:{
@@ -289,6 +296,27 @@ function RequestForm({grant,busy,submit}:{grant:Grant;busy:boolean;submit:(grant
   <button type="submit" style={buttonStyles.primary} disabled={busy}>Submit pending new visit request</button>
  </form>;
 }
+function CorrectRequest({grant,busy,submit}:{grant:Grant;busy:boolean;submit:(c:Correction)=>void}){
+ const r=grant.request,[expanded,setExpanded]=useState(false);
+ if(!canCorrect(r))return null;
+ function send(e:FormEvent<HTMLFormElement>){
+  e.preventDefault();if(!r||busy)return;const f=new FormData(e.currentTarget),d=f.get('date'),t=f.get('time'),s=f.get('service');
+  if(f.get('confirmed')&&date(d)&&time(t)&&isService(s)&&(s!==r.serviceType||d!==r.preferredDate||t!==r.preferredTime))
+   submit({grantId:grant.grantId,requestId:r.id,requestDigest:r.digest,commandId:crypto.randomUUID(),serviceType:s,preferredDate:d,preferredTime:t});
+ }
+ return <div style={{display:'grid',gap:8}}>
+  {!expanded?<button type="button" style={button} disabled={busy} onClick={()=>setExpanded(true)}>Correct pending visit preference</button>:
+   <form aria-label="Correct exact pending visit preference" style={{display:'grid',gap:8}} onSubmit={send}>
+    <p>One correction is permitted before staff review. The original request receipt remains in history. This is not an appointment reservation.</p>
+    <label style={label}>Corrected preferred service<select name="service" style={field} defaultValue={r.serviceType} disabled={busy}>{Object.entries(services).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    <label style={label}>Corrected preferred local date<input name="date" type="date" style={field} defaultValue={r.preferredDate} required disabled={busy}/></label>
+    <label style={label}>Corrected preferred local time<input name="time" type="time" style={field} defaultValue={r.preferredTime} required disabled={busy}/></label>
+    <label><input name="confirmed" type="checkbox" required disabled={busy}/> I confirm the changed preference; no appointment or payment is reserved.</label>
+    <button type="submit" style={button} disabled={busy}>Save exact corrected preference</button>
+    <button type="button" style={button} disabled={busy} onClick={()=>setExpanded(false)}>Cancel correction</button>
+   </form>}
+ </div>;
+}
 function WithdrawRequest({grant,busy,submit}:{grant:Grant;busy:boolean;submit:(c:Withdrawal)=>void}){
  const [confirmed,setConfirmed]=useState(false),r=grant.request;
  if(!canClose(r))return null;
@@ -320,18 +348,21 @@ export default function PetNewVisitPortal(){
   if(!r||r.tenantId!==tenantId||r.recipientId!==user?.id||!Array.isArray(r.grants)||r.grants.length>200||
    !r.grants.every(validGrant)||new Set(r.grants.map(g=>g.grantId)).size!==r.grants.length)throw Error();return r;
  }
- async function load(command?:(Preference&{grantId:string})|Withdrawal){
+ async function load(command?:(Preference&{grantId:string})|Withdrawal|Correction){
   if(!user||!tenantId||activeRole!=='viewer'||running.current||getActiveTenantId()!==tenantId)return;
-  if(command&&!shown?.some(g=>g.grantId===command.grantId&&('requestId' in command?canClose(g.request)&&
-   g.request.id===command.requestId&&g.request.digest===command.requestDigest&&(g.request.review?.id??null)===command.reviewId:!g.request)))return;
+  if(command&&!shown?.some(g=>g.grantId===command.grantId&&('commandId' in command?canCorrect(g.request)&&g.request.id===command.requestId&&g.request.digest===command.requestDigest:
+   'requestId' in command?canClose(g.request)&&g.request.id===command.requestId&&g.request.digest===command.requestDigest&&(g.request.review?.id??null)===command.reviewId:!g.request)))return;
   const ctl=new AbortController(),identity=captureIdentity(user),original=scope;
   running.current=ctl;setBusy(true);setMessage('');setSaved(null);
   const current=()=>identity()&&!ctl.signal.aborted&&getActiveTenantId()===tenantId&&latest.current===original;
   try{
-   if(command)try{await api(tenantId,'requestId' in command?'/withdraw':'',ctl.signal,{...command,confirmed:true});}catch{}
+   if(command)try{await api(tenantId,'commandId' in command?'/correct':'requestId' in command?'/withdraw':'',ctl.signal,{...command,confirmed:true});}catch{}
    const result=parse(await api(tenantId,'',ctl.signal));if(!current())return;
    setSaved({...result,current,expires:Date.now()+60_000});
-   if(command&&'requestId' in command)setMessage(result.grants.some(g=>g.grantId===command.grantId&&g.request?.id===command.requestId&&
+   if(command&&'commandId' in command)setMessage(result.grants.some(g=>g.grantId===command.grantId&&g.request?.id===command.requestId&&g.request.correction?.commandId===command.commandId&&
+    g.request.correction.previousDigest===command.requestDigest&&g.request.preferredDate===command.preferredDate&&g.request.preferredTime===command.preferredTime&&g.request.serviceType===command.serviceType)?
+    'Exact corrected preference recorded. No appointment reserved.':'Correction not confirmed. Load current request before taking another action.');
+   else if(command&&'requestId' in command)setMessage(result.grants.some(g=>g.grantId===command.grantId&&g.request?.id===command.requestId&&
     g.request.digest===command.requestDigest&&g.request.state==='withdrawn'&&g.request.closure?.reviewId===command.reviewId)?
     'Exact withdrawal receipt recorded. No appointment cancelled.':'Withdrawal not confirmed. Load the request to check its current disposition.');
    else if(command)setMessage(result.grants.some(g=>g.grantId===command.grantId&&g.request?.preferredDate===command.preferredDate&&
@@ -351,7 +382,7 @@ export default function PetNewVisitPortal(){
   {shown?.length===0&&<p>No current new visit authorizations are available for this account.</p>}
   {shown?.map(grant=><article key={grant.grantId} aria-label={'New visit request for '+grant.preview.petName} style={card}>
    <strong>{grant.preview.petName}</strong><p>Authorization expires: {grant.expiresAt}</p>
-   {grant.request?<><RequestSummary value={grant.request}/><WithdrawRequest key={grant.request.id+':'+(grant.request.review?.id??'pending')} grant={grant} busy={busy} submit={c=>void load(c)}/></>:<RequestForm grant={grant} busy={busy} submit={(g,p)=>void load({grantId:g.grantId,...p})}/>}
+   {grant.request?<><RequestSummary value={grant.request}/><CorrectRequest key={grant.request.id+':'+grant.request.digest} grant={grant} busy={busy} submit={c=>void load(c)}/><WithdrawRequest key={grant.request.id+':'+grant.request.digest+':'+(grant.request.review?.id??'pending')} grant={grant} busy={busy} submit={c=>void load(c)}/></>:<RequestForm grant={grant} busy={busy} submit={(g,p)=>void load({grantId:g.grantId,...p})}/>}
   </article>)}
   <PetHouseholdEntry exclude="new-visit"/>
   <Link href="/app">Return to OperatorOS</Link>

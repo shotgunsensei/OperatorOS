@@ -29,8 +29,10 @@ export function parseConsignmentCashOpen(raw:unknown){
 export function parseConsignmentCashClose(raw:unknown){
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
   const row=raw as Record<string,unknown>,note=bound(row.note);
-  if(Object.keys(row).length!==3||!integer(row.countedCents,maximum)||row.verified!==true||note.length<5||note.length>180)return null;
-  return {countedCents:row.countedCents,note};
+  const hasBasis=Object.hasOwn(row,'countBasis');
+  if(Object.keys(row).length!==(hasBasis?4:3)||!integer(row.countedCents,maximum)||row.verified!==true||note.length<5||note.length>180||
+    (hasBasis&&(typeof row.countBasis!=='string'||! /^[a-f0-9]{64}$/.test(row.countBasis))))return null;
+  return {countedCents:row.countedCents,note,...(hasBasis?{countBasis:String(row.countBasis)}:{})};
 }
 export function computeConsignmentBlindClose(floatCents:unknown,receiptAmounts:unknown[],countedCents:unknown){
   if(receiptAmounts.length>limit||!integer(floatCents,99_999_999)||!integer(countedCents,maximum))return null;
@@ -39,6 +41,10 @@ export function computeConsignmentBlindClose(floatCents:unknown,receiptAmounts:u
   const expectedCents=floatCents+recordedCashCents;
   if(!Number.isSafeInteger(expectedCents))return null;
   return {openingCents:floatCents,receiptCount:receiptAmounts.length,recordedCashCents,expectedCents,countedCents,varianceCents:countedCents-expectedCents};
+}
+function linkedCashDigest(receipts:ReadonlyArray<{id:string;data:Record<string,unknown>}>){
+  return createHash('sha256').update(JSON.stringify(receipts.map(receipt=>[receipt.id,receipt.data.recordedTenderCents])
+    .sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
 }
 function openView(row:{id:string;data:Record<string,unknown>}){
   return {id:row.id,shiftOn:row.data.shiftOn,openingCents:row.data.openingCents};
@@ -98,6 +104,27 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
     if(!result.ok)return reply.code(result.status).send({error:result.error});
     return reply.code(result.replay?200:201).send(result.shift);
   });
+  // The optional robust count preparation pins the recorded cash evidence without exposing totals.
+  app.get(path+'/:shiftId/count-basis',{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {shiftId}=request.params as {shiftId:string};
+    if(!isId(shiftId))return reply.code(400).send({error:'Choose your exact open drawer.'});const actor=actorFor(request);
+    const basis=await db.transaction(async tx=>{
+      const [shift]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId),eq(items.status,'open'))).limit(1);
+      if(!shift)return null;
+      const cash=await tx.select({id:items.id,data:items.data}).from(items).where(and(...owned(actor),eq(items.itemType,receiptType),sql`${items.data}->>'drawerShiftId' = ${shiftId}`)).limit(limit+1);
+      if(cash.some(r=>r.data.recordedOn!==shift.data.shiftOn||r.data.tenderMethod!=='cash')||!computeConsignmentBlindClose(shift.data.openingCents,cash.map(r=>r.data.recordedTenderCents),0))return null;
+      return {shiftId,shiftOn:shift.data.shiftOn,countBasis:linkedCashDigest(cash)};
+    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    return basis??reply.code(409).send({error:'Your original open drawer or linked cash evidence is unavailable. No count was prepared.'});
+  });
+  app.get(path+'/:shiftId/sealed-close',{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {shiftId}=request.params as {shiftId:string};if(!isId(shiftId))return reply.code(400).send({error:'Choose the original drawer.'});const actor=actorFor(request);
+    const result=await db.transaction(async tx=>{const [shift]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId),eq(items.status,'closed'))).limit(1);if(!shift)return null;
+      const closed=await tx.select({id:items.id,data:items.data}).from(items).where(and(...owned(actor),eq(items.itemType,closeType),eq(items.status,'closed'),sql`${items.data}->>'shiftId' = ${shiftId}`)).limit(2);const row=closed[0];if(closed.length!==1||row.data.shiftOn!==shift.data.shiftOn||row.data.openingCents!==shift.data.openingCents)return null;
+      const cash=await tx.select({id:items.id,data:items.data}).from(items).where(and(...owned(actor),eq(items.itemType,receiptType),sql`${items.data}->>'drawerShiftId' = ${shiftId}`)).limit(limit+1);
+      const totals=computeConsignmentBlindClose(shift.data.openingCents,cash.map(r=>r.data.recordedTenderCents),row.data.countedCents);if(!totals||cash.some(r=>r.data.recordedOn!==shift.data.shiftOn||r.data.tenderMethod!=='cash')||row.data.receiptDigest!==linkedCashDigest(cash)||Object.entries(totals).some(([k,v])=>row.data[k]!==v))return null;return closeView(row);
+    },{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Exact sealed drawer count is unavailable.'});
+  });
   app.post(path+'/:shiftId/close',{preHandler:guards,bodyLimit:2048},async(request,reply)=>{
     reply.header('Cache-Control','no-store');
     const {shiftId}=request.params as {shiftId:string};
@@ -110,7 +137,7 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
       if(!shift)return fault(404,'Cash shift not found.');
       const [prior]=await tx.select({id:items.id,data:items.data}).from(items)
         .where(and(...owned(actor),eq(items.itemType,closeType),sql`${items.data}->>'shiftId' = ${shiftId}`)).limit(1);
-      if(prior)return prior.data.countedCents===input.countedCents&&prior.data.note===input.note?
+      if(prior)return prior.data.countedCents===input.countedCents&&prior.data.note===input.note&&(!input.countBasis||prior.data.receiptDigest===input.countBasis)?
         {ok:true as const,close:closeView(prior),replay:true}:fault(409,'The blind count is already sealed. Open the original close.');
       if(shift.status!=='open')return fault(409,'This shift is not open.');
       const cash=await tx.select({id:items.id,data:items.data}).from(items).where(and(...owned(actor),eq(items.itemType,receiptType),
@@ -119,8 +146,8 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
         return fault(409,'A linked receipt has a non-cash method or differs from the original shift date. No close was recorded.');
       const totals=computeConsignmentBlindClose(shift.data.openingCents,cash.map(receipt=>receipt.data.recordedTenderCents),input.countedCents);
       if(!totals)return fault(409,'Linked cash evidence could not be safely reconciled. No close was recorded.');
-      const receiptDigest=createHash('sha256').update(JSON.stringify(cash.map(receipt=>[receipt.id,receipt.data.recordedTenderCents])
-        .sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
+      const receiptDigest=linkedCashDigest(cash);
+      if(input.countBasis&&input.countBasis!==receiptDigest)return {...fault(409,'Linked cash changed after you prepared this count. Prepare again and recount before sealing.'),code:'CONSIGNMENT_COUNT_BASIS_CHANGED'};
       const now=new Date();
       const [row]=await tx.insert(items).values({
         tenantId:actor.tenantId,createdByUserId:actor.actorId,moduleSlug:slug,itemType:closeType,title:'Sealed blind cash count',status:'closed',
@@ -132,7 +159,7 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
         entityType:closeType,entityId:row.id,metadata:{moduleSlug:slug,shiftId,receiptCount:totals.receiptCount,varianceCents:totals.varianceCents}});
       return {ok:true as const,close:closeView(row),replay:false};
     });
-    if(!result.ok)return reply.code(result.status).send({error:result.error});
+    if(!result.ok)return reply.code(result.status).send({error:result.error,...('code' in result?{code:result.code}:{})});
     return reply.code(result.replay?200:201).send(result.close);
   });
 }

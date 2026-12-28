@@ -5,9 +5,10 @@ import {
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
-import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
+import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
+import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
+import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
@@ -161,7 +162,44 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     }
     catch(error){return errorResponse(request,reply,error);}
   });
+  app.put(root+'/:stationId/kitchen/:lane/ready-batches/:commandId',write,async(request,reply)=>{
+    const p=kitchenPath.extend({commandId:identifier}).safeParse(request.params),b=kitchenReadyBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const out=await changeKitchenReadyBatch(kitchenScope(request),p.data.stationId,p.data.lane,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
   const privateExpedite=(request:FastifyRequest)=>!context(request).tenantContext.viaPlatformRole&&manager(request);
+  const expoPath=stationPath.extend({drawerId:identifier,orderId:identifier,commandId:identifier});
+  const expoFailure=(request:FastifyRequest,reply:FastifyReply,error:unknown)=>{
+    if(error instanceof FoodExpoError){const missing=error.code==='EXPO_NOT_FOUND';return reply.code(missing?404:409).send({code:error.code,
+      error:missing?'This exact expo order is unavailable.':'The expo order or its original confirmation changed. Refresh the board before proceeding.'});}
+    request.log.error('Food Truck expo evidence could not be confirmed');return reply.code(503).send({code:'EXPO_RETRY',error:'Could not confirm assembly. Refresh the exact order before proceeding.'});
+  };
+  app.get(root+'/:stationId/expo',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=stationPath.safeParse(request.params),q=pageQuery.safeParse(request.query);if(!p.success||!q.success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},q.data.after);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/:drawerId/:orderId/:commandId',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=expoPath.safeParse(request.params),b=expoAssemblyInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await assembleFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/batches/:commandId',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=expoBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await assembleFoodExpoBatch({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
   app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite',write,async(request,reply)=>{
     if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for expedite decisions.'});
     const p=actionPath.safeParse(request.params);
@@ -255,6 +293,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review,canWriteQuickPick(request));
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root+'/:stationId/availability-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=registerAvailabilityBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    if(tenantContext.viaPlatformRole)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Native manager access is required.'});
+    try{const out=await setRegisterAvailabilityBatch(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data,tenantModuleAccessLevel==='manager');return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root+'/:stationId/availability/:itemId',write,async(request,reply)=>{
     if (!manager(request)) return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});

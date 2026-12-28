@@ -16,7 +16,7 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
   const source={serviceId:'service',archiveId:'archive',title:'Original campus service',serviceVersion:5,date:'2027-12-01',time:'09:00',
     closedAt:'2027-12-01T16:00:00Z'};
   const tasks=[
-    {...common,id:'late',title:'Recorded late task',due:{state:'overdue',dueDate:'2027-12-04',localToday:'2027-12-05',timeZone:'America/New_York'},source},
+    {...common,id:'late',title:'Recorded late task',operationalTransfer:{archiveId:'archive'},due:{state:'overdue',dueDate:'2027-12-04',localToday:'2027-12-05',timeZone:'America/New_York'},source},
     {...common,id:'next',title:'Recorded next task',due:{state:'due-today',dueDate:'2027-12-05',localToday:'2027-12-05',timeZone:'America/New_York'},source},
     {...common,id:'legacy',title:'Legacy task clock',due:{state:'clock-unverified',dueDate:'2027-11-29',localToday:null,timeZone:null},source:null},
   ];
@@ -34,6 +34,22 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     calls.push(route.request().method()+' '+url.pathname);
+    if(url.pathname===path+'/manager/task/late/revise-due'){
+      const input=route.request().postDataJSON();
+      expect(input).toMatchObject({expectedVersion:2,expectedDue:'2027-12-04',newDue:'2027-12-07',reason:'agreed-work-window',confirmed:true,archiveId:'archive'});
+      Object.assign(tasks[0],{version:3,due:{...tasks[0].due,state:'upcoming',dueDate:input.newDue},
+        lastDueRevision:{receiptId:'due-receipt',previousDue:input.expectedDue,reason:input.reason}});
+      return route.fulfill({json:{receipt:{id:'due-receipt',taskId:'late',requestId:input.requestId,archiveId:input.archiveId,
+        previousDue:input.expectedDue,newDue:input.newDue,reason:input.reason,resultVersion:3}}});
+    }
+    if(url.pathname===path+'/manager/task/late/reassign-operational'){
+      const input=route.request().postDataJSON();
+      expect(input).toMatchObject({expectedVersion:3,expectedOwnerId:common.ownerUserId,newOwnerId:'replacement-account',archiveId:'archive',reason:'coverage-handoff',verifiedAdult:true});
+      Object.assign(tasks[0],{version:4,ownerUserId:'replacement-account',status:'assigned',acknowledgedAt:null,
+        lastReassignmentReceiptId:'transfer-receipt'});
+      return route.fulfill({json:{receipt:{id:'transfer-receipt',taskId:'late',requestId:input.requestId,archiveId:input.archiveId,
+        oldOwnerId:input.expectedOwnerId,newOwnerId:input.newOwnerId,previousStage:'acknowledged',resultVersion:4,reason:input.reason}}});
+    }
     if(url.pathname===path+'/manager/queue')return route.fulfill({json:{tasks,nextDueId:'next'}});
     if(url.pathname===path+'/manager/service/archive')return route.fulfill({json:{archive:{...source,id:'archive',
       serviceVersion:staleArchive?4:source.serviceVersion,cueArchiveTruncated:false,cues:[{id:'cue',status:'done',version:2,time:'09:20'}]}}});
@@ -65,4 +81,27 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
   await expect(open).toBeFocused();
   await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toHaveCount(0);
   expect(calls).toEqual(['GET '+path+'/manager/queue','GET '+path+'/manager/service/archive','GET '+path+'/manager/service/archive']);
+  await expect(legacy.getByRole('button',{name:/Review revised deadline/})).toHaveCount(0);
+  await late.getByRole('button',{name:'Review revised deadline for Recorded late task'}).click();
+  const deadline=late.getByRole('form',{name:'Review exact revised deadline'});
+  await deadline.getByLabel('New due date').fill('2027-12-07');
+  await deadline.getByLabel('Reason for deadline revision').selectOption('agreed-work-window');
+  await deadline.getByRole('checkbox').check();
+  await deadline.getByRole('button',{name:'Save revised deadline'}).click();
+  await expect(page.getByText(/Deadline revised.*due-receipt/)).toBeVisible();
+  await expect(late).toContainText('2027-12-07');
+  await expect(late).toContainText('Previous due date 2027-12-04 retained');
+  await expect(late).toContainText('Owner acknowledged');
+  expect(calls.slice(3)).toEqual(['POST '+path+'/manager/task/late/revise-due','GET '+path+'/manager/queue']);
+  await late.getByRole('button',{name:'Review operational handoff owner change'}).click();
+  const transfer=late.getByRole('form',{name:'Review exact follow-up reassignment'});
+  await transfer.getByLabel('New verified owner account ID').fill('replacement-account');
+  await transfer.getByLabel('Reason for reassigning').selectOption('coverage-handoff');
+  await transfer.getByRole('checkbox').check();
+  await transfer.getByRole('button',{name:'Confirm follow-up reassignment'}).click();
+  await expect(page.getByText(/Owner changed.*transfer-receipt/)).toBeVisible();
+  await expect(late).toContainText('replacement-account');
+  await expect(late).toContainText('Awaiting owner acknowledgement');
+  await expect(late).toContainText('2027-12-07');
+  expect(calls.slice(5)).toEqual(['POST '+path+'/manager/task/late/reassign-operational','GET '+path+'/manager/queue']);
 });

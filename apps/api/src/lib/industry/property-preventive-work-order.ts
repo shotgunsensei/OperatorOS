@@ -223,28 +223,11 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
   if(!old||old.completed_by!==actor.userId||old.completed_at.toISOString()!==marker.completedAt||observationSeal(old.observation)!==marker.observationDigest||next!==marker.nextDue)throw conflict();
   return completionView(marker);
  }
- return {
-  acceptedInspectionReview(actor:PropertyActor,planId:string,dueOn:string){
-   return managed(actor,async db=>{
-    await lockIndustry(db,actor);
-    const v=await inspect(db,actor,planId,dueOn);
-    if(v.status!=='eligible'||await linkedCompletion(db,actor,planId,dueOn))return {status:'unavailable',basis:null};
-    const prior=await db.query(`SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,planId,dueOn]);
-    if(prior.rowCount)return {status:'unavailable',basis:null};
-    const basis=await acceptedBasis(db,actor,planId,dueOn,v);
-    if(!basis)return {status:'unavailable',basis:null};
-    return {status:'reviewable',basis:{planId:basis.planId,dueOn:basis.dueOn,unitId:basis.unitId,workOrderId:basis.workOrderId,
-      workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,resolution:basis.resolution,reviewNote:basis.reviewNote,
-      nextDueIfRecorded:new Date(Date.parse(dueOn+'T00:00:00Z')+v.plan.interval_days*86400000).toISOString().slice(0,10)}};
-   });
-  },
-  recordAcceptedInspection(actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput){
-   return managed(actor,async db=>{
-    await lockIndustry(db,actor);
+ async function recordAcceptedOn(db:Query,actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput,allowReplay:boolean){
     const v=await inspect(db,actor,planId,dueOn),basis=await acceptedBasis(db,actor,planId,dueOn,v);
     if(!basis||!matchesAccepted(basis,input))throw conflict();
     const marker=await linkedCompletion(db,actor,planId,dueOn);
-    if(marker)return {created:false,receipt:await restoreAcceptedInspection(db,actor,planId,dueOn,input,v,basis,marker)};
+    if(marker){if(!allowReplay)throw conflict();return {created:false,receipt:await restoreAcceptedInspection(db,actor,planId,dueOn,input,v,basis,marker)};}
     if(v.status!=='eligible')throw conflict();
     // Ordinary native completion and this explicit linked completion serialize on
     // the exact plan lock. An already completed inspection cannot be adopted.
@@ -262,6 +245,33 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
       VALUES($1,$2,$3,$4,$5,'Private linked performed preventive inspection','recorded',$6::jsonb)`,
       [acceptedKey(actor.tenantId,planId,dueOn),actor.tenantId,actor.userId,propertyModuleSlug,privateAcceptedKind,JSON.stringify(saved)]);
     return {created:true,receipt:completionView(saved)};
+ }
+ return {
+  acceptedInspectionReview(actor:PropertyActor,planId:string,dueOn:string){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const v=await inspect(db,actor,planId,dueOn);
+    if(v.status!=='eligible'||await linkedCompletion(db,actor,planId,dueOn))return {status:'unavailable',basis:null};
+    const prior=await db.query(`SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,planId,dueOn]);
+    if(prior.rowCount)return {status:'unavailable',basis:null};
+    const basis=await acceptedBasis(db,actor,planId,dueOn,v);
+    if(!basis)return {status:'unavailable',basis:null};
+    return {status:'reviewable',basis:{planId:basis.planId,dueOn:basis.dueOn,unitId:basis.unitId,workOrderId:basis.workOrderId,
+      workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,resolution:basis.resolution,reviewNote:basis.reviewNote,
+      nextDueIfRecorded:new Date(Date.parse(dueOn+'T00:00:00Z')+v.plan.interval_days*86400000).toISOString().slice(0,10)}};
+   });
+  },
+  recordAcceptedInspection(actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput){
+   return managed(actor,async db=>{await lockIndustry(db,actor);return recordAcceptedOn(db,actor,planId,dueOn,input,true);});
+  },
+  recordAcceptedInspectionBatch(actor:PropertyActor,entries:{planId:string;dueOn:string;inspection:AcceptedInspectionInput}[]){
+   const selected=ordered(entries);
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const receipts=[];
+    // Every selected exact source has the original authority and observation checks. Transaction rollback protects all other occurrences if one fails.
+    for(const entry of selected){const result=await recordAcceptedOn(db,actor,entry.planId,entry.dueOn,entry.inspection,false);receipts.push(result.receipt);}
+    return {receipts};
    });
   },
   recoverAcceptedInspection(actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput){

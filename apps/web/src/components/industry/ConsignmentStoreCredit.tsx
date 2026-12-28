@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import ConsignmentCreditReconciliation from './ConsignmentCreditReconciliation';
 import {exactCreditEntry,readCreditLedger,type CreditCommand,type CreditEntry as Entry,type CreditLedger as Ledger} from './consignment-credit-proof';
 type Attempt={account:string;command:CreditCommand};
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -70,6 +71,7 @@ export default function ConsignmentStoreCredit({tenantId,canEdit}:{tenantId:stri
  const locked=pending||attempt!==null;
  return <section aria-label="Customer store credit" style={panel}>
    <h2>Customer store credit</h2><p>Internal records only. Use the exact assigned opaque paper or external account code. This tool does not issue a voucher, authorize a sale, move money, or change a consignor balance.</p>
+   <ConsignmentCreditReconciliation key={tenantId} tenantId={tenantId} locked={locked} onOpenAccount={account=>{if(locked)return;setCode(account);setLedger(null);setSelected('');clearDraft();void send(account,'open');}}/>
    <form onSubmit={open} style={panel}>
      <label>Customer credit account code <input required pattern="CR-[0-9A-F]{16}" placeholder="CR-0123456789ABCDEF" autoComplete="off" value={code} disabled={locked} onChange={e=>{setCode(e.target.value);setLedger(null);setSelected('');clearDraft();setError('');setNotice('');}}/></label>
      <button style={buttonStyles.secondary} disabled={locked}>Open credit history</button>

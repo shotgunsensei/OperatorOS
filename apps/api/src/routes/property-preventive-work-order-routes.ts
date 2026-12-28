@@ -103,6 +103,10 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
    return reply.code(result.created?201:200).send(result.receipt);
   }catch(error){return sendError(reply,request,error);}
  });
+ app.put(base+'/accepted-inspections/batch',{...read,bodyLimit:32768,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{empty.parse(request.query);const {entries}=z.object({entries:z.array(exactOccurrence.extend({inspection:acceptedInspectionInput})).min(2).max(8).refine(unique)}).strict().parse(request.body);return reply.code(201).send(await service.recordAcceptedInspectionBatch(actor(request),entries));}
+  catch(error){return sendError(reply,request,error);}
+ });
  app.post(base+'/batches/review',{...read,bodyLimit:4096},async(request,reply)=>{
   try{
    empty.parse(request.query);

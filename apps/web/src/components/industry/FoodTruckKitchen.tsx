@@ -5,6 +5,9 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type F
 import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import FoodTruckKitchenReadyBatch from './FoodTruckKitchenReadyBatch';
+import {readReadyBatch,type KitchenReadyBatchMarker} from './food-kitchen-ready-batch';
+import FoodTruckExpo from './FoodTruckExpo';
 import {buildFoodPrepTally,prepTallyTicketKey} from './food-kitchen-prep-tally';
 import {prepWaitMinutes,prepWaitMatches,prepWaitSummary,type PrepWaitBand} from './food-kitchen-wait';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
@@ -34,10 +37,12 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
   const [recovery,setRecovery]=useState<KitchenActionRecovery>({loaded:false,marker:null,blocked:false});
   const [recoveryTenant,setRecoveryTenant]=useState('');
   const [actionInProgress,setActionInProgress]=useState(false);
+  const [batchMarker,setBatchMarker]=useState<KitchenReadyBatchMarker|null>(null),[batchStorageBlocked,setBatchStorageBlocked]=useState(false);
   useEffect(()=>{
     const saved=readKitchenActionMarker(tenant);
     setRecovery(saved);setRecoveryTenant(tenant);setActionInProgress(false);setLobby(null);setAfter(undefined);
-    setSelected(saved.marker?markerLane(saved.marker):'');
+    const batch=readReadyBatch(tenant);setBatchMarker(batch.marker);setBatchStorageBlocked(batch.blocked);
+    setSelected(saved.marker?markerLane(saved.marker):batch.marker?batch.marker.station+':'+batch.marker.lane:'');
   },[tenant]);
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState('');
@@ -50,10 +55,10 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
   },[tenant,after,revision]);
   const active=lobby?.lanes.find(row=>key(row)===selected);
   const marker=recovery.marker?.tenant===tenant?recovery.marker:null;
-  const laneLocked=!!marker||actionInProgress;
+  const laneLocked=!!marker||!!batchMarker||actionInProgress;
   const load=(cursor?:string)=>{
     if(laneLocked&&active)return;
-    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):'');setError('');setRevision(v=>v+1);
+    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):batchMarker?batchMarker.station+':'+batchMarker.lane:'');setError('');setRevision(v=>v+1);
   };
   return <section aria-label="Kitchen" style={panel}>
     <header><h2 style={{margin:0}}>Kitchen</h2><p>Only paid tickets appear here. Choose a prep lane to see its work.</p></header>
@@ -65,14 +70,16 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
       {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
     </select></label>}
     {laneLocked&&<p role="status">Finish confirming the ticket action before changing prep lanes.{!active?' Find the original lane on this list; if assignment was removed, ask your manager.':''}</p>}
+    {batchStorageBlocked&&<p role="alert">Saved ready batch storage unavailable; prep changes are blocked.</p>}
     {recovery.blocked&&<p role="alert">Saved prep action storage is unavailable or unreadable. Prep changes are blocked in this browser; do not clear or repeat an uncertain physical action.</p>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load()}>Refresh prep lanes</button>
       {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
+    {canManage&&lobby&&!laneLocked&&!recovery.blocked&&!batchStorageBlocked&&<FoodTruckExpo key={tenant} tenant={tenant} stations={Array.from(new Map(lobby.lanes.map(l=>[l.stationId,{stationId:l.stationId,label:l.label}])).values())}/>}
     {active&&recovery.loaded&&recoveryTenant===tenant&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}
-      initialMarker={marker&&markerLane(marker)===key(active)?marker:null} storageBlocked={recovery.blocked||!!marker&&markerLane(marker)!==key(active)}
-      onRecoveryChange={setRecovery} onActionBusy={setActionInProgress}/>}
+      initialMarker={marker&&markerLane(marker)===key(active)?marker:null} storageBlocked={recovery.blocked||batchStorageBlocked||!!marker&&markerLane(marker)!==key(active)}
+      onRecoveryChange={setRecovery} onActionBusy={setActionInProgress} onBatchMarker={setBatchMarker}/>}
   </section>;
 }
 
@@ -86,8 +93,8 @@ function PickupWindow({window}:{window:NonNullable<FoodKitchenTicket['pickupWind
   </div>;
 }
 
-function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryChange,onActionBusy}:{tenant:string;active:FoodKitchenLane;canManage:boolean;
-  initialMarker:KitchenActionMarker|null;storageBlocked:boolean;onRecoveryChange:(value:KitchenActionRecovery)=>void;onActionBusy:(busy:boolean)=>void}) {
+function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryChange,onActionBusy,onBatchMarker}:{tenant:string;active:FoodKitchenLane;canManage:boolean;
+  initialMarker:KitchenActionMarker|null;storageBlocked:boolean;onRecoveryChange:(value:KitchenActionRecovery)=>void;onActionBusy:(busy:boolean)=>void;onBatchMarker:(m:KitchenReadyBatchMarker|null)=>void}) {
   const [state,setState]=useState<FoodKitchenState>('active');
   const [allergyOnly,setAllergyOnly]=useState(false);
   const [waitBand,setWaitBand]=useState<PrepWaitBand>(0),[queueClock,setQueueClock]=useState<number|null>(null);
@@ -104,6 +111,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   const [pending,setPending]=useState<KitchenActionMarker|null>(initialMarker);
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [readyBatchBlocked,setReadyBatchBlocked]=useState(false);
   const [actionError,setActionError]=useState('');
   const [status,setStatus]=useState('');
   const writing=useRef(false);
@@ -225,7 +233,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     }finally{writing.current=false;if(mounted.current){onActionBusy(false);setBusy(false);}}
   }
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action'],trigger?:HTMLButtonElement){
-    if(writing.current||storageBlocked||!fresh.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
+    if(writing.current||storageBlocked||readyBatchBlocked||!fresh.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
     if(ticket&&(pending||!view?.tickets.some(row=>exactIdentity(row)===exactIdentity(ticket))))return;
     if(!ticket&&(!pending||!retryAllowed))return;
     const command:FoodKitchenCommand|undefined=ticket?{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}:undefined;
@@ -287,14 +295,14 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   }
   return <section aria-label={team(active.lane)+' queue'} style={panel}>
     <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
-    {canManage&&!pending&&!storageBlocked&&<PrepAssignment tenant={tenant} active={active}/>}
+    {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&<PrepAssignment tenant={tenant} active={active}/>}
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy} onClick={()=>pick('active')}>Active tickets</button>
-      <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy} onClick={()=>pick('ready')}>Ready tickets</button>
-      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} disabled={!!pending||busy} onClick={()=>pick('offline-review')}>Offline cash review</button>
+      <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('active')}>Active tickets</button>
+      <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('ready')}>Ready tickets</button>
+      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
     {state==='active'&&currentView&&view&&<div>
-      <button type="button" style={button} aria-pressed={allergyOnly} disabled={!!pending||busy} onClick={()=>setAllergyOnly(value=>!value)}>
+      <button type="button" style={button} aria-pressed={allergyOnly} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>setAllergyOnly(value=>!value)}>
         Show tickets with allergy notes
       </button>
       {showingAllergyNotes&&<>
@@ -305,35 +313,35 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {waitSummary&&(pageTickets.length>0||waitBand>0)&&<section aria-label="Prep waiting time" style={{...panel,padding:12}}>
       <strong>Oldest loaded ticket: {waitSummary.oldest===null?'age unavailable':waitSummary.oldest+' min waiting'}</strong>
       <div role="group" aria-label="Filter by waiting time" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button type="button" style={waitBand===0?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={waitBand===0} disabled={busy||!!pending}
+        <button type="button" style={waitBand===0?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={waitBand===0} disabled={busy||!!pending||readyBatchBlocked}
           onClick={()=>setWaitBand(0)}>All waits ({pageTickets.length})</button>
         {([5,10,15] as const).map(band=><button key={band} type="button"
           style={waitBand===band?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={waitBand===band}
-          disabled={busy||!!pending} onClick={()=>setWaitBand(band)}>{band}+ min ({waitSummary.counts[band]})</button>)}
+          disabled={busy||!!pending||readyBatchBlocked} onClick={()=>setWaitBand(band)}>{band}+ min ({waitSummary.counts[band]})</button>)}
       </div>
       <small>Approximate ages use this device’s clock and the recorded queue time. Counts cover this loaded page only, without changing priority.{waitSummary.unknown?' '+waitSummary.unknown+' ticket age(s) unavailable; shown under All waits.':''}</small>
-      {waitBand>0&&<p role="status">{visibleTickets.length} of {pageTickets.length} tickets match the current filters.{' '}<button type="button" style={button} disabled={busy||!!pending} onClick={()=>setWaitBand(0)}>Clear waiting-time filter</button></p>}
+      {waitBand>0&&<p role="status">{visibleTickets.length} of {pageTickets.length} tickets match the current filters.{' '}<button type="button" style={button} disabled={busy||!!pending||readyBatchBlocked} onClick={()=>setWaitBand(0)}>Clear waiting-time filter</button></p>}
     </section>}
     {currentView&&view&&<section aria-label="Find prep ticket" style={{display:'grid',gap:8,minWidth:0}}>
       <label style={{display:'grid',gap:4}}>Find ticket on this page
         <input value={ticketQuery} onChange={event=>{setTicketQuery(event.target.value);setItemQuery('');}}
           autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={12}
-          placeholder="e.g. AB1234" style={input} disabled={busy||!!pending}/>
+          placeholder="e.g. AB1234" style={input} disabled={busy||!!pending||readyBatchBlocked}/>
       </label>
       <small>Use the six characters in the prep ticket heading, not the pickup code. Only this lane and page are searched.</small>
       {search&&<><p role="status" style={{margin:0}}>{searchMessage}</p>
-        <button type="button" style={button} onClick={()=>setTicketQuery('')} disabled={busy||!!pending}>Clear ticket search</button></>}
+        <button type="button" style={button} onClick={()=>setTicketQuery('')} disabled={busy||!!pending||readyBatchBlocked}>Clear ticket search</button></>}
     </section>}
     {state==='active'&&currentView&&view&&<details>
       <summary style={{cursor:'pointer',paddingBlock:12}}>Filter by prep item{itemSearch?' (on)':''}</summary>
       <label style={{display:'grid',gap:4}}>Prep item or variant
         <input ref={itemFilter} value={itemQuery} onChange={event=>{setItemQuery(event.target.value);setTicketQuery('');}}
-          autoComplete="off" maxLength={80} placeholder="e.g. grilled wrap" style={input} disabled={busy||!!pending}/>
+          autoComplete="off" maxLength={80} placeholder="e.g. grilled wrap" style={input} disabled={busy||!!pending||readyBatchBlocked}/>
       </label>
       <small>All words must match the same item and variant on this page. Matching lines are marked, but the full ticket stays visible.</small>
       {itemSearch&&<><p role="status">{visibleTickets.length===0?'No active tickets match this item on this page.':
         `${visibleTickets.length} of ${pageTickets.length} tickets on this page match the current filters.`}</p>
-        <button type="button" style={button} onClick={()=>{setItemQuery('');itemFilter.current?.focus();}} disabled={busy||!!pending}>Clear prep item filter</button></>}
+        <button type="button" style={button} onClick={()=>{setItemQuery('');itemFilter.current?.focus();}} disabled={busy||!!pending||readyBatchBlocked}>Clear prep item filter</button></>}
     </details>}
     {tally&&pageTickets.length>0&&<details style={{...panel,padding:12}}>
       <summary style={{cursor:'pointer',minHeight:32,fontWeight:700}}>Prep tally for this page</summary>
@@ -353,7 +361,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         })}
       </section>}
     </details>}
-    {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&<button type="button" style={button} disabled={!!pending||busy||offline}
+    {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&<button type="button" style={button} disabled={!!pending||busy||offline||readyBatchBlocked}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
@@ -367,6 +375,8 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {!search&&!itemSearch&&!waitBand&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
+    <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} canStart={state==='active'&&currentView&&!pending&&!busy&&!storageBlocked}
+      canRetry={!pending&&!busy&&!storageBlocked&&!offline} isCurrent={isCurrent} onBlocked={setReadyBatchBlocked} onMarker={onBatchMarker} onRecorded={()=>go(null)}/>
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <h4 tabIndex={-1} ref={node=>{
         const exact=prepTallyTicketKey(ticket);
@@ -385,19 +395,19 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {canManage&&!pending&&!storageBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+      {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
-        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
-      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={event=>void act(ticket,undefined,event.currentTarget)}>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked||readyBatchBlocked} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked||readyBatchBlocked} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
+      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked||readyBatchBlocked} onClick={event=>void act(ticket,undefined,event.currentTarget)}>
         {ticket.readyAt?'Recall to prep':'Mark ready'}
       </button>}
     </article>)}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={button} onClick={()=>go(pending?after:null)}>{after&&!pending?'Back to first page':'Refresh tickets'}</button>
-      {view?.next&&<button type="button" style={button} disabled={!!pending||busy} onClick={()=>go(view.next)}>Next tickets</button>}
+      {view?.next&&<button type="button" style={button} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>go(view.next)}>Next tickets</button>}
     </div>
   </section>;
 }

@@ -20,9 +20,9 @@ async function api<T>(tenant:string,path:string,body:unknown):Promise<T>{
   return result as T;
 }
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-export default function ChurchCampusSchedule({tenantId,records,disabled,create,update,run,onCreated}:{
+export default function ChurchCampusSchedule({tenantId,records,disabled,create,update,run,onCreated,onClosure}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];
-  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onCreated:(id:string)=>void;
+  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onCreated:(id:string)=>void;onClosure?:()=>void;
 }) {
   const [campusId,setCampusId]=useState(''),[seriesId,setSeriesId]=useState(''),[date,setDate]=useState('');
   const [review,setReview]=useState<CampusReview|null>(null),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
@@ -51,7 +51,8 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   }
   return <details>
     <summary>Campus schedules and one-date exceptions</summary>
-    <ChurchCampusBatch tenantId={tenantId} records={records} disabled={disabled||working} onCreated={onCreated}/>
+    <ChurchCampusBatch tenantId={tenantId} records={records} disabled={disabled||working} onCreated={onCreated} onClosure={()=>{setReview(null);onClosure?.();}}/>
+    <MaterializedServiceEdit tenantId={tenantId} records={records} disabled={disabled||working} onChanged={onCreated}/>
     <p>Services follow the campus’s local clock. Review each date before creating it. New versions and exceptions never rewrite a saved service, roster or receipt. Volunteer overlap is checked when staffing the service; room availability is not checked here.</p>
     <form aria-label="Add campus" onSubmit={e=>form(e,'church_campus','active',f=>field(f,'title'),f=>({
       code:field(f,'code').trim().toUpperCase(),timeZone:field(f,'timeZone'),
@@ -133,4 +134,58 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
     {verificationError&&<p role="alert">{verificationError}</p>}
     {notice&&<p role="status">{notice}</p>}
   </details>;
+}
+
+type EditDraft={serviceId:string;serviceVersion:number;time:string;location:string;durationMinutes:number};
+type EditReview=EditDraft&{campusId:string;campus:string;timeZone:string;title:string;seriesId:string;versionId:string;date:string;
+ oldTime:string;oldLocation:string;oldDurationMinutes:number;openRoles:number;digest:string};
+type EditReceipt=EditReview&{id:string;requestId:string;resultVersion:number;currentStatus:string;currentVersion:number|null};
+function MaterializedServiceEdit({tenantId,records,disabled,onChanged}:{tenantId:string;records:readonly IndustryRecord[];disabled:boolean;onChanged:(id:string)=>void}){
+ const services=records.filter(r=>r.tenantId===tenantId&&r.kind==='service'&&r.status==='planned'&&r.data.recurringSeriesId&&r.data.date===r.data.recurringDate);
+ const [selected,setSelected]=useState(''),[time,setTime]=useState(''),[location,setLocation]=useState(''),[duration,setDuration]=useState('');
+ const [review,setReview]=useState<EditReview|null>(null),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<{review:EditReview;requestId:string}|null>(null);
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[receipt,setReceipt]=useState<EditReceipt|null>(null);
+ const active=useRef(false),row=services.find(s=>s.id===selected),blocked=disabled||busy;
+ const clear=()=>{setReview(null);setConfirmed(false);setReceipt(null);setMessage('');};
+ async function run(fn:()=>Promise<void>){if(blocked||active.current)return;active.current=true;setBusy(true);setMessage('');
+  try{await fn();}catch(e){setMessage(e instanceof Error?e.message:'Exact schedule edit could not be verified.');}finally{active.current=false;setBusy(false);}}
+ function select(id:string){clear();setSelected(id);const record=services.find(s=>s.id===id);setTime(String(record?.data.time??''));setLocation(String(record?.data.location??''));setDuration(String(record?.data.durationMinutes??''));}
+ async function prepare(){if(!row)return;clear();const d:EditDraft={serviceId:row.id,serviceVersion:row.version,time,location:location.trim(),durationMinutes:Number(duration)};
+  const {review:v}=await api<{review:EditReview}>(tenantId,'/materialized-edit/review',d);
+  if(v.serviceId!==d.serviceId||v.serviceVersion!==d.serviceVersion||v.time!==d.time||v.location!==d.location||v.durationMinutes!==d.durationMinutes||
+    v.date!==row.data.date||v.oldTime!==row.data.time||v.oldLocation!==row.data.location||v.oldDurationMinutes!==Number(row.data.durationMinutes||0)||
+    v.campusId!==row.data.recurringCampusId||v.seriesId!==row.data.recurringSeriesId||v.versionId!==row.data.recurringVersionId||!/^[a-f0-9]{64}$/.test(v.digest))
+    throw Error('The exact service revision did not match the selected occurrence. Reload before editing.');
+  setReview(v);
+ }
+ async function save(receiptOnly=false){
+  const cmd=pending??(review&&confirmed?{review,requestId:crypto.randomUUID()}:null);if(!cmd)return;
+  setPending(cmd);const v=cmd.review;let result:EditReceipt|undefined;
+  if(!receiptOnly)try{result=(await api<{receipt:EditReceipt}>(tenantId,'/materialized-edit/confirm',{serviceId:v.serviceId,serviceVersion:v.serviceVersion,time:v.time,
+    location:v.location,durationMinutes:v.durationMinutes,digest:v.digest,requestId:cmd.requestId,confirmed:true})).receipt;}
+  catch(e){if(e instanceof CampusRequestRefused){setPending(null);clear();throw e;}}
+  if(!result){const r=await fetch(base+'/materialized-edit/receipt/'+cmd.requestId,{headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',redirect:'error'});
+    if(!r.ok||getActiveTenantId()!==tenantId||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Original schedule revision remains unconfirmed.');result=(await r.json()).receipt;}
+  if(!result?.id||result.requestId!==cmd.requestId||result.digest!==v.digest||result.serviceId!==v.serviceId||result.serviceVersion!==v.serviceVersion||result.resultVersion!==v.serviceVersion+1||
+    result.date!==v.date||result.seriesId!==v.seriesId||result.versionId!==v.versionId||result.campusId!==v.campusId||result.time!==v.time||result.location!==v.location||result.durationMinutes!==v.durationMinutes||
+    result.oldTime!==v.oldTime||result.oldLocation!==v.oldLocation||result.oldDurationMinutes!==v.oldDurationMinutes)throw Error('Exact schedule edit receipt not verified.');
+  setReceipt(result);setPending(null);setReview(null);setConfirmed(false);setMessage('One materialized service revised. Open unassigned roles and recurring schedule provenance remain intact.');onChanged(v.serviceId);
+ }
+ const ready=!!row&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time)&&!!location.trim()&&Number.isInteger(Number(duration))&&Number(duration)>=1&&Number(duration)<=720;
+ return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>Revise a materialized one-date service</summary><section aria-label="Exact materialized service edit" style={{display:'grid',gap:8,minWidth:0}}>
+  <p>Change the actual saved service time, location or elapsed duration for one future date; all other series dates remain unchanged. Only untouched open staffing roles may exist. Room reservations, staffing, readiness, attendance or controller evidence must be reviewed separately.</p>
+  {!pending&&<><label>Exact materialized service <select style={{maxWidth:"100%",minWidth:0}} value={selected} disabled={blocked} onChange={e=>select(e.target.value)}><option value="">Select a planned service</option>
+    {services.map(r=><option key={r.id} value={r.id}>{r.title} - {String(r.data.date)} {String(r.data.time)} - {String(r.data.location)}</option>)}</select></label>
+  {row&&<><label>Revised local start <input style={{maxWidth:"100%"}} type="time" value={time} disabled={blocked} onChange={e=>{clear();setTime(e.target.value);}}/></label>
+   <label>Revised location <input style={{maxWidth:"100%"}} value={location} maxLength={120} disabled={blocked} onChange={e=>{clear();setLocation(e.target.value);}}/></label>
+   <label>Revised elapsed minutes <input type="number" min={1} max={720} value={duration} disabled={blocked} onChange={e=>{clear();setDuration(e.target.value);}}/></label>
+   <button type="button" disabled={blocked||!ready} onClick={()=>void run(prepare)}>Review exact materialized service change</button></>}
+  {review&&<section aria-label="Reviewed one-date service change"><p>{review.campus} ({review.timeZone}), {review.date}. {review.oldTime}, {review.oldLocation}, {review.oldDurationMinutes||'unverified'} minutes → {review.time}, {review.location}, {review.durationMinutes} minutes.</p>
+   <p>{review.openRoles} pristine open roles retained. Same-campus recorded service conflicts are checked; this is not a room reservation or legal capacity approval.</p>
+   <label><input type="checkbox" checked={confirmed} disabled={blocked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact one-date schedule revision.</label>
+   <button type="button" disabled={blocked||!confirmed||row?.version!==review.serviceVersion} onClick={()=>void run(()=>save())}>Confirm exact service revision</button>
+  </section>}</>}
+  {pending&&<><p>Original schedule revision pending verification.</p><button type="button" disabled={blocked} onClick={()=>void run(()=>save(true))}>Check original schedule revision receipt</button></>}
+  {message&&<p role="status">{message}</p>}{receipt&&<p>Receipt {receipt.id}, service revision {receipt.resultVersion}; current revision {receipt.currentVersion??'unavailable'}.</p>}
+ </section></details>;
 }

@@ -20,6 +20,7 @@ const command=z.discriminatedUnion('action',[
 type Command=z.infer<typeof command>;
 type Scope={tenantId:string;projectId:string;claimId:string;actorId:string};
 type Row=typeof items.$inferSelect;
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Entry={row:Row;input:Command};
 class Refusal extends Error{constructor(readonly status:403|404|409,message:string){super(message);}}
 const conflict=(message:string)=>new Refusal(409,message);
@@ -66,9 +67,11 @@ function verifiedHistory(rows:Row[],scope:Scope){
   }
   return {entries:ordered,heads};
 }
+const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
 async function triage(s:Scope,body?:Command){
-  return db.transaction(async tx=>{
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+  return db.transaction(async tx=>{await lock(tx,s.tenantId);return triageLocked(tx,s,body);});
+}
+async function triageLocked(tx:Tx,s:Scope,body?:Command){
     const local=and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
     const [job]=await tx.select({id:items.id}).from(items).where(and(local,eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
     const [claim]=await tx.select({id:items.id,version:items.version,status:items.status}).from(items).where(and(local,eq(items.id,s.claimId),
@@ -101,13 +104,62 @@ async function triage(s:Scope,body?:Command){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:saved.id,
       action:'permit_callback_triage_'+body.action,metadata:{projectId:s.projectId,claimId:s.claimId,claimVersion:claim.version}});
     return {status:201,body:{receipt:show({row:saved,input:body},s.actorId),replayed:false}};
-  });
+}
+
+async function dailyTriage(tenantId:string,actorId:string){
+ return db.transaction(async tx=>{
+  await lock(tx,tenantId);
+  const candidates=await tx.execute<{projectId:string;projectTitle:string;claimId:string;claimTitle:string;reported:string;due:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",c.title AS "claimTitle",c.data->>'reported' AS reported,c.data->>'due' AS due
+   FROM module_workflow_items c JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id
+    AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.status='reported' AND c.deleted_at IS NULL
+   ORDER BY c.data->>'due',c.id LIMIT 201`);
+  const work=[];let unverified=0;
+  for(const r of candidates.rows.slice(0,200)){
+   try{
+    const {body}=await triageLocked(tx,{tenantId,actorId,projectId:r.projectId,claimId:r.claimId});
+    if(!('state' in body)||body.state==='historical')continue;
+    work.push({...r,claimVersion:body.claimVersion,state:body.state,previousId:body.current?.id??null,
+      canTake:body.canTake,canComplete:body.canComplete,canReturn:body.canReturn});
+   }catch(e){if(!(e instanceof Refusal))throw e;unverified++;}
+  }
+  return {work,truncated:candidates.rows.length>200,unverified};
+ });
+}
+const batchCommand=z.object({items:z.array(path.extend({command}).strict()).min(2).max(20)}).strict();
+async function triageBatch(tenantId:string,actorId:string,batch:z.infer<typeof batchCommand>){
+ if(new Set(batch.items.map(r=>r.claimId)).size!==batch.items.length||new Set(batch.items.map(r=>r.command.requestId)).size!==batch.items.length)
+  throw conflict('Choose distinct exact callbacks and request identities.');
+ return db.transaction(async tx=>{
+  await lock(tx,tenantId);const receipts=[];
+  for(const r of batch.items){
+   const {body}=await triageLocked(tx,{tenantId,actorId,projectId:r.projectId,claimId:r.claimId},r.command);
+   if(!('receipt' in body)||!body.receipt)throw conflict('Exact callback triage receipt unavailable.');
+   receipts.push({projectId:r.projectId,claimId:r.claimId,requestId:r.command.requestId,...body});
+  }
+  if(receipts.some(r=>r.replayed)&&!receipts.every(r=>r.replayed))throw conflict('Recover the original reviewed selection separately; do not mix saved and new decisions.');
+  return {receipts,replayed:receipts.every(r=>r.replayed)};
+ });
 }
 
 export function registerConstructionCallbackTriage(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
   const reject=(reply:FastifyReply,status:number,error:string)=>reply.code(status).send({code:'PERMIT_CALLBACK_TRIAGE_REJECTED',error});
+  const dailyUrl='/v1/modules/'+slug+'/callback-triage-work';
+  const actorScope=(r:FastifyRequest)=>r as FastifyRequest&{tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  app.get(dailyUrl,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const {tenantContext,user}=actorScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reject(reply,404,'Callback triage work not available.');
+   if(!empty.safeParse(r.query).success)return reject(reply,400,'Check the exact callback triage request.');
+   try{return await dailyTriage(tenantContext.tenantId,user.id);}catch(e){if(e instanceof Refusal)return reject(reply,e.status,e.message);return reject(reply,500,'Current callback triage work unavailable.');}
+  });
+  app.post(dailyUrl+'/batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+   const {tenantContext,user}=actorScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reject(reply,403,'A Permit manager must record internal triage.');
+   const parsed=batchCommand.safeParse(r.body);if(!parsed.success||!empty.safeParse(r.query).success)return reject(reply,400,'Check the exact callback triage request.');
+   try{const result=await triageBatch(tenantContext.tenantId,user.id,parsed.data);return reply.code(result.replayed?200:201).send(result);}
+   catch(e){if(e instanceof Refusal)return reject(reply,e.status,e.message);return reject(reply,500,'The exact callback triage batch could not be verified.');}
+  });
   for(const method of ['GET','POST'] as const)app.route({method,url,onRequest:noStore,preHandler:method==='POST'?write:read,
     ...(method==='POST'?{bodyLimit:2048}:{}),handler:async(r,reply)=>{
       if(!manager(r))return reject(reply,method==='POST'?403:404,method==='POST'?'A Permit manager must record internal triage.':'Job, callback or triage not found.');

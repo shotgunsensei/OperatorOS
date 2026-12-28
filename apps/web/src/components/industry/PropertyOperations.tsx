@@ -1,6 +1,9 @@
 'use client';
 
+import PropertyInternalMaintenanceBatch from './PropertyInternalMaintenanceBatch';
+import PropertyInternalMaintenanceAcceptanceBatch from './PropertyInternalMaintenanceAcceptanceBatch';
 import PropertyInternalMaintenance from './PropertyInternalMaintenance';
+import PropertyInternalMaintenanceStaffBatch from './PropertyInternalMaintenanceStaffBatch';
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
@@ -309,6 +312,9 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     </div>}
     {mode==='Visit agenda'&&reviewTarget&&<p role="status">Checking the current work order and managed unit…</p>}
     {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceBatch tenantId={tenantId} visits={visits} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceAcceptanceBatch tenantId={tenantId} reviews={reviews} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
       <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
       {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}

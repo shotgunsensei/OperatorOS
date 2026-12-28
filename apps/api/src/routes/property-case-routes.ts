@@ -101,6 +101,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       return await service.setResident(actor(request),unitId,userId,grant.parse(request.body).active);
     } catch(error) {return respond(reply,request,error);}
   });
+  app.get(base+'/residency-ledger/:unitId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.residencyLedger(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId);}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/residency-ledger/:unitId/revoke',write,async(request,reply)=>{
+    try{empty.parse(request.query);const body=z.object({entries:z.array(z.object({userId:uuid,epoch:z.string().min(10).max(80)}).strict()).min(1).max(20),revocationConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.revokeResidencyCohort(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId,body.entries);}
+    catch(error){return respond(reply,request,error);}
+  });
   app.get(base+'/mine',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.residentWorkspace(actor(request));}
     catch(error){return respond(reply,request,error);}
@@ -136,6 +145,44 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.get(base+'/:caseId',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.readResidentReceipt(actor(request),casePath.parse(request.params).caseId);}
     catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/:caseId/update-acknowledgment',read,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      return await service.readUpdateAcknowledgment(actor(request),casePath.parse(request.params).caseId,level==='user'||level==='manager');
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/update-acknowledgment',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const command=z.object({expectedVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),readConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.acknowledgeUpdate(actor(request),casePath.parse(request.params).caseId,command.expectedVersion,command.digest);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/routing-batch/:requestId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const {reviewerId,entries}=z.object({reviewerId:uuid,confirmed:z.literal(true),
+        entries:z.array(z.object({id:uuid,expectedVersion:version}).strict()).min(2).max(20)}).strict().parse(request.body);
+      return await service.assignReviewerBatch(actor(request),requestId,reviewerId,entries);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/review-start-batch/:requestId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const {entries}=z.object({confirmed:z.literal(true),
+        entries:z.array(z.object({id:uuid,expectedVersion:version}).strict()).min(2).max(20)}).strict().parse(request.body);
+      return await service.beginReviewBatch(actor(request),requestId,entries);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/review-progress',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({confirmed:z.literal(true),entries:z.array(z.object({id:uuid,expectedVersion:version,
+      stage:z.enum(['assessing','visit_planning','parts_pending','work_in_progress','verification_pending','clarification_needed'])}).strict()).min(1).max(20)}).strict().parse(request.body);
+      return await service.updateRepairProgress(actor(request),entries);
+    }catch(error){return respond(reply,request,error);}
   });
   app.put(base+'/:caseId/reviewer',write,async(request,reply)=>{
     try {

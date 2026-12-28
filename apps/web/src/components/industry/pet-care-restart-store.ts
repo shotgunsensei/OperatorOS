@@ -38,15 +38,17 @@ export async function discardPetCareRestart(expected?:string){
     got.onsuccess=()=>{if(got.result?.id===expected)store.delete(SLOT);finish();};
   });
 }
-export async function sealPetCareRestart(scope:string,choices:CareObservations){
+export async function sealPetCareRestart(scope:string,choices:CareObservations,validUntil?:number){
   if(!/^[a-f0-9]{64}$/.test(scope)||!validCareObservations(choices))throw new Error('Invalid sealed choices');
-  const created=Date.now(),expires=created+TTL,id=crypto.randomUUID();
+  const created=Date.now(),expires=Math.min(created+TTL,validUntil??created+TTL),id=crypto.randomUUID();
+  if(!Number.isSafeInteger(expires)||expires<=created)throw new Error('Offline preparation expired');
   const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   const iv=crypto.getRandomValues(new Uint8Array(12));
   // Only the exact fixed-choice tuple is plaintext before sealing. Nothing
   // about account, visit, tenant, access, notes or sharing is serialized.
   const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:keyBinding(scope,created,expires)},key,
     encode.encode(JSON.stringify([choices.careWater,choices.careActivity,choices.careCondition])));
+  if(Date.now()>=expires)throw new Error('Offline preparation expired');
   await transact<void>('readwrite',(store,finish)=>{store.put({id,key,iv,created,expires,cipher} satisfies Sealed,SLOT);finish();});
   return id;
 }
@@ -57,7 +59,7 @@ export async function openPetCareRestart(scope:string){
   });
   if(!saved)return null;
   try{
-    if(typeof saved.id!=='string'||!Number.isSafeInteger(saved.created)||saved.expires-saved.created!==TTL||
+    if(typeof saved.id!=='string'||!Number.isSafeInteger(saved.created)||!Number.isSafeInteger(saved.expires)||saved.expires<=saved.created||saved.expires-saved.created>TTL||
       Date.now()<saved.created||Date.now()>=saved.expires||saved.key.extractable||saved.key.algorithm.name!=='AES-GCM')
       throw new Error('Scope expired');
     let bytes:ArrayBuffer;

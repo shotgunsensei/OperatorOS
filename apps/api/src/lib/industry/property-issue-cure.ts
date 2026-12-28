@@ -18,15 +18,34 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const reinspectionKind='private_hoa_issue_reinspection_v1';
 const seal=z.string().regex(/^[a-f0-9]{64}$/);
+const appealKind='private_hoa_issue_appeal_disposition_v1';
+const appealMarker=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),revision:z.number().int().positive(),
+  appealEvidenceId:z.string().uuid(),appealEvidenceDigest:seal,reviewDigest:seal,resolutionHash:seal,
+  outcome:z.enum(['cure_recorded','insufficient_evidence'])}).strict();
+type AppealMarker=z.infer<typeof appealMarker>;
+type AppealInput={revision:number;digest:string;appealEvidenceId:string;outcome:NonNullable<Row['outcome']>;reason:string};
+const appealKey=(tenant:string,id:string)=>{
+  const key=hash([appealKind,tenant,id]);return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+};
+const appealEvidenceDigest=(e:Evidence)=>hash([e.evidence_id,e.ordinal,e.kind,e.source_ref,e.notes]);
 const lineageData=z.object({priorIssueId:z.string().uuid(),successorId:z.string().uuid(),unitId:z.string().uuid(),actorId:z.string().uuid(),
   receiptHash:seal,reviewDigest:seal,requestDigest:seal}).strict();
 type Lineage=z.infer<typeof lineageData>;
-type Reinspection={revision:number;digest:string;resolutionHash:string;dueOn:string;plan:string};
+type Reinspection={revision:number;digest:string;resolutionHash:string;dueOn:string;plan:string;routing?:{investigatorId:string;reviewerId:string}};
 const markerId=(tenantId:string,issueId:string)=>{
   const key=hash(['hoa-issue-reinspection-marker-v1',tenantId,issueId]);
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 };
-const status=(r:Row)=>r.resolved_at?'reviewed':(r.reviewer_id||r.investigator_id)?'routed':'unrouted';
+const replacementKind='private_hoa_issue_investigator_replacement_v1';
+const investigatorReplacement=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),oldInvestigatorId:z.string().uuid(),newInvestigatorId:z.string().uuid(),reviewerId:z.string().uuid(),fromRevision:z.number().int().positive(),revision:z.number().int().positive(),sourceDigest:seal,reason:z.string().trim().min(8).max(500)}).strict();
+const investigatorKey=(tenant:string,issueId:string,user:string)=>{const k=hash([replacementKind,tenant,issueId,user]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);};
+const recusalKind='private_hoa_issue_reviewer_recusal_v1';
+const recusalData=z.object({issueId:z.string().uuid(),reviewerId:z.string().uuid(),unitId:z.string().uuid(),
+  fromRevision:z.number().int().positive(),returnedRevision:z.number().int().positive(),reason:z.string().trim().min(8).max(500)}).strict();
+const recusalKey=(tenant:string,issueId:string,reviewer:string)=>{
+  const k=hash([recusalKind,tenant,issueId,reviewer]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);
+};
+const status=(r:Row)=>r.resolved_at?'reviewed':(r.reviewer_id&&r.investigator_id)?'routed':'unrouted';
 const evidenceView=(e:Evidence)=>({id:e.evidence_id,order:e.ordinal,kind:e.kind,sourceRef:e.source_ref,notes:e.notes});
 const small=(r:Row)=>({id:r.issue_id,unitId:r.unit_id,title:r.title,dueOn:r.due_on,revision:r.revision,status:status(r)});
 const digest=(r:Row,items:Evidence[])=>hash([r.issue_id,r.unit_id,r.title,r.summary,r.due_on,r.represented_on,r.owner_receipt_id,
@@ -187,8 +206,31 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return result.rows.length===1;
   }
+  async function recused(db:Query,tenant:string,issueId:string,user:string){
+    const result=await db.query('SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND ((item_type=$3 AND id=$4) OR (item_type=$5 AND id=$6))',
+      [tenant,propertyModuleSlug,recusalKind,recusalKey(tenant,issueId,user),replacementKind,investigatorKey(tenant,issueId,user)]);
+    return result.rows.length>0;
+  }
+  async function authorRecusals(db:Query,tenant:string,issueId:string){
+    const rows=await db.query<{id:string;data:unknown;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`
+      SELECT id,data,status,deleted_at,created_by_user_id FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'issueId'=$4 ORDER BY created_at,id LIMIT 101`,
+      [tenant,propertyModuleSlug,recusalKind,issueId]);
+    if(rows.rows.length>100)throw conflict();
+    return rows.rows.map(row=>{
+      const d=recusalData.parse(row.data);
+      if(row.id!==recusalKey(tenant,issueId,d.reviewerId)||row.status!=='recorded'||row.deleted_at||
+        row.created_by_user_id!==d.reviewerId||d.returnedRevision!==d.fromRevision+1)throw conflict();
+      return {reviewerId:d.reviewerId,reason:d.reason,returnedRevision:d.returnedRevision};
+    });
+  }
+  async function replacements(db:Query,tenant:string,r:Row){
+    const rows=await db.query<{id:string;data:unknown;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT id,data,status,deleted_at,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'issueId'=$4 ORDER BY created_at,id LIMIT 51`,[tenant,propertyModuleSlug,replacementKind,r.issue_id]);
+    if(rows.rows.length>50)throw conflict();
+    return rows.rows.map(row=>{const d=investigatorReplacement.parse(row.data);if(row.id!==investigatorKey(tenant,r.issue_id,d.oldInvestigatorId)||row.status!=='recorded'||row.deleted_at||row.created_by_user_id!==r.author_id||d.unitId!==r.unit_id||d.revision!==d.fromRevision+1)throw conflict();return d;});
+  }
   async function reviewerEligible(db:Query,tenant:string,r:Row,user:string){
-    if(!r.author_id||!r.unit_id||user===r.author_id||user===r.investigator_id||user===r.owner_account_id||!(await officer(db,tenant,user)))return false;
+    if(!r.author_id||!r.unit_id||user===r.author_id||user===r.investigator_id||user===r.owner_account_id||!(await officer(db,tenant,user))||await recused(db,tenant,r.issue_id,user))return false;
     const conflicts=await db.query(`
       SELECT 1 WHERE EXISTS(SELECT 1 FROM hoa_case_residents p WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.user_id=$3 AND p.active)
         OR (SELECT o.owner_user_id FROM hoa_unit_ownership_events o WHERE o.tenant_id=$1 AND o.unit_key=$2
@@ -196,6 +238,22 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         OR EXISTS(SELECT 1 FROM hoa_internal_issue_evidence e WHERE e.tenant_id=$1 AND e.issue_id=$4 AND e.author_id=$3)
     `,[tenant,r.unit_id,user,r.issue_id]);
     return conflicts.rows.length===0;
+  }
+  async function readAppeal(db:Query,tenant:string,row:Row,records:Evidence[]){
+    const markers=await db.query<{data:unknown;created_by_user_id:string|null;status:string;deleted_at:Date|null}>(`
+      SELECT data,created_by_user_id,status,deleted_at FROM module_workflow_items
+      WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4
+    `,[tenant,appealKey(tenant,row.issue_id),propertyModuleSlug,appealKind]);
+    const stored=markers.rows[0];
+    if(!stored)return null;
+    const parsed=appealMarker.safeParse(stored.data);
+    if(!parsed.success||stored.status!=='recorded'||stored.deleted_at||stored.created_by_user_id!==row.reviewer_id||
+      !row.reviewer_id||!row.resolved_at||!row.resolution_reason)return null;
+    const p=parsed.data,selected=records.find(e=>e.evidence_id===p.appealEvidenceId);
+    if(p.issueId!==row.issue_id||p.unitId!==row.unit_id||p.revision!==row.revision||p.resolutionHash!==row.resolution_hash||
+      p.outcome!==row.outcome||p.reviewDigest!==digest(row,records)||p.resolutionHash!==hash([p.reviewDigest,p.outcome,row.resolution_reason])||
+      !selected||selected.kind!=='appeal_record'||p.appealEvidenceDigest!==appealEvidenceDigest(selected))return null;
+    return p;
   }
   return{
     options(actor:PropertyActor){
@@ -257,7 +315,11 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const reviewer=r.reviewer_id===actor.userId&&await reviewerEligible(db,actor.tenantId,r,actor.userId);
         const evidence=author||investigator||reviewer?await history(db,actor.tenantId,id):null;
         const writable=(author||investigator||reviewer)&&!r.resolved_at&&await activeUnit(db,actor.tenantId,r.unit_id,false);
-        const result={current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id&&!r.investigator_id,
+        const appealDisposition=evidence&&r.resolved_at?await readAppeal(db,actor.tenantId,r,evidence):null;
+        const recusals=author&&evidence?await authorRecusals(db,actor.tenantId,id):[];
+        const changed=author&&evidence?await replacements(db,actor.tenantId,r):[];
+        const result={...(appealDisposition?{appealDisposition}:{}),...(recusals.length?{recusals}:{}),...(changed.length?{investigatorReplacements:changed.map(({sourceDigest:_source,...d})=>d)}:{}),...(writable&&author&&r.investigator_id&&r.investigator_id!==actor.userId&&r.reviewer_id?{canReplaceInvestigator:true as const}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id,
+          ...(r.reviewer_id===actor.userId&&!r.resolved_at&&await officer(db,actor.tenantId,actor.userId)&&await activeUnit(db,actor.tenantId,r.unit_id,false)?{canRecuse:true as const}:{}),
           canAdd:writable&&(author||investigator),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
@@ -284,14 +346,15 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const records=await history(db,actor.tenantId,id);
         if(digest(source,records)!==input.digest||hash([input.digest,source.outcome,source.resolution_reason])!==input.resolutionHash)throw conflict();
         const requestDigest=hash(['hoa-issue-reinspection-v1',actor.tenantId,actor.userId,id,source.unit_id,input.revision,
-          input.digest,input.resolutionHash,input.dueOn,input.plan]);
+          input.digest,input.resolutionHash,input.dueOn,input.plan,...(input.routing?[input.routing.investigatorId,input.routing.reviewerId]:[])]);
         const existing=await lineage(db,actor.tenantId,id);
         if(existing.hasOutgoing){
           const link=existing.outgoing;
           if(!link||link.requestDigest!==requestDigest||!matchesPrior(source,link,records))throw conflict();
           const saved=await issue(db,actor.tenantId,link.successorId,'plain');
           if(!matchesSuccessor(saved,link)||saved.due_on!==input.dueOn||saved.summary!==input.plan)throw conflict();
-          return {created:false,issue:small(saved)};
+          if(input.routing&&(saved.investigator_id!==input.routing.investigatorId||saved.reviewer_id!==input.routing.reviewerId))throw conflict();
+          return {created:false,issue:{...small(saved),...(input.routing?{investigatorId:saved.investigator_id,reviewerId:saved.reviewer_id}:{})}};
         }
         if(input.dueOn<await utcToday(db))throw conflict();
         const successorId=randomUUID();
@@ -299,12 +362,22 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           INSERT INTO hoa_internal_issues(tenant_id,issue_id,unit_id,title,summary,due_on,author_id)
           VALUES($1,$2,$3,$4,$5,$6::date,$7) RETURNING ${fields}
         `,[actor.tenantId,successorId,source.unit_id,source.title,input.plan,input.dueOn,actor.userId]);
+        let successor=next.rows[0];
+        if(input.routing){
+          const {investigatorId,reviewerId}=input.routing;
+          if(investigatorId===reviewerId||investigatorId===actor.userId||reviewerId===actor.userId||investigatorId===source.owner_account_id||reviewerId===source.owner_account_id||
+            !await officer(db,actor.tenantId,investigatorId)||await recused(db,actor.tenantId,id,investigatorId)||await recused(db,actor.tenantId,id,reviewerId))throw conflict();
+          const conflicts=await db.query(`SELECT 1 WHERE EXISTS(SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active)
+             OR (SELECT owner_user_id FROM hoa_unit_ownership_events WHERE tenant_id=$1 AND unit_key=$2 AND effective_on<=(now() AT TIME ZONE 'UTC')::date ORDER BY effective_on DESC LIMIT 1)=$3`,[actor.tenantId,source.unit_id,investigatorId]);
+          if(conflicts.rows.length||!await reviewerEligible(db,actor.tenantId,{...successor,investigator_id:investigatorId},reviewerId))throw conflict();
+          successor=(await db.query<Row>(`UPDATE hoa_internal_issues SET investigator_id=$3,reviewer_id=$4,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,successorId,investigatorId,reviewerId])).rows[0];
+        }
         const newLine:Lineage={priorIssueId:id,successorId,unitId:source.unit_id,actorId:actor.userId,receiptHash:input.resolutionHash,
           reviewDigest:input.digest,requestDigest};
         await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
           VALUES($1,$2,$3,$4,$5,'Private issue reinspection linkage','recorded',$6::jsonb)`,
           [markerId(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,reinspectionKind,JSON.stringify(newLine)]);
-        return {created:true,issue:small(next.rows[0])};
+        return {created:true,issue:{...small(successor),...(input.routing?{investigatorId:successor.investigator_id,reviewerId:successor.reviewer_id}:{})}};
       });
     },
     route(actor:PropertyActor,id:string,revision:number,investigatorId:string,reviewerId:string){
@@ -312,14 +385,55 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const r=await issue(db,actor.tenantId,id,'write');
         if(!r||r.author_id!==actor.userId)throw missing();
         if(r.investigator_id===investigatorId&&r.reviewer_id===reviewerId&&r.revision===revision+1)return small(r);
-        if(r.revision!==revision||r.reviewer_id||r.investigator_id||r.resolved_at||investigatorId===reviewerId)throw conflict();
+        if(r.revision!==revision||r.reviewer_id||r.investigator_id&&r.investigator_id!==investigatorId||r.resolved_at||investigatorId===reviewerId)throw conflict();
         await unit(db,actor.tenantId,r.unit_id);
-        if(!(await officer(db,actor.tenantId,investigatorId))||!(await reviewerEligible(db,actor.tenantId,r,reviewerId)))throw conflict();
+        if(await recused(db,actor.tenantId,id,investigatorId)||!(await officer(db,actor.tenantId,investigatorId))||!(await reviewerEligible(db,actor.tenantId,r,reviewerId)))throw conflict();
         const result=await db.query<Row>(`
           UPDATE hoa_internal_issues SET investigator_id=$3,reviewer_id=$4,revision=revision+1
           WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id,investigatorId,reviewerId]);
         return small(result.rows[0]);
+      });
+    },
+    replaceInvestigator(actor:PropertyActor,id:string,input:{revision:number;digest:string;oldInvestigatorId:string;newInvestigatorId:string;reason:string}){
+      return managed(actor,async db=>{
+        const r=await issue(db,actor.tenantId,id,'write');if(!r||r.author_id!==actor.userId||!r.unit_id||!r.reviewer_id)throw missing();
+        const checked=await replacements(db,actor.tenantId,r),old=checked.find(x=>x.oldInvestigatorId===input.oldInvestigatorId);
+        const receipt={issueId:id,unitId:r.unit_id,oldInvestigatorId:input.oldInvestigatorId,newInvestigatorId:input.newInvestigatorId,reviewerId:r.reviewer_id,fromRevision:input.revision,revision:input.revision+1,sourceDigest:input.digest,reason:input.reason};
+        if(old){if(hash([old])!==hash([receipt])||r.revision!==receipt.revision||r.investigator_id!==input.newInvestigatorId||r.resolved_at)throw conflict();return {issue:small(r),investigatorReplacement:old};}
+        if(checked.length>=50||r.resolved_at||r.revision!==input.revision||r.investigator_id!==input.oldInvestigatorId||input.oldInvestigatorId===actor.userId||input.newInvestigatorId===input.oldInvestigatorId||input.newInvestigatorId===r.reviewer_id||input.newInvestigatorId===actor.userId)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        const records=await history(db,actor.tenantId,id);
+        if(digest(r,records)!==input.digest||!await reviewerEligible(db,actor.tenantId,r,r.reviewer_id)||!await officer(db,actor.tenantId,input.newInvestigatorId)||await recused(db,actor.tenantId,id,input.newInvestigatorId)||input.newInvestigatorId===r.owner_account_id)throw conflict();
+        const conflicts=await db.query(`SELECT 1 WHERE EXISTS(SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active)
+          OR (SELECT owner_user_id FROM hoa_unit_ownership_events WHERE tenant_id=$1 AND unit_key=$2 AND effective_on<=(now() AT TIME ZONE 'UTC')::date ORDER BY effective_on DESC LIMIT 1)=$3`,[actor.tenantId,r.unit_id,input.newInvestigatorId]);
+        if(conflicts.rows.length)throw conflict();
+        const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET investigator_id=$3,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.newInvestigatorId]);
+        const saved=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private issue investigator replacement','recorded',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,[investigatorKey(actor.tenantId,id,input.oldInvestigatorId),actor.tenantId,actor.userId,propertyModuleSlug,replacementKind,JSON.stringify(receipt)]);
+        if(saved.rowCount!==1)throw conflict();return {issue:small(updated.rows[0]),investigatorReplacement:receipt};
+      });
+    },
+    recuseReviewer(actor:PropertyActor,id:string,revision:number,reason:string){
+      return managed(actor,async db=>{
+        const r=await issue(db,actor.tenantId,id,'write');
+        if(!r||!r.unit_id||!await officer(db,actor.tenantId,actor.userId))throw missing();
+        const receipt={issueId:id,reviewerId:actor.userId,unitId:r.unit_id,fromRevision:revision,returnedRevision:revision+1,reason};
+        const key=recusalKey(actor.tenantId,id,actor.userId);
+        const prior=await db.query<{data:unknown;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT data,status,deleted_at,created_by_user_id
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4`,[actor.tenantId,propertyModuleSlug,recusalKind,key]);
+        if(prior.rows.length){
+          const stored=prior.rows[0],d=recusalData.parse(stored.data);
+          if(stored.status!=='recorded'||stored.deleted_at||stored.created_by_user_id!==actor.userId||hash([d])!==hash([receipt])||r.revision<receipt.returnedRevision)throw conflict();
+          return {id,unitId:r.unit_id,revision:receipt.returnedRevision,reviewerRecused:true as const};
+        }
+        if(r.reviewer_id!==actor.userId)throw missing();
+        if(r.resolved_at||r.revision!==revision||!r.investigator_id)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        await db.query(`UPDATE hoa_internal_issues SET reviewer_id=NULL,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2`,[actor.tenantId,id]);
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private issue reviewer recusal','recorded',$6::jsonb)`,
+          [key,actor.tenantId,actor.userId,propertyModuleSlug,recusalKind,JSON.stringify(receipt)]);
+        return {id,unitId:r.unit_id,revision:receipt.returnedRevision,reviewerRecused:true as const};
       });
     },
     addEvidence(actor:PropertyActor,id:string,key:string,input:{kind:Evidence['kind'];sourceRef:string;notes:string;revision?:number}){
@@ -342,6 +456,35 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           UPDATE hoa_internal_issues SET revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id]);
         return {created:true,issue:small(advanced.rows[0]),evidence:evidenceView(inserted.rows[0])};
+      });
+    },
+    resolveAppeal(actor:PropertyActor,id:string,input:AppealInput){
+      return managed(actor,async db=>{
+        const r=await issue(db,actor.tenantId,id,'write');
+        if(!r||r.reviewer_id!==actor.userId)throw missing();
+        if(r.revision!==input.revision||!r.unit_id)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        if(!await reviewerEligible(db,actor.tenantId,r,actor.userId))throw conflict();
+        const records=await history(db,actor.tenantId,id),selected=records.find(e=>e.evidence_id===input.appealEvidenceId);
+        if(!selected||selected.kind!=='appeal_record'||digest(r,records)!==input.digest||
+          (input.outcome==='cure_recorded'&&!records.some(e=>e.kind==='cure_check')))throw conflict();
+        const marker:AppealMarker={issueId:id,unitId:r.unit_id,revision:r.revision,appealEvidenceId:selected.evidence_id,
+          appealEvidenceDigest:appealEvidenceDigest(selected),reviewDigest:input.digest,
+          resolutionHash:hash([input.digest,input.outcome,input.reason]),outcome:input.outcome};
+        if(r.resolved_at){
+          const prior=await readAppeal(db,actor.tenantId,r,records);
+          if(!prior||hash([prior])!==hash([marker])||r.resolution_reason!==input.reason)throw conflict();
+          return {issue:full(r,records),appealDisposition:prior};
+        }
+        const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET outcome=$3,resolution_reason=$4,resolution_hash=$5,resolved_at=now()
+          WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.outcome,input.reason,marker.resolutionHash]);
+        // Keep the native issue outcome authoritative. The redacted selected-appeal
+        // witness is purely internal evidence; missing/corrupt witness cannot imply a legal hearing.
+        const inserted=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private internal appeal disposition receipt','recorded',$6::jsonb)
+          ON CONFLICT(id) DO NOTHING RETURNING id`,[appealKey(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,appealKind,JSON.stringify(marker)]);
+        if(inserted.rowCount!==1)throw conflict();
+        return {issue:full(updated.rows[0],records),appealDisposition:marker};
       });
     },
     resolve(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Row['outcome']>,reason:string){

@@ -1,4 +1,4 @@
-import {DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
+import {applyWrittenCrewShiftLocked,DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
 import {createHash} from 'node:crypto';
 import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -18,10 +18,11 @@ type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;estimateId:string;actorId:string};
 type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string;expectedComparisonSha256:string};
 type Commit={action:'commit_cost';trade:string;description:string;amountCents:number;sourceReference:string;occurredOn:string};
+type BidCommit={action:'commit_reviewed_bid';reviewId:string;quoteReference:string;sourceSha256:string;sourceReference:string;occurredOn:string;reason:string;confirmWritten:true};
 type Incurred={action:'record_actual';commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
 type Release={action:'release_commitment';commitmentId:string;expectedCommitmentVersion:number;sourceSha256:string;
   sourceReference:string;occurredOn:string;reason:string};
-type Input=(Approval|Commit|Incurred|Release)&{requestId:string};
+type Input=(Approval|Commit|BidCommit|Incurred|Release)&{requestId:string};
 export class ConstructionCostError extends Error{
   constructor(readonly status:404|409,message:string){super(message);}
 }
@@ -118,9 +119,10 @@ export async function listConstructionCosts(s:Scope){
         costDeltaCents:Number(p.data.costDeltaCents),scheduleDeltaDays:Number(p.data.scheduleDeltaDays)}))};
   });
 }
-export async function inspectApprovedCrewImpact(s:Scope,id:string,command:{approvalVersion:number;appointmentId:string;appointmentVersion:number}){
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+type CrewImpactSelection={approvalVersion:number;appointmentId:string;appointmentVersion:number};
+const crewImpactType='construction_approved_crew_shift_receipt_v1';
+const crewImpactScope=(s:Scope,id:string)=>and(base(s),eq(items.itemType,crewImpactType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'approvalId'=${id}`);
+async function inspectApprovedCrewImpactLocked(tx:Tx,s:Scope,id:string,command:CrewImpactSelection){
     const {estimate}=await accepted(tx,s);
     const [approval]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,approvalType),eq(items.id,id))).limit(1);
     if(!approval)throw missing();
@@ -139,13 +141,36 @@ export async function inspectApprovedCrewImpact(s:Scope,id:string,command:{appro
       throw blocked('The exact approved change proposal is no longer current.');
     try{
       const report=await reviewWrittenCrewShiftLocked(tx,{...s,manager:true},command.appointmentId,command.appointmentVersion,scheduleDeltaDays);
-      return {approval:{id:approval.id,version:approval.version,deltaDays:scheduleDeltaDays},...report};
+      const existing=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2);
+      if(existing.length>1)throw blocked('The approved crew shift receipt history is inconsistent.');
+      const facts={approval:{id:approval.id,version:approval.version,deltaDays:scheduleDeltaDays},...report,canApply:report.canApply&&!existing.length};
+      return {...facts,reviewSha256:digest(facts),appliedReceipt:existing[0]?crewImpactReceipt(existing[0]):null};
     }catch(e){
       if(e instanceof DispatchError){if(e.status===404)throw missing();throw blocked(e.message);}
       throw e;
     }
-  });
 }
+export async function inspectApprovedCrewImpact(s:Scope,id:string,command:CrewImpactSelection){return db.transaction(async tx=>{await lock(tx,s);return inspectApprovedCrewImpactLocked(tx,s,id,command);});}
+function crewImpactReceipt(row:Row){
+ if(typeof row.data.payload!=='string'||typeof row.data.sha256!=='string'||createHash('sha256').update(row.data.payload).digest('hex')!==row.data.sha256)throw blocked('The exact crew shift receipt could not be verified.');
+ const p=JSON.parse(row.data.payload);if(p.projectId!==row.data.projectId||p.estimateId!==row.data.estimateId||p.approvalId!==row.data.approvalId||p.actorId!==row.createdByUserId)throw blocked('The exact crew shift receipt could not be verified.');
+ return {id:row.id,recordedAt:row.createdAt.toISOString(),...p};
+}
+export function readApprovedCrewShiftReceipt(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);await accepted(tx,s);const rows=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2);if(rows.length>1)throw blocked('The approved crew shift receipt history is inconsistent.');return {receipt:rows[0]?crewImpactReceipt(rows[0]):null};});}
+export function applyApprovedCrewShift(s:Scope,id:string,c:CrewImpactSelection&{requestId:string;expectedReviewSha256:string;reason:string;confirmed:true}){return db.transaction(async tx=>{
+ await lock(tx,s);await accepted(tx,s);
+ const existing=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2),inputDigest=digest(c);
+ if(existing.length){if(existing.length!==1||existing[0].createdByUserId!==s.actorId||existing[0].data.inputDigest!==inputDigest||existing[0].data.requestId!==c.requestId)throw blocked('This written approval already has an exact crew shift receipt.');return {receipt:crewImpactReceipt(existing[0]),replayed:true};}
+ const review=await inspectApprovedCrewImpactLocked(tx,s,id,c);
+ if(!review.canApply||review.reviewSha256!==c.expectedReviewSha256||!c.confirmed)throw blocked('The reviewed crew slot or written source changed, or the proposed window is not eligible. Recheck the exact comparison.');
+ let successor;try{successor=await applyWrittenCrewShiftLocked(tx,{...s,manager:true},review,c.requestId,c.reason);}catch(e){if(e instanceof DispatchError)throw blocked(e.message);throw e;}
+ const payload=JSON.stringify({projectId:s.projectId,estimateId:s.estimateId,approvalId:id,actorId:s.actorId,requestId:c.requestId,reason:c.reason,
+  reviewSha256:review.reviewSha256,original:review.appointment,originalWindow:review.original,proposedWindow:review.proposed,successorId:successor.id,successorVersion:successor.version,costChanged:false,authorityBooking:false});
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:crewImpactType,title:'Reviewed approved crew appointment shift',status:'recorded',createdByUserId:s.actorId,
+  data:{...scopes(s),approvalId:id,requestId:c.requestId,inputDigest,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:crewImpactType,entityId:saved.id,action:'permit_approved_crew_shift',metadata:{projectId:s.projectId,approvalId:id,successorId:successor.id}});
+ return {receipt:crewImpactReceipt(saved),replayed:false};
+});}
 async function findChangePlan(tx:Tx,s:Scope,planId:string){
   const [plan]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),eq(items.id,planId),
     sql`${items.data}->>'estimateId'=${s.estimateId}`)).limit(1);
@@ -230,6 +255,24 @@ export async function recordConstructionCost(s:Scope,c:Input){
     }else if(c.action==='commit_cost'){
       type=commitmentType;title=c.trade;
       data={trade:c.trade,description:c.description,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
+    }else if(c.action==='commit_reviewed_bid'){
+      const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(20);
+      const selected=history.find(r=>r.id===c.reviewId);if(!selected)throw missing();
+      const review=bidReviewDto(selected),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+      if(source.sha256!==c.sourceSha256||review.estimateVersion!==estimate.version||
+        history.find(r=>normalize(field(r,'trade'))===normalize(String(review.trade)))?.id!==selected.id)
+        throw blocked('The accepted estimate, current quote comparison or cost ledger changed. Reload the review before recording the written commitment.');
+      if(rows.some(r=>r.itemType===commitmentType&&r.data.bidReviewId===selected.id))throw blocked('This sealed quote comparison already has an internal commitment.');
+      const bid=review.bids.find(b=>b.reference===c.quoteReference);
+      if(!bid||!validDay(c.occurredOn)||c.occurredOn<field(estimate,'decidedOn')||!field(estimate,'approvalRef').trim())
+        throw blocked('Select the exact received quote and a documented written commitment date on or after estimate acceptance.');
+      const afterExposure=addCents(current.exposureCents,bid.amountCents),afterBudgetLeft=addCents(current.budgetCents,-afterExposure);
+      const facts={reviewId:selected.id,reviewVersion:selected.version,reviewDigest:selected.data.inputDigest,quoteReference:bid.reference,
+        scope:bid.scope,exclusions:bid.exclusions,amountCents:bid.amountCents,spreadCents:bid.spreadCents,sourceSha256:c.sourceSha256,
+        budgetCents:current.budgetCents,exposureBeforeCents:current.exposureCents,exposureAfterCents:afterExposure,budgetLeftAfterCents:afterBudgetLeft};
+      type=commitmentType;title=String(review.trade);
+      data={trade:title,description:bid.scope,amountCents:bid.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn,
+        bidReviewId:selected.id,bidQuoteReference:bid.reference,bidReason:c.reason,bidComparison:JSON.stringify(facts),bidComparisonSha256:digest(facts)};
     }else if(c.action==='release_commitment'){
       const link=rows.find(row=>row.itemType===commitmentType&&row.id===c.commitmentId);
       if(!link)throw missing();
@@ -475,12 +518,23 @@ function bidReviewDto(row:Row){
     return {id:row.id,recordedAt:row.createdAt.toISOString(),projectId,estimateId,estimateVersion,trade,note,bids:rows};
   }catch{throw blocked('The stored quote comparison is inconsistent.');}
 }
+function bidCommitmentSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
+  const current=totals(baselineCents,rows);
+  const facts={projectId:s.projectId,estimateId:estimate.id,estimateVersion:estimate.version,acceptanceDate:field(estimate,'decidedOn'),
+    acceptanceReference:field(estimate,'approvalRef'),baselineCents,rows:rows.map(r=>({id:r.id,version:r.version,status:r.status,data:r.data}))};
+  return {sha256:digest(facts),budgetCents:current.budgetCents,exposureCents:current.exposureCents,budgetLeftCents:current.budgetLeftCents};
+}
 export function listConstructionBidReviews(s:Scope){
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const {estimate}=await accepted(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
     const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(21);
-    return {estimateVersion:estimate.version,reviews:history.slice(0,20).map(bidReviewDto),hasEarlier:history.length>20};
+    const rows=await ledgers(tx,s),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+    return {estimateVersion:estimate.version,commitmentSource:source,reviews:history.slice(0,20).map(row=>{
+      const review=bidReviewDto(row),commitment=rows.find(r=>r.itemType===commitmentType&&r.data.bidReviewId===row.id);
+      return {...review,commitmentId:commitment?.id??null,canCommit:!commitment&&review.estimateVersion===estimate.version&&
+        history.find(r=>normalize(field(r,'trade'))===normalize(String(review.trade)))?.id===row.id};
+    }),hasEarlier:history.length>20};
   });
 }
 export function recordConstructionBidReview(s:Scope,input:BidReviewInput){

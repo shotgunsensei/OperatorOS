@@ -12,6 +12,7 @@ const slug='pet-service-manager',receiptKind='industry_v1:private_booked_handoff
 const id=z.string().uuid(),version=z.number().int().min(1).max(2147483646);
 const query=z.object({visitId:id,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
 const command=z.object({visitId:id,expectedVersion:version,reviewed:z.literal(true)}).strict();
+const dayCommand=z.object({date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),selection:z.array(z.object({visitId:id,expectedVersion:version}).strict()).min(2).max(12),reviewed:z.boolean()}).strict().refine(d=>new Set(d.selection.map(s=>s.visitId)).size===d.selection.length&&Number.isFinite(Date.parse(d.date+'T00:00:00Z'))&&new Date(d.date+'T00:00:00Z').toISOString().slice(0,10)===d.date);
 const unavailable={error:'Current booked handoff not found.'};
 const changed={error:'Current handoff evidence could not be verified.'};
 const scope=(tenantId:string,kind:string)=>and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,slug),
@@ -20,20 +21,18 @@ const observed=(value:unknown):value is string=>typeof value==='string'&&Number.
 
 export function registerPetBookedHandoff(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],
     canManage:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
-  async function run(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof command>){
+  async function runInTransaction(tx:Tx,request:FastifyRequest,input:{visitId:string;expectedVersion:number;reviewed?:boolean},exactDate?:string){
     const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string};user?:{id:string};
       authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
     if(!r.tenantContext?.membershipRole||!r.user?.id||!r.authTokenFingerprint||
       (r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))
       return {status:404,body:unavailable};
-    const {tenantId}=r.tenantContext,actorId=r.user.id,manager=canManage(request),write='reviewed' in input;
-    return db.transaction(async tx=>{
-      await lock(tx,tenantId);
+    const {tenantId}=r.tenantContext,actorId=r.user.id,manager=exactDate===undefined&&canManage(request),write=input.reviewed===true;
       const [visit]=await tx.select().from(rows).where(and(scope(tenantId,'industry_v1:service_booking'),eq(rows.id,input.visitId))).limit(1);
       if(!visit)return {status:404,body:unavailable};
       const handoff=petBookedHandoff(visit.data.instruction,visit.status,visit.version,input.expectedVersion);
       const qualificationId=id.safeParse(visit.data.workerQualificationId),date=visit.data.date;
-      if(!handoff||!qualificationId.success||typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))
+      if(!handoff||!qualificationId.success||typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||(exactDate!==undefined&&date!==exactDate))
         return {status:404,body:unavailable};
       const [qualification]=await tx.select().from(rows).where(and(scope(tenantId,'industry_v1:worker_qualification'),
         eq(rows.id,qualificationId.data))).limit(1);
@@ -59,8 +58,28 @@ export function registerPetBookedHandoff(app:FastifyInstance,path:string,guards:
         title:'Internal appointment handoff reviewed',createdByUserId:actorId,data:{visitId:visit.id,visitVersion:visit.version,
           qualificationId:qualification.id,handoffDigest:digest,acknowledgedAt}});
       return {status:201,body:view(acknowledgedAt)};
-    });
   }
+  async function run(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof command>){
+    const tenant=(request as FastifyRequest&{tenantContext?:{tenantId:string}}).tenantContext?.tenantId;
+    if(!tenant)return {status:404,body:unavailable};
+    return db.transaction(async tx=>{await lock(tx,tenant);return runInTransaction(tx,request,input);});
+  }
+  // All exact daily handoffs use the same existing per-visit authorization and receipt under one lock.
+  app.post(path+'/day',{preHandler:guards,bodyLimit:4096},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const parsed=dayCommand.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send(unavailable);
+    const tenant=(request as FastifyRequest&{tenantContext?:{tenantId:string}}).tenantContext?.tenantId;
+    if(!tenant)return reply.code(404).send(unavailable);
+    const input=parsed.data;
+    class Refusal extends Error{constructor(readonly status:number){super('Exact daily handoff refused');}}
+    try{const result=await db.transaction(async tx=>{
+      await lock(tx,tenant);const entries=[];let created=false;
+      for(const line of input.selection){const r=await runInTransaction(tx,request,{...line,reviewed:input.reviewed},input.date);
+        if(r.status!==200&&r.status!==201)throw new Refusal(r.status);entries.push(r.body);created||=r.status===201;}
+      return {status:created?201:200,body:{date:input.date,entries}};
+    });return reply.code(result.status).send(result.body);}
+    catch(e){if(e instanceof Refusal)return reply.code(e.status).send(changed);request.log.error('Booked Pet daily handoff unavailable');return reply.code(503).send(changed);}
+  });
   app.get(path,{preHandler:guards},async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
     const parsed=query.safeParse(request.query);

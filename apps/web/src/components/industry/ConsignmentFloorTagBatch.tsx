@@ -2,8 +2,9 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import ConsignmentCameraScan from './ConsignmentCameraScan';
 import type {IndustryRecord} from './useIndustryRecords';
-import {canPrintThermalStockTag,consignmentLabelBatchDocument,matchConsignmentTag} from './consignment-label';
+import {canPrintThermalStockTag,consignmentLabelBatchDocument,matchConsignmentTag,stockTagBarcode} from './consignment-label';
 
 type Pending={id:string;version:number;sku:string;title:string;askingCents:number};
 const validCents=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=99_999_999;
@@ -11,6 +12,7 @@ const pane={...cardStyle,display:'grid',minWidth:0,gap:space.sm,padding:space.sm
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenantId:string;stock:IndustryRecord[];canEdit:boolean}){
   const [scan,setScan]=useState(''),[queue,setQueue]=useState<Pending[]>([]),[reviewed,setReviewed]=useState(false);
+  const [format,setFormat]=useState<'thermal'|'standard'>('thermal');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
   const controller=useRef<AbortController|null>(null);
   const input=useRef<HTMLInputElement|null>(null);
@@ -24,14 +26,15 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
       row.data.sku!==line.sku||row.data.askingPriceCents!==line.askingCents;
   }
   const changed=new Set(queue.filter(line=>changedLine(line,stock)).map(line=>line.id));
-  const blocked=changed.size>0;
+  const fits=(sku:string)=>format==='thermal'?canPrintThermalStockTag(sku):stockTagBarcode(sku)!==null;
+  const blocked=changed.size>0||queue.some(line=>!fits(line.sku));
   useEffect(()=>{if(blocked)setReviewed(false);},[blocked]);
   function add(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');setStatus('');
     if(!canEdit||busy||queue.length>=8)return;
     const [item,...duplicates]=matchConsignmentTag(stock.filter(row=>row.tenantId===tenantId),scan);
     if(!item||duplicates.length||item.status!=='on_floor'||item.tenantId!==tenantId||typeof item.data.sku!=='string'||
-      !canPrintThermalStockTag(item.data.sku)||!validCents(item.data.askingPriceCents)){
+      !fits(item.data.sku)||!validCents(item.data.askingPriceCents)){
       setError('Scan a unique current floor tag that fits 4 × 2-inch stock.');return;
     }
     if(queue.some(line=>line.id===item.id)){
@@ -59,7 +62,7 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
       const res=await fetch('/api/modules/consignment/industry-operations/tag-print-batch',{
         method:'POST',cache:'no-store',credentials:'same-origin',signal:ctl.signal,
         headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},
-        body:JSON.stringify({selection:queue.map(({id,version,sku,askingCents})=>({id,version,sku,askingCents})),reviewed:true}),
+        body:JSON.stringify({selection:queue.map(({id,version,sku,askingCents})=>({id,version,sku,askingCents})),reviewed:true,...(format==='standard'?{format}: {})}),
       });
       const result=await res.json();
       if(ctl.signal.aborted)throw new Error('Verification timed out. Nothing was downloaded.');
@@ -73,10 +76,10 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
         throw new Error('A displayed floor tag changed during verification. Nothing was downloaded.');
       const labels=consignmentLabelBatchDocument(result.lines.map((line:Pending)=>({
         title:line.title,sku:line.sku,price:usd.format(line.askingCents/100),
-      })));
+      })),format);
       if(!labels)throw new Error('At least one tag will not fit this label format. Nothing was downloaded.');
       const url=URL.createObjectURL(new Blob([labels],{type:'text/html;charset=utf-8'}));
-      const link=document.createElement('a');link.href=url;link.download='consignment-floor-tags-4x2.html';
+      const link=document.createElement('a');link.href=url;link.download=format==='thermal'?'consignment-floor-tags-4x2.html':'consignment-floor-tags-standard.html';
       document.body.append(link);
       try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
       setStatus('Checked '+queue.length+' current floor tags. Open the downloaded document to print at actual size.');
@@ -88,11 +91,14 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
   return <details style={pane}>
     <summary>Print a reviewed floor tag batch</summary>
     <p>Scan up to eight original floor tags in print order. Results stay in this shop and do not change inventory.</p>
+    <label>Batch label format<select value={format} disabled={busy||!canEdit} onChange={e=>{setFormat(e.target.value as 'thermal'|'standard');setReviewed(false);setStatus('');}}><option value="thermal">4 x 2-inch thermal</option><option value="standard">Standard sheet (longer Code 39 tags)</option></select></label>
+    {queue.some(line=>!fits(line.sku))&&<p role="alert">A queued tag does not fit this format. Change format or remove that tag.</p>}
     <form aria-label="Queue floor tags" style={pane} onSubmit={add}>
       <label>Scan next original floor tag <input ref={input} required maxLength={48} value={scan}
         onChange={e=>setScan(e.target.value)} disabled={busy||!canEdit}/></label>
       <button disabled={busy||!canEdit||queue.length>=8} style={buttonStyles.secondary}>Add tag to print batch</button>
     </form>
+    <ConsignmentCameraScan tenantId={tenantId} disabled={busy||!canEdit||queue.length>=8} onTag={setScan}/>
     <ol aria-label="Floor tag print order">{queue.map((item,index)=><li key={item.id}>
       {item.sku} · {item.title} · {usd.format(item.askingCents/100)} asking
       {changed.has(item.id)&&<strong> · Changed: remove and rescan this tag</strong>}

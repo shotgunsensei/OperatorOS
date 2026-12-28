@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {registerPreinspectionPlanRoutes} from './construction-preinspection-plan-routes.js';
 import {createReadinessPreview,type ReadinessRow} from '../lib/industry/construction-inspection-readiness.js';
 
 const slug='permit-warranty',receiptType='construction_inspection_readiness_receipt_v1';
@@ -87,6 +88,7 @@ async function source(tx:Tx,s:Scope,reviewerId:string){
   return current.rows.length?candidate:createReadinessPreview({...s,...head},reviewerId,records.rows,false);
 }
 export function registerConstructionReadinessRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  registerPreinspectionPlanRoutes(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   for(const method of ['GET','POST'] as const) app.route({method,url,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{

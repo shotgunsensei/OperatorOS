@@ -118,6 +118,8 @@ test('Historical vendor reference requires exact accepted and independently revi
     assert.equal((await call('PUT','/'+randomUUID(),manager,{...body,referenceCode:'DIFFERENT-REFERENCE'})).statusCode,409);
     assert.equal((await call('GET','/'+refId,vendor)).statusCode,403);
     assert.equal((await call('GET','/'+refId,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const allocationPath='/'+refId+'/fund-allocation';
+    assert.equal((await call('GET',allocationPath,manager)).statusCode,404);
     const verification={digest:proposed.json().digest,note:'Matched to historical synthetic reference only.',evidenceOnlyConfirmed:true};
     assert.equal((await call('PUT','/'+refId+'/verify',manager,verification)).statusCode,409);
     assert.equal((await call('PUT','/'+refId+'/verify',reviewer,{...verification,digest:'0'.repeat(64)})).statusCode,409);
@@ -129,6 +131,41 @@ test('Historical vendor reference requires exact accepted and independently revi
     assert.equal(result[0].json().amountCents,10789);
     assert.equal(result[0].json().providerStatus,undefined);
     assert.equal((await call('PUT','/'+refId+'/verify',reviewer,{...verification,note:'Attempt to change the immutable verification.'})).statusCode,409);
+    const initialAllocation=await call('GET',allocationPath,manager);
+    assert.equal(initialAllocation.statusCode,200,initialAllocation.body);
+    const basis=initialAllocation.json().basis;assert.equal(basis.amountCents,10789);
+    assert.equal(basis.verificationHash,result[0].json().verificationHash);assert.equal(initialAllocation.json().allocation,null);
+    assert.doesNotMatch(JSON.stringify(basis),/FIXTURE-INVOICE|FICTIONAL-REF|Synthetic accepted work proof/);
+    const draft={expectedVersion:0,sourceSeal:basis.sourceSeal,operatingCents:6000,reserveCents:4789,
+      reason:'Synthetic maintenance allocation planning.',planningOnlyConfirmed:true};
+    assert.equal((await call('PUT',allocationPath,manager,{...draft,reserveCents:4788})).statusCode,409);
+    assert.equal((await call('PUT',allocationPath,manager,{...draft,sourceSeal:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',allocationPath,manager,{...draft,planningOnlyConfirmed:false})).statusCode,400);
+    assert.equal((await call('GET',allocationPath,vendor)).statusCode,403);
+    assert.equal((await call('GET',allocationPath,resident)).statusCode,403);
+    assert.equal((await call('GET',allocationPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const allocated=await call('PUT',allocationPath,manager,draft);
+    assert.equal(allocated.statusCode,200,allocated.body);assert.equal(allocated.json().version,1);
+    assert.deepEqual((await call('PUT',allocationPath,manager,draft)).json(),allocated.json());
+    assert.equal((await call('PUT',allocationPath,reviewer,{...draft,expectedVersion:1})).statusCode,404);
+    const amended=await call('PUT',allocationPath,manager,{...draft,expectedVersion:1,operatingCents:7000,reserveCents:3789});
+    assert.equal(amended.statusCode,200,amended.body);assert.equal(amended.json().version,2);
+    const confirm={expectedVersion:2,digest:amended.json().digest,planningOnlyConfirmed:true};
+    assert.equal((await call('PUT',allocationPath+'/review',manager,confirm)).statusCode,409);
+    assert.equal((await call('PUT',allocationPath+'/review',reviewer,{...confirm,digest:allocated.json().digest})).statusCode,409);
+    const classified=await call('PUT',allocationPath+'/review',reviewer,confirm);
+    assert.equal(classified.statusCode,200,classified.body);assert.equal(classified.json().state,'reviewed');assert.equal(classified.json().version,3);
+    assert.deepEqual((await call('PUT',allocationPath+'/review',reviewer,confirm)).json(),classified.json());
+    assert.equal((await call('PUT',allocationPath,manager,{...draft,expectedVersion:3})).statusCode,409);
+    assert.equal((await call('GET','/'+refId,manager)).json().reference.amountCents,10789);
+    const native=await databasePool.query<{invoice_cents:number}>(`SELECT invoice_cents FROM hoa_vendor_closeout_reviews WHERE tenant_id=$1 AND review_id=$2`,[tenant,reviewId]);
+    assert.equal(native.rows[0].invoice_cents,10789);
+    const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.doesNotMatch(generic.body,/Synthetic maintenance allocation planning/);
+    assert.equal((await operate(work,jobId+'/revoke',manager,{})).statusCode,200);
+    assert.equal((await call('GET',allocationPath,manager)).statusCode,409);
+    assert.equal((await call('PUT',allocationPath+'/review',reviewer,confirm)).statusCode,409);
+
   } finally {
     await app?.close();
     if(tenants.length){

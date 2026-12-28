@@ -10,9 +10,9 @@ import cookie from '@fastify/cookie';
 import {signToken} from '../src/lib/auth.js';
 import {registerModuleShellRoutes} from '../src/routes/module-shell-routes.js';
 
-test('signed manager confirms exact same-consignor same-bin pickups atomically and reopens original receipt without another write',async()=>{
+test('signed manager confirms exact same-consignor same-bin pickups atomically and reopens original receipt without another write',async t=>{
  await ensureSchemaReady();const app=Fastify(),people=await Promise.all([createTestUser(),createTestUser(),createTestUser()]);
- const [owner,staff,foreign]=people,tenant=owner.currentTenantId,base='/v1/modules/consignment/industry-operations';let moduleId:string|undefined;
+ const [owner,staff,foreign]=people,tenant=owner.currentTenantId,base='/v1/modules/consignment/industry-operations';let moduleId:string|undefined;const oldFlag=process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH;
  try{
   moduleId=(await createTestModule('consignment')).id;
   await db.insert(tenantModules).values([owner,foreign].map(u=>({tenantId:u.currentTenantId,moduleId:moduleId!,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
@@ -22,10 +22,10 @@ test('signed manager confirms exact same-consignor same-bin pickups atomically a
   const create=async(kind:string,data:object)=>{const r=await call('POST','',{kind,title:'Synthetic '+kind,data});assert.equal(r.statusCode,201,r.body);return r.json();};
   const today=new Date().toISOString().slice(0,10),party=await create('consignor',{reference:'SYN-PICKUP-A'}),other=await create('consignor',{reference:'SYN-PICKUP-B'});
   for(const p of [party,other])await create('custody_terms',{consignorId:p.id,effectiveOn:today,saleWindowDays:30,minimumNoticeDays:7,donationAllowed:false,sourceReference:'SYN-TERMS-'+p.id.slice(-8),reviewed:true});
-  async function item(n:number,consignorId=party.id,destination='BACK/A1'){
+  async function item(n:number,consignorId=party.id,destination='BACK/A1',pickupDueOn=today){
    const sku='PICKUP-BATCH-'+n,s=await create('stock_item',{consignorId,sku,askingPriceCents:1000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
    await create('bin_transfer',{stockId:s.id,expectedVersion:s.version,expectedFrom:null,destination,sku,reference:'SYN-BIN-'+n,reason:'Verified original bin',reviewed:true});
-   const result=await call('PATCH','/'+s.id,{expectedVersion:s.version+1,status:'withdrawn',data:{custodyCause:'consignor_request',noticeSentOn:today,noticeReference:'SYN-NOTICE-'+n,pickupDueOn:today}});assert.equal(result.statusCode,200,result.body);
+   const result=await call('PATCH','/'+s.id,{expectedVersion:s.version+1,status:'withdrawn',data:{custodyCause:'consignor_request',noticeSentOn:today,noticeReference:'SYN-NOTICE-'+n,pickupDueOn}});assert.equal(result.statusCode,200,result.body);
    return {id:s.id,version:result.json().version,sku};
   }
   const a=await item(1),b=await item(2),c=await item(3,other.id),d=await item(4,party.id,'BACK/A2');
@@ -46,5 +46,34 @@ test('signed manager confirms exact same-consignor same-bin pickups atomically a
   for(const row of await stock()){const old=before.find(x=>x.id===row.id)!;const changed=[a.id,b.id].includes(row.id);assert.equal(row.status,changed?'picked_up':'withdrawn');assert.equal(row.version,old.version+(changed?1:0));assert.deepEqual(row.data,changed?{...old.data,handoffOn:today,handoffReference:command.handoffReference,handoffRecipient:command.handoffRecipient}:old.data);}
   assert.equal((await call('POST',path,{...save,command:{...command,requestId:randomUUID()}})).statusCode,409);
   assert.equal((await call('GET',read,undefined,staff)).statusCode,403);assert.equal((await call('GET',read,undefined,foreign,foreign.currentTenantId)).statusCode,404);assert.deepEqual((await call('GET',read)).json(),receipt);assert.equal(await count(),1);
- }finally{await app.close();for(const u of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,u.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,u.currentTenantId));}for(const u of people)await cleanupUser(u.id);if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
+  const donor=await create('consignor',{reference:'SYN-DONOR'});
+  await create('custody_terms',{consignorId:donor.id,effectiveOn:today,saleWindowDays:3,minimumNoticeDays:7,donationAllowed:true,sourceReference:'SYN-DONATION-TERMS',reviewed:true});
+  const due=new Date(Date.now()+8*86400000).toISOString().slice(0,10);
+  const deniedA=await item(7,party.id,'BACK/A1',due),deniedB=await item(8,party.id,'BACK/A1',due);
+  const e=await item(5,donor.id,'BACK/A1',due),f=await item(6,donor.id,'BACK/A1',due);
+  const donation={...command,requestId:randomUUID(),consignorId:donor.id,handoffOn:due,handoffReference:'SYN-DONATED',handoffRecipient:'Synthetic recipient',selection:[e,f],donationAuthorization:'SYN-AUTH-ALL-TAGS'};
+  delete process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH;
+  assert.equal((await call('POST',path+'/preview',donation)).statusCode,409);
+  process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH='1';
+  assert.equal((await call('POST',path+'/preview',donation)).statusCode,409); // future handoff
+  t.mock.timers.enable({apis:['Date'],now:new Date(due+'T12:00:00Z')});
+  const original=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[e.id,f.id])).orderBy(moduleWorkflowItems.id);
+  assert.equal((await call('POST',path+'/preview',{...donation,donationAuthorization:donation.handoffReference})).statusCode,409);
+  assert.equal((await call('POST',path+'/preview',{...donation,donationAuthorization:'SYN-DONATION-TERMS'})).statusCode,409);
+  assert.equal((await call('POST',path+'/preview',{...donation,consignorId:party.id,selection:[deniedA,deniedB]})).statusCode,409);
+  assert.equal((await call('POST',path+'/preview',donation,staff)).statusCode,403);
+  const donationPreview=await call('POST',path+'/preview',donation);assert.equal(donationPreview.statusCode,200,donationPreview.body);
+  const dp=donationPreview.json();assert.equal(dp.disposition,'donated');assert.equal(dp.donationAuthorization,donation.donationAuthorization);assert.equal(dp.lines[0].termsReference,'SYN-DONATION-TERMS');
+  const donationSave={command:donation,previewDigest:dp.previewDigest,confirmed:true};
+  assert.equal((await call('POST',path,{...donationSave,command:{...donation,donationAuthorization:'SYN-OTHER-AUTH'}})).statusCode,409);
+  assert.deepEqual(await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[e.id,f.id])).orderBy(moduleWorkflowItems.id),original);
+  const savedDonation=await call('POST',path,donationSave);assert.equal(savedDonation.statusCode,201,savedDonation.body);
+  const newRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[e.id,f.id])).orderBy(moduleWorkflowItems.id);
+  for(const [i,row] of newRows.entries()){assert.equal(row.status,'donated');assert.equal(row.version,original[i].version+1);assert.deepEqual(row.data,{...original[i].data,handoffOn:due,handoffReference:donation.handoffReference,handoffRecipient:donation.handoffRecipient,donationAuthorization:donation.donationAuthorization});}
+  delete process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH;
+  assert.deepEqual((await call('GET',path+'?requestId='+donation.requestId)).json(),savedDonation.json());
+  assert.deepEqual((await call('POST',path,donationSave)).json(),savedDonation.json());
+  assert.equal(await count(),2);
+
+ }finally{t.mock.timers.reset();if(oldFlag===undefined)delete process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH;else process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH=oldFlag;await app.close();for(const u of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,u.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,u.currentTenantId));}for(const u of people)await cleanupUser(u.id);if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
 });

@@ -6,12 +6,14 @@ import { getActiveTenantId } from '@/lib/auth';
 import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
 import {ConsignorPayoutRelease} from './ConsignorPayoutPortal';
 import {ConsignorArchiveRelease} from './ConsignorArchivePortal';
+import ConsignorArchiveBatchRevocation from './ConsignorArchiveBatchRevocation';
 import {ConsignorRelease} from './ConsignorPortal';
 import {cashReviewExpiry} from './consignment-cash-change-preview';
 import {changeTenderDraft,emptyTenderDraft,reviewedTenderTotal,type CheckoutTenderDraft} from './consignment-quick-tender-total';
 import {makeUnpaidBasket,readUnpaidBasket,matchUnpaidBasket,unpaidBasketKey,type UnpaidBasketMarker} from './consignment-unpaid-basket';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
+import ConsignmentLocationCount from './ConsignmentLocationCount';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
 import ConsignmentMarkdowns from './ConsignmentMarkdowns';
 import ConsignmentStockBins from './ConsignmentStockBins';
@@ -23,20 +25,31 @@ import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import {nextMatchedIntakeStock} from './consignment-handoff-tag';
 import ConsignmentOwnedIntake from './ConsignmentOwnedIntake';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
+import ConsignmentOverrideReview from './ConsignmentOverrideReview';
 import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
 import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRecoveryMarker} from './consignment-checkout-reload-marker';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
+import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
+import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
+import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
+import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacementBatch';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
+import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
 import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords,type IndustryRecord } from './useIndustryRecords';
 import {intakePricePreview} from './consignment-intake-price-preview';
 import {latestPayoutStatement,exactPayoutWorksheet,exactPayoutReceipt,type PayoutEvidence} from './consignment-payout-exact-receipt';
+import ConsignmentPayoutApproval,{payoutApprovalAllowsRecording} from './ConsignmentPayoutApproval';
+import ConsignmentIndependentPayoutDesk from './ConsignmentIndependentPayoutDesk';
 import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
+import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
+import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
+import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
@@ -46,7 +59,7 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Period journal','Store credit'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Period journal','Store credit','Override reviews'] as const;
 type Tab = typeof tabs[number];
 type PricingDraft={quote:string;enabled:boolean;rate:string;reason:string;discounts:Record<string,string>};
 function amount(value: string, maximum: number, minimum: number) {
@@ -155,6 +168,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [intakeSku,setIntakeSku]=useState(''),[intakePrice,setIntakePrice]=useState(''),[intakeManualSplit,setIntakeManualSplit]=useState('');
   const intakePriceRef=useRef<HTMLInputElement>(null);
   const [basketIds,setBasketIds]=useState<string[]>([]);
+  const [basketCancelling,setBasketCancelling]=useState(false);
   const [savedUnpaid,setSavedUnpaid]=useState<UnpaidBasketMarker|null>(null);
   const restoreBasket=savedUnpaid?.tenantId===tenantId?savedUnpaid:null;
   const [,setBasketExpiryTick]=useState(0);
@@ -171,7 +185,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
   const checkoutBlocked=!!pendingCheckout||recoveryReadyTenant!==tenantId||recoveryUnreadable||checkoutInFlight;
   useEffect(()=>{
-    setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);setPricingDraft(null);setCheckoutDraft(null);
+    setBasketCancelling(false);setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);setPricingDraft(null);setCheckoutDraft(null);
     try{
       const marker=readCheckoutMarker(sessionStorage.getItem(checkoutMarkerKey(tenantId)),tenantId);
       if(marker){setRecovery(marker);setTab('Checkout');}
@@ -338,7 +352,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   }
   const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
   const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
-  const canEdit=canWrite && !checkoutBlocked && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const canEdit=canWrite && !checkoutBlocked && !basketCancelling && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
   const basket=stock.filter(r=>basketIds.includes(r.id));
   const basketExpiry=cashReviewExpiry(basket.map(r=>r.data.holdUntil));
   const basketCurrent=()=>basketExpiry!==null&&basketExpiry>Date.now()&&basket.length===basketIds.length&&
@@ -448,11 +462,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const primaryTabs=['Inventory','Checkout'] as const;
   const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements');
   const workTab=(name:typeof tabs[number],ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
-    style={tab===name?buttonStyles.primary:buttonStyles.secondary}
+    style={tab===name?buttonStyles.primary:buttonStyles.secondary} disabled={basketCancelling}
     onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
-  const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button>;
+  const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working||basketCancelling} style={buttonStyles.secondary}>Refresh records</button>;
   function goCounter(target:'scan'|'receive'){
-    if(ops.loading||ops.error||(target==='receive'&&!canWrite))return;
+    if(basketCancelling||ops.loading||ops.error||(target==='receive'&&!canWrite))return;
     if(tab==='Inventory'){(target==='scan'?scanInput.current:receiveInput.current)?.focus();return;}
     setFormError('');setSelected(null);setTab('Inventory');setCounterFocus(target);
   }
@@ -482,11 +496,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     <nav className="cs-desktop-control" aria-label="Consignment work areas" style={row}>{availableTabs.map(name=>workTab(name))}{refreshRecords}</nav>
     <nav className="cs-phone-control cs-counter-nav" aria-label="Consignment counter controls" style={row}>
       {primaryTabs.map(name=>workTab(name))}
-      <button type="button" style={buttonStyles.secondary} disabled={ops.loading||!!ops.error} onClick={()=>goCounter('scan')}>Scan tag</button>
-      {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={ops.loading||!!ops.error} onClick={()=>goCounter('receive')}>Receive item</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={basketCancelling||ops.loading||!!ops.error} onClick={()=>goCounter('scan')}>Scan tag</button>
+      {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={basketCancelling||ops.loading||!!ops.error} onClick={()=>goCounter('receive')}>Receive item</button>}
       <button type="button" style={buttonStyles.secondary} onClick={()=>phoneTools.current?.focus()}>More shop tools</button>
       {!primaryTabs.some(name=>name===tab)&&<small>Open: {tab}</small>}
     </nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Override reviews'&&<ConsignmentOverrideReview key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Period journal'&&<ConsignmentPeriodJournal key={tenantId} tenantId={tenantId}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
@@ -519,6 +534,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} initialFloor={agedMarkdown?.tenantId===tenantId?agedMarkdown:undefined} ops={ops} canEdit={canEdit} canReviewBatch={canWrite} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
       shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentLocationCount key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.error&&(ops.loading||ops.canManage)&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
     {ops.error && <section aria-label="Consignment loading problem" style={panel}>
@@ -545,8 +561,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             setScan('');setScannedSku('');setSelected(null);scanInput.current?.focus();
           }}>Clear tag lookup</button>}
         </form>
+        <ConsignmentCameraScan key={tenantId} tenantId={tenantId} disabled={ops.refreshRequired||ops.working} onTag={tag=>{setScan(tag);setScannedSku(tag);setSelected(null);}}/>
         {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
+        {ops.canManage&&ops.records.some(r=>r.kind==='owned_stock_item'&&r.status==='received')&&<ConsignmentMixedTagDesk key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
         <div role="group" aria-label="Stock queue shortcuts" style={row}>
@@ -591,6 +609,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
         {!ambiguousScan && canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
+          {ops.canManage&&canCorrectReceivedCatalog(selectedItem)&&<ConsignmentReceivedCatalogCorrection key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit} onSaved={ops.reload}/>}
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
@@ -705,7 +724,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         </section>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentCheckoutTagScanner key={tenantId} tenantId={tenantId} stock={stock}
           basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
-        <button type="button" style={buttonStyles.secondary} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
+        <button type="button" style={buttonStyles.secondary} disabled={basketCancelling} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
         {!basket.length&&<p>No items in this basket. Review your active holds above, or scan the next tag.</p>}
         <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
           {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
@@ -714,6 +733,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           </li>)}
         </ul>
         {!checkoutBlocked&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        <ConsignmentUnpaidHoldRelease key={tenantId} tenantId={tenantId} basket={basket} canEdit={canWrite&&!checkoutBlocked&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired&&!restoreBasket&&!draft.tender&&!draft.verified&&basket.length===basketIds.length} onBusy={setBasketCancelling} onReleased={ids=>{setBasketIds(current=>current.filter(id=>!ids.includes(id)));setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice(`Confirmed ${ids.length} unpaid holds released. No sale or tender recorded.`);ops.reload();}} onReload={()=>ops.reload()}/>
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
         {cashPreviewReady&&!checkoutBlocked&&(ops.canManage||reviewDraft.enabled)&&<section style={panel} aria-label="Manager checkout pricing">
@@ -802,6 +822,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>
       <section style={panel} aria-label="Recorded checkout receipts">
         <h2 style={{margin:0}}>Checkout receipts</h2>
+        {ops.canManage&&<ConsignmentQuarantinePlacementBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
+        {ops.canManage&&<ConsignmentQuarantineHandoffBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/> }
         <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
         {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
         {receipts.map(r=><details key={r.id} open={savedReceipt===r.id?true:undefined}>
@@ -831,6 +853,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
+      {ops.canManage&&canWrite&&<ConsignmentFutureTermsCohort key={tenantId+':combined'} tenantId={tenantId} consignors={consignors} canEdit={canEdit&&!ops.refreshRequired} onRecorded={()=>ops.reload()}/>}
+      {ops.canManage&&canWrite&&<ConsignmentAgreementBatch key={tenantId} tenantId={tenantId} consignors={consignors} canEdit={canEdit&&!ops.refreshRequired} onRecorded={()=>ops.reload()}/>}
       {ops.canManage&&canWrite&&consignors.length>0&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
         kind:'consignor_agreement',title:'Consignor agreement '+text(form,'start'),status:'recorded',
         data:{consignorId:text(form,'party'),effectiveOn:text(form,'start'),consignorShareBps:amount(text(form,'share'),10_000,0)},
@@ -853,6 +877,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>}
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
+      {ops.canManage&&<ConsignmentIndependentPayoutDesk tenantId={tenantId} ops={ops} canEdit={canEdit} onOpen={(partyId,worksheetId)=>{setFormError('');setSettlementConsignor(partyId);setFocusedWorksheet(worksheetId);}}/>}
       <div style={panel}>
         <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setCorrectionStatement('');setFormError('');}}>
           <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
@@ -924,12 +949,13 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
                 {invalid?<p role="alert">The saved worksheet or payout receipt could not be matched to its original statement and exact item amounts. Refresh and review with finance; do not pay or record again.</p>:<>
                 <p>{String(draft.data.consignorTitle)} · {String(draft.data.consignorReference)} · Statement {String(draft.data.statementId)}</p>
                 <ul>{lines?.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
+                {(current&&!recorded||ops.records.some(r=>r.kind==='payout_approval_request'&&r.data.worksheetId===draft.id))&&<ConsignmentPayoutApproval key={draft.id} draft={draft} ops={ops} canEdit={canEdit&&current&&!recorded}/>}
                 {!recorded&&source&&<ConsignmentPayoutReadback key={tenantId+':'+draft.id} tenantId={tenantId} draft={draft} statement={source}
                   expected={pending} disabled={ops.working} onFound={receipt=>setRecoveredPayouts(rows=>({...rows,[draft.id]:receipt}))}/>}
                 {recorded ? <p role="status" style={{overflowWrap:'anywhere'}}>Receipt {recorded.id}: external reference {String(recorded.data.externalPayoutRef)} dated {String(recorded.data.externalPaidOn)}. No funds moved through OperatorOS.</p> : pending?
                   <p role="alert">The original recording is unconfirmed. Check its saved receipt without repeating the payout.</p>:!current?
                   <p>Historical worksheet only. Review the most recent closed statement before recording an external payout.</p>:
-                  canWrite&&lines&&<form style={field} onSubmit={e=>void run(e,async form=>{
+                  canWrite&&lines&&payoutApprovalAllowsRecording(draft,ops)&&<form style={field} onSubmit={e=>void run(e,async form=>{
                     const input={
                       worksheetId:draft.id,externalPayoutRef:text(form,'paidRef'),externalPaidOn:text(form,'paidOn'),externalMethod:text(form,'method'),
                       recordedPayoutCents:checkoutMoney(text(form,'paidAmount'),2_399_999_976,1),
@@ -957,6 +983,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             </details>;
           })}
         </section>}
+        {ops.canManage&&!ops.refreshRequired&&!ops.working&&<ConsignorArchiveBatchRevocation key={tenantId+':'+statementOwner.id} tenant={tenantId} consignor={statementOwner} statements={closedPeriods} canEdit={canEdit}/>}
         {!closedPeriods.length&&<p>No closed statements for this consignor.</p>}
         {closedPeriods.map(r=><article style={panel} key={r.id}>
           <strong>Closed {String(r.data.month)}</strong>

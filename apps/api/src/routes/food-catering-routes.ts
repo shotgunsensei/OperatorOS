@@ -1,12 +1,12 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {closeFoodCateringInquiry,cateringInquiryClosureInput,approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness,cateringPrepBatch} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness,recordCateringPrepBatch} from '../lib/industry/food-catering-readiness.js';
-import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
+import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff,prepHandoffBatchInput,recordCateringPrepHandoffBatch,cateringDispatchInput,readCateringDispatch,recordCateringDispatch} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
 import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance,readCateringInvoiceDraft} from '../lib/industry/food-catering-witnessed-acceptance.js';
@@ -26,7 +26,7 @@ const empty=z.object({}).strict();
 const page=empty.extend({after:cateringId.optional()});
 const failures={
   CATERING_UNAVAILABLE:[404,'This private catering inquiry is not available.'],
-  CATERING_CONFLICT:[409,'This reference is already in use or the quote is already approved. Approved quotes cannot be changed.'],
+  CATERING_CONFLICT:[409,'This reference is in use, the inquiry was closed, or the quote was already approved. Closed inquiries and approved quotes cannot be changed.'],
   CATERING_TIMING:[409,'Use a future service time and a future prep deadline strictly before service.'],
   CATERING_TOTAL:[400,'The quote subtotal must be from 1 cent through $1,000,000.00.'],
 } as const satisfies Record<FoodCateringError['code'],readonly [number,string]>;
@@ -125,11 +125,26 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{const out=await recordFoodCateringInquiry(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
     catch(e){return fail(request,reply,e);}
   });
+  app.put(root+'/:id/disposition/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=inquiry.extend({commandId:cateringId}).safeParse(request.params),b=cateringInquiryClosureInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await closeFoodCateringInquiry(s,p.data.id,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
+  });
   if(handoffEnabled)app.get(handoffPath,guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
     const p=readiness.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await listCateringPrepHandoffs({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(handoffEnabled)app.put(handoffPath+'/batch/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.extend({commandId:cateringId}).safeParse(request.params),b=prepHandoffBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringPrepHandoffBatch({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);
+    }catch(e){return fail(request,reply,e);}
   });
   if(handoffEnabled)app.put(handoffPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
@@ -138,6 +153,19 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{const v=await recordCateringPrepHandoff({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.lineNo,p.data.commandId,b.data);
       return reply.code(v.created?201:200).send(v.value);
     }catch(e){return fail(request,reply,e);}
+  });
+  const dispatchPath=root+'/:id/quotes/:quoteId/internal-dispatch';
+  if(handoffEnabled)app.get(dispatchPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCateringDispatch({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(handoffEnabled)app.put(dispatchPath+'/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.extend({commandId:cateringId}).safeParse(request.params),b=cateringDispatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringDispatch({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(prepPath,guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);

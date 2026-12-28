@@ -212,23 +212,29 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(resolvedClaim.status,'resolved');assert.equal(resolvedClaim.version,original.version+1);
     assert.match(resolvedClaim.data.resolution,new RegExp(resolution.id));
     assert.doesNotMatch(resolvedClaim.data.resolution,/Private generic claim note|RECORDED-ACK-1/);
-    const reopenedClaim=expectStatus(await call(owner,'PATCH','/industry-operations/'+original.id,{expectedVersion:resolvedClaim.version,status:'reported'}),200);
-    expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),expectedClaimVersion:reopenedClaim.version}),409);
     const reopen={...data,requestId:randomUUID(),assigneeId:unassigned.id,startsAt:offset(24*h),endsAt:offset(25*h),
       reason:'A separate concern needs a follow-up.',expectedVersion:accepted.version};
     expectStatus(await call(staff,'POST',firstPath+'/reopen',reopen),403);
     expectStatus(await call(owner,'POST',firstPath+'/reopen',{...reopen,expectedVersion:proof.version}),409);
+    const recurring={...reopen,expectedClaimVersion:resolvedClaim.version,reportReference:'ACTUAL-RECURRENCE-1',reportDate:accepted.data.ackDate};
+    expectStatus(await call(owner,'POST',firstPath+'/reopen',reopen),409);
+    expectStatus(await call(staff,'POST',firstPath+'/recur',recurring),403);
+    expectStatus(await call(owner,'POST',firstPath+'/recur',{...recurring,expectedClaimVersion:resolvedClaim.version+1}),409);
     const reopeningMilestone=await milestone('Crew conflict with reopened warranty');
     const reopeningCrew=expectStatus(await call(owner,'POST',crewPath,{requestId:randomUUID(),milestoneId:reopeningMilestone.id,
       assigneeId:reopen.assigneeId,startsAt:reopen.startsAt,endsAt:reopen.endsAt,assignmentNote:''}),201).appointment;
-    assert.match(expectStatus(await call(owner,'POST',firstPath+'/reopen',reopen),409).error,/scheduled crew assignment/);
+    assert.match(expectStatus(await call(owner,'POST',firstPath+'/recur',recurring),409).error,/scheduled crew assignment/);
     const unchanged=expectStatus(await call(owner,'GET',scope),200).visits.find((row:{id:string})=>row.id===accepted.id);
     assert.equal(unchanged.status,'accepted');assert.equal(unchanged.version,accepted.version);
     expectStatus(await cancelCrew(reopeningCrew),200);
-    const simultaneous=await Promise.all([call(owner,'POST',firstPath+'/reopen',reopen),call(owner,'POST',firstPath+'/reopen',reopen)]);
+    const simultaneous=await Promise.all([call(owner,'POST',firstPath+'/recur',recurring),call(owner,'POST',firstPath+'/recur',recurring)]);
     assert.deepEqual(simultaneous.map(r=>r.statusCode).sort(),[200,201],simultaneous.map(r=>r.body).join(' / '));
     const followUp=simultaneous[0].json().visit;
     assert.deepEqual(simultaneous[1].json().visit,followUp);
+    const reopenedClaim=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
+    assert.equal(reopenedClaim.status,'reported');assert.equal(reopenedClaim.version,resolvedClaim.version+1);
+    assert.equal(followUp.data.priorResolutionReceiptId,resolution.id);assert.equal(followUp.data.recurrenceReference,recurring.reportReference);
+    expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),expectedClaimVersion:reopenedClaim.version}),409);
     assert.equal(followUp.data.reopensVisitId,accepted.id);
     assert.equal(followUp.data.assigneeId,unassigned.id);
     assert.equal(followUp.data.proofReference,undefined);
@@ -309,6 +315,32 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(history.data.successorId,successor.id);
     const current=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
     assert.deepEqual(current,reopenedClaim);
+    const dailyA=expectStatus(await claim(job.id,'Daily accepted repair A'),201),dailyB=expectStatus(await claim(neighbor.id,'Daily accepted repair B'),201);
+    async function actualAccepted(p:string,c:any,worker:Actor,label:string){
+     const endpoint=path(p,c.id);
+     const visit=expectStatus(await call(owner,'POST',endpoint,{requestId:randomUUID(),assigneeId:worker.id,startsAt:offset(-10*60_000),endsAt:offset(15*60_000),workNote:'Actual synthetic service '+label}),201).visit;
+     const arrived=expectStatus(await call(worker,'PATCH',endpoint+'/'+visit.id,{action:'arrive',expectedVersion:visit.version}),200).visit;
+     const proof=expectStatus(await call(worker,'PATCH',endpoint+'/'+visit.id,{action:'submit_proof',expectedVersion:arrived.version,repairSummary:'Actual synthetic repair '+label,proofReference:'DAILY-PROOF-'+label}),200).visit;
+     return expectStatus(await call(owner,'PATCH',endpoint+'/'+visit.id,{action:'accept',expectedVersion:proof.version,ackDate:String(proof.data.proofSubmittedAt).slice(0,10),ackReference:'DAILY-ACK-'+label}),200).visit;
+    }
+    const doneA=await actualAccepted(job.id,dailyA,staff,'A'),doneB=await actualAccepted(neighbor.id,dailyB,unassigned,'B');
+    const dailyPath='/warranty-resolution-work',dailyCurrent=await call(owner,'GET',dailyPath);
+    assert.equal(dailyCurrent.headers['cache-control'],'private, no-store');assert.doesNotMatch(dailyCurrent.body,/Private generic claim note|Synthetic customer/);
+    const dailyWork=expectStatus(dailyCurrent,200).work;
+    assert.ok(dailyWork.some((r:any)=>r.claimId===dailyA.id&&r.visitId===doneA.id));assert.ok(dailyWork.some((r:any)=>r.claimId===dailyB.id&&r.visitId===doneB.id));
+    expectStatus(await call(staff,'GET',dailyPath),404);assert.deepEqual(expectStatus(await call(other,'GET',dailyPath),200).work,[]);
+    const batch={requestId:randomUUID(),items:[{projectId:job.id,claimId:dailyA.id,visitId:doneA.id,expectedClaimVersion:dailyA.version,expectedVisitVersion:doneA.version,requestId:randomUUID()},
+     {projectId:neighbor.id,claimId:dailyB.id,visitId:doneB.id,expectedClaimVersion:dailyB.version,expectedVisitVersion:doneB.version,requestId:randomUUID()}]};
+    const reviewed=expectStatus(await call(owner,'POST',dailyPath+'/review',batch),200);
+    expectStatus(await call(staff,'POST',dailyPath+'/review',batch),404);
+    expectStatus(await call(owner,'POST',dailyPath+'/apply',{input:batch,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:any)=>r.id===dailyA.id).status,'reported');
+    const saved=expectStatus(await call(owner,'POST',dailyPath+'/apply',{input:batch,expectedSha256:reviewed.sha256}),201),replay=expectStatus(await call(owner,'POST',dailyPath+'/apply',{input:batch,expectedSha256:reviewed.sha256}),200);
+    assert.deepEqual(saved.receipt,replay.receipt);
+    const resolved=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.ok([dailyA.id,dailyB.id].every(id=>resolved.find((r:any)=>r.id===id).status==='resolved'));
+    assert.equal(expectStatus(await call(owner,'GET',path(job.id,dailyA.id)),200).visits[0].version,doneA.version);
+    assert.ok(!expectStatus(await call(owner,'GET',dailyPath),200).work.some((r:any)=>[dailyA.id,dailyB.id].includes(r.claimId)));
   }finally{
     await app.close();
     for(const membership of memberships){

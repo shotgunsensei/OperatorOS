@@ -25,6 +25,19 @@ const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(c:number)=>currency.format(c/100);
 const field=(f:FormData,k:string)=>String(f.get(k)??'').trim();
 const today=()=>new Date().toISOString().slice(0,10);
+function historicalBid(entry:Entry){
+  if(typeof entry.data.bidComparison!=='string'||typeof entry.data.bidReviewId!=='string')return null;
+  try{
+    const f=JSON.parse(entry.data.bidComparison);
+    if(f.reviewId!==entry.data.bidReviewId||f.quoteReference!==entry.data.bidQuoteReference||f.amountCents!==entry.data.amountCents||
+      ![f.budgetCents,f.exposureBeforeCents,f.exposureAfterCents,f.budgetLeftAfterCents,f.spreadCents].every(Number.isSafeInteger)||
+      f.exposureAfterCents-f.exposureBeforeCents!==f.amountCents||f.budgetCents-f.exposureAfterCents!==f.budgetLeftAfterCents)return null;
+    return <details><summary>Historical written bid and budget review</summary><p>Quote {String(f.quoteReference)} · comparison {String(f.reviewId)}</p>
+      <p>Budget at review {money(f.budgetCents)} · exposure before {money(f.exposureBeforeCents)} · after {money(f.exposureAfterCents)} · remaining {money(f.budgetLeftAfterCents)}</p>
+      <p>Price above lowest comparison {money(f.spreadCents)}. Included: {String(f.scope)}. Excluded: {String(f.exclusions)}.</p>
+      <p>Manager reason: {String(entry.data.bidReason)}. These are historical figures, not current totals.</p></details>;
+  }catch{return null;}
+}
 const cents=(f:FormData)=>{
   const value=Number(estimateDollarsToCents(field(f,'amount')));
   if(value<1)throw new Error('Enter an amount of at least one cent.');
@@ -107,7 +120,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   const plan=ledger?.unapprovedPlans.find(p=>p.id===planId);
   return <section aria-label="Accepted estimate cost controls" style={layout}>
     <h4>Estimate vs trade costs</h4>
-    <ConstructionTradeBidReviews key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite}/>
+    <ConstructionTradeBidReviews key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} onCommitted={()=>void run(refresh)}/>
     <ConstructionCostToComplete tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} ledgerRevision={ledgerRevision}/>
     <p>This private ledger records written approvals, committed trade costs and actual incurred costs. It does not create invoices, move money or send anything.</p>
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
@@ -132,7 +145,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
         {typeof row.version==='number'&&<ConstructionApprovedTurnover key={'turnover:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}
-          tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version}/>}
+          tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
       </li>)}</ul>
       {ledger.unapprovedPlans.length>0&&<details><summary>Compare and record written change approval</summary>
         <label>Exact change-order proposal <select value={planId} onChange={e=>{setPlanId(e.target.value);setConfirmed(false);setComparison(undefined);}} required>
@@ -183,6 +196,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         <h6>{r.title}</h6>
         <p>{String(r.data.description)} · {String(r.data.sourceReference)}</p>
         <p>Originally committed {money(Number(r.data.amountCents))} · Incurred {money(r.actualCents??0)}</p>
+        {historicalBid(r)}
         {r.release&&<p>Internal release: {money(Number(r.release.data.releasedCents))} released after {money(Number(r.release.data.actualCentsAtReview))}
           {' '}recorded incurred at review · {String(r.release.data.sourceReference)}. Actual costs, including late receipts, remain in exposure.</p>}
         {canWrite&&r.version!==undefined&&r.releaseSourceSha256&&!r.release&&Number(r.data.amountCents)>(r.actualCents??0)&&<details>

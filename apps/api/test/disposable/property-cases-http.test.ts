@@ -159,11 +159,32 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal(review.statusCode,200,review.body);
     const status=await call('GET','/'+id,resident);
     assert.deepEqual(status.json(),{id,status:'under_review',version:3,update:'Review underway'});
+    const ackPath='/'+id+'/update-acknowledgment';
+    const ackBasis=(await call('GET',ackPath,resident)).json();
+    assert.equal(ackBasis.available,true);assert.equal(ackBasis.version,3);
+    assert.equal(ackBasis.update,'Review underway');assert.match(ackBasis.digest,/^[a-f0-9]{64}$/);
+    assert.equal(ackBasis.acknowledgedAt,null);
+    assert.equal((await call('GET',ackPath,manager)).statusCode,404);
+    assert.equal((await call('GET',ackPath,vendor)).statusCode,404);
+    assert.equal((await call('GET',ackPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const acknowledge={expectedVersion:3,digest:ackBasis.digest,readConfirmed:true};
+    assert.equal((await call('PUT',ackPath,reviewer,acknowledge)).statusCode,404);
+    assert.equal((await call('PUT',ackPath,resident,{...acknowledge,readConfirmed:false})).statusCode,400);
+    const ack=await call('PUT',ackPath,resident,acknowledge);
+    assert.equal(ack.statusCode,200,ack.body);assert.match(ack.json().acknowledgedAt,/Z$/);
+    assert.deepEqual((await call('PUT',ackPath,resident,acknowledge)).json(),ack.json());
+    const reviewerAck=await call('GET',ackPath,reviewer);
+    assert.deepEqual(reviewerAck.json(),{caseId:id,version:3,status:'under_review',available:true,acknowledgedAt:ack.json().acknowledgedAt});
+    assert.doesNotMatch(reviewerAck.body,/Synthetic board-only|Review underway|digest|reporter/);
+    assert.deepEqual((await call('GET','/'+id,resident)).json(),status.json());
     const followupId=randomUUID();
     const path='/'+id+'/follow-ups';
     const note='Synthetic follow-up: issue persists after the rain stopped.';
     const wrote=await call('PUT',path+'/'+followupId,resident,{note});
     assert.equal(wrote.statusCode,201,wrote.body);
+    assert.equal((await call('GET',ackPath,reviewer)).json().acknowledgedAt,null);
+    assert.equal((await call('PUT',ackPath,resident,acknowledge)).statusCode,409);
+
     assert.equal(wrote.headers['cache-control'],'no-store');
     const replay=await call('PUT',path+'/'+followupId,resident,{note});
     assert.equal(replay.statusCode,200,replay.body);
@@ -203,6 +224,18 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal(closed.statusCode,200,closed.body);
     assert.deepEqual((await call('GET','/'+id,resident)).json(),{id,status:'closed',version:6,update:'Synthetic repair reviewed.'});
     assert.doesNotMatch(closed.body,/digest|Private close note/);
+    const closeAck=(await call('GET',ackPath,resident)).json();
+    const closeCommand={expectedVersion:6,digest:closeAck.digest,readConfirmed:true};
+    assert.equal((await call('PUT',ackPath,resident,closeCommand)).statusCode,200);
+    assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);
+    assert.equal((await call('GET',ackPath,resident)).statusCode,404);
+    assert.equal((await call('GET',ackPath,reviewer)).json().available,false);
+    assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:true})).statusCode,200);
+    const freshAck=(await call('GET',ackPath,resident)).json();
+    assert.notEqual(freshAck.digest,closeAck.digest);
+    assert.equal(freshAck.acknowledgedAt,null);
+    assert.equal((await call('PUT',ackPath,resident,closeCommand)).statusCode,409);
+
     assert.equal((await call('GET',path,resident)).json().closureBasis,undefined);
     const oldestId=randomUUID(),handoffId=randomUUID(),handoff='/'+handoffId;
     assert.equal((await call('PUT','/'+oldestId,resident,{unitId:unit.id,description:'Oldest synthetic concern awaiting attention.'})).statusCode,201);
@@ -277,6 +310,66 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     const writeAttempt=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+markers.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not rewrite a private return receipt'}});
     assert.equal(writeAttempt.statusCode,404,writeAttempt.body);
+    // Native routing batches are all-or-none, actor-bound, metadata-only and safely retryable.
+    const batchIds=[randomUUID(),randomUUID()];
+    for(const caseId of batchIds)assert.equal((await call('PUT','/'+caseId,resident,{unitId:unit.id,description:'Private batch report fixture, not manager content'})).statusCode,201);
+    const batchId=randomUUID(),batchPath='/routing-batch/'+batchId;
+    const batch={reviewerId:backupReviewer.id,entries:batchIds.map(id=>({id,expectedVersion:1})),confirmed:true};
+    assert.equal((await call('PUT',batchPath,resident,batch)).statusCode,403);
+    assert.equal((await call('PUT',batchPath,manager,{...batch,reviewerId:resident.id})).statusCode,404);
+    assert.equal((await call('PUT',batchPath,manager,{...batch,entries:[batch.entries[0],{...batch.entries[1],expectedVersion:2}]})).statusCode,409);
+    for(const caseId of batchIds)assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).statusCode,404);
+    const batchWrites=await Promise.all([call('PUT',batchPath,manager,batch),call('PUT',batchPath,manager,batch)]);
+    const expectedBatch={requestId:batchId,reviewerId:backupReviewer.id,assignments:[...batchIds].sort().map(id=>({id,version:2}))};
+    for(const saved of batchWrites){assert.equal(saved.statusCode,200,saved.body);assert.deepEqual(saved.json(),expectedBatch);}
+    for(const caseId of batchIds){
+      assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).statusCode,200);
+      assert.equal((await call('GET','/'+caseId+'/review',reviewer)).statusCode,404);
+      assert.equal((await call('GET','/'+caseId,resident)).json().version,2);
+    }
+    const batchAudit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit WHERE tenant_id=$1
+      AND actor_id=$2 AND case_id=ANY($3::uuid[]) AND event='reviewer_assigned' AND case_version=2`,[tenant,manager.id,batchIds]);
+    assert.equal(batchAudit.rows[0].n,2);
+    const batchMarkers=await databasePool.query<{id:string;data:Record<string,unknown>}>(`SELECT id,data FROM module_workflow_items
+       WHERE tenant_id=$1 AND item_type='private_hoa_case_batch_assignment_v1'`,[tenant]);
+    assert.equal(batchMarkers.rows.length,1);
+    assert.equal(batchMarkers.rows[0].data.requestId,batchId);
+    assert.deepEqual(Object.keys(batchMarkers.rows[0].data).sort(),['digest','requestId']);
+    assert.ok(!(await readGeneric(manager,'industry-operations')).body.includes(batchMarkers.rows[0].id));
+    assert.equal((await call('PUT',batchPath,manager,{...batch,reviewerId:reviewer.id})).statusCode,409);
+    const startId=randomUUID(),startPath='/review-start-batch/'+startId;
+    const startBatch={entries:batchIds.map(id=>({id,expectedVersion:2})),confirmed:true};
+    assert.equal((await call('PUT',startPath,reviewer,startBatch)).statusCode,404);
+    assert.equal((await call('PUT',startPath,resident,startBatch)).statusCode,404);
+    assert.equal((await call('PUT',startPath,backupReviewer,{...startBatch,entries:[startBatch.entries[0],{...startBatch.entries[1],expectedVersion:1}]})).statusCode,409);
+    for(const caseId of batchIds)assert.equal((await call('GET','/'+caseId,resident)).json().status,'received');
+    const startResults=await Promise.all([call('PUT',startPath,backupReviewer,startBatch),call('PUT',startPath,backupReviewer,startBatch)]);
+    const startedUpdate='A reviewer has begun reviewing your report.';
+    const expectedStart={requestId:startId,reviews:[...batchIds].sort().map(id=>({id,version:3,status:'under_review',update:startedUpdate}))};
+    for(const response of startResults){assert.equal(response.statusCode,200,response.body);assert.deepEqual(response.json(),expectedStart);}
+    for(const caseId of batchIds){
+      assert.deepEqual((await call('GET','/'+caseId,resident)).json(),{id:caseId,status:'under_review',version:3,update:startedUpdate});
+      assert.equal((await call('GET','/'+caseId+'/review',backupReviewer)).json().internalNote,null);
+    }
+    const startAudit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit WHERE tenant_id=$1
+      AND actor_id=$2 AND case_id=ANY($3::uuid[]) AND event='review_updated' AND case_version=3`,[tenant,backupReviewer.id,batchIds]);
+    assert.equal(startAudit.rows[0].n,2);
+    assert.equal((await call('PATCH','/'+batchIds[0]+'/review',backupReviewer,{expectedVersion:3,status:'under_review',residentUpdate:'Prior public repair update',internalNote:'Retained sensitive staff note'})).statusCode,200);
+    const progress={confirmed:true,entries:[{id:batchIds[0],expectedVersion:4,stage:'visit_planning'},{id:batchIds[1],expectedVersion:3,stage:'verification_pending'}]};
+    assert.equal((await call('PUT','/review-progress',reviewer,progress)).statusCode,404);
+    assert.equal((await call('PUT','/review-progress',resident,progress)).statusCode,404);
+    assert.equal((await call('PUT','/review-progress',backupReviewer,{...progress,entries:[progress.entries[0],{...progress.entries[1],expectedVersion:1}]})).statusCode,409);
+    assert.equal((await call('GET','/'+batchIds[0],resident)).json().update,'Prior public repair update');
+    const savedProgress=await call('PUT','/review-progress',backupReviewer,progress);
+    assert.equal(savedProgress.statusCode,200,savedProgress.body);
+    assert.deepEqual((await call('GET','/'+batchIds[0],resident)).json(),{id:batchIds[0],version:5,status:'under_review',update:'The reviewer is working on a suitable visit window.'});
+    assert.deepEqual((await call('GET','/'+batchIds[1],resident)).json(),{id:batchIds[1],version:4,status:'under_review',update:'The repair is awaiting follow-up verification.'});
+    assert.equal((await call('GET','/'+batchIds[0]+'/review',backupReviewer)).json().internalNote,'Retained sensitive staff note');
+    assert.ok(!savedProgress.body.includes('Retained sensitive staff note'));
+    assert.equal((await call('PUT','/review-progress',backupReviewer,progress)).statusCode,409);
+    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:5,reviewerId:null})).statusCode,200);
+    assert.equal((await call('PUT',startPath,backupReviewer,startBatch)).statusCode,404);
+    assert.equal((await call('PUT',batchPath,manager,batch)).statusCode,409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     assert.equal((await call('PUT',command,backupReviewer,{expectedVersion:6,returnConfirmed:true})).statusCode,403);
@@ -286,12 +379,34 @@ test('private HOA case supports exact reviewer return and manager handoff withou
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,reviewer.id),eq(tenantUserModuleAccess.moduleId,module.id),
     ));
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('GET',ackPath,reviewer)).statusCode,404);
     assert.equal((await call('GET','/assigned',reviewer)).statusCode,404);
     assert.equal((await call('GET','/access',reviewer)).json().followups,undefined);
     assert.equal((await call('PATCH','/'+id+'/review',reviewer,{
       expectedVersion:3,status:'closed',residentUpdate:'Not allowed',internalNote:null,
     })).statusCode,403);
     assert.equal((await call('GET',path,reviewer)).statusCode,404);
+    const [secondUnit]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Second synthetic unit',status:'active',data:{propertyName:'Synthetic property',unitCode:'TEST-2'}}).returning();
+    assert.equal((await call('PUT','/residency/'+secondUnit.id+'/'+resident.id,manager,{active:true})).statusCode,200);
+    const maskedId=randomUUID();assert.equal((await call('PUT','/'+maskedId,resident,{unitId:secondUnit.id,description:'Synthetic report with a masked reviewer assignment.'})).statusCode,201);
+    assert.equal((await call('PUT','/'+maskedId+'/reviewer',manager,{expectedVersion:1,reviewerId:vendor.id})).statusCode,200);
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,200);
+    assert.equal((await call('PUT','/residency/'+secondUnit.id+'/'+vendor.id,manager,{active:true})).statusCode,200);
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,404);
+    const ledgerPath='/residency-ledger/'+secondUnit.id,ledger=await call('GET',ledgerPath,manager);
+    assert.equal(ledger.statusCode,200,ledger.body);assert.equal(ledger.json().grants.length,2);
+    assert.equal((await call('GET',ledgerPath,vendor)).statusCode,403);
+    const revoke={entries:ledger.json().grants.map((g:{userId:string;epoch:string})=>({userId:g.userId,epoch:g.epoch})),revocationConfirmed:true};
+    assert.equal((await call('PUT',ledgerPath+'/revoke',manager,{...revoke,entries:[revoke.entries[0],{...revoke.entries[1],epoch:'stale exact epoch'}]})).statusCode,409);
+    assert.ok((await call('GET',ledgerPath,manager)).json().grants.every((g:{active:boolean})=>g.active));
+    const result=await call('PUT',ledgerPath+'/revoke',manager,revoke);assert.equal(result.statusCode,200,result.body);
+    assert.equal(result.json().revoked.find((r:{userId:string})=>r.userId===vendor.id).reviewerAssignmentsRemoved,1);
+    assert.ok((await call('GET',ledgerPath,manager)).json().grants.every((g:{active:boolean})=>!g.active));
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,404);
+    assert.equal((await call('GET','/'+maskedId,resident)).statusCode,404);
+    assert.equal((await call('GET','/'+id,resident)).statusCode,200);
+    assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await call('PUT',ledgerPath+'/revoke',manager,revoke)).statusCode,409);
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:6,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
     assert.equal(removed.json().reviewerId,null);

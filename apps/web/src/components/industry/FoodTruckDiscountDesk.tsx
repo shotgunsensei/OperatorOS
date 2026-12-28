@@ -74,7 +74,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
     const request=pending??(chosen?{id:requested?.id??crypto.randomUUID(),orderId:chosen.orderId,
       amountCents:requested?.amountCents??compLine?.amountCents??amountCents,subtotalCents:chosen.subtotalCents,
       originalTaxCents:chosen.taxCents,originalTotalCents:chosen.totalCents,
-      command:{...(requested?{requestId:requested.id,amountCents:requested.amountCents}:compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason:requested?.reason??reason}}:null);
+      command:{...(requested?{requestId:requested.id,...(requested.compLineIndex!==undefined?{compLineIndex:requested.compLineIndex}:{amountCents:requested.amountCents})}:compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason:requested?.reason??reason}}:null);
     if(!request)return;
     void run(async()=>{
       setPending(request);setApproved(null);
@@ -113,7 +113,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
             <p>Pre-tax subtotal {money(chosen.subtotalCents)} · Maximum discount {money(chosen.limitCents)}</p>
             {requested?<section aria-label="Review cashier discount request" style={{display:'grid',gap:8,overflowWrap:'anywhere'}}>
               <strong>Requested by {requested.requesterName||requested.requesterId}</strong>
-              <p>Discount {money(requested.amountCents)} · Original total {money(requested.totalCents)} · Original tax {money(requested.taxCents)}</p>
+              <p>{requested.compLineIndex!==undefined?'Comp '+requested.compLineName+(requested.compVariantName?' - '+requested.compVariantName:''):'Discount'} {money(requested.amountCents)} · Original total {money(requested.totalCents)} · Original tax {money(requested.taxCents)}</p>
               <p>Reason: {requested.reason}</p>
               <p>Exact ticket revision {requested.expectedVersion}. Review this request before the cashier takes money; tax is recalculated on approval.</p>
               {!requested.canReview?<p>A different authorized manager must review this request.</p>:<>
@@ -135,7 +135,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
             </>}
           </>}
         </>}
-        <button style={button} disabled={busy||(!chosen&&!pending)||!!requested&&!requested.canReview}>{pending?'Retry original discount approval':requested?'Approve requested discount':approvalType==='comp'?'Approve item comp':'Approve discount'}</button>
+        <button style={button} disabled={busy||(!chosen&&!pending)||!!requested&&!requested.canReview}>{pending?'Retry original discount approval':requested?(requested.compLineIndex!==undefined?'Approve requested item comp':'Approve requested discount'):approvalType==='comp'?'Approve item comp':'Approve discount'}</button>
       </form>}
       {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>load(page.nextCursor??undefined)}>More unpaid tickets</button>}
     </section>

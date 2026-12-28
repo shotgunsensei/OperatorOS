@@ -11,8 +11,9 @@ const cents=(value:unknown):value is number=>typeof value==='number'&&Number.isS
 type Stock=Parameters<typeof validateStockTagSnapshot>[1][number];
 const normalized=(sku:string)=>sku.trim().toUpperCase();
 export function parseFloorPrintBatch(raw:unknown):Choice[]|null{
-  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==2)return null;
-  const {selection,reviewed}=raw as Record<string,unknown>;
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||![2,3].includes(Object.keys(raw).length))return null;
+  const {selection,reviewed,format}=raw as Record<string,unknown>;
+  if(Object.keys(raw).length===3&&(!Object.hasOwn(raw,'format')||format!=='standard'))return null;
   if(reviewed!==true||!Array.isArray(selection)||selection.length<2||selection.length>8)return null;
   const chosen:Choice[]=[],keys=new Set<string>(),ids=new Set<string>();
   for(const line of selection){
@@ -23,7 +24,7 @@ export function parseFloorPrintBatch(raw:unknown):Choice[]|null{
     const item=parseStockTagSnapshot(tag);
     // All Code 39 symbols have the same module count; 20 fit the existing
     // 4×2 geometry. The shared browser renderer independently rechecks.
-    if(!item||item.markdownApplicationId||!/^[A-Z0-9. $/+%\-]{1,20}$/.test(normalized(item.sku))||ids.has(item.id)||keys.has(normalized(item.sku)))return null;
+    if(!item||item.markdownApplicationId||!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(normalized(item.sku))||ids.has(item.id)||keys.has(normalized(item.sku)))return null;
     ids.add(item.id);keys.add(normalized(item.sku));chosen.push(cents(askingCents)?{...item,askingCents}:item);
   }
   // Old UI can still send its legacy all-tag selection during rollout; never accept a partial price review.
@@ -54,10 +55,10 @@ export function registerConsignmentTagPrintBatch(app:FastifyInstance,hasManagerA
     const key=sql<string>`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))`;
     // A single SELECT produces one tenant-scoped snapshot. Include retained
     // sold/held/received rows so indistinguishable historical tags block it.
-    const rows=await db.select({id:items.id,version:items.version,title:items.title,status:items.status,data:items.data})
-      .from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),isNull(items.deletedAt),
+    const rows=await db.select({id:items.id,version:items.version,title:items.title,status:items.status,data:items.data,itemType:items.itemType})
+      .from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),inArray(items.itemType,[type,'industry_v1:owned_stock_item']),isNull(items.deletedAt),
         inArray(key,selected.map(line=>normalized(line.sku))))).limit(selected.length+1);
-    const lines=floorPrintBatch(selected,rows);
+    const lines=rows.every(r=>r.itemType===type)?floorPrintBatch(selected,rows):null;
     if(!lines)return reply.code(409).send({error:'At least one original floor tag or reviewed price is stale, ambiguous, missing, or no longer on the floor. Nothing was printed.'});
     return {lines};
   });

@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {eq,and} from 'drizzle-orm';
+import {db,databasePool} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+test('signed manager appends reviewed future agreement cohort atomically while original stock keeps frozen terms',async()=>{
+ await ensureSchemaReady();const users:Awaited<ReturnType<typeof createTestUser>>[]=[];let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;const old=process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH;
+ try{for(let i=0;i<3;i++)users.push(await createTestUser());const [owner,clerk,foreign]=users,tenant=owner.currentTenantId;moduleId=(await createTestModule('consignment')).id;
+  await db.insert(tenantModules).values([owner,foreign].map(u=>({tenantId:u.currentTenantId,moduleId:moduleId!,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));await db.insert(tenantUsers).values({tenantId:tenant,userId:clerk.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:clerk.id,moduleId,accessLevel:'user'});
+  const Fastify=(await import('fastify')).default,cookie=(await import('@fastify/cookie')).default,{signToken}=await import('../src/lib/auth.js'),{registerModuleShellRoutes}=await import('../src/routes/module-shell-routes.js');app=Fastify();await app.register(cookie);await registerModuleShellRoutes(app);await app.ready();
+  const base='/v1/modules/consignment/industry-operations',call=async(method:'GET'|'POST'|'PATCH',expected:number,payload?:object,path='',user=owner,scope=tenant)=>{const r=await app!.inject({method,url:base+path,payload,headers:{'x-tenant-id':scope,authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'})}});assert.equal(r.statusCode,expected,r.body);return r.json();};
+  const create=(kind:string,data:object)=>call('POST',201,{kind,title:'Synthetic '+kind,data}),day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),today=day(0),effectiveOn=day(2),path='/agreement-batch';
+  const parties=[],agreements=[],stock=[];for(const i of [1,2]){const c=await create('consignor',{reference:'SYN-AGREEMENT-'+i});parties.push(c);const a=await create('consignor_agreement',{consignorId:c.id,effectiveOn:today,consignorShareBps:6000});agreements.push(a);stock.push(await create('stock_item',{consignorId:c.id,sku:'FROZEN-'+i,askingPriceCents:1000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null}));}
+  const selection=parties.map(c=>({consignorId:c.id,consignorVersion:c.version})),review={effectiveOn,newBps:6500,selection};
+  delete process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH;const preview=await call('POST',200,review,path+'/review');assert.equal(preview.writeEnabled,false);assert.equal(preview.lines.length,2);assert.ok(preview.lines.every((l:any)=>l.active.shareBps===6000));
+  const command={commandId:randomUUID(),effectiveOn,newBps:6500,reviewDigest:preview.digest,selection:selection.map((r,i)=>({...r,evidenceReference:'WRITTEN-SYNTH-'+i})),confirmed:true};
+  await call('POST',409,command,path);process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH='1';await call('POST',403,command,path,clerk);await call('POST',409,command,path,foreign,foreign.currentTenantId);
+  await call('POST',409,{...review,effectiveOn:today},path+'/review');await create('consignor_agreement',{consignorId:parties[1].id,effectiveOn:day(1),consignorShareBps:6200});
+  await call('POST',409,command,path);const rows=()=>db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.moduleSlug,'consignment')));assert.equal((await rows()).filter(r=>r.itemType==='industry_v1:consignor_agreement').length,3);
+  const fresh=await call('POST',200,review,path+'/review');assert.equal(fresh.lines[1].last.shareBps,6200);const exact={...command,reviewDigest:fresh.digest};
+  const saved=await call('POST',201,exact,path);assert.equal(saved.children.length,2);assert.equal(saved.newBps,6500);const after=await rows();
+  for(const c of saved.children){const a=after.find(r=>r.id===c.agreementId)!;assert.deepEqual(a.data,{consignorId:c.consignorId,effectiveOn,consignorShareBps:6500});}
+  for(const s of stock){const current=(await call('GET',200)).records.find((r:any)=>r.id===s.id);assert.deepEqual(current,s);}for(const a of agreements){const current=(await call('GET',200)).records.find((r:any)=>r.id===a.id);assert.deepEqual(current,a);}
+  const intake=await create('stock_item',{consignorId:parties[0].id,sku:'AFTER-SCHEDULE',askingPriceCents:1100,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});assert.equal(intake.data.agreementId,agreements[0].id);
+  delete process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH;assert.deepEqual(await call('GET',200,undefined,path+'/receipt?commandId='+command.commandId),saved);assert.deepEqual(await call('POST',200,exact,path),saved);await call('POST',409,{...exact,selection:[...exact.selection].reverse()},path);await call('GET',403,undefined,path+'/receipt?commandId='+command.commandId,clerk);
+ }finally{if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH;else process.env.OPERATOROS_CONSIGNMENT_AGREEMENT_BATCH=old;await app?.close();for(const u of users){await db.delete(activityFeed).where(eq(activityFeed.tenantId,u.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,u.currentTenantId));await cleanupUser(u.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
+});

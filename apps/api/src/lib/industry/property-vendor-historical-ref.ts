@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {z} from 'zod';
+import {propertyModuleSlug} from './property-case-fence.js';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
@@ -18,6 +20,24 @@ const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest(
 const sourceDigest=(s:Source)=>hash([s.review_id,s.job_id,s.quote_reference,s.quote_cents,s.invoice_reference,s.invoice_cents,
   s.variance_reason,s.approved_at.toISOString(),s.accepted_at.toISOString()]);
 const evidenceDigest=(s:Entry)=>hash([s.evidence_id,s.review_id,s.source_digest,s.reference_code,s.amount_cents,s.occurred_on]);
+const allocationKind='private_hoa_vendor_fund_allocation_v1';
+const seal=z.string().regex(/^[a-f0-9]{64}$/);
+const cents=z.number().int().min(0).max(100000000);
+const allocationData=z.object({evidenceId:z.string().uuid(),reviewId:z.string().uuid(),sourceSeal:seal,amountCents:cents,
+  operatingCents:cents,reserveCents:cents,reason:z.string().trim().min(8).max(300),
+  reviewedBy:z.string().uuid().nullable(),reviewHash:seal.nullable()}).strict();
+type Allocation=z.infer<typeof allocationData>;
+type AllocationRow={id:string;version:number;status:'draft'|'reviewed';created_by_user_id:string|null;data:Allocation};
+const allocationKey=(tenant:string,id:string)=>{
+  const key=hash([allocationKind,tenant,id]);return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+};
+const allocationDigest=(row:AllocationRow)=>hash([allocationKind,row.id,row.created_by_user_id,row.data.evidenceId,row.data.reviewId,row.data.sourceSeal,
+  row.data.amountCents,row.data.operatingCents,row.data.reserveCents,row.data.reason]);
+const allocationView=(row:AllocationRow,actor:PropertyActor)=>({id:row.id,version:row.version,state:row.status,
+  evidenceId:row.data.evidenceId,reviewId:row.data.reviewId,sourceSeal:row.data.sourceSeal,amountCents:row.data.amountCents,
+  operatingCents:row.data.operatingCents,reserveCents:row.data.reserveCents,reason:row.data.reason,digest:allocationDigest(row),
+  reviewHash:row.data.reviewHash,canRevise:row.status==='draft'&&row.created_by_user_id===actor.userId,
+  canReview:row.status==='draft'&&row.created_by_user_id!==null&&row.created_by_user_id!==actor.userId});
 const view=(r:Entry)=>({id:r.evidence_id,reviewId:r.review_id,sourceDigest:r.source_digest,referenceCode:r.reference_code,amountCents:r.amount_cents,
   occurredOn:r.occurred_on,recordedAt:r.recorded_at,verifiedAt:r.verified_at,verificationNote:r.verification_note,
   verificationHash:r.verification_hash,digest:evidenceDigest(r)});
@@ -100,7 +120,93 @@ export function propertyHistoricalVendorRefService(pool:Pick<Pool,'connect'>){
   function mayVerify(r:Entry,s:Source,actor:PropertyActor){
     return Boolean(r.recorded_by&&s.quote_by&&s.invoice_by&&r.recorded_by!==actor.userId&&s.quote_by!==actor.userId&&s.invoice_by!==actor.userId);
   }
+  async function allocationBasis(db:Query,actor:PropertyActor,id:string){
+    const e=await entry(db,actor.tenantId,id,true);
+    if(!e||!e.verified_at||!e.verified_by||!e.recorded_by||!e.verification_note||!e.verification_hash)throw missing();
+    const rows=await db.query<Source&{unit_id:string;approved_by:string;invoice_at:Date;quote_at:Date}>(`SELECT ${sourceFields},
+      w.unit_id,r.approved_by,r.invoice_at,r.quote_at FROM hoa_vendor_closeout_reviews r JOIN hoa_vendor_work w
+      ON w.tenant_id=r.tenant_id AND w.job_id=r.job_id JOIN module_workflow_items u
+      ON u.tenant_id=w.tenant_id AND u.id=w.unit_id AND u.module_slug=$3 AND u.item_type='industry_v1:unit'
+        AND u.status='active' AND u.deleted_at IS NULL
+      WHERE r.tenant_id=$1 AND r.review_id=$2 AND w.state='accepted' AND w.accepted_at IS NOT NULL
+        AND w.proof IS NOT NULL AND w.revoked_at IS NULL AND w.vendor_id=r.vendor_key AND r.invoice_reference IS NOT NULL
+        AND r.invoice_at IS NOT NULL AND r.approved_at IS NOT NULL AND r.approved_by IS NOT NULL AND r.quote_by IS NOT NULL
+        AND r.invoice_by IS NOT NULL AND r.approved_by<>r.quote_by AND r.approved_by<>r.invoice_by
+        AND r.invoice_at>=w.accepted_at AND r.invoice_at>=r.quote_at AND r.approved_at>=r.invoice_at
+      FOR SHARE OF r,w,u`,[actor.tenantId,e.review_id,propertyModuleSlug]);
+    const source=rows.rows[0];
+    if(!source||sourceDigest(source)!==e.source_digest||e.amount_cents!==source.invoice_cents||e.verified_by===e.recorded_by||
+       e.verified_by===source.quote_by||e.verified_by===source.invoice_by||
+       e.verification_hash!==hash([evidenceDigest(e),e.verification_note,'historical_evidence_verified']))throw conflict();
+    return {evidenceId:id,reviewId:e.review_id,amountCents:e.amount_cents,verificationHash:e.verification_hash,
+      sourceSeal:hash([allocationKind,actor.tenantId,id,e.review_id,source.unit_id,e.source_digest,e.verification_hash,
+        source.approved_by,source.invoice_at.toISOString()])};
+  }
+  async function allocation(db:Query,actor:PropertyActor,id:string,write=false){
+    const key=allocationKey(actor.tenantId,id);
+    const result=await db.query<Omit<AllocationRow,'data'>&{data:unknown}>(`SELECT id,version,status,created_by_user_id,data FROM module_workflow_items
+      WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type=$4 AND deleted_at IS NULL ${write?'FOR UPDATE':'FOR SHARE'}`,
+      [key,actor.tenantId,propertyModuleSlug,allocationKind]);
+    if(!result.rows[0])return null;
+    const row=result.rows[0],parsed=allocationData.safeParse(row.data);
+    if(!parsed.success||!row.created_by_user_id||!['draft','reviewed'].includes(row.status))throw conflict();
+    const stored={...row,data:parsed.data};
+    const d=stored.data;
+    if(d.evidenceId!==id||d.operatingCents+d.reserveCents!==d.amountCents||
+      (row.status==='draft'?(d.reviewedBy!==null||d.reviewHash!==null):
+        (!d.reviewedBy||d.reviewedBy===row.created_by_user_id||d.reviewHash!==hash([allocationDigest(stored),'independent_internal_fund_review',d.reviewedBy]))))throw conflict();
+    return stored;
+  }
+  function bindAllocation(row:AllocationRow,basis:Awaited<ReturnType<typeof allocationBasis>>){
+    if(row.data.evidenceId!==basis.evidenceId||row.data.reviewId!==basis.reviewId||
+       row.data.sourceSeal!==basis.sourceSeal||row.data.amountCents!==basis.amountCents)throw conflict();
+  }
   return{
+    readAllocation(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const basis=await allocationBasis(db,actor,id);
+        const row=await allocation(db,actor,id);
+        if(row)bindAllocation(row,basis);
+        return {basis,allocation:row?allocationView(row,actor):null};
+      });
+    },
+    saveAllocation(actor:PropertyActor,id:string,input:{expectedVersion:number;sourceSeal:string;operatingCents:number;reserveCents:number;reason:string}){
+      return managed(actor,async db=>{
+        const basis=await allocationBasis(db,actor,id);
+        if(input.sourceSeal!==basis.sourceSeal||input.operatingCents+input.reserveCents!==basis.amountCents)throw conflict();
+        const old=await allocation(db,actor,id,true);
+        if(old){bindAllocation(old,basis);if(old.created_by_user_id!==actor.userId)throw missing();}
+        const data:Allocation={evidenceId:id,reviewId:basis.reviewId,sourceSeal:basis.sourceSeal,amountCents:basis.amountCents,
+          operatingCents:input.operatingCents,reserveCents:input.reserveCents,reason:input.reason,reviewedBy:null,reviewHash:null};
+        if(old&&old.status==='draft'&&old.version===input.expectedVersion+1&&JSON.stringify(old.data)===JSON.stringify(data))
+          return allocationView(old,actor);
+        if((old?.version??0)!==input.expectedVersion||old?.status==='reviewed')throw conflict();
+        const key=allocationKey(actor.tenantId,id);
+        if(old)await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,key,JSON.stringify(data)]);
+        else{
+          const inserted=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES($1,$2,$3,$4,$5,'Private internal vendor fund allocation','draft',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
+            [key,actor.tenantId,actor.userId,propertyModuleSlug,allocationKind,JSON.stringify(data)]);
+          if(inserted.rowCount!==1)throw conflict();
+        }
+        const saved=await allocation(db,actor,id);if(!saved)throw conflict();return allocationView(saved,actor);
+      });
+    },
+    reviewAllocation(actor:PropertyActor,id:string,input:{expectedVersion:number;digest:string}){
+      return managed(actor,async db=>{
+        const basis=await allocationBasis(db,actor,id),row=await allocation(db,actor,id,true);
+        if(!row)throw missing();
+        bindAllocation(row,basis);
+        if(row.created_by_user_id===actor.userId||allocationDigest(row)!==input.digest)throw conflict();
+        if(row.status==='reviewed'&&row.version===input.expectedVersion+1&&row.data.reviewedBy===actor.userId)return allocationView(row,actor);
+        if(row.version!==input.expectedVersion||row.status!=='draft')throw conflict();
+        const reviewHash=hash([input.digest,'independent_internal_fund_review',actor.userId]);
+        await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='reviewed',version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,row.id,JSON.stringify({...row.data,reviewedBy:actor.userId,reviewHash})]);
+        const saved=await allocation(db,actor,id);if(!saved)throw conflict();return allocationView(saved,actor);
+      });
+    },
     access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
     overview(actor:PropertyActor){
       return managed(actor,async db=>{

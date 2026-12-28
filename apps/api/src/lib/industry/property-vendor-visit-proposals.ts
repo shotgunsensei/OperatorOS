@@ -15,6 +15,7 @@ type Input={offerHash:string;holdHash:string;zoneHash:string;priorHash:string|nu
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+export class PropertyVisitOverlapError extends PropertyCaseError {constructor(){super('HOA_CASE_CONFLICT');}}
 const fields='id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,recorded_at,actor_key';
 const view=(row:Plan)=>({id:row.id,revision:row.revision,offerHash:row.offer_hash,holdHash:row.hold_hash,zoneHash:row.zone_hash,
  zone:row.zone,localStart:row.local_start,localEnd:row.local_end,startAt:row.start_at,endAt:row.end_at,priorHash:row.prior_hash,
@@ -174,6 +175,15 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
   if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))return null;
   return detail;
  }
+ // Current internal windows only; immutable history and invalidated offers/holds/zones never occupy a slot.
+ // This projection is manager-only; no other job's instructions, resident or account identity is returned.
+ const busySQL=`SELECT p.start_at AS "startAt",p.end_at AS "endAt",p.local_start AS "localStart",p.local_end AS "localEnd",p.zone
+   FROM (${sourceSQL} AND w.job_id<>$2 AND w.vendor_id=$3) s
+   JOIN hoa_vendor_visit_holds h ON h.tenant_id=$1 AND h.job_id=s.job_id AND h.offer_hash=s.receipt_hash
+   JOIN LATERAL(SELECT zone,event_hash FROM hoa_unit_time_zone_events WHERE tenant_id=$1 AND unit_key=s.unit_id ORDER BY version DESC LIMIT 1) z ON true
+   JOIN LATERAL(SELECT start_at,end_at,local_start,local_end,zone,offer_hash,hold_hash,zone_hash FROM hoa_vendor_visit_proposals
+    WHERE tenant_id=$1 AND job_id=s.job_id ORDER BY revision DESC LIMIT 1)p ON p.offer_hash=s.receipt_hash AND p.hold_hash=h.hold_hash AND p.zone_hash=z.event_hash AND p.zone=z.zone
+   WHERE p.end_at>now()`;
  const matches=(pin:Source,p:Plan)=>pin.offerHash===p.offer_hash&&pin.holdHash===p.hold_hash&&pin.zoneHash===p.zone_hash;
  async function acknowledgment(db:Query,tenantId:string,jobId:string,proposalHash:string){
   return (await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
@@ -193,6 +203,39 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
   }catch(error){await db.query('ROLLBACK');if((error as {code?:string})?.code==='23505')throw conflict();throw error;}
   finally{db.release();}
  }
+ async function writeProposal(db:PoolClient,actor:PropertyActor,jobId:string,id:string,input:Input){
+    await workLock(db,actor,jobId);
+    const pin=await source(db,actor,jobId);
+    if(!pin||pin.offerHash!==input.offerHash||pin.holdHash!==input.holdHash||pin.zoneHash!==input.zoneHash)throw conflict();
+    const retry=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND id=$3`,
+      [actor.tenantId,jobId,id])).rows[0];
+    if(retry){
+      if(retry.actor_key!==actor.userId||!matches(pin,retry)||retry.prior_hash!==input.priorHash||retry.local_start!==input.localStart||
+          retry.local_end!==input.localEnd)throw conflict();
+      return {created:false,proposal:view(retry)};
+    }
+    const previous=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
+       WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+    if((previous?.proposal_hash??null)!==input.priorHash)throw conflict();
+    const start=resolvePropertyVisitLocal(input.localStart,pin.zone),end=resolvePropertyVisitLocal(input.localEnd,pin.zone);
+    if(!start||!end)throw conflict();
+    const first=Date.parse(start),last=Date.parse(end),now=Date.now();
+    if(first<=now||first>now+180*86400000||last<=first||last-first>12*3600000)throw conflict();
+    // Serialize competing proposal writers across distinct jobs with the same tenant/vendor.
+    // Use a transaction lock; do not lock another job or expose its private record.
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['hoa-visit-window/'+actor.tenantId+'/'+pin.vendor_id]);
+    const overlaps=await db.query(busySQL+' AND p.start_at<$5::timestamptz AND p.end_at>$4::timestamptz LIMIT 1',[actor.tenantId,jobId,pin.vendor_id,start,end]);
+    if(overlaps.rows.length)throw new PropertyVisitOverlapError();
+    const revision=(previous?.revision??0)+1;
+    const digest=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,id,revision,input,
+      pin.zone,start,end,actor.userId])).digest('hex');
+    const written=(await db.query<Plan>(`INSERT INTO hoa_vendor_visit_proposals
+     (tenant_id,job_id,id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,actor_key)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz,$12::timestamptz,$13,$14,$15) RETURNING ${fields}`,
+     [actor.tenantId,jobId,id,revision,pin.offerHash,pin.holdHash,pin.zoneHash,pin.zone,input.localStart,input.localEnd,
+      start,end,input.priorHash,digest,actor.userId])).rows[0];
+    return {created:true,proposal:view(written)};
+ }
  return {
   /** Reuse the native work lock and exact source in a caller-owned transaction.
    * Caller independently verifies resident/manager authority; never project this raw pin to a resident. */
@@ -210,6 +253,30 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    if(proof!==plan.proposal_hash||receipt!==ack.ack_hash||plan.zone!==pin.zone)return null;
    return {unitId:pin.unit_id,proposalHash:plan.proposal_hash,ackHash:ack.ack_hash,revision:plan.revision,
     localStart:plan.local_start,localEnd:plan.local_end,zone:plan.zone,startAt:plan.start_at.toISOString()};
+  },
+  /** Only a caller with separately verified transactional manager/resident authority may use this.
+   * The native existing work lock, source, acknowledged predecessor and proposal writer are reused. */
+  async proposeReviewedPreference(db:PoolClient,actor:PropertyActor,jobId:string,id:string,priorHash:string,ackHash:string,localStart:string,localEnd:string){
+   if(!actor.manager)throw noManager();
+   await workLock(db,actor,jobId);
+   const pin=await source(db,actor,jobId);
+   const prior=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+   if(!pin||!prior||prior.proposal_hash!==priorHash||!matches(pin,prior))throw conflict();
+   const ack=await acknowledgment(db,actor.tenantId,jobId,priorHash);
+   if(!ack||ack.vendor_key!==pin.vendor_id||ack.ack_hash!==ackHash)throw conflict();
+   return writeProposal(db,actor,jobId,id,{offerHash:pin.offerHash,holdHash:pin.holdHash,zoneHash:pin.zoneHash,priorHash,localStart,localEnd});
+  },
+  async readReviewedPreferenceReceipt(db:PoolClient,actor:PropertyActor,jobId:string,id:string){
+   if(!actor.manager)throw noManager();
+   await workLock(db,actor,jobId);
+   const pin=await source(db,actor,jobId);
+   const plan=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND id=$3`,[actor.tenantId,jobId,id])).rows[0];
+   if(!pin||!plan||!matches(pin,plan)||plan.actor_key!==actor.userId)throw missing();
+   const input={offerHash:plan.offer_hash,holdHash:plan.hold_hash,zoneHash:plan.zone_hash,priorHash:plan.prior_hash,localStart:plan.local_start,localEnd:plan.local_end};
+   const proof=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,plan.id,plan.revision,input,
+    pin.zone,plan.start_at.toISOString(),plan.end_at.toISOString(),plan.actor_key])).digest('hex');
+   if(proof!==plan.proposal_hash||plan.zone!==pin.zone)throw conflict();
+   return view(plan);
   },
   vendorRead(actor:PropertyActor,jobId:string){
    return ownVisit(actor,jobId,async(db,pin,plan)=>{
@@ -245,40 +312,14 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
     const receipts=ackEnabled?(await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY recorded_at DESC,id LIMIT 100`,[actor.tenantId,jobId])).rows:[];
     const ack=pin&&latest&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
-    return {...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
+    const busyWindows=pin?(await db.query<{startAt:Date;endAt:Date;localStart:string;localEnd:string;zone:string}>(busySQL+' ORDER BY p.start_at LIMIT 101',[actor.tenantId,jobId,pin.vendor_id])).rows:[];
+    return {busyWindows:busyWindows.slice(0,100),busyWindowsTruncated:busyWindows.length>100,...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
       current:pin&&latest&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
       priorHash:latest?.proposal_hash??null,history:prior.map(view)};
    });
   },
   propose(actor:PropertyActor,jobId:string,id:string,input:Input){
-   return managed(actor,async db=>{
-    await workLock(db,actor,jobId);
-    const pin=await source(db,actor,jobId);
-    if(!pin||pin.offerHash!==input.offerHash||pin.holdHash!==input.holdHash||pin.zoneHash!==input.zoneHash)throw conflict();
-    const retry=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND id=$3`,
-      [actor.tenantId,jobId,id])).rows[0];
-    if(retry){
-      if(retry.actor_key!==actor.userId||!matches(pin,retry)||retry.prior_hash!==input.priorHash||retry.local_start!==input.localStart||
-          retry.local_end!==input.localEnd)throw conflict();
-      return {created:false,proposal:view(retry)};
-    }
-    const previous=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
-       WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
-    if((previous?.proposal_hash??null)!==input.priorHash)throw conflict();
-    const start=resolvePropertyVisitLocal(input.localStart,pin.zone),end=resolvePropertyVisitLocal(input.localEnd,pin.zone);
-    if(!start||!end)throw conflict();
-    const first=Date.parse(start),last=Date.parse(end),now=Date.now();
-    if(first<=now||first>now+180*86400000||last<=first||last-first>12*3600000)throw conflict();
-    const revision=(previous?.revision??0)+1;
-    const digest=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,id,revision,input,
-      pin.zone,start,end,actor.userId])).digest('hex');
-    const written=(await db.query<Plan>(`INSERT INTO hoa_vendor_visit_proposals
-     (tenant_id,job_id,id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,actor_key)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz,$12::timestamptz,$13,$14,$15) RETURNING ${fields}`,
-     [actor.tenantId,jobId,id,revision,pin.offerHash,pin.holdHash,pin.zoneHash,pin.zone,input.localStart,input.localEnd,
-      start,end,input.priorHash,digest,actor.userId])).rows[0];
-    return {created:true,proposal:view(written)};
-   });
+   return managed(actor,db=>writeProposal(db,actor,jobId,id,input));
   },
  };
 }

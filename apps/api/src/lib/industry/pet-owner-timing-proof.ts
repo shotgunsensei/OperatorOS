@@ -6,7 +6,7 @@ import {moduleWorkflowItems as items} from '../../schema.js';
 import {tenantHasModuleEntitlement,resolveTenantModuleAccess} from '../tenant-entitlements.js';
 const slug='pet-service-manager';
 const granted='industry_v1:private_owner_timing_grant',requested='industry_v1:private_owner_timing_request',
-  verified='industry_v1:private_owner_timing_verification',staffKind='industry_v1:staff_request_intake';
+  verified='industry_v1:private_owner_timing_verification',withdrawn='industry_v1:private_owner_timing_withdrawal',corrected='industry_v1:private_owner_timing_correction',staffKind='industry_v1:staff_request_intake';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
@@ -22,9 +22,13 @@ const manageCommand=z.discriminatedUnion('action',[
   z.object({action:z.literal('verify'),grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict(),
 ]);
 const ownerCommand=z.object({grantId:id,preferredDate:date,preferredWindow:window,confirmed:z.literal(true)}).strict();
+const withdrawCommand=z.object({grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict();
+const correctCommand=withdrawCommand.extend({preferredDate:date,preferredWindow:window}).strict();
+const correctionSchema=z.object({grantId:id,requestId:id,priorDigest:digest,priorDate:date,priorWindow:window,correctedDigest:digest,recordedAt:iso}).strict();
 const grantSchema=pair.extend({membershipId:id,accessId:id,sourceDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
 const requestSchema=z.object({grantId:id,recipientId:id,membershipId:id,sourceDigest:digest,
   preferredDate:date,preferredWindow:window,requestDigest:digest,recordedAt:iso}).strict();
+const withdrawalSchema=z.object({grantId:id,requestId:id,requestDigest:digest,recordedAt:iso}).strict();
 const verificationSchema=z.object({grantId:id,requestId:id,requestDigest:digest,staffIntakeId:id,recordedAt:iso}).strict();
 const previewSchema=z.object({petName:z.string().trim().min(1).max(160),bookingDate:date,bookingTime:time}).strict();
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -133,20 +137,42 @@ async function getRequest(tx:Tx,tenantId:string,row:Item,g:Grant){
     sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
   if(!found.length)return null;
   const [r]=found,d=requestSchema.safeParse(r.data);
-  if(found.length!==1||r.deletedAt||r.status!=='pending'||r.version!==1||r.createdByUserId!==g.recipientId||!d.success||
+  if(found.length!==1||r.deletedAt||!(r.status==='pending'&&[1,2].includes(r.version)||r.status==='withdrawn'&&[2,3].includes(r.version))||r.createdByUserId!==g.recipientId||!d.success||
     d.data.recipientId!==g.recipientId||d.data.grantId!==row.id||d.data.membershipId!==g.membershipId||d.data.sourceDigest!==g.sourceDigest||
     d.data.requestDigest!==requestDigest(row.id,g,d.data.preferredDate,d.data.preferredWindow)||
     d.data.recordedAt<g.issuedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
-  return {row:r,data:d.data};
+  const witnesses=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,corrected),
+    sql`${items.data}->>'requestId'=${r.id}`)).limit(2);
+  const correctedVersion=r.version===(r.status==='pending'?2:3);
+  if(witnesses.length!==(correctedVersion?1:0))throw conflict();
+  let correction:null|{id:string;priorDigest:string;priorDate:string;priorWindow:z.infer<typeof window>;recordedAt:string}=null;
+  if(correctedVersion){
+    const [w]=witnesses,v=correctionSchema.safeParse(w.data);
+    if(!v.success||w.deletedAt||w.status!=='recorded'||w.version!==1||w.createdByUserId!==g.recipientId||
+      v.data.grantId!==row.id||v.data.requestId!==r.id||v.data.priorDigest!==requestDigest(row.id,g,v.data.priorDate,v.data.priorWindow)||
+      v.data.correctedDigest!==d.data.requestDigest||v.data.correctedDigest===v.data.priorDigest||v.data.recordedAt<d.data.recordedAt||v.data.recordedAt>=g.expiresAt)throw conflict();
+    correction={id:w.id,priorDigest:v.data.priorDigest,priorDate:v.data.priorDate,priorWindow:v.data.priorWindow,recordedAt:v.data.recordedAt};
+  }
+  return {row:r,data:d.data,correction};
 }
-async function getVerification(tx:Tx,tenantId:string,grantId:string,request:{row:Item;data:RequestData},g:Grant){
+async function getWithdrawal(tx:Tx,tenantId:string,grantId:string,request:{row:Item;data:RequestData;correction?:{recordedAt:string}|null},g:Grant){
+  const found=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,withdrawn),
+    sql`${items.data}->>'requestId'=${request.row.id}`)).limit(2);
+  if(!found.length){if(request.row.status==='withdrawn')throw conflict();return null;}
+  const [r]=found,d=withdrawalSchema.safeParse(r.data);
+  if(found.length!==1||r.deletedAt||r.status!=='recorded'||r.version!==1||request.row.status!=='withdrawn'||
+    r.createdByUserId!==g.recipientId||!d.success||d.data.grantId!==grantId||d.data.requestId!==request.row.id||
+    d.data.requestDigest!==request.data.requestDigest||d.data.recordedAt<(request.correction?.recordedAt??request.data.recordedAt)||d.data.recordedAt>=g.expiresAt)throw conflict();
+  return {id:r.id,recordedAt:d.data.recordedAt};
+}
+async function getVerification(tx:Tx,tenantId:string,grantId:string,request:{row:Item;data:RequestData;correction?:{recordedAt:string}|null},g:Grant){
   const found=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,verified),
     sql`${items.data}->>'requestId'=${request.row.id}`)).limit(2);
   if(!found.length)return null;
   const [v]=found,d=verificationSchema.safeParse(v.data);
-  if(found.length!==1||v.deletedAt||v.status!=='recorded'||v.version!==1||v.createdByUserId===g.recipientId||!d.success||
+  if(found.length!==1||request.row.status!=='pending'||v.deletedAt||v.status!=='recorded'||v.version!==1||v.createdByUserId===g.recipientId||!d.success||
     d.data.grantId!==grantId||d.data.requestId!==request.row.id||d.data.requestDigest!==request.data.requestDigest||
-    d.data.recordedAt<request.data.recordedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
+    d.data.recordedAt<(request.correction?.recordedAt??request.data.recordedAt)||d.data.recordedAt>=g.expiresAt)throw conflict();
   const [staff]=await tx.select().from(items).where(and(scope(tenantId,staffKind),eq(items.id,d.data.staffIntakeId))).limit(1);
   if(!staff||staff.createdByUserId!==v.createdByUserId||staff.data.recordedBy!==v.createdByUserId||
     staff.data.householdId!==g.householdId||staff.data.petId!==g.petId||staff.data.visitId!==g.visitId||staff.data.visitVersion!==g.visitVersion||
@@ -157,12 +183,12 @@ async function getVerification(tx:Tx,tenantId:string,grantId:string,request:{row
 }
 async function requestView(tx:Tx,tenantId:string,row:Item,g:Grant,forManager=false){
   const req=await getRequest(tx,tenantId,row,g);if(!req)return null;
-  const review=await getVerification(tx,tenantId,row.id,req,g);
+  const closure=await getWithdrawal(tx,tenantId,row.id,req,g),review=await getVerification(tx,tenantId,row.id,req,g);
   return {id:req.row.id,digest:req.data.requestDigest,preferredDate:req.data.preferredDate,preferredWindow:req.data.preferredWindow,
-    recordedAt:req.data.recordedAt,state:review?'verified_for_staff':'pending',verification:review?
+    recordedAt:req.data.recordedAt,...(req.correction?{correction:{id:req.correction.id,priorDate:req.correction.priorDate,priorWindow:req.correction.priorWindow,recordedAt:req.correction.recordedAt}}:{}),state:closure?'withdrawn':review?'verified_for_staff':'pending',...(closure?{withdrawal:closure}:{}),verification:review?
       {id:review.id,recordedAt:review.recordedAt,...(forManager?{staffIntakeId:review.staffIntakeId}:{})}:null};
 }
 
-export {slug,granted,requested,verified,staffKind,id,version,query,manageCommand,ownerCommand,date,time,iso,digest,hash,day,grantLife,Refusal,missing,conflict,scope,
- now,exactRecipient,verifyCurrentManager,readSource,samePair,exactGrant,matchingActive,boundGrant,currentGrant,requestDigest,getRequest,getVerification,requestView};
+export {slug,granted,requested,verified,withdrawn,corrected,staffKind,id,version,query,manageCommand,ownerCommand,withdrawCommand,correctCommand,date,time,iso,digest,hash,day,grantLife,Refusal,missing,conflict,scope,
+ now,exactRecipient,verifyCurrentManager,readSource,samePair,exactGrant,matchingActive,boundGrant,currentGrant,requestDigest,getRequest,getWithdrawal,getVerification,requestView};
 export type {Tx,Item,Source,Grant,RequestData,Recipient,Preview};

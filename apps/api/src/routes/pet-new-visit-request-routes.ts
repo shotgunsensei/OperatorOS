@@ -11,7 +11,7 @@ import {exactRecipient,verifyCurrentManager,Refusal} from './pet-owner-report-ro
 const slug='pet-service-manager';
 const grantKind='industry_v1:private_owner_new_visit_grant',requestKind='industry_v1:private_owner_new_visit_request',
  reviewKind='industry_v1:private_owner_new_visit_draft_review',bookingKind='industry_v1:private_owner_new_visit_booking_receipt',
- closureKind='industry_v1:private_owner_new_visit_closure_receipt';
+ closureKind='industry_v1:private_owner_new_visit_closure_receipt',correctionKind='industry_v1:private_owner_new_visit_correction';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
@@ -22,6 +22,8 @@ const pair=z.object({householdId:id,householdVersion:version,petId:id,petVersion
 const pairQuery=pair.extend({householdVersion:wireVersion,petVersion:wireVersion}).strict();
 const preference=z.object({serviceType:service,preferredDate:date,preferredTime:time}).strict();
 const ownerCommand=preference.extend({grantId:id,confirmed:z.literal(true)}).strict();
+const correctCommand=preference.extend({grantId:id,requestId:id,requestDigest:digest,commandId:id,confirmed:z.literal(true)}).strict();
+const correctionSchema=z.object({grantId:id,requestId:id,commandId:id,previousDigest:digest,previousServiceType:service,previousDate:date,previousTime:time,previousRecordedAt:iso,newDigest:digest,recordedAt:iso}).strict();
 const declineReason=z.enum(['schedule_unavailable','service_unavailable','unable_to_accommodate']);
 const closePin=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:id.nullable(),confirmed:z.literal(true)}).strict();
 const managerCommand=z.discriminatedUnion('action',[
@@ -110,10 +112,17 @@ async function getRequest(tx:Tx,tenant:string,row:Item,g:Grant){
    sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
  if(!found.length)return null;
  const [r]=found,d=requestSchema.safeParse(r.data);
- if(found.length!==1||r.deletedAt||!(r.status==='pending'&&r.version===1||['declined','withdrawn'].includes(r.status)&&r.version===2)||r.createdByUserId!==g.recipientId||!d.success||
+ if(found.length!==1||r.deletedAt||!['pending','declined','withdrawn'].includes(r.status)||r.createdByUserId!==g.recipientId||!d.success||
    d.data.grantId!==row.id||d.data.recipientId!==g.recipientId||d.data.membershipId!==g.membershipId||d.data.sourceDigest!==g.sourceDigest||
    d.data.requestDigest!==requestDigest(row.id,g,d.data)||d.data.recordedAt<g.issuedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
- return {row:r,data:d.data};
+ const changes=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,correctionKind),sql`${items.data}->>'requestId'=${r.id}`)).limit(2);
+ const amendment=changes[0],c=amendment?correctionSchema.safeParse(amendment.data):null;
+ if(changes.length>1||r.version!==(r.status==='pending'?1:2)+(amendment?1:0))throw conflict();
+ if(amendment&&(!c?.success||amendment.deletedAt||amendment.status!=='recorded'||amendment.version!==1||amendment.createdByUserId!==g.recipientId||
+   c.data.grantId!==row.id||c.data.requestId!==r.id||c.data.newDigest!==d.data.requestDigest||c.data.previousDigest===c.data.newDigest||
+   c.data.previousDigest!==requestDigest(row.id,g,{serviceType:c.data.previousServiceType,preferredDate:c.data.previousDate,preferredTime:c.data.previousTime})||
+   c.data.previousRecordedAt<g.issuedAt||c.data.previousRecordedAt>c.data.recordedAt||c.data.recordedAt!==d.data.recordedAt))throw conflict();
+ return {row:r,data:d.data,correction:amendment&&c?.success?{row:amendment,data:c.data}:null};
 }
 async function getReview(tx:Tx,tenant:string,grantId:string,req:{row:Item;data:RequestData},g:Grant){
  const found=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,reviewKind),
@@ -177,7 +186,8 @@ async function requestView(tx:Tx,tenant:string,row:Item,g:Grant){
  const review=await getReview(tx,tenant,row.id,req,g),closure=await getClosure(tx,tenant,row,g,req,review);
  return {id:req.row.id,digest:req.data.requestDigest,serviceType:req.data.serviceType,preferredDate:req.data.preferredDate,preferredTime:req.data.preferredTime,
   recordedAt:req.data.recordedAt,state:closure?closure.d.state:review?'reviewed_for_draft':'pending',review,
-  booking:!closure&&review?(await linkedBooking(tx,tenant,g,row,req,review))?.view??null:null,...(closure?{closure:closure.view}:{})};
+  booking:!closure&&review?(await linkedBooking(tx,tenant,g,row,req,review))?.view??null:null,...(closure?{closure:closure.view}:{}),
+  ...(req.correction?{correction:{id:req.correction.row.id,commandId:req.correction.data.commandId,previousDigest:req.correction.data.previousDigest,previousServiceType:req.correction.data.previousServiceType,previousDate:req.correction.data.previousDate,previousTime:req.correction.data.previousTime,recordedAt:req.correction.data.recordedAt}}:{})};
 }
 async function closeRequest(tx:Tx,tenant:string,actor:string,input:z.infer<typeof closePin>,state:'declined'|'withdrawn',reason:z.infer<typeof closureSchema>['reason']){
  const [row]=await tx.select().from(items).where(and(scope(tenant,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
@@ -196,8 +206,8 @@ async function closeRequest(tx:Tx,tenant:string,actor:string,input:z.infer<typeo
  await assertUnbooked(tx,tenant,row,g,req,review);
  const ms=await now(tx);if(ms>=Date.parse(g.expiresAt))throw conflict();
  const recordedAt=new Date(ms).toISOString();
- const updated=await tx.update(items).set({status:state,version:2,updatedAt:new Date(ms)})
-  .where(and(eq(items.id,req.row.id),scope(tenant,requestKind),eq(items.status,'pending'),eq(items.version,1))).returning({id:items.id});
+ const updated=await tx.update(items).set({status:state,version:req.row.version+1,updatedAt:new Date(ms)})
+  .where(and(eq(items.id,req.row.id),scope(tenant,requestKind),eq(items.status,'pending'),eq(items.version,req.row.version))).returning({id:items.id});
  if(updated.length!==1)throw conflict();
  await tx.insert(items).values({tenantId:tenant,moduleSlug:slug,itemType:closureKind,title:'Private new visit closure receipt',
   status:'recorded',createdByUserId:actor,data:{grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,
@@ -400,6 +410,31 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
     if(query.entry==='1')return {tenantId:actor.tenantId,recipientId:actor.userId,active:grants.length,
      attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
     return {tenantId:actor.tenantId,recipientId:actor.userId,grants};
+   });
+  }catch(e){return failure(reply,request,e);}
+ });
+
+ app.post(path+'/correct',viewer,async(request,reply)=>{
+  try{const actor=await viewerActor(request),input=correctCommand.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const who=await exactRecipient(tx,actor.tenantId,actor.userId);
+    const [row]=await tx.select().from(items).where(and(scope(actor.tenantId,grantKind),eq(items.id,input.grantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${actor.userId}`)).limit(1);
+    if(!row)throw missing();const {g}=await currentGrant(tx,actor.tenantId,row,who),req=await getRequest(tx,actor.tenantId,row,g);
+    if(!req||req.row.id!==input.requestId)throw conflict();
+    const nextDigest=requestDigest(row.id,g,input);
+    if(req.correction){const c=req.correction.data;if(c.commandId!==input.commandId||c.previousDigest!==input.requestDigest||c.newDigest!==nextDigest)throw conflict();
+     return {grantId:row.id,request:await requestView(tx,actor.tenantId,row,g)};}
+    if(req.row.status!=='pending'||req.row.version!==1||req.data.requestDigest!==input.requestDigest||nextDigest===input.requestDigest)throw conflict();
+    const review=await getReview(tx,actor.tenantId,row.id,req,g);if(review||await getClosure(tx,actor.tenantId,row,g,req,review))throw conflict();
+    await assertUnbooked(tx,actor.tenantId,row,g,req,review);
+    const ms=await now(tx);if(ms>=Date.parse(g.expiresAt)||!dateWithinWindow(input.preferredDate,ms))throw conflict();
+    const recordedAt=new Date(ms).toISOString(),data=requestSchema.parse({...req.data,serviceType:input.serviceType,preferredDate:input.preferredDate,preferredTime:input.preferredTime,requestDigest:nextDigest,recordedAt});
+    const [saved]=await tx.update(items).set({data,version:2,updatedAt:new Date(ms)}).where(and(scope(actor.tenantId,requestKind),eq(items.id,req.row.id),eq(items.status,'pending'),eq(items.version,1))).returning();
+    if(!saved)throw conflict();
+    await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:correctionKind,title:'Private new visit preference correction',status:'recorded',createdByUserId:actor.userId,
+     data:correctionSchema.parse({grantId:row.id,requestId:req.row.id,commandId:input.commandId,previousDigest:req.data.requestDigest,previousServiceType:req.data.serviceType,
+      previousDate:req.data.preferredDate,previousTime:req.data.preferredTime,previousRecordedAt:req.data.recordedAt,newDigest:nextDigest,recordedAt})});
+    return {grantId:row.id,request:await requestView(tx,actor.tenantId,row,g)};
    });
   }catch(e){return failure(reply,request,e);}
  });

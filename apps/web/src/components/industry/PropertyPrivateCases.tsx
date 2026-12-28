@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type R
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import {exactPrivateReport,exactPrivateFollowup,exactPrivateReview} from './property-private-exact-receipts';
+import PropertyCaseAcknowledgment from './PropertyCaseAcknowledgment';
 import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
@@ -29,6 +30,13 @@ type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
 type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
+type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
+type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
+type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
+type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
+const progressStages={assessing:'The reviewer is assessing the work required.',visit_planning:'The reviewer is working on a suitable visit window.',parts_pending:'The reviewer is checking materials or parts needed for the repair.',work_in_progress:'The reported repair work is in progress.',verification_pending:'The repair is awaiting follow-up verification.',clarification_needed:'The reviewer needs further clarification before progressing the report.'} as const;
+type ProgressStage=keyof typeof progressStages;
+const startReviewUpdate='A reviewer has begun reviewing your report.';
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
@@ -103,6 +111,11 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
   const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [batchSelection,setBatchSelection]=useState<string[]>([]);
+  const [batchReviewer,setBatchReviewer]=useState('');
+  const [batchConfirmed,setBatchConfirmed]=useState(false);
+  const [batchRetry,setBatchRetry]=useState<RoutingBatch|null>(null);
+  const [reviewStartRetry,setReviewStartRetry]=useState<ReviewStartBatch|null>(null);
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
   const returnActive=useRef(false);
@@ -145,6 +158,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   },[load,run]);
 
   function refresh() {
+    setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);setReviewStartRetry(null);
     setSelected(null);setThread(null);setAnnouncement('');
     void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
@@ -203,7 +217,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   }
   function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
     event.preventDefault();
-    if(routingNeedsRefresh)return;
+    if(routingNeedsRefresh||batchRetry)return;
     const user=text(new FormData(event.currentTarget),'reviewer')||null;
     const same=user===item.reviewerId;
     const version=item.version+(same?0:1);
@@ -243,10 +257,74 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         return;
       }
       // After exact confirmation, never leave the old actionable row on a failed reload.
-      setOverview(null);
+      setOverview(null);setBatchSelection([]);setBatchConfirmed(false);
       setAnnouncement(same?(user?'Reviewer already assigned.':'Case already unassigned.'):user?'Reviewer assigned.':'Assignment removed.');
       const next=await load(signal);
       if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
+    });
+  }
+  function routeBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(routingNeedsRefresh||batchRetry||!batchConfirmed||!batchReviewer||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.reviewerId===null&&row.status!=='closed');
+    if(rows.length!==batchSelection.length){setRoutingNeedsRefresh(true);return;}
+    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitBatch(draft:RoutingBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<RoutingBatchReceipt>(tenantId,'/routing-batch'+reference(draft.requestId),signal,'PUT',
+          {reviewerId:draft.reviewerId,entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||saved.reviewerId!==draft.reviewerId||
+          !Array.isArray(saved.assignments)||saved.assignments.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.assignments.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1).length===1))
+          throw new Error('The exact routing batch receipt could not be verified.');
+        setBatchRetry(null);setBatchSelection([]);setBatchConfirmed(false);setOverview(null);
+        setAnnouncement('Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setBatchRetry(null);setBatchConfirmed(false);setRoutingNeedsRefresh(true);
+          if([401,403,404].includes(problem.status))setOverview(null);
+          throw problem;
+        }
+        setBatchRetry(draft);
+        throw new CaseError(503,'The exact batch outcome could not be confirmed. Recheck the same batch below without creating another assignment.');
+      }
+      const next=await load(signal);
+      if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
+    });
+  }
+  function startReviewBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(selected||reviewStartRetry||!batchConfirmed||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.assigned??[]).filter(row=>batchSelection.includes(row.id)&&row.status==='received'&&row.update===null);
+    if(rows.length!==batchSelection.length){setError('The selected reports changed. Refresh cases.');return;}
+    commitReviewStart({requestId:crypto.randomUUID(),entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitReviewStart(draft:ReviewStartBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<ReviewStartReceipt>(tenantId,'/review-start-batch'+reference(draft.requestId),signal,'PUT',
+          {entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||!Array.isArray(saved.reviews)||saved.reviews.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.reviews.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1&&
+            row.status==='under_review'&&row.update===startReviewUpdate).length===1))throw new Error('Unconfirmed review batch');
+        setReviewStartRetry(null);setBatchSelection([]);setBatchConfirmed(false);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>saved.reviews.find(changed=>changed.id===row.id)??row)}));
+        setAnnouncement('Review started for '+draft.entries.length+' reports. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setReviewStartRetry(null);setBatchConfirmed(false);setBatchSelection([]);setOverview(null);throw problem;
+        }
+        setReviewStartRetry(draft);
+        throw new CaseError(503,'Could not confirm the start-review batch. Recheck the exact same selected reviews.');
+      }
     });
   }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
@@ -403,6 +481,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
             {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {row.update&&<PropertyCaseAcknowledgment key={row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady}/>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
               onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
             {followups&&thread?.caseId===row.id&&<section aria-label="Private follow-ups" style={card}>
@@ -432,9 +511,10 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
             <label style={label}>Private reporting access<select name="access" defaultValue="grant" disabled={busy}>
               <option value="grant">Grant access</option><option value="revoke">Remove access</option>
             </select></label>
-            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access.</small>
+            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access; any old same-unit reviewer assignment is also cleared so private access cannot return accidentally.</small>
             <button style={buttonStyles.primary} disabled={busy}>Save resident access</button>
           </form>}
+        {!!unitChoices.length&&<ResidencyRevocationDesk tenantId={tenantId} units={unitChoices} disabled={busy} onChanged={refresh}/>}
         {!!residentChoices.length&&<details>
           <summary>Restrict a vendor or reviewer to the portal</summary>
           <form style={label} onSubmit={limitToPortal}>
@@ -448,33 +528,68 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         </details>}
       </section>
       <section style={card} aria-label="Case routing queue">
-      <label style={label}>Case queue<select value={routingFilter} disabled={busy} onChange={event=>{
-        setOverview(null);setAnnouncement('');setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+      <label style={label}>Case queue<select value={routingFilter} disabled={busy||Boolean(batchRetry)} onChange={event=>{
+        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':'unassigned');
       }}>
         <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
       {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
+      {routingFilter==='unassigned'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+        <h3 style={{margin:0}}>Route several cases together</h3>
+        <small>Choose 2–20 unassigned cases and one eligible reviewer. Every case is checked again; if any is unavailable, none are assigned. No report content or notifications.</small>
+        {overview.routing?.filter(row=>row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
+          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+            onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+          {' '+row.id+' — '+statuses[row.status]}
+        </label>)}
+        <label style={label}>Batch reviewer<select value={batchReviewer} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>{setBatchReviewer(event.target.value);setBatchConfirmed(false);}}>
+          <option value="">Select a reviewer</option>{reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm these exact assignments.</label>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||!batchConfirmed||!batchReviewer||batchSelection.length<2}>
+          Assign {batchSelection.length} selected cases together
+        </button>
+        {batchRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitBatch(batchRetry)}>Recheck same routing batch</button>}
+      </form>}
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh}>
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
           <option value="">No reviewer</option>
           {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
           {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh}>Save reviewer assignment</button>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>Save reviewer assignment</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>
       <section style={card} aria-label="Assigned reports">
         {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
-        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)}
-          aria-pressed={selected?.id===row.id} onClick={()=>openReview(row.id)}>{statuses[row.status]} · {row.id}</button>)}
+        {!selected&&!returnRetry&&!reviewStartRetry&&<RepairProgressDesk tenantId={tenantId} assigned={overview.assigned??[]} disabled={busy} onChanged={refresh}/>}
+        {!selected&&!returnRetry&&((overview.assigned?.filter(row=>row.status==='received'&&row.update===null).length??0)>=2||reviewStartRetry)&&
+          <form style={card} aria-label="Begin selected private reviews" onSubmit={startReviewBatch}>
+            <h3 style={{margin:0}}>Start reviewing several new reports</h3>
+            <small>Choose 2–20 reports already assigned to you. Each moves to Under review and shows only this fixed resident update: "{startReviewUpdate}" This does not close any report or notify anyone.</small>
+            {overview.assigned?.filter(row=>row.status==='received'&&row.update===null).map(row=><label key={row.id} style={wrap}>
+              <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||Boolean(reviewStartRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+                onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+              {' '+row.id}
+            </label>)}
+            <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||Boolean(reviewStartRetry)}
+              onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm starting these exact reviews.</label>
+            <button style={buttonStyles.primary} disabled={busy||Boolean(reviewStartRetry)||!batchConfirmed||batchSelection.length<2}>Begin {batchSelection.length} selected reviews</button>
+            {reviewStartRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitReviewStart(reviewStartRetry)}>Recheck same review batch</button>}
+          </form>}
+        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)||Boolean(reviewStartRetry)}
+          aria-pressed={selected?.id===row.id} onClick={()=>{setBatchSelection([]);setBatchConfirmed(false);openReview(row.id);}}>{statuses[row.status]} · {row.id}</button>)}
       </section>
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
         <p style={wrap}>{selected.description}</p>
+        {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
@@ -660,4 +775,57 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='dispatch'&&access.canDispatchVendorWork&&<VendorWorkWithOffers tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
+}
+
+
+function RepairProgressDesk({tenantId,assigned,disabled,onChanged}:{tenantId:string;assigned:Receipt[];disabled:boolean;onChanged:()=>void}){
+ const [selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<{row:Receipt;description:string}[]|null>(null),[stages,setStages]=useState<Record<string,ProgressStage|''>>({}),[confirmed,setConfirmed]=useState(false),[sent,setSent]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const running=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{running.current?.abort();running.current=null;setSelected([]);setLoaded(null);setStages({});setConfirmed(false);setSent(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{running.current?.abort();running.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ const available=assigned.filter(r=>r.status==='under_review');
+ async function run(op:(s:AbortSignal)=>Promise<void>){if(disabled||running.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();running.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage('The exact progress changes could not be confirmed. Check current assigned reports or reload before another action.');}finally{if(running.current===c){running.current=null;setBusy(false);}}}
+ function load(){if(!selected.length||sent)return;const chosen=available.filter(r=>selected.includes(r.id));if(chosen.length!==selected.length)return;
+  void run(async signal=>{const next=[];for(const row of chosen){const r=await request<Review>(tenantId,reference(row.id)+'/review',signal);if(r.id!==row.id||r.version!==row.version||r.status!=='under_review'||r.update!==row.update||typeof r.description!=='string')throw Error();next.push({row,description:r.description});}if(!signal.aborted){setLoaded(next);setStages({});setConfirmed(false);}});}
+ function entries(){return loaded?.map(({row})=>({id:row.id,expectedVersion:row.version,stage:stages[row.id]}))??[];}
+ const valid=!!loaded&&loaded.length>0&&loaded.every(({row})=>{const stage=stages[row.id];return !!stage&&progressStages[stage]!==row.update;});
+ const exact=(reports:Receipt[],p:ReturnType<typeof entries>)=>p.every(e=>!!e.stage&&reports.some(r=>r.id===e.id&&r.version===e.expectedVersion+1&&r.status==='under_review'&&r.update===progressStages[e.stage as ProgressStage]));
+ function save(){if(!valid||!confirmed||sent)return;const p=entries();void run(async signal=>{setSent(true);try{const r=await request<{reports:Receipt[]}>(tenantId,'/review-progress',signal,'PUT',{entries:p,confirmed:true});if(signal.aborted)return;if(!Array.isArray(r.reports)||r.reports.length!==p.length||!exact(r.reports,p))throw Error();setMessage('Current resident-visible repair progress updated. No report was closed and no notifications were sent.');setLoaded(null);setSelected([]);setSent(false);onChanged();}catch{if(!signal.aborted)setMessage('Progress was not confirmed. Check the exact currently assigned reports without resending.');}});}
+ function check(){if(!sent)return;const p=entries();void run(async signal=>{const current=await request<Overview>(tenantId,'/assigned',signal);if(signal.aborted)return;if(!Array.isArray(current.assigned)||!exact(current.assigned,p))throw Error();setMessage('Exact resident-visible progress is currently recorded; no write was repeated.');setLoaded(null);setSelected([]);setSent(false);onChanged();});}
+ if(!available.length&&!loaded)return null;
+ return <details style={card}><summary>Update resident repair progress</summary><section aria-label="Resident repair progress desk" style={card}>
+ <p>Choose current reports assigned to you and record their actual operational stage. Private staff notes, closure and external communications are unchanged.</p>
+ {!loaded&&<>{available.map(row=><label key={row.id} style={wrap}><input type="checkbox" checked={selected.includes(row.id)} disabled={disabled||busy||(!selected.includes(row.id)&&selected.length>=20)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/> Load report {row.id} — {row.update??'Under review'}</label>)}<button type="button" style={buttonStyles.secondary} disabled={disabled||busy||!selected.length} onClick={load}>Load exact repair report context</button></>}
+ {loaded&&<>{loaded.map(({row,description})=><article key={row.id} style={card}><strong style={wrap}>{row.id}</strong><p style={wrap}>{description}</p><small style={wrap}>Current resident update: {row.update??'None'}</small><label style={label}>Progress stage for {row.id}<select style={{maxWidth:'100%',minWidth:0}} disabled={busy||disabled||sent} value={stages[row.id]??''} onChange={e=>{setConfirmed(false);setStages(prior=>({...prior,[row.id]:e.target.value as ProgressStage|''}));}}><option value="">Select actual current stage</option>{Object.entries(progressStages).map(([stage,update])=><option key={stage} value={stage} disabled={update===row.update}>{update}</option>)}</select></label></article>)}
+ {!sent?<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed each report and selected its actual current progress.</label><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!valid||!confirmed} onClick={save}>Record selected resident progress stages</button></>:<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={check}>Check current exact repair progress without writing</button>}
+ <button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>{setLoaded(null);setSent(false);setSelected([]);setStages({});setConfirmed(false);onChanged();}}>Close progress review and reload</button></>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
+}
+
+
+type ResidencyGrant={userId:string;name:string;active:boolean;epoch:string};
+function ResidencyRevocationDesk({tenantId,units,disabled,onChanged}:{tenantId:string;units:Choice[];disabled:boolean;onChanged:()=>void}){
+ const [unit,setUnit]=useState(''),[grants,setGrants]=useState<ResidencyGrant[]|null>(null),[selected,setSelected]=useState<string[]>([]),[more,setMore]=useState(false),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<{unit:string;entries:{userId:string;epoch:string}[]}|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const active=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setUnit('');setGrants(null);setSelected([]);setMore(false);setConfirmed(false);setPending(null);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{active.current?.abort();active.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ async function run(op:(signal:AbortSignal)=>Promise<void>){if(disabled||active.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();active.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage('Exact current access state could not be verified. Check the current unit access or reload before another action.');}finally{if(active.current===c){active.current=null;setBusy(false);}}}
+ async function fetchLedger(id:string,signal:AbortSignal){const r=await request<{unitId:string;grants:ResidencyGrant[];more:boolean}>(tenantId,'/residency-ledger'+reference(id),signal);if(r.unitId!==id||typeof r.more!=='boolean'||!Array.isArray(r.grants)||!r.grants.every(g=>typeof g.userId==='string'&&typeof g.epoch==='string'&&typeof g.name==='string'&&typeof g.active==='boolean')||new Set(r.grants.map(g=>g.userId)).size!==r.grants.length)throw Error();return r;}
+ function load(){if(!unit||pending)return;setGrants(null);setSelected([]);setConfirmed(false);void run(async signal=>{const r=await fetchLedger(unit,signal);if(!signal.aborted){setGrants(r.grants);setMore(r.more);}});}
+ function apply(){if(!grants||!confirmed||pending||!selected.length)return;const entries=grants.filter(g=>g.active&&selected.includes(g.userId)).map(g=>({userId:g.userId,epoch:g.epoch}));if(entries.length!==selected.length||entries.length>20)return;
+  const draft={unit,entries};void run(async signal=>{setPending(draft);try{const r=await request<{unitId:string;revoked:{userId:string;active:boolean;epoch:string;previousEpoch:string;reviewerAssignmentsRemoved:number}[]}>(tenantId,'/residency-ledger'+reference(unit)+'/revoke',signal,'PUT',{entries,revocationConfirmed:true});if(signal.aborted)return;
+    if(r.unitId!==unit||!Array.isArray(r.revoked)||r.revoked.length!==entries.length||!entries.every(e=>r.revoked.filter(x=>x.userId===e.userId&&x.active===false&&x.previousEpoch===e.epoch&&x.epoch!==e.epoch&&Number.isInteger(x.reviewerAssignmentsRemoved)&&x.reviewerAssignmentsRemoved>=0).length===1))throw Error();
+    const current=await fetchLedger(unit,signal);if(signal.aborted)return;setPending(null);setSelected([]);setConfirmed(false);setGrants(current.grants);setMore(current.more);setMessage('Selected unit access revoked. '+r.revoked.reduce((n,x)=>n+x.reviewerAssignmentsRemoved,0)+' old same-unit reviewer assignments cleared; other unit access and portal limits preserved.');onChanged();
+   }catch{if(!signal.aborted)setMessage('Revocation response was not confirmed. Check the exact current access without sending again.');}});
+ }
+ function check(){if(!pending)return;const draft=pending;void run(async signal=>{const r=await fetchLedger(draft.unit,signal);if(signal.aborted)return;if(!draft.entries.every(e=>r.grants.some(g=>g.userId===e.userId&&!g.active&&g.epoch!==e.epoch)))throw Error();setPending(null);setSelected([]);setConfirmed(false);setGrants(r.grants);setMore(r.more);setMessage('Selected grants currently show revoked. This check did not resend a write or attribute who revoked them.');onChanged();});}
+ return <details><summary>Review and revoke current unit access</summary><section aria-label="Exact resident access ledger" style={card}>
+ <p>Review existing private reporting grants for one unit. Revocation also removes old same-unit reviewer assignments for the selected accounts, preventing access returning after move-out. Other unit grants and permanent portal limits are not changed.</p>
+ <label style={label}>Unit access ledger<select value={unit} disabled={disabled||busy||!!pending} onChange={e=>{setUnit(e.target.value);setGrants(null);setSelected([]);setConfirmed(false);setMessage('');}}><option value="">Choose unit</option>{units.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+ <button type="button" style={buttonStyles.secondary} disabled={disabled||busy||!unit||!!pending} onClick={load}>Load exact current resident grants</button>
+ {more&&<p>Showing up to 100 existing grants for this unit.</p>}{grants&&!grants.length&&<p>No private reporting grants exist for this unit.</p>}
+ {grants?.map(g=><div key={g.userId} style={wrap}>{g.active?<label><input type="checkbox" checked={selected.includes(g.userId)} disabled={disabled||busy||!!pending||(!selected.includes(g.userId)&&selected.length>=20)} onChange={e=>{setConfirmed(false);setSelected(ids=>e.target.checked?[...ids,g.userId]:ids.filter(id=>id!==g.userId));}}/> Revoke {g.name} ({g.userId})</label>:<p>Revoked: {g.name} ({g.userId})</p>}</div>)}
+ {selected.length>0&&!pending&&<><label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> Revoke these exact grant epochs and clear any old masked same-unit reviewer assignments only.</label><button type="button" style={buttonStyles.primary} disabled={disabled||busy||!confirmed} onClick={apply}>Revoke selected exact unit access</button></>}
+ {pending&&<><button type="button" style={buttonStyles.secondary} disabled={disabled||busy} onClick={check}>Check current exact revoked grants</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setPending(null);setSelected([]);setGrants(null);setConfirmed(false);}}>Close uncertain action and reload</button></>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
 }

@@ -4,7 +4,11 @@ import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
+import {PetOfferRotation} from './PetOfferRotation';
+import {PetWaitlistTransfer} from './PetWaitlistTransfer';
+import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
+import {PetClassReadinessRelease} from './PetClassReadinessRelease';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -258,6 +262,11 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             <span>{petInRoster(row)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
             {(namedReservations.get(rosterWords(petInRoster(row)?.title??''))??0)>1&&
               <small style={css.help}>{householdOf(row)||'Household unavailable'} · Confirm the pet before recording attendance.</small>}
+            {tenantId&&store.canManage&&canWrite&&(row.status==='cancelled'||row.status==='reserved'&&
+              review?.tenantId===tenantId&&review.classId===session.id&&review.classVersion===session.version&&review.id===row.id&&review.version===row.version)&&
+                <PetClassReadinessRelease tenantId={tenantId} session={session} seat={row} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+            {tenantId&&store.canManage&&canWrite&&['reserved','cancelled'].includes(row.status)&&
+              <PetClassTransfer key={tenantId+':transfer:'+row.id+':'+row.version} tenantId={tenantId} seat={row} session={session} sessions={sessions} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
@@ -299,6 +308,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
+            {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetOfferRotation tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. The hold ends at the offer deadline; recording expiry closes its history without making a reservation. No message is sent here.</p>
             {waiting.map(row=>{
               const live=liveOffer(row,now);
@@ -310,6 +320,9 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
               return <div key={row.id} style={css.row} role="group" aria-label={'Waitlist offer for '+petName}
                 tabIndex={-1} ref={focus?elapsedFocus:null}>
                 <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {row.status==='offered'&&!live?(elapsed?'Offer elapsed · not booked':'Offer expiry unverified'):waitlistLabel[row.status]}</span>
+                {tenantId&&store.canManage&&canWrite&&['queued','withdrawn'].includes(row.status)&&
+                  <PetWaitlistTransfer tenantId={tenantId} entry={row} session={session} sessions={sessions}
+                    ready={ready&&!store.refreshRequired} reload={store.reload}/>}
                 {row.status==='offered'&&Number.isFinite(expiry)&&<small style={css.help}>Offer deadline: <time dateTime={String(row.data.offerExpiresAt)}>{new Date(expiry).toISOString().slice(0,19).replace('T',' ')} UTC</time></small>}
                 {elapsed&&store.canManage&&canWrite&&session.status==='open'&&
                   <button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
@@ -107,6 +108,40 @@ test('Materialized service exact resource link checks campus, whole elapsed use 
     assert.equal(moved.data.serviceId,source.id);
     assert.equal(moved.data.serviceVersion,String(source.version));
     const next=check(await reserve('Pending spare',{...data,resourceId:reserveRoom.id}),201);
+    // Reconcile two distinct campus services in one reviewed native pending-room batch.
+    const batchService=async(campusId:string,name:string,time:string)=>{
+      const b=check(await post('church_service_series',name,{campusId}),201);
+      check(await post('church_series_version',name+' version',{seriesId:b.id,effectiveFrom:date,weeklyDay:'0',time,location:'Room',serviceName:name,durationMinutes:'90'}),201);
+      const v=check(await call('/preview',{seriesId:b.id,date}),200).review;
+      const made=check(await call('/materialize',{seriesId:b.id,date,digest:v.digest}),200);
+      return (await read()).find(row=>row.id===made.serviceId)!;
+    };
+    const a=await batchService(main.id,'Reconcile morning','10:00'),b=await batchService(other.id,'Reconcile late','23:00');
+    const ar=check(await room(main.id,'RECON-MAIN'),201),br=check(await room(other.id,'RECON-OTHER'),201);
+    const reconcile=(step:string,payload:Record<string,unknown>,user=owner)=>app.inject({method:'POST',url:base+'/room-reconciliation/'+step,headers:headers(user),payload});
+    const selected=[{serviceId:a.id,serviceVersion:a.version,roomId:ar.id,roomVersion:ar.version},{serviceId:b.id,serviceVersion:b.version,roomId:br.id,roomVersion:br.version}];
+    const roomDraft={selections:selected,setupMinutes:15,resetMinutes:30};
+    check(await reconcile('review',roomDraft,staff),404);
+    check(await reconcile('review',roomDraft,outsider),404);
+    const r=check(await reconcile('review',roomDraft),200).review;
+    assert(r.entries.every((e:any)=>!e.reason&&e.window));
+    const late=r.entries.find((e:any)=>e.serviceId===b.id);assert.equal(late.window.useEndDate,nextDate);assert.equal(late.window.useEnd,'00:30');assert.equal(late.window.resetEnd,'01:00');
+    const command={...roomDraft,requestId:randomUUID(),digest:r.digest,selectedServiceIds:[a.id,b.id],confirmed:true};
+    const changed={...command,setupMinutes:30};check(await reconcile('confirm',changed),409);
+    const [firstConfirm,retryConfirm]=await Promise.all([reconcile('confirm',command),reconcile('confirm',command)]);
+    const made=check(firstConfirm,200).receipt;assert.deepEqual(check(retryConfirm,200).receipt,made);
+    assert.equal(made.entries.length,2);assert(made.entries.every((e:any)=>e.currentStatus==='requested'));
+    check(await reconcile('confirm',{...command,resetMinutes:0}),409);
+    const exact=(await read()).find(row=>row.id===made.entries.find((e:any)=>e.serviceId===a.id).reservationId)!;
+    assert.equal(exact.data.serviceId,a.id);assert.equal(exact.data.serviceVersion,String(a.version));check(await patch(exact,'approved'),200);
+    const linked=check(await reconcile('review',roomDraft),200).review;
+    assert.equal(linked.entries.find((e:any)=>e.serviceId===a.id).links[0].state,'verified-hold');
+    assert.equal(linked.entries.find((e:any)=>e.serviceId===b.id).links[0].state,'pending-review');
+    assert(linked.entries.every((e:any)=>e.reason));
+    check(await reconcile('confirm',{...command,requestId:randomUUID(),digest:linked.digest}),409);
+    const history=check(await app.inject({method:'GET',url:base+'/room-reconciliation/history',headers:headers(owner)}),200).receipts[0];
+    assert.equal(history.entries.find((e:any)=>e.serviceId===a.id).currentStatus,'approved');
+    assert.equal(history.entries.find((e:any)=>e.serviceId===b.id).currentStatus,'requested');
     const cancelledService=check(await patch(source,'cancelled'),200);
     check(await patch(next,'approved'),409);
     check(await patch(next,'cancelled'),200);

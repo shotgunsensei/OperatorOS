@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyAdvisoryPollService} from '../lib/industry/property-advisory-poll.js';
+import {propertyAdvisoryPollService,pollInput,advisoryCancellationReasons} from '../lib/industry/property-advisory-poll.js';
 
 const base='/v1/modules/'+slug+'/advisory-polls';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -54,6 +54,32 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
     try{empty.parse(request.query);return await service.read(actor(request),pollPath.parse(request.params).pollId);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/drafts',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.drafts(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/drafts/:pollId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {expectedVersion,reviewerId,question,choices,officerIds}=pollInput.extend({
+      reviewerId:uuid,expectedVersion:z.number().int().min(0).max(1000),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.saveDraft(actor(request),pollPath.parse(request.params).pollId,expectedVersion,{reviewerId,question,choices,officerIds});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/drafts/:pollId/review',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest:z.string().regex(/^[a-f0-9]{64}$/),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.reviewDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/drafts/:pollId/return',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest:z.string().regex(/^[a-f0-9]{64}$/),
+      reason:z.string().trim().min(8).max(500),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.returnDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest,input.reason);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/drafts/:pollId/freeze',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest:z.string().regex(/^[a-f0-9]{64}$/),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.freezeDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:pollId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const result=await service.create(actor(request),pollPath.parse(request.params).pollId,creation.parse(request.body));
@@ -65,6 +91,11 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
       empty.parse(request.query);const result=await service.vote(actor(request),pollPath.parse(request.params).pollId,vote.parse(request.body).choiceId);
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:pollId/cancel',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.enum(advisoryCancellationReasons),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.cancel(actor(request),pollPath.parse(request.params).pollId,input.expectedDigest,input.reason);}
+    catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:pollId/close',write,async(request,reply)=>{
     try{

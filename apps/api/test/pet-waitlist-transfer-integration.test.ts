@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
+import {signToken} from '../src/lib/auth.js';
+import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('signed ordinary queued class transfer preserves FIFO, no reservation or hold, exact receipt and guarded booking',async()=>{
+ await ensureSchemaReady();const app=fastify(),people:Awaited<ReturnType<typeof createTestUser>>[]=[];
+ const create=async()=>{const u=await createTestUser();people.push(u);return u;};let moduleId:string|undefined;
+ try{
+  const manager=await create(),secondManager=await create(),worker=await create(),foreign=await create();
+  const tenant=manager.currentTenantId,mod=await createTestModule('pet-service-manager');moduleId=mod.id;
+  await db.insert(tenantModules).values([{tenantId:tenant,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:false},{tenantId:foreign.currentTenantId,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:true}]);
+  await db.insert(tenantUsers).values([{tenantId:tenant,userId:secondManager.id,role:'member'},{tenantId:tenant,userId:worker.id,role:'member'}]);
+  await db.insert(tenantUserModuleAccess).values([{tenantId:tenant,userId:manager.id,moduleId:mod.id,accessLevel:'manager'},{tenantId:tenant,userId:secondManager.id,moduleId:mod.id,accessLevel:'manager'},{tenantId:tenant,userId:worker.id,moduleId:mod.id,accessLevel:'user'}]);
+  await app.register(cookie);await registerIndustryOperationsRoutes(app);
+  const ops='/v1/modules/pet-service-manager/industry-operations',endpoint=ops+'/waitlist-transfer';
+  const call=(method:'GET'|'POST'|'PATCH',url:string,a=manager,payload?:Record<string,unknown>,workspace=tenant)=>app.inject({method,url,payload,headers:{'x-tenant-id':workspace,authorization:'Bearer '+signToken({userId:a.id,email:a.email,role:a.role,tokenVersion:a.tokenVersion,sessionType:'platform'})}});
+  const check=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+  const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await call('POST',ops,manager,{kind,title,data}),201);
+  const patch=async(row:any,status:string)=>check(await call('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,status}),200);
+  const date=(days:number)=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);
+
+  const house=await post('household','Test home',{handoff:'PRIVATE household details'});
+  const makePet=(title:string)=>post('pet_profile',title,{householdId:house.id,species:'Dog',handling:'PRIVATE handling'});
+  const pet=await makePet('Moss'),other=await makePet('Fern'),third=await makePet('Oak'),fourth=await makePet('Willow');
+  const makeClass=(days:number,capacity=2,prerequisiteId?:string,label='Recall class')=>post('group_class',label,{classLabel:label,date:date(days),startTime:'10:00',duration:30,capacity,...(prerequisiteId?{prerequisiteId}:{})});
+  const seat=(session:any,p:any)=>post('class_enrollment','Class reservation',{classId:session.id,petId:p.id});
+  const queue=(session:any,p:any)=>post('class_waitlist','Waitlist entry',{classId:session.id,petId:p.id});
+  const source=await makeClass(3),target=await makeClass(5,1),otherCourse=await makeClass(7,2,undefined,'Other course'),prior=await makeClass(-1),offerClass=await makeClass(10);
+  const original=await queue(source,pet),full=await seat(target,other),ahead=await queue(target,third);
+  const attendance=await seat(prior,other);await patch(attendance,'attended');await patch(prior,'completed');
+  const prerequisiteTarget=await makeClass(8,2,prior.id);
+  const offer=await patch(await queue(offerClass,pet),'offered');
+  const pin=(dest:any)=>({entryId:original.id,entryVersion:original.version,sourceClassId:source.id,sourceClassVersion:source.version,targetClassId:dest.id,targetClassVersion:dest.version});
+  const current=async(id:string)=>(await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,id)))[0];
+  check(await call('POST',endpoint+'/preview',worker,pin(target)),404);
+  check(await call('POST',endpoint+'/preview',foreign,pin(target),foreign.currentTenantId),404);
+  check(await call('POST',endpoint+'/preview',manager,pin(otherCourse)),409);
+  check(await call('POST',endpoint+'/preview',manager,pin(prerequisiteTarget)),409);
+  check(await call('POST',endpoint+'/preview',manager,{...pin(target),sourceClassId:offerClass.id,sourceClassVersion:offerClass.version,entryId:offer.id,entryVersion:offer.version}),409);
+  const preview=check(await call('POST',endpoint+'/preview',manager,pin(target)),200);
+  assert.equal(preview.petId,pet.id);assert.equal(preview.targetPosition,2);assert.doesNotMatch(JSON.stringify(preview),/PRIVATE/);
+  const stale={...pin(target),reviewDigest:preview.reviewDigest,confirmed:true};
+  const before=await queue(target,fourth);
+  check(await call('POST',endpoint+'/commit',manager,stale),409);assert.equal((await current(original.id)).status,'queued');
+  const fresh=check(await call('POST',endpoint+'/preview',manager,pin(target)),200);assert.equal(fresh.targetPosition,3);
+  const cmd={...pin(target),reviewDigest:fresh.reviewDigest,confirmed:true};
+  check(await call('POST',endpoint+'/commit',secondManager,cmd),409);
+  const both=await Promise.all([call('POST',endpoint+'/commit',manager,cmd),call('POST',endpoint+'/commit',manager,cmd)]);
+  const result=check(both[0],200);assert.deepEqual(check(both[1],200),result);
+  const receipt=result.receipt;
+  assert.equal((await current(original.id)).status,'withdrawn');assert.equal((await current(original.id)).version,2);
+  const replacement=await current(receipt.newEntryId);assert.equal(replacement.status,'queued');
+  assert.deepEqual(replacement.data,{classId:target.id,petId:pet.id,queuePosition:3});
+  assert.equal((await current(ahead.id)).data.queuePosition,1);assert.equal((await current(before.id)).data.queuePosition,2);
+  assert.equal((await current(full.id)).status,'reserved');
+  const receiptUrl=endpoint+'/receipt?entryId='+original.id;assert.deepEqual(check(await call('GET',receiptUrl),200).receipt,receipt);
+  check(await call('GET',receiptUrl,secondManager),409);assert.equal(check(await call('GET',receiptUrl,foreign,undefined,foreign.currentTenantId),200).receipt,null);
+  check(await call('POST',endpoint+'/commit',manager,{...cmd,targetClassId:otherCourse.id}),409);
+  await patch(full,'cancelled');
+  check(await call('PATCH',ops+'/'+replacement.id,manager,{expectedVersion:replacement.version,status:'offered'}),409);
+  const firstOffer=await patch(ahead,'offered'),firstAccepted=await patch(firstOffer,'accepted');
+  assert.ok(firstAccepted.data.enrollmentId);
+  check(await call('PATCH',ops+'/'+replacement.id,manager,{expectedVersion:replacement.version,status:'offered'}),409);
+  const listed=check(await call('GET',ops),200).records;
+  assert.equal(listed.some((r:any)=>r.kind==='private_class_waitlist_transfer'),false);
+  assert.equal(listed.filter((r:any)=>r.kind==='class_enrollment'&&r.data.classId===target.id&&r.status==='reserved').length,1);
+  assert.equal(listed.filter((r:any)=>r.kind==='class_enrollment'&&r.data.petId===pet.id).length,0);
+  assert.equal(listed.filter((r:any)=>r.kind==='visit_package'||r.kind==='package_adjustment').length,0);
+  assert.equal(listed.filter((r:any)=>r.kind==='class_waitlist'&&r.data.petId===pet.id&&r.data.classId===target.id&&r.status==='queued').length,1);
+ }finally{
+  await app.close();const ids=people.map(p=>p.currentTenantId);
+  if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+   if(moduleId){await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),eq(tenantUserModuleAccess.moduleId,moduleId)));await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));}}
+  for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);
+ }
+});

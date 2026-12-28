@@ -315,3 +315,70 @@ test('390px issue desk verifies the saved exact evidence without another submiss
  await expect(verify).toHaveCount(0);
  expect([writes,reads]).toEqual([1,3]);
 });
+
+
+test('390px reviewer relinquishes exact issue assignment and private evidence disappears after receipt recovery',async({page,context})=>{
+  const id=randomUUID(),unit={id:randomUUID(),name:'Synthetic unit'},reason='Potential operational conflict requires independent replacement.';
+  const original={id,unitId:unit.id,title:'Private issue review',dueOn:'2027-01-15',revision:3,status:'routed'};
+  const privateDetail={...original,summary:'Private issue observation never visible after recusal',evidence:[{id:randomUUID(),order:1,kind:'observation',sourceRef:'REFERENCE-1',notes:'Private evidence'}],digest:'a'.repeat(64)};
+  let writes=0;
+  await page.setViewportSize({width:390,height:844});
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[]}};
+    if(path==='')return {status:200,body:{issues:[original]}};
+    if(path==='/'+id&&method==='GET')return {status:200,body:writes?{current:{...original,status:'unrouted',revision:4},canRoute:false,canAdd:false,canResolve:false}:
+     {current:privateDetail,canRoute:false,canAdd:false,canResolve:true,canRecuse:true}};
+    if(path==='/'+id+'/recuse-reviewer'&&method==='PUT'){
+      writes++;expect(body).toEqual({revision:3,reason,confirmed:true});
+      return writes===1?{status:200,abort:true}:{status:200,body:{id,unitId:unit.id,revision:4,reviewerRecused:true}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Open existing issue').selectOption(id);
+  await expect(page.getByText(privateDetail.summary)).toBeVisible();
+  await page.getByLabel('Internal recusal reason').fill(reason);
+  await page.getByLabel('I relinquish this exact reviewer assignment without deciding the issue.').check();
+  await page.getByRole('button',{name:'Recuse from this review'}).click();
+  await expect(page.getByText(privateDetail.summary)).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same recuse'}).click();
+  await expect(page.getByText(/Exact reviewer assignment released/)).toBeVisible();
+  await expect(page.getByText(privateDetail.summary)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Record internal resolution'})).toHaveCount(0);
+  expect(writes).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('390px author replaces unavailable investigator while preserving exact private evidence and independent reviewer',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unit={id:randomUUID(),name:'Fixture unit'},old={id:randomUUID(),name:'Prior investigator'},reviewer={id:randomUUID(),name:'Independent reviewer'},replacement={id:randomUUID(),name:'Available investigator'};
+ const id=randomUUID(),row={id,unitId:unit.id,title:'Correction visit',dueOn:'2027-01-01',revision:3,status:'routed',summary:'Actual issue requiring a visit',investigatorId:old.id,reviewerId:reviewer.id,digest:'a'.repeat(64),evidence:[{id:randomUUID(),order:1,kind:'observation',sourceRef:'ORIGINAL-1',notes:'Original immutable evidence'}]};
+ let history:unknown[]=[],writes=0;const reason='Prior investigator unavailable for scheduled correction.';
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[old,reviewer,replacement]}};
+  if(path==='')return {status:200,body:{issues:[row]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{current:row,canRoute:false,canAdd:true,canResolve:false,canReplaceInvestigator:true,investigatorReplacements:history}};
+  if(path==='/'+id+'/replace-investigator'&&method==='PUT'){writes++;expect(body).toEqual({revision:3,digest:'a'.repeat(64),oldInvestigatorId:old.id,newInvestigatorId:replacement.id,reason,confirmed:true});const receipt={issueId:id,unitId:unit.id,oldInvestigatorId:old.id,newInvestigatorId:replacement.id,reviewerId:reviewer.id,fromRevision:3,revision:4,sourceDigest:'a'.repeat(64),reason};history=[receipt];row.revision=4;row.investigatorId=replacement.id;return {status:200,body:{issue:row,investigatorReplacement:receipt}};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open existing issue'}).selectOption(id);
+ await page.getByLabel('Replacement investigator').selectOption(replacement.id);await page.getByLabel('Reason for investigator replacement').fill(reason);await page.getByLabel('Replace this exact investigator without changing the evidence or independent reviewer.').check();await page.getByRole('button',{name:'Assign replacement investigator'}).click();
+ await expect(page.getByText(/Replacement investigator assigned/)).toBeVisible();await expect(page.getByText('Original immutable evidence')).toBeVisible();await expect(page.getByText('Prior investigator replacement at revision 4: '+reason)).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('390px author creates exact new cure reinspection with explicitly selected independent officers in one action',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const id=randomUUID(),next=randomUUID(),unitId=randomUUID(),investigatorId=randomUUID(),reviewerId=randomUUID(),digest='a'.repeat(64),resolutionHash='b'.repeat(64),dueOn='2027-01-04',plan='Inspect the anchor and retain a fresh measurement.';
+ const original={id,unitId,title:'Current issue',dueOn,revision:4,status:'reviewed',digest,resolutionHash,resolutionReason:'No measured result.',outcome:'insufficient_evidence'};
+ const fresh={id:next,unitId,title:original.title,dueOn,revision:2,status:'routed',summary:plan,evidence:[],investigatorId,reviewerId};let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[{id:unitId,name:'Synthetic unit'}],officers:[{id:investigatorId,name:'Investigator'},{id:reviewerId,name:'Independent reviewer'}]}};
+  if(path==='')return {status:200,body:{issues:[original]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{current:original,canRoute:false,canAdd:false,canResolve:false,reinspection:{canOpen:true,earliestDue:'2027-01-01',successor:null}}};
+  if(path==='/'+id+'/reinspection'&&method==='PUT'){writes++;expect(body).toEqual({revision:4,digest,resolutionHash,dueOn,plan,routing:{investigatorId,reviewerId},confirmed:true});return {status:201,body:{issue:fresh}};}
+  if(path==='/'+next&&method==='GET')return {status:200,body:{current:fresh,canRoute:false,canAdd:true,canResolve:false,predecessor:{id,resolutionHash}}};return {status:404};
+ });await openFixture(page);await page.getByRole('combobox',{name:'Open existing issue'}).selectOption(id);
+ const form=page.getByRole('form',{name:'Start linked internal reinspection'});await form.getByLabel('New internal check due date').fill(dueOn);await form.getByLabel('New reinspection plan').fill(plan);await form.getByLabel('Assign fresh independent officers now').check();await form.getByLabel('New investigator').selectOption(investigatorId);await form.getByLabel('New independent reviewer').selectOption(reviewerId);await form.getByLabel('I am opening a new check, not recording a cure.').check();await form.getByRole('button',{name:'Open exact internal reinspection'}).click();
+ await expect(page.getByText('New internal reinspection assigned. Prior review remains unchanged; no notice sent.')).toBeVisible();expect(writes).toBe(1);
+});

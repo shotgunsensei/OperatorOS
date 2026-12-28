@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items, tenantUsers } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
@@ -35,7 +35,7 @@ export async function enforceChurchSmallGroupCreate({tx,tenantId,slug,kind,next,
     )).limit(1);
     if(prior)throw badState('This person is already assigned to this small group.');
   } else {
-    const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,kind),
+    const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,kind),ne(items.status,'cancelled'),
       sql`(${items.data} ->> 'groupId') = ${groupId}`,sql`(${items.data} ->> 'date') = ${String(next.data.date)}`,
       sql`(${items.data} ->> 'time') = ${String(next.data.time)}`,
     )).limit(1);

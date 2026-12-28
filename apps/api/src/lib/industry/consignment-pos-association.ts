@@ -1,3 +1,4 @@
+import {posSourceIsSuperseded} from './consignment-pos-source-replacement.js';
 import {and,eq,isNull,or,sql} from 'drizzle-orm';
 import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import type {db} from '../../db.js';
@@ -73,6 +74,7 @@ export async function recordConsignmentPosAssociation(tx:Tx,{tenantId,actorId}:A
       return {record:existing[0],replay:true};
     throw badState('This source row or original sale already has a POS evidence association.');
   }
+  if(await posSourceIsSuperseded(tx,tenantId,String(data.sourceId)))throw badState('This original source was replaced by a corrected export. Open the corrected source.');
   const [stock]=await tx.select().from(items).where(and(...lane,eq(items.itemType,stockType),eq(items.id,stockId))).limit(1);
   if(!stock)throw notFound();
   if(!matchesExistingPosSale(stock,data,basis))

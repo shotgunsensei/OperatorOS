@@ -279,3 +279,19 @@ test('390px private maintenance search finds an exact loaded receipt without clo
   expect(visited).toEqual(['GET ','GET /'+current.id]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px manager reschedules unstarted private maintenance to an existing eligible officer',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const oldOfficer=randomUUID(),newOfficer=randomUUID(),successor=randomUUID();
+ const old={id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),sourceVersion:3,replacesId:null,title:'Unstarted fixture handoff',scope:'Inspect the exterior latch.',dueOn:'2027-01-04',state:'routed',snapshotDigest:'a'.repeat(64),assignedOfficerId:oldOfficer};
+ const next={...old,id:successor,replacesId:old.id,dueOn:'2027-01-05',assignedOfficerId:newOfficer,snapshotDigest:'b'.repeat(64)};let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{sources:[],queue:[{...(writes?next:old),yourRole:'author'}],officers:[{id:oldOfficer,name:'Original officer'},{id:newOfficer,name:'Available officer'}]}};
+  if(path==='/'+old.id&&method==='GET')return {status:200,body:{handoff:old,sourceCurrent:true,canRecord:false,canAccept:false,canSupersede:true,canReplace:false,canReschedule:true,rescheduleEarliestDue:'2027-01-01'}};
+  if(path==='/'+old.id+'/reschedule'&&method==='PUT'){writes++;expect(body).toEqual({snapshotDigest:old.snapshotDigest,assigneeId:newOfficer,dueOn:next.dueOn,reason:'Original officer unavailable.',internalOnlyConfirmed:true});return {status:201,body:{handoff:next}};}
+  if(path==='/'+next.id&&method==='GET')return {status:200,body:{handoff:next,sourceCurrent:true,canRecord:false,canAccept:false,canSupersede:true,canReplace:false,canReschedule:true,rescheduleEarliestDue:'2027-01-01'}};
+  return {status:404};
+ });await openFixture(page);await page.getByRole('combobox',{name:'Open my handoff',exact:true}).selectOption(old.id);
+ const form=page.getByRole('form',{name:'Reschedule unstarted internal maintenance'});await form.getByLabel('Internal officer').selectOption(newOfficer);await form.getByLabel('New work due date').fill(next.dueOn);await form.getByLabel('Operational reschedule reason').fill('Original officer unavailable.');await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Save replacement maintenance assignment'}).click();
+ await expect(page.getByText('Internal work rescheduled. Prior assignment retained in history; no notice sent.')).toBeVisible();expect(writes).toBe(1);
+});

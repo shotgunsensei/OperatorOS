@@ -86,11 +86,28 @@ test('FT-02 signed manager schedule activates at exact dated stop and cashier ho
   const ticket=await send(cashierPage,orders+posted!.id);expect(ticket).toMatchObject({menuId:newMenu,stopMenu,quote:{totalCents:425},remainingCents:425});
   expect(await cashierPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect((await send(cashierPage,orders+held)).quote).toEqual(heldBefore.quote);expect((await send(cashierPage,orders+paid)).quote).toEqual(paidBefore.quote);
+  // One hold and exact reviewed slot must commit together, even if the first response is lost.
+  await cashierPage.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Synthetic tea.*4[.]25/}).click();
+  await cashierPage.getByLabel('Order type').selectOption('pickup');
+  const scheduledDesk=cashierPage.getByRole('region',{name:'Scheduled pickup hold'});
+  await scheduledDesk.getByRole('button',{name:'Load reviewed pickup windows'}).click();
+  await scheduledDesk.getByLabel('Reviewed pickup window').selectOption(from);
+  let originalScheduled:unknown;
+  await cashierPage.route('**/preorders/*/*',async rt=>{
+    const res=await rt.fetch({url:webUrl+new URL(rt.request().url()).pathname,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+    expect(res.status()).toBe(201);originalScheduled=await res.json();await rt.abort('failed');
+  },{times:1});
+  await scheduledDesk.getByRole('button',{name:'Hold pickup and reserve reviewed window'}).click();
+  await expect(cashierPage.getByRole('button',{name:'Check original hold'})).toBeVisible();
+  const scheduledReplay=cashierPage.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/preorders/'));
+  await cashierPage.getByRole('button',{name:'Check original hold'}).click();
+  const scheduledRecovered=await scheduledReplay;expect(scheduledRecovered.status()).toBe(200);expect(await scheduledRecovered.json()).toEqual(originalScheduled);
+  await expect(cashierPage.getByText('Held pickup ticket and reviewed slot saved together. No cash recorded.',{exact:true})).toBeVisible();
   // Pausing the exact plan blocks new admissions without repricing any old ticket or preventing exact replay.
   await send(managerPage,planPath+'/'+randomUUID(),'PUT',201,{...plan,baseRevision:1,paused:true});expect((await send(cashierPage,stationPath+'/reviewed-stop')).stop).toBeNull();
   expect((await send(cashierPage,orders+randomUUID(),'PUT',409,posted!.body)).code).toBe('REGISTER_STOP_MENU_CHANGED');
   expect(await send(cashierPage,orders+posted!.id,'PUT',200,posted!.body)).toEqual(ticket);
   expect((await send(cashierPage,orders+posted!.id,'PUT',409,{...posted!.body,stopMenu:{...stopMenu,planRevision:2}})).code).toBe('REGISTER_ORDER_CONFLICT');
-  const exact=await pg.query<{n:string}>("SELECT count(*)::text AS n FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2 AND create_request->'stopMenu'->>'stopId'=$3",[tenant,drawer,stop.id]);expect(exact.rows[0].n).toBe('1');
+  const exact=await pg.query<{n:string}>("SELECT count(*)::text AS n FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2 AND create_request->'stopMenu'->>'stopId'=$3",[tenant,drawer,stop.id]);expect(exact.rows[0].n).toBe('2');
  }finally{await Promise.allSettled(contexts.map(c=>c.close()));if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);await pg.end();}
 });

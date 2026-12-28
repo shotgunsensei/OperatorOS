@@ -234,8 +234,73 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    expect(JSON.stringify((await api(page,tenant,ops)).body)).not.toMatch(/private_hoa_arc_resident_disposition|private_hoa_arc_resident_correction|Another distinct proposal/);
    expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }
+  // The resident can withdraw a separate exact intake before it reaches native review.
+  const withdrawId=randomUUID(),withdrawTitle='Synthetic withdrawn patio proposal';
+  const withdrawBody={unitId:first.id,unitVersion:first.version,title:withdrawTitle,summary:'A fictional project no longer intended to proceed.',confirmed:true};
+  expect((await api(rpage,tenant,base+'/'+withdrawId,'PUT',withdrawBody)).status).toBe(201);
+  const managerBasis=await api(page,tenant,base+'/'+withdrawId);expect(managerBasis.body.canForward).toBe(true);
+  const withdrawPath=base+'/'+withdrawId+'/withdraw',withdrawCommand={expectedVersion:1,confirmed:true};
+  expect((await api(npage,tenant,withdrawPath,'PUT',withdrawCommand)).status).toBe(404);
+  expect((await api(page,tenant,withdrawPath,'PUT',withdrawCommand)).status).toBe(404);
+  expect((await api(rpage,tenant,base+'/'+submittedId+'/withdraw','PUT',withdrawCommand)).status).toBe(409);
+  await rpage.reload();
+  const withdrawArticle=desk.getByRole('article').filter({hasText:withdrawTitle});
+  await expect(withdrawArticle).toBeVisible();
+  await withdrawArticle.getByRole('button',{name:'Withdraw this request'}).click();
+  let withdrawalWrites=0;
+  residentTraffic.arm('PUT',app+withdrawPath,async (rt,headers)=>{
+   withdrawalWrites++;const response=await rt.fetch({url:webUrl+withdrawPath,maxRedirects:0,headers:{...headers,
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
+   expect(response.status()).toBe(200);await rt.abort('failed');
+  });
+  await withdrawArticle.getByRole('button',{name:'Confirm withdrawal'}).click();
+  await expect(desk.getByText(/Exact architectural request withdrawn before forwarding/)).toBeVisible();expect(withdrawalWrites).toBe(1);
+  await expect(withdrawArticle.getByText(/Withdrawn before forwarding/)).toBeVisible();
+  await expect(withdrawArticle.getByRole('button',{name:'Withdraw this request'})).toHaveCount(0);
+  const withdrawn=await api(rpage,tenant,base+'/'+withdrawId);
+  expect(withdrawn).toMatchObject({status:200,body:{id:withdrawId,status:'withdrawn',version:2,title:withdrawTitle,summary:withdrawBody.summary}});
+  expect(JSON.stringify(withdrawn.body)).not.toMatch(/withdrawalDigest|withdrawnAt|convertedBy/);
+  expect((await api(rpage,tenant,withdrawPath,'PUT',withdrawCommand)).body).toEqual(withdrawn.body);
+  expect((await api(rpage,tenant,base+'/'+withdrawId,'PUT',withdrawBody)).status).toBe(409);
+  expect((await api(page,tenant,base+'/'+withdrawId+'/forward','PUT',{expectedVersion:1,digest:managerBasis.body.digest,confirmed:true})).status).toBe(409);
+  expect((await api(page,tenant,base+'/'+withdrawId)).body).toMatchObject({status:'withdrawn',canForward:false});
+  expect((await pg.query('SELECT case_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2',[tenant,withdrawId])).rowCount).toBe(0);
+  // A revised proposal is a separate, deterministically linked intake. The withdrawal stays intact.
+  const revisedIntakeTitle='Synthetic revised patio proposal';
+  const revisedIntakeSummary='A smaller fictional patio with revised placement.';
+  const resubmitPath=base+'/'+withdrawId+'/resubmit',replacementPath=base+'/'+withdrawId+'/replacement';
+  const resubmitBody={expectedVersion:2,title:revisedIntakeTitle,summary:revisedIntakeSummary,confirmed:true};
+  const originalWithdrawal=(await pg.query('SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,withdrawId])).rows[0];
+  expect((await api(npage,tenant,resubmitPath,'PUT',resubmitBody)).status).toBe(404);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',{...resubmitBody,title:withdrawTitle,summary:withdrawBody.summary})).status).toBe(409);
+  await withdrawArticle.getByRole('button',{name:'Revise and resubmit'}).click();
+  await withdrawArticle.getByLabel('Revised proposed change title').fill(revisedIntakeTitle);
+  await withdrawArticle.getByLabel('Revised proposed change details').fill(revisedIntakeSummary);
+  await withdrawArticle.getByRole('checkbox',{name:'I confirm the revised facts and want a new internal request.'}).check();
+  let resubmitWrites=0;
+  residentTraffic.arm('PUT',app+resubmitPath,async (rt,headers)=>{
+   resubmitWrites++;const response=await rt.fetch({url:webUrl+resubmitPath,maxRedirects:0,headers:{...headers,
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
+   expect(response.status()).toBe(201);await rt.abort('failed');
+  });
+  await withdrawArticle.getByRole('button',{name:'Submit revised request'}).click();
+  await expect(desk.getByText(/Exact revised architectural request received/)).toBeVisible();expect(resubmitWrites).toBe(1);
+  const replacement=await api(rpage,tenant,replacementPath);
+  expect(replacement.body).toMatchObject({status:'received',version:1,replacesRequestId:withdrawId,title:revisedIntakeTitle,summary:revisedIntakeSummary});
+  expect(replacement.body.id).not.toBe(withdrawId);
+  expect(JSON.stringify(replacement.body)).not.toMatch(/priorWithdrawalDigest|convertedBy|grantEpoch/);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',resubmitBody)).body).toEqual(replacement.body);
+  expect((await api(rpage,tenant,resubmitPath,'PUT',{...resubmitBody,summary:'Another changed successor must not overwrite.'})).status).toBe(409);
+  expect((await api(npage,tenant,replacementPath)).status).toBe(404);
+  expect((await api(page,tenant,base+'/'+replacement.body.id)).body).toMatchObject({status:'received',canForward:true,replacesRequestId:withdrawId});
+  expect((await pg.query('SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,withdrawId])).rows[0]).toEqual(originalWithdrawal);
+  expect((await pg.query('SELECT case_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=ANY($2::uuid[])',[tenant,[withdrawId,replacement.body.id]])).rowCount).toBe(0);
+  await expect(withdrawArticle.getByRole('button',{name:'Revise and resubmit'})).toHaveCount(0);
+  expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect((await grant(first.id,resident.id,false)).status).toBe(200);
   expect((await api(rpage,tenant,base+'/'+submittedId)).status).toBe(404);
+  expect((await api(rpage,tenant,base+'/'+withdrawId)).status).toBe(404);
+  expect((await api(rpage,tenant,replacementPath)).status).toBe(404);
   await desk.getByRole('button',{name:'Refresh architectural intake'}).click();
   await expect(desk.getByText(title,{exact:true})).toHaveCount(0);
   expect((await grant(first.id,resident.id,true)).status).toBe(200);
@@ -287,21 +352,62 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    for(const hidden of [job,first.id,reviewer.id,plan.body.proposalHash,'PRIVATE latch','offerHash','ackHash','sourceDigest','binding'])expect(JSON.stringify(mine.body)).not.toContain(hidden);
    expect((await api(npage,tenant,availability+'/mine')).body.requests).toEqual([]);
    const responseId=randomUUID();expect((await api(npage,tenant,availability+'/mine','POST',{grantId:requestRow.id,expectedVersion:1,responseId,choice:'available',confirmed:true})).status).toBe(404);
-   await residentDesk.getByLabel('Your availability').selectOption('different_window');await residentDesk.getByRole('checkbox').check();
+   const preferredWindow={localStart:proposedDay+'T13:00',localEnd:proposedDay+'T14:00'};
+   const suggested={grantId:requestRow.id,expectedVersion:1,responseId:randomUUID(),choice:'different_window',confirmed:true,preferredWindow};
+   expect((await api(npage,tenant,availability+'/mine','POST',suggested)).status).toBe(404);
+   expect((await api(rpage,tenant,availability+'/mine','POST',{...suggested,choice:'available'})).status).toBe(409);
+   expect((await api(rpage,tenant,availability+'/mine','POST',{...suggested,preferredWindow:{localStart,localEnd}})).status).toBe(409);
+   expect((await api(rpage,tenant,availability+'/mine','POST',{...suggested,preferredWindow:{localStart:proposedDay+'T25:00',localEnd:proposedDay+'T26:00'}})).status).toBe(409);
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests[0].response).toBeNull();
+   await residentDesk.getByLabel('Your availability').selectOption('different_window');
+   await residentDesk.getByLabel('Preferred start').fill(preferredWindow.localStart);
+   await residentDesk.getByLabel('Preferred end').fill(preferredWindow.localEnd);
+   await residentDesk.getByRole('checkbox').check();
    let writes=0;let submitted:object|undefined;
    residentTraffic.arm('POST',app+availability+'/mine',async (rt,headers)=>{writes++;submitted=rt.request().postDataJSON();
     const up=await rt.fetch({url:webUrl+availability+'/mine',maxRedirects:0,headers:{...headers,host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});expect(up.status()).toBe(200);await rt.abort('failed');
    });
    await residentDesk.getByRole('button',{name:'Submit availability response'}).click();await expect(residentDesk.getByRole('status')).toHaveText('Exact availability response received. No visit was booked.');expect(writes).toBe(1);
    const saved=(await api(rpage,tenant,availability+'/mine')).body.requests[0];expect(saved.response.choice).toBe('different_window');
+   expect(saved.response.preferredWindow).toEqual(preferredWindow);
+   await expect(residentDesk.getByText(/Suggested alternative:/)).toContainText(preferredWindow.localStart);
    expect((await api(rpage,tenant,availability+'/mine','POST',submitted)).body.response).toEqual(saved.response);
    expect((await api(rpage,tenant,availability+'/mine','POST',{...submitted,choice:'available'})).status).toBe(409);
+   expect((await api(rpage,tenant,availability+'/mine','POST',{...submitted,preferredWindow:{localStart:proposedDay+'T15:00',localEnd:proposedDay+'T16:00'}})).status).toBe(409);
    await releaseDesk.getByRole('button',{name:'Review exact resident and window'}).click();await expect(releaseDesk.getByText('Resident response: Need a different window')).toBeVisible();
+   await expect(releaseDesk.getByText(/Suggested alternative:/)).toContainText(preferredWindow.localEnd);
+   expect((await aReview()).body.grant.response.preferredWindow).toEqual(preferredWindow);
    await releaseDesk.getByLabel('Review disposition').selectOption('seek_new_window');await releaseDesk.getByRole('checkbox').check();
    await releaseDesk.getByRole('button',{name:'Record availability review'}).click();await expect(releaseDesk.getByRole('status')).toHaveText('Exact availability response reviewed. No visit was booked.');
    expect((await api(rpage,tenant,availability+'/mine')).body.requests[0].disposition).toBe('seek_new_window');
    expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
-   const revised=await propose(plan.body.proposalHash,proposedDay+'T11:00',proposedDay+'T12:00');expect(revised.status).toBe(201);
+   const reviewedPreference=(await aReview()).body;
+   expect(reviewedPreference.canApplyPreference).toBe(true);
+   const sampleApply={jobId:job,recipientId:resident.id,proposalId:randomUUID(),grantId:reviewedPreference.grant.id,
+    expectedVersion:reviewedPreference.grant.version,responseId:reviewedPreference.grant.response.id,reviewId:reviewedPreference.grant.review.id,
+    sourceDigest:reviewedPreference.source.sourceDigest,confirmed:true};
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',{...sampleApply,sourceDigest:'0'.repeat(64)})).status).toBe(409);
+   expect([403,404]).toContain((await api(npage,tenant,availability+'/admin/apply-preference','POST',sampleApply)).status);
+   await releaseDesk.getByRole('checkbox',{name:'I independently confirm the exact suggested time as a new internal proposal, not a booking.'}).check();
+   let preferenceWrites=0,appliedCommand:any;
+   managerTraffic.arm('POST',app+availability+'/admin/apply-preference',async (rt,headers)=>{
+    preferenceWrites++;appliedCommand=rt.request().postDataJSON();
+    const response=await rt.fetch({url:webUrl+availability+'/admin/apply-preference',maxRedirects:0,headers:{...headers,
+      host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
+    expect(response.status()).toBe(201);await rt.abort('failed');
+   });
+   await releaseDesk.getByRole('button',{name:'Record resident preference as next proposal'}).click();
+   await expect(releaseDesk.getByRole('status')).toContainText('Exact resident preference recorded as internal proposal version 2.');expect(preferenceWrites).toBe(1);
+   const revisedDesk=await api(page,tenant,visit);expect(revisedDesk.status).toBe(200);
+   expect(revisedDesk.body.current).toMatchObject({id:appliedCommand.proposalId,revision:2,...preferredWindow});
+   expect(revisedDesk.body.acknowledgment).toBeNull();
+   const revised={body:revisedDesk.body.current};
+   const receiptQuery='?'+new URLSearchParams({jobId:job,recipientId:resident.id,proposalId:appliedCommand.proposalId});
+   const preferenceReceipt=await api(page,tenant,availability+'/admin/preference-receipt'+receiptQuery);
+   expect(preferenceReceipt.body).toMatchObject({proposalId:appliedCommand.proposalId,revision:2,...preferredWindow,internalProposalOnly:true});
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',appliedCommand)).body).toEqual(preferenceReceipt.body);
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',{...appliedCommand,reviewId:randomUUID()})).status).toBe(409);
+   expect([403,404]).toContain((await api(npage,tenant,availability+'/admin/preference-receipt'+receiptQuery)).status);
    expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
    expect((await api(vpage,tenant,visit+'/vendor-window/'+randomUUID(),'PUT',{proposalHash:revised.body.proposalHash,internalOnlyConfirmed:true})).status).toBe(201);
    const stale=(await aReview()).body;expect(stale.grant.state).toBe('stale');expect(stale.canRelease).toBe(false);

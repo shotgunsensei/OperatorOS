@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {db} from '../../db.js';
 import {authorizeFoodStockManager,exceptionRecountReasonPrefix,RegisterStockError,stockId,recipeKey} from './food-register-stock.js';
 import {fixedRequirements,type SaleUsageStatus} from './food-register-sale-usage.js';
+import {readModifierRecipe,modifierSelection} from './food-modifier-recipe-evidence.js';
 
 type Scope={tenant:string;station:string;actor:string;receipt:string};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -20,8 +21,8 @@ type Input=z.infer<typeof exceptionRecountInput>;
 type Ingredient={ingredientId:string;unit:Unit;name:string;requiredQuantity:number;onHand:number|null;revision:number};
 type Usage={usageStatus:SaleUsageStatus;menuId:string;coverage:unknown;requirements:unknown;recipeLines:unknown;acceptedLines:unknown;sourceValid:boolean};
 const selectable=z.object({itemId:recipeKey,variantId:recipeKey,quantity:z.number().int().min(1).max(100)}).strict();
-const accepted=selectable.extend({modifierIds:z.array(recipeKey).length(0)}).strict().array().min(1).max(50);
-const pinned=selectable.extend({recipeId:stockId,recipeRevision:z.number().int().positive()}).strict().array().min(1).max(50);
+const accepted=selectable.extend({modifierIds:z.array(recipeKey).max(64)}).strict().array().min(1).max(50);
+const pinned=selectable.extend({recipeId:stockId,recipeRevision:z.number().int().positive(),modifierRecipeId:stockId.optional(),modifierIds:modifierSelection.optional()}).strict().array().min(1).max(50);
 const unavailable=(receiptId:string,usageStatus:SaleUsageStatus)=>({state:'unavailable' as const,receiptId,usageStatus,ingredients:[] as Ingredient[]});
 const notFound=()=>new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
 const changed=()=>new RegisterStockError('REGISTER_STOCK_CHANGED');
@@ -54,12 +55,14 @@ async function readBasis(tx:Tx,s:Scope,lock:boolean){
   const lines=pinned.safeParse(original.recipeLines),selection=accepted.safeParse(original.acceptedLines);
   if(!requirements.success||!requirements.data.length||requirements.data.length>limit||!lines.success||!selection.success||
     lines.data.length!==selection.data.length||lines.data.some((line,i)=>line.itemId!==selection.data[i].itemId
-      ||line.variantId!==selection.data[i].variantId||line.quantity!==selection.data[i].quantity))return failed;
+      ||line.variantId!==selection.data[i].variantId||line.quantity!==selection.data[i].quantity||
+      JSON.stringify(line.modifierIds??[])!==JSON.stringify([...selection.data[i].modifierIds].sort())||
+      (selection.data[i].modifierIds.length>0?line.modifierRecipeId!==line.recipeId:line.modifierRecipeId!==undefined)))return failed;
 
   // Recompute the stored requirement set from the exact immutable recipe
   // editions originally pinned. Missing, duplicate, drifted or invalid
   // components never silently shrink the list of ingredients to count.
-  const recipeIds=[...new Set(lines.data.map(line=>line.recipeId))];
+  const recipeIds=[...new Set(lines.data.filter(line=>!line.modifierRecipeId).map(line=>line.recipeId))];
   const recipes=await tx.execute<{id:string;itemId:string;variantId:string;revision:number;components:unknown}>(sql`
     SELECT r.id,r.item_id AS "itemId",r.variant_id AS "variantId",r.revision,
       (SELECT coalesce(jsonb_agg(jsonb_build_object('ingredientId',c.ingredient_id,'unit',c.ingredient_unit,
@@ -70,9 +73,18 @@ async function readBasis(tx:Tx,s:Scope,lock:boolean){
   if(recipes.rows.length!==recipeIds.length)return failed;
   const totals=new Map<string,{ingredientId:string;unit:Unit;quantity:number}>();
   for(const line of lines.data){
-    const recipe=recipes.rows.find(r=>r.id===line.recipeId);
-    if(!recipe||recipe.itemId!==line.itemId||recipe.variantId!==line.variantId||recipe.revision!==line.recipeRevision)return failed;
-    const components=fixedRequirements.safeParse(recipe.components);
+    let raw:unknown;
+    if(line.modifierRecipeId&&line.modifierIds){
+      const recipe=await readModifierRecipe(tx,{tenant:s.tenant,station:s.station,menu:original.menuId,itemId:line.itemId,
+        variantId:line.variantId,modifierIds:line.modifierIds},line.modifierRecipeId);
+      if(recipe.state!=='found'||recipe.value.revision!==line.recipeRevision)return failed;
+      raw=recipe.value.ingredients;
+    }else{
+      const recipe=recipes.rows.find(r=>r.id===line.recipeId);
+      if(!recipe||recipe.itemId!==line.itemId||recipe.variantId!==line.variantId||recipe.revision!==line.recipeRevision)return failed;
+      raw=recipe.components;
+    }
+    const components=fixedRequirements.safeParse(raw);
     if(!components.success||!components.data.length)return failed;
     for(const row of components.data){
       const prior=totals.get(row.ingredientId),quantity=BigInt(prior?.quantity??0)+BigInt(row.quantity)*BigInt(line.quantity);

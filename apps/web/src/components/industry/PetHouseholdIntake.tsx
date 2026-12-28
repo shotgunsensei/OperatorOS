@@ -2,6 +2,8 @@
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetProspectIntake} from './PetProspectIntake';
+import {PetIntakeCorrection} from './PetIntakeCorrection';
 import {PetWaiverRelease} from './PetOwnerWaiver';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -95,6 +97,7 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     {!current&&<p>Publish the first waiver edition before starting intake.</p>}
     {editions.map((waiver,index)=><details key={waiver.id}><summary>Edition {waiver.data.revision}{index===0?' (current)':''}</summary>
       <p style={css.terms}>{waiver.data.terms}</p></details>)}
+    {current&&canWrite&&<PetProspectIntake waiver={current} households={households} ready={ready&&!store.refreshRequired} reload={store.reload} onOpen={id=>{setSelected(id);setReplacement(null);setInvalid(false);}}/>}
     {current&&<label style={css.label}>Intake household<select style={css.input} value={selected} onChange={event=>{setSelected(event.target.value);setInvalid(false);setReplacement(null);}}>
       <option value="">Choose a household</option>{households.map(row=><option value={row.id} key={row.id}>{row.title}</option>)}
     </select></label>}
@@ -135,6 +138,7 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
           {row.status==='acknowledged'&&<p>{row.data.acknowledger} · {row.data.ackSource==='in_person'?'In person':'Written record'} · {row.data.ackReference} · {row.data.ackAt}</p>}
         </details>
         {canWrite&&household&&<PetWaiverRelease key={row.id+':'+row.version+':'+waiver.id} household={household} intake={row} waiver={waiver} ready={ready&&!store.refreshRequired}/>}
+        {canWrite&&<PetIntakeCorrection intake={row} waiver={waiver} current={latest} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
         {canWrite&&row.status==='pending'&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>{
           if(window.confirm('Void this pending intake? The original record will be retained.'))
             void store.update(row,{status:'voided'}).catch(()=>{});

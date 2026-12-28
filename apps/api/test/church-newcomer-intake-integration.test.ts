@@ -112,6 +112,61 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     assert.equal(nowOwned.acknowledgedAt,null);
     check(await api(other,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:moved.resultVersion}),200);
     assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===moved.id),false);
+    // An acknowledged alias-free task can be transferred only through the new
+    // coordinator review; previous acknowledgement is immutable history.
+    const workload=check(await api(owner,'/coordinator/workload'),200);
+    assert.ok(workload.tasks.some((r:any)=>r.id===anonymous.id&&r.handoffEligible&&r.ownerId===other.id));
+    assert.ok(!JSON.stringify(workload).includes('Synthetic'));
+    assert.ok(!JSON.stringify(workload).includes(assignee.email));
+    check(await api(assignee,'/coordinator/workload'),403);
+    check(await api(outsider,'/coordinator/workload'),403);
+    const before=check(await api(other),200).tasks.find((r:any)=>r.id===anonymous.id);
+    const handoff='/coordinator/'+anonymous.id+'/acknowledged-handoff';
+    const handoffCommand={expectedVersion:before.version,expectedOwnerUserId:other.id,nextOwnerUserId:assignee.id,
+      requestId:randomUUID(),reason:'owner-unavailable',confirmed:true};
+    check(await api(other,handoff,handoffCommand),403);
+    check(await api(owner,handoff,{...handoffCommand,expectedVersion:before.version-1}),409);
+    check(await api(owner,handoff,{...handoffCommand,nextOwnerUserId:outsider.id}),404);
+    check(await api(owner,'/coordinator/'+stored.id+'/acknowledged-handoff',{...handoffCommand,expectedVersion:complete.version,expectedOwnerUserId:assignee.id,nextOwnerUserId:other.id}),409);
+    const handoffRace=await Promise.all([api(owner,handoff,handoffCommand),api(owner,handoff,{...handoffCommand,requestId:randomUUID()})]);
+    assert.deepEqual(handoffRace.map(r=>r.statusCode).sort(),[201,409]);
+    const handoffIndex=handoffRace.findIndex(r=>r.statusCode===201);
+    const savedHandoff=check(handoffRace[handoffIndex],201).receipt;
+    assert.equal(savedHandoff.previousAcknowledgedAt,before.acknowledgedAt);
+    assert.equal(savedHandoff.due,before.due);
+    assert.equal(savedHandoff.contact,'opted-out');
+    assert.equal(savedHandoff.resultVersion,before.version+1);
+    assert.deepEqual(check(await api(owner,handoff+'?requestId='+savedHandoff.requestId),200).receipt,savedHandoff);
+    check(await api(other,handoff+'?requestId='+savedHandoff.requestId),403);
+    check(await api(other,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:before.version}),404);
+    const reopened=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(reopened.status,'assigned');assert.equal(reopened.acknowledgedAt,null);
+    assert.equal(reopened.contact,'opted-out');assert.equal(reopened.reference,anonymous.data.reference);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:reopened.version}),409);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:reopened.version}),200);
+    assert.deepEqual(check(await api(owner,handoff+'?requestId='+savedHandoff.requestId),200).receipt,savedHandoff);
+    assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===savedHandoff.id),false);
+    const assigned=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    const blockPath='/'+anonymous.id+'/blocker',resolvePath='/coordinator/'+anonymous.id+'/resolve-blocker';
+    const block={expectedVersion:assigned.version,requestId:randomUUID(),reason:'internal-material-unavailable',confirmed:true};
+    check(await api(other,blockPath,block),404);
+    const blocked=check(await api(assignee,blockPath,block),200);
+    assert.equal(blocked.task.blocker.state,'open');assert.equal(blocked.task.contact,'opted-out');
+    assert.deepEqual(check(await api(assignee,blockPath,block),200).receipt,blocked.receipt);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:blocked.task.version}),409);
+    const queued=check(await api(owner,'/coordinator/workload'),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(queued.blocker.state,'open');assert.equal(queued.handoffEligible,false);
+    const resolution={expectedVersion:blocked.task.version,requestId:randomUUID(),blockerId:blocked.receipt.id,ownerId:assignee.id,
+      reason:'internal-material-ready',confirmed:true};
+    check(await api(assignee,resolvePath,resolution),403);
+    check(await api(owner,resolvePath,{...resolution,reason:'staff-coordination-complete'}),409);
+    const cleared=check(await api(owner,resolvePath,resolution),200).receipt;
+    assert.deepEqual(check(await api(owner,resolvePath,resolution),200).receipt,cleared);
+    const currentWork=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(currentWork.blocker.state,'resolved');assert.equal(currentWork.blocker.resolutionId,cleared.id);
+    assert.equal(currentWork.contact,'opted-out');assert.equal(currentWork.acknowledgedAt,assigned.acknowledgedAt);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:currentWork.version}),200);
+
     // Exact assigned staff records suppression without access to any other
     // intake, advancing task status, destroying history, or authorizing contact.
     const protectedRow=check(await intake({...details,reference:'VC-OPT123',alias:'Original alias'}),201);

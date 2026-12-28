@@ -7,6 +7,8 @@ import {canSealPetCareRestart,discardPetCareRestart,openPetCareRestart,sealPetCa
 import {readCareObservations,type CareObservations} from './PetCareChecklist';
 
 type RestartSeal={id:string;scope:string;expires:number};
+type OfflineBinding={tenantId:string;userId:string;visitId:string;version:number;scope:string;expires:number;valid:()=>boolean};
+const OFFLINE_PREPARED_MS=20*60*1000;
 type Draft={tenantId:string;userId:string;visitId:string;version:number;values:CareObservations};
 const slug='pet-service-manager';
 class ScopeRejected extends Error{}
@@ -15,7 +17,7 @@ async function freshRestartScope(tenantId:string,row:IndustryRecord){
   const response=await fetch('/api/modules/'+slug+'/industry-operations/care-recovery-scope?'+query,{
     headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store'});
   if([400,401,403,404,409].includes(response.status))throw new ScopeRejected();
-  if(!response.ok)throw new Error('Current visit scope could not be verified');
+  if(!response.ok||!response.headers.get('cache-control')?.includes('no-store'))throw new Error('Current visit scope could not be verified');
   const data:unknown=await response.json();
   if(!data||typeof data!=='object'||Object.keys(data).length!==1||!('scopeSeal' in data)||
     typeof data.scopeSeal!=='string'||!/^[a-f0-9]{64}$/.test(data.scopeSeal))throw new ScopeRejected();
@@ -33,6 +35,9 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
   const lastKnownScope=useRef<{tenantId:string;userId:string}|null>(null);
   const savedRestart=useRef<{visitId:string;id:string}|null>(null);
   const restartBusy=useRef(false);
+  const prepared=useRef<OfflineBinding|null>(null);
+  const [preparedVisit,setPreparedVisit]=useState<{visitId:string;version:number;expires:number}|null>(null);
+  function clearPreparation(){prepared.current=null;setPreparedVisit(null);}
   useEffect(()=>{
     if(loading)return;
     const before=lastKnownScope.current;
@@ -45,6 +50,7 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
 
   useEffect(()=>{
     action.current++;
+    clearPreparation();
     setDraft(null);setRestored(null);setMessage('');setChecking(false);
     return ()=>{action.current++;};
   },[tenantId,user,canWrite]);
@@ -53,6 +59,7 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
       if(event.key!==null&&event.key!=='activeTenantId')return;
       if(getActiveTenantId()===tenantId)return;
       action.current++;
+      clearPreparation();
       setDraft(null);setRestored(null);setMessage('');setChecking(false);
       savedRestart.current=null;
       if(canSealPetCareRestart())void discardPetCareRestart().catch(()=>{});
@@ -70,6 +77,11 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
     },Math.max(0,seal.expires-Date.now()));
     return ()=>window.clearTimeout(timer);
   },[restored]);
+  useEffect(()=>{
+    if(!preparedVisit)return;
+    const timer=window.setTimeout(()=>{prepared.current=null;setPreparedVisit(null);},Math.max(0,preparedVisit.expires-Date.now()));
+    return()=>window.clearTimeout(timer);
+  },[preparedVisit]);
   function trusted(row:IndustryRecord){
     return Boolean(!loading&&canWrite&&user?.id&&getActiveTenantId()===tenantId&&row.tenantId===tenantId&&
       row.kind==='service_booking'&&row.status==='arrived'&&row.data.workerQualificationId&&
@@ -136,23 +148,46 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
       if(own())setChecking(false);
     }
   }
+  function hasPrepared(row:IndustryRecord){
+    const p=prepared.current;
+    return !!(p&&trusted(row)&&p.tenantId===tenantId&&p.userId===user?.id&&p.visitId===row.id&&p.version===row.version&&p.expires>Date.now()&&p.valid());
+  }
+  async function prepareOffline(row:IndustryRecord){
+    if(checking||restartBusy.current||!trusted(row)||!user||!navigator.onLine)return;
+    if(!canSealPetCareRestart()){setMessage('Secure browser storage unavailable. Keep choices in this tab.');return;}
+    const identity=captureIdentity(user),sequence=++action.current;
+    const own=()=>sequence===action.current&&identity()&&getActiveTenantId()===tenantId;
+    clearPreparation();restartBusy.current=true;setChecking(true);setMessage('');
+    try{
+      const scope=await freshRestartScope(tenantId,row);
+      if(!own())return;
+      const expires=Date.now()+OFFLINE_PREPARED_MS;
+      // The binding remains only in this tab's memory and is not a grant.
+      // No visit data, text, or server credential is stored in browser storage.
+      prepared.current={tenantId,userId:user.id,visitId:row.id,version:row.version,scope,expires,valid:identity};
+      setPreparedVisit({visitId:row.id,version:row.version,expires});
+      setMessage('Offline checklist prepared for this exact visit for up to 20 minutes. You can secure the three choices without a connection; recovery and completion require online confirmation.');
+    }catch{if(own())setMessage('Could not verify the current visit. Offline preparation was not created.');}
+    finally{restartBusy.current=false;if(own())setChecking(false);}
+  }
   async function restart(row:IndustryRecord,form?:FormData){
     if(checking||restartBusy.current||!trusted(row)||!user)return;
     if(!canSealPetCareRestart()){setMessage('Secure restart storage is unavailable. Keep the choices in this tab instead.');return;}
-    if(!navigator.onLine){setMessage('Reconnect to verify the current visit. Nothing was submitted.');return;}
+    const offline=!navigator.onLine,offlineBinding=offline&&form&&hasPrepared(row)?prepared.current:null;
+    if(offline&&!offlineBinding){setMessage('Reconnect to verify the current visit, or prepare before going offline. Nothing was submitted.');return;}
     const values=form?readCareObservations(form):null;
     if(form&&!values){setMessage('Fill the three checklist observations first.');return;}
     const identityStillCurrent=captureIdentity(user), sequence=++action.current;
     const own=()=>sequence===action.current&&identityStillCurrent()&&getActiveTenantId()===tenantId;
     restartBusy.current=true;setChecking(true);setMessage('');
     try{
-      const scope=await freshRestartScope(tenantId,row);
-      if(!own())return;
+      const scope=offlineBinding?offlineBinding.scope:await freshRestartScope(tenantId,row);
+      if(!own()||offlineBinding&&(!hasPrepared(row)||prepared.current!==offlineBinding))return;
       if(values){
-        const id=await sealPetCareRestart(scope,values);
-        if(!own()){await discardPetCareRestart(id);return;}
+        const id=await sealPetCareRestart(scope,values,offlineBinding?.expires);
+        if(!own()||offlineBinding&&(!hasPrepared(row)||prepared.current!==offlineBinding)){await discardPetCareRestart(id);return;}
         savedRestart.current={visitId:row.id,id};
-        setMessage('Three choices secured on this browser for up to 20 minutes. Nothing was submitted.');
+        setMessage(offlineBinding?'Three choices secured while offline until the original preparation expires. Reconnect to recover; nothing was submitted.':'Three choices secured on this browser for up to 20 minutes. Nothing was submitted.');
       }else{
         const saved=await openPetCareRestart(scope);
         if(!own())return;
@@ -179,6 +214,7 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
   }
   async function checkBeforeSubmit(row:IndustryRecord):Promise<boolean>{
     const seal=restored?.restart;
+    if(!navigator.onLine){setMessage('Reconnect before saving this visit. Nothing was submitted.');return false;}
     if(!seal)return true;
     if(!matching(row,restored)){setRestored(null);return false;}
     if(restartBusy.current||!user||!navigator.onLine)return false;
@@ -205,10 +241,11 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
     catch{setMessage('Restart storage was unavailable.');}
   }
   function clearAfterCompletion(row:IndustryRecord){
+    if(prepared.current?.visitId===row.id)clearPreparation();
     const saved=savedRestart.current;
     if(saved?.visitId===row.id){savedRestart.current=null;void discardPetCareRestart(saved.id).catch(()=>{});}
     discard(row);
   }
   return {trusted,matching:(row:IndustryRecord)=>matching(row,draft),forVisit:(row:IndustryRecord)=>matching(row,restored)?restored:null,
-    save,discard,restore,restart,checkBeforeSubmit,discardRestart,clearAfterCompletion,message,checking};
+    save,discard,restore,restart,prepareOffline,hasPrepared,checkBeforeSubmit,discardRestart,clearAfterCompletion,message,checking};
 }

@@ -13,7 +13,7 @@ export const registerCashRefundInput=z.object({
 type Input=z.infer<typeof registerCashRefundInput>;
 type Refund=Input & { id:string;receiptId:string;recordedBy:string|null;recordedAt:string|Date };
 type Refusal='REGISTER_REFUND_NOT_FOUND'|'REGISTER_REFUND_MANAGER_REQUIRED'|'REGISTER_REFUND_CONFLICT'|
-  'REGISTER_REFUND_EXCEEDS_RECEIPT'|'REGISTER_REFUND_EXCEEDS_DRAWER_CASH'|
+  'REGISTER_REFUND_EXCEEDS_RECEIPT'|'REGISTER_REFUND_EXCEEDS_DRAWER_CASH'|'REGISTER_REFUND_REQUEST_PENDING'|
   'REGISTER_DRAWER_CLOSED'|'REGISTER_DRAWER_OFFLINE_PENDING';
 
 export class RegisterRefundError extends Error {
@@ -28,9 +28,10 @@ const serialize=(row:Refund)=>({
 
 // Every refund is charged to the original open drawer. No after-close payout,
 // cross-drawer adjustment, transfer, reprinting change, or provider operation.
-export async function recordRegisterCashRefund(s:Scope,receiptId:string,id:string,input:Input) {
+export const refundRequestKind='private_food_cash_refund_request_v1';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+export async function recordRegisterCashRefundInTx(tx:Tx,s:Scope,receiptId:string,id:string,input:Input,requestId?:string) {
   if(!s.manager)throw new RegisterRefundError('REGISTER_REFUND_MANAGER_REQUIRED');
-  return db.transaction(async tx=>{
     // Serialize with close, cash postings, drawer movements and offline grants.
     // Locks and the current actor/role are checked before even reading a replay.
     const drawer=(await tx.execute<{floatCents:number;closed:boolean;role:string}>(sql`
@@ -56,6 +57,9 @@ export async function recordRegisterCashRefund(s:Scope,receiptId:string,id:strin
         throw new RegisterRefundError('REGISTER_REFUND_CONFLICT');
       return {created:false,value:serialize(existing)};
     }
+    const pending=(await tx.execute<{id:string}>(sql`SELECT id FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops'
+      AND item_type=${refundRequestKind} AND deleted_at IS NULL AND status='pending' AND data->>'drawerId'=${s.drawer} AND data->>'receiptId'=${receiptId} LIMIT 2`)).rows;
+    if(requestId?pending.length!==1||pending[0].id!==requestId:pending.length>0)throw new RegisterRefundError('REGISTER_REFUND_REQUEST_PENDING');
     if(drawer.closed)throw new RegisterRefundError('REGISTER_DRAWER_CLOSED');
     if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterRefundError('REGISTER_DRAWER_OFFLINE_PENDING');
     const receipt=(await tx.execute<{totalCents:number;paid:string;refunded:string}>(sql`
@@ -84,7 +88,9 @@ export async function recordRegisterCashRefund(s:Scope,receiptId:string,id:strin
       RETURNING ${columns}`)).rows[0];
     if(!saved)throw new Error('Register cash refund did not commit');
     return {created:true,value:serialize(saved)};
-  });
+}
+export async function recordRegisterCashRefund(s:Scope,receiptId:string,id:string,input:Input){
+  return db.transaction(tx=>recordRegisterCashRefundInTx(tx,s,receiptId,id,input));
 }
 
 export async function listRegisterCashRefunds(s:Scope,receiptId:string,after?:string) {

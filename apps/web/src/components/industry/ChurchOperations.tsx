@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
@@ -20,13 +21,18 @@ import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
+import ChurchMyReadinessTasks from './ChurchMyReadinessTasks';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
-import { ManagerSubstitutionOffer } from './ChurchSubstitutionOffer';
+import { ManagerSubstitutionOffer,ReplacementRequestQueue } from './ChurchSubstitutionOffer';
 import ChurchCoverageShortlist from './ChurchCoverageShortlist';
+import ChurchCoverageReconciliation from './ChurchCoverageReconciliation';
+import ChurchFutureRoleRelease from './ChurchFutureRoleRelease';
 import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
+import {ChurchProducerResourceManager} from './ChurchProducerResources';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
+import ChurchQualificationRenewal from './ChurchQualificationRenewal';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
@@ -248,6 +254,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <h2>Service Planning & Volunteer Coverage</h2>
       <p>Plan each service, fill its roles from your roster, and confirm coverage before the day-of handoff.</p>
       <nav aria-label="Church workspaces" style={line}>
+          <Link href="/church-work">My Church work</Link>
         <button type="button" aria-pressed={activeView === 'services'} style={activeView === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
         <button type="button" aria-pressed={activeView === 'roster'} style={activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
         <button type="button" aria-pressed={activeView==='resources'} style={activeView==='resources'?buttonStyles.primary:buttonStyles.secondary}
@@ -275,10 +282,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           create={create} update={update} run={handle} reload={reload}
           onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle}/>}
+          create={create} update={update} run={handle} onScheduleChanged={reload}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
           onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload}/>}
+        {canWrite&&canManage&&<ChurchQualificationRenewal key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
@@ -337,7 +345,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         </button>
       </div>
       {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
-        create={create} update={update} run={handle} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+        create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+      {canWrite&&canManage&&<ChurchFutureRoleRelease key={'release:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
+      {canWrite&&canManage&&<ChurchCoverageReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
@@ -410,8 +420,15 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
+      {canWrite&&<ChurchMyReadinessTasks key={tenantId+':my-readiness-work'} tenantId={tenantId} disabled={disabled||!!error} reload={reload} onOpen={target=>{
+          if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+          const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&row.status==='planned'&&row.version===target.serviceVersion);
+          const exactBlocker=records.find(row=>row.tenantId===tenantId&&row.id===target.blockerId&&row.kind==='service_blocker'&&row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
+          if(!exactService||!exactBlocker)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+      }}/>}
       {canManage&&<ChurchReadinessQueue key={tenantId+':readiness-blockers'} tenantId={tenantId} records={records} today={today}
-        disabled={disabled||!!error} onOpen={target=>{
+        disabled={disabled||!!error} reload={reload} onOpen={target=>{
           if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
           const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&
             row.status==='planned'&&row.version===target.serviceVersion);
@@ -419,6 +436,12 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
           if(!exactService||!exactBlocker)return;
           setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+        }}/>}
+      {canWrite&&canManage&&<ReplacementRequestQueue key={tenantId+':substitutions'} tenantId={tenantId} records={records}
+        disabled={disabled||!!error} onOpen={target=>{
+          if(disabled||error||getActiveTenantId()!==tenantId)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(null);
+          setRoleWorklist({tenantId,serviceId:target.serviceId,mode:'all'});
         }}/>}
       {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
@@ -465,6 +488,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
             records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
             service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
             disabled={disabled||!!error} reload={reload}/>}
@@ -499,19 +523,19 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
                 <strong>Now: {currentCue.title}</strong>
                 <p>{String(currentCue.data.time)} local · Lead: {String(currentCue.data.owner)}</p>
-                <p>{String(currentCue.data.instruction)}</p>
-              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
+                <p>{String(currentCue.data.instruction)}</p>{currentCue.data.durationMinutes&&<p>{String(currentCue.data.durationMinutes)} planned minutes</p>}
+              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? activeRun?.skipped ? 'No unfinished cues. Skipped cues were not completed.' : 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
             </div>
             {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
             {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
               onClick={()=>changeCue(selected,currentCue,'done')}>Complete current cue</button>}
           </section>}
           <details className={bench.history}>
-            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
+            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done{activeRun?.skipped?'; '+activeRun.skipped+' skipped':''})</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
-            {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
+            {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : c.status==='skipped'?'Skipped (not completed)':'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
-              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
+              {canWrite && selected.status === 'planned' && c.status!=='skipped' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
             {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
             {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>

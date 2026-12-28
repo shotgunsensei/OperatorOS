@@ -1,4 +1,6 @@
 import type { Pool } from 'pg';
+import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import { sql, type SQL } from 'drizzle-orm';
 import { databasePool, db } from '../../db.js';
 import { stationHasOfflineHold } from './food-register-offline-hold.js';
@@ -69,10 +71,10 @@ export const latestAvailability=(tenant:SQL,station:SQL,item:SQL)=>sql`
   WHERE a.tenant_id=${tenant} AND a.station_id=${station} AND a.item_id=${item}
   ORDER BY a.revision DESC LIMIT 1`;
 
-export async function setRegisterAvailability(
-  tenant:string,actor:string,station:string,item:string,command:Command,delegatedManager:boolean,
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function setRegisterAvailabilityInTx(
+  tx:Tx,tenant:string,actor:string,station:string,item:string,command:Command,delegatedManager:boolean,
 ):Promise<Availability> {
-  return db.transaction(async tx=>{
     const lock=await tx.execute(sql`SELECT 1 FROM food_register_stations
       WHERE tenant_id=${tenant} AND id=${station} FOR NO KEY UPDATE`);
     if (!lock.rows.length) throw new RegisterAvailabilityError('REGISTER_AVAILABILITY_NOT_FOUND');
@@ -114,5 +116,54 @@ export async function setRegisterAvailability(
       VALUES (${tenant},${station},${item},${command.revision+1},${menu.id},${command.commandId}::uuid,${actor},${command.soldOut},${command.countedUnits??null})
       RETURNING item_id AS "itemId",sold_out AS "soldOut",revision`);
     return result.rows[0];
+}
+export async function setRegisterAvailability(tenant:string,actor:string,station:string,item:string,command:Command,delegatedManager:boolean){
+  return db.transaction(tx=>setRegisterAvailabilityInTx(tx,tenant,actor,station,item,command,delegatedManager));
+}
+const batchKind='private_food_menu_availability_batch_v1';
+const id=z.string().uuid(),item=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
+const entry=z.object({itemId:item,revision:z.number().int().min(0).max(2147483646),soldOut:z.boolean()}).strict();
+export const registerAvailabilityBatchInput=z.object({expectedMenuId:id,reviewed:z.literal(true),entries:z.array(entry).min(2).max(20)
+  .refine(rows=>new Set(rows.map(r=>r.itemId)).size===rows.length).transform(rows=>[...rows].sort((a,b)=>a.itemId.localeCompare(b.itemId)))}).strict();
+type BatchInput=z.infer<typeof registerAvailabilityBatchInput>;
+const batchDocument=z.object({stationId:id,actorId:id,input:registerAvailabilityBatchInput,items:z.array(entry.extend({revision:z.number().int().min(1).max(2147483647)})).min(2).max(20)}).strict();
+const conflict=()=>new RegisterAvailabilityError('REGISTER_AVAILABILITY_COMMAND_CONFLICT');
+function childId(tenant:string,station:string,command:string,itemId:string){
+  const h=createHash('sha256').update(JSON.stringify([batchKind,tenant,station,command,itemId])).digest('hex');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-8'+h.slice(17,20)+'-'+h.slice(20,32);
+}
+export async function setRegisterAvailabilityBatch(tenant:string,actor:string,station:string,command:string,input:BatchInput,delegatedManager:boolean){
+  return db.transaction(async tx=>{
+    // Uses the native station lock shared by accepted tickets, menu publication and availability changes.
+    if(!(await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${tenant} AND id=${station} FOR NO KEY UPDATE`)).rows.length)
+      throw new RegisterAvailabilityError('REGISTER_AVAILABILITY_NOT_FOUND');
+    const member=(await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active'
+      WHERE m.tenant_id=${tenant} AND m.user_id=${actor} AND (m.role IN ('owner','admin') OR (${delegatedManager} AND m.role='member')) FOR SHARE OF m,u`)).rows[0];
+    if(!member)throw new RegisterAvailabilityError('REGISTER_AVAILABILITY_NOT_FOUND');
+    if(member.role==='member'&&!(await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+      WHERE a.tenant_id=${tenant} AND a.user_id=${actor} AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`)).rows.length)
+      throw new RegisterAvailabilityError('REGISTER_AVAILABILITY_NOT_FOUND');
+    const prior=(await tx.execute<{actorId:string;status:string;version:number;data:unknown}>(sql`SELECT created_by_user_id AS "actorId",status,version,data
+      FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND id=${command} AND deleted_at IS NULL`)).rows[0];
+    const parsed=prior?batchDocument.safeParse(prior.data):null;
+    if(prior&&(!parsed?.success||prior.actorId!==actor||parsed.data.actorId!==actor||parsed.data.stationId!==station||prior.status!=='recorded'||prior.version!==1||
+      JSON.stringify(parsed.data.input)!==JSON.stringify(input)||parsed.data.items.length!==input.entries.length))throw conflict();
+    const items=[];
+    for(const e of input.entries){
+      const key=childId(tenant,station,command,e.itemId);
+      const exists=(await tx.execute(sql`SELECT 1 FROM food_register_availability WHERE tenant_id=${tenant} AND station_id=${station} AND command_id=${key}::uuid`)).rows.length>0;
+      if(exists!==!!prior)throw conflict();
+      items.push(await setRegisterAvailabilityInTx(tx,tenant,actor,station,e.itemId,{expectedMenuId:input.expectedMenuId,revision:e.revision,soldOut:e.soldOut,commandId:key},delegatedManager));
+    }
+    const data=batchDocument.parse({stationId:station,actorId:actor,input,items});
+    if(parsed?.success){
+      if(JSON.stringify(data)!==JSON.stringify(parsed.data))throw conflict();
+      return {created:false,value:{commandId:command,...data}};
+    }
+    const stored=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${command},${tenant},${actor},'food-truck-ops',${batchKind},'Private native availability batch','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(stored.rows.length!==1)throw conflict();
+    return {created:true,value:{commandId:command,...data}};
   });
 }

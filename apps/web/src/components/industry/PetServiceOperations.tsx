@@ -4,9 +4,19 @@ import {PetOwnerReportRelease} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
+import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
+import {PetDailyHandoff} from './PetDailyHandoff';
+import {PetTrainingFollowup} from './PetTrainingFollowup';
+import {PetTrainingOutcome} from './PetTrainingOutcome';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
+import {PetCareQueue} from './PetCareQueue';
+import {PetProactiveRenewal} from './PetProactiveRenewal';
+import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
+import {PetMultipetBooking} from './PetMultipetBooking';
+import {PetDayMove} from './PetDayMove';
+import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {verifiesPetOwnerReport} from './pet-owner-report-proof';
@@ -35,14 +45,17 @@ import PetCreditReviewDesk from './PetCreditReviewDesk';
 import { PetReminderReview } from './PetReminderReview';
 import { PetRoomUsageReport } from './PetRoomUsageReport';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
+import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
+import {PetWorkerAbsence} from './PetWorkerAbsence';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
 import { PetGroupClasses } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, eligibleVisitPackages, creditState,petVisitServices } from './PetPackageWallet';
+import {PetRenewalBatch} from './PetRenewalBatch';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -754,6 +767,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {onlyUnlinkedStaff && 'Name-only, unverified and unassigned visits are shown. This does not confirm staffing.'}
         </p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
+        {canWrite&&!store.canManage&&!editingVisible&&agendaRange==='day'&&agendaMode==='ordinary'&&(()=>{const dayHandoffs=agenda.filter(row=>row.data.date===day&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&typeof row.data.instruction==='string'&&row.data.instruction.trim());return <PetDailyHandoff key={JSON.stringify([tenantId,day,dayHandoffs.map(v=>[v.id,v.version])])} tenantId={tenantId} date={day} visits={dayHandoffs} ready={ready&&!store.refreshRequired}/>;})()}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
@@ -775,8 +789,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
                 <PetBookedHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
                   version={row.version} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='booked'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
+                <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
+                <PetTrainingOutcome key={tenantId+':training-outcome:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} date={s(row,'date')} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
+              {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&row.data.actualCompletedAt&&<PetVisitMileage key={tenantId+':mileage:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
+                <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
                 <PetCareCorrection key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
@@ -842,8 +863,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
                 <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
-                  <p style={css.quiet}>Only the three checklist choices can be kept. Keep them in this tab, or secure them on this browser for up to 20 minutes with a verified session. Notes and sharing choices are not kept.</p>
+                  <p style={css.quiet}>Only the three checklist choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes and sharing choices are not kept. Recover and complete only after reconnecting.</p>
+                  {careDraft.hasPrepared(row)&&<p role="status">Offline checklist preparation active for this exact visit. Reconnect to recover or submit.</p>}
                   <div style={css.row}>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary} onClick={()=>void careDraft.prepareOffline(row)}>Prepare checklist for offline care</button>
                     <button type="button" style={buttonStyles.secondary} onClick={event=>{
                       const form=event.currentTarget.form;
                       if(form)careDraft.save(row,new FormData(form));
@@ -973,6 +996,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
+      {store.canManage&&canWrite&&<PetProactiveRenewal key={'proactive-renewal:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetReadinessVisitRelease key={'readiness-release:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetNewVisitDesk key={'new-visit-request:'+tenantId} tenantId={tenantId} records={store.records} ready={exportReady}
         canPrefill={bookingShortcutsReady&&adding===null&&!guide&&!editingProfile&&!requestCheckBusy} onPrefill={openNewVisitDraft}/>}
       {store.canManage&&canWrite&&<PetOwnerTimingDesk key={'owner-timing:'+tenantId} tenantId={tenantId} records={store.records} ready={Boolean(user&&ready&&!store.refreshRequired&&!store.error)} reload={store.reload}/>}
@@ -980,6 +1005,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
       <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} packages={packages} reload={store.reload}/>}
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>
@@ -988,11 +1015,17 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
+      {store.canManage&&canWrite&&<PetImportCorrection key={'import-correction:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>}
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
+      {store.canManage&&canWrite&&<PetRenewalBatch key={'renewal-batch:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
       <PetRoomUsageReport key={'room-usage:'+tenantId} store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
       <PetVisitTimeReview key={'visit-time-review:'+tenantId} tenantId={tenantId} store={store} defaultDay={day} canWrite={canWrite}/>
       <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
+      {canWrite&&<PetWorkerAbsence key={'worker-absence:'+tenantId} tenantId={tenantId} manager={store.canManage} ready={ready&&!store.refreshRequired} reload={store.reload}
+        workers={store.records.filter(r=>r.kind==='worker_qualification'&&typeof r.data.workerId==='string').map(r=>({id:String(r.data.workerId),label:r.title}))}/>}
+      {canWrite&&<PetCareQueue key={'care-queue:'+tenantId} tenantId={tenantId} manager={store.canManage} ready={ready&&!store.refreshRequired} defaultDay={day}
+        visitLabels={Object.fromEntries(store.records.filter(r=>r.kind==='service_booking').map(r=>[r.id,r.title]))}/>}
       <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
       <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     </section>

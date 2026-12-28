@@ -75,11 +75,26 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).state,'proof_required');
     const proofData={inspectionId:inspection.id,observed:'2026-12-02',category:'correction',observation:'Synthetic repair complete',reference:'SYN-PROOF'};
     const falseProof=expectStatus(await add('inspection_evidence','Evidence by wrong actor',proofData),201);
+    const ownDesk='/my-correction-work',deskBefore=await call(staff,'GET',ownDesk);
+    assert.equal(deskBefore.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(deskBefore,200).work.map((r:any)=>[r.id,r.status,r.proof.length]),[[created.id,'assigned',0]]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',ownDesk),200).work,[]);
+    assert.deepEqual(expectStatus(await call(other,'GET',ownDesk),200).work,[]);
     const action=(evidenceId:string)=>({action:'submit',expectedVersion:created.version,evidenceId});
     expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(falseProof.id)),409);
     const proof=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof',data:proofData}),201);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof.map((p:any)=>p.id),[proof.id]);
     const submitted=expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(proof.id)),200).record;
+    const deskSubmitted=expectStatus(await call(staff,'GET',ownDesk),200).work[0];
+    assert.equal(deskSubmitted.version,submitted.version);assert.equal(deskSubmitted.submittedEvidenceId,proof.id);assert.equal(deskSubmitted.submittedByMe,true);
+
     assert.equal(submitted.data.submittedBy,staff.id);
+    const managerDesk='/correction-review-work',managerQueue=await call(owner,'GET',managerDesk);
+    assert.equal(managerQueue.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(managerQueue,200).work.map((r:any)=>[r.id,r.proof.id,r.passes.length]),[[created.id,proof.id,0]]);
+    expectStatus(await call(staff,'GET',managerDesk),404);
+    assert.deepEqual(expectStatus(await call(other,'GET',managerDesk),200).work,[]);
+
     const preview=expectStatus(await call(owner,'GET',readiness),200);
     assert.equal(preview.state,'reviewable');
     assert.equal(preview.proof.reference,'SYN-PROOF');
@@ -136,6 +151,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const current=raced[0].json().record;
     assert.equal(current.returned.id,raced[1].json().record.returned.id);
     assert.equal(current.status,'assigned');assert.equal(current.data.evidenceId,undefined);
+    assert.deepEqual(expectStatus(await call(owner,'GET',managerDesk),200).work,[]);
+
     assert.equal(current.data.due,created.data.due);
     const returned=expectStatus(await call(staff,'GET',correctionPath),200).records[0];
     assert.equal(returned.returns[0].evidenceId,proof.id);
@@ -146,10 +163,14 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(afterReturn.state,'proof_required');assert.equal(afterReturn.current,null);assert.equal(afterReturn.history[0].id,receipt.id);
     expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:proof.id}),409);
     expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:earlierAlternative.id}),409);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof,[]);
     const replacement=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof revision',
       data:{...proofData,reference:'SYN-REVISED-PROOF'}}),201);
+    assert.deepEqual(expectStatus(await call(staff,'GET',ownDesk),200).work[0].proof.map((p:any)=>p.id),[replacement.id]);
     const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
     assert.equal(reconsider.data.evidenceId,replacement.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',managerDesk),200).work.map((r:any)=>r.proof.id),[replacement.id]);
+
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).proof.reference,'SYN-REVISED-PROOF');
     const readyAgain=expectStatus(await call(owner,'GET',readiness),200);
     const reverified=expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID(),expectedSha256:readyAgain.sha256}),201).receipt;
@@ -233,6 +254,115 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const authority=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
     assert.deepEqual(authority.find((row:{id:string})=>row.id===newFailure.id),newFailure);
     assert.deepEqual(authority.find((row:{id:string})=>row.id===originalProof.id),originalProof);
+    const scheduledDay=new Date().toISOString().slice(0,10);
+    const scheduled=expectStatus(await add('inspection','Scheduled electrical site readiness',{permitId:permit.id,date:scheduledDay,inspector:'',result:''}),201);
+    const planPath='/projects/'+project.id+'/inspections/'+scheduled.id+'/preinspection-plan';
+    const scheduledHead=expectStatus(await call(owner,'GET',planPath),200);assert.equal(scheduledHead.head.canPrepare,true);
+    expectStatus(await call(staff,'GET',planPath),404);expectStatus(await call(other,'GET',planPath),404);
+    const templateInput={requestId:randomUUID(),templateId:null,expectedVersion:0,title:'Electrical readiness',trade:'Electrical',requirements:[{label:'Panel photo reference',category:'photo_reference'},{label:'Test report reference',category:'report_reference'}]};
+    const template=expectStatus(await call(owner,'POST',planPath+'/templates',templateInput),201).template;
+    assert.deepEqual(expectStatus(await call(owner,'POST',planPath+'/templates',templateInput),200).template,template);
+    const successor=expectStatus(await call(owner,'POST',planPath+'/templates',{...templateInput,requestId:randomUUID(),templateId:template.id,expectedVersion:1,requirements:[...template.requirements,{label:'Field notes',category:'field_note'}]}),201).template;
+    assert.equal(successor.version,2);
+    const planInput={requestId:randomUUID(),templateId:template.id,templateVersion:template.version,templateSha256:template.sha256,expectedInspectionVersion:scheduledHead.head.inspectionVersion,expectedPermitVersion:scheduledHead.head.permitVersion,previousPlanId:null};
+    expectStatus(await call(owner,'POST',planPath,{...planInput,expectedInspectionVersion:999}),409);
+    const planned=expectStatus(await call(owner,'POST',planPath,planInput),201).plan;
+    assert.equal(expectStatus(await call(owner,'POST',planPath,planInput),200).plan.id,planned.id);
+    const photo=expectStatus(await add('inspection_evidence','Actual panel photo reference',{inspectionId:scheduled.id,observed:scheduledDay,category:'photo_reference',observation:'Recorded panel photo reference',reference:'SYN-PANEL-01'}),201);
+    const report=expectStatus(await add('inspection_evidence','Actual test report reference',{inspectionId:scheduled.id,observed:scheduledDay,category:'report_reference',observation:'Recorded test report reference',reference:'SYN-REPORT-01'}),201);
+    const source=(i:number,r:{id:string;version:number})=>({requirementIndex:i,evidenceId:r.id,evidenceVersion:r.version});
+    const prep={requestId:randomUUID(),planId:planned.id,planSha256:planned.sha256,evidence:[source(0,photo),source(1,report)],note:'Reviewed recorded panel and report references'};
+    expectStatus(await call(owner,'POST',planPath+'/prepare',{...prep,evidence:[source(0,photo)]}),409);
+    expectStatus(await call(owner,'POST',planPath+'/prepare',{...prep,evidence:[source(0,report),source(1,photo)]}),409);
+    expectStatus(await call(owner,'POST',planPath+'/prepare',{...prep,evidence:[source(0,photo),source(1,originalProof)]}),409);
+    const prepared=expectStatus(await call(owner,'POST',planPath+'/prepare',prep),201).preparation;
+    assert.equal(prepared.facts.evidence[0].source.reference,'SYN-PANEL-01');
+    const decision={requestId:randomUUID(),planId:planned.id,preparationId:prepared.id,preparationSha256:prepared.sha256,decision:'accept',note:'Checked exact references independently'};
+    expectStatus(await call(owner,'POST',planPath+'/decision',decision),409);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),eq(tenantUserModuleAccess.userId,nextWorker.id),eq(tenantUserModuleAccess.moduleId,fixtureModule.id)));
+    assert.equal(expectStatus(await call(nextWorker,'GET',planPath),200).current.canReview,true);
+    const prepReturned=expectStatus(await call(nextWorker,'POST',planPath+'/decision',{...decision,decision:'return',note:'Need corrected panel evidence reference'}),201).decision;
+    assert.equal(prepReturned.facts.decision,'return');
+    const replacementPlan=expectStatus(await call(owner,'POST',planPath,{...planInput,requestId:randomUUID(),previousPlanId:planned.id}),201).plan;
+    const replacementPrep={...prep,requestId:randomUUID(),planId:replacementPlan.id,planSha256:replacementPlan.sha256};
+    expectStatus(await call(owner,'POST',planPath+'/prepare',replacementPrep),409);
+    const freshPhoto=expectStatus(await add('inspection_evidence','Corrected actual panel reference',{inspectionId:scheduled.id,observed:scheduledDay,category:'photo_reference',observation:'Corrected photo reference after review',reference:'SYN-PANEL-02'}),201);
+    const nextPrep=expectStatus(await call(owner,'POST',planPath+'/prepare',{...replacementPrep,evidence:[source(0,freshPhoto),source(1,report)]}),201).preparation;
+    const finalDecision={...decision,requestId:randomUUID(),planId:replacementPlan.id,preparationId:nextPrep.id,preparationSha256:nextPrep.sha256};
+    const signed=await Promise.all([call(nextWorker,'POST',planPath+'/decision',finalDecision),call(nextWorker,'POST',planPath+'/decision',finalDecision)]);
+    assert.deepEqual(signed.map(r=>r.statusCode).sort(),[200,201]);const acceptedPlan=signed[0].json().decision;
+    assert.deepEqual(signed[1].json().decision,acceptedPlan);
+    assert.equal(expectStatus(await call(owner,'GET',planPath),200).current.decision.facts.decision,'accept');
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===scheduled.id),scheduled);
+    const real=expectStatus(await add('inspection_attempt','Actual scheduled authority visit',{inspectionId:scheduled.id,occurred:scheduledDay,inspector:'Synthetic inspector',outcome:'passed',findings:'Actual recorded pass',correctionDue:'',reference:'SYN-AUTHORITY-PASS'}),201);
+    const historical=expectStatus(await call(owner,'GET',planPath),200);assert.equal(historical.head.canPrepare,false);assert.equal(historical.current.current,false);assert.equal(historical.current.decision.id,acceptedPlan.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===real.id),real);
+
+    const secondPermit=expectStatus(await add('permit','Synthetic second job permit',{projectId:neighborJob.id,authority:'Synthetic jurisdiction',number:'',nextDate:scheduledDay,note:''}),201);
+    const secondSent=expectStatus(await step(secondPermit.id,secondPermit.version,'submitted'),200);
+    expectStatus(await step(secondPermit.id,secondSent.version,'issued',{number:'SYN-SECOND'}),200);
+    async function setupDaily(jobId:string,permitId:string,title:string){
+      const native=expectStatus(await add('inspection',title,{permitId,date:scheduledDay,inspector:'',result:''}),201);
+      const path='/projects/'+jobId+'/inspections/'+native.id+'/preinspection-plan';
+      const initial=expectStatus(await call(owner,'GET',path),200);
+      const plan=expectStatus(await call(owner,'POST',path,{...planInput,requestId:randomUUID(),expectedInspectionVersion:initial.head.inspectionVersion,expectedPermitVersion:initial.head.permitVersion}),201).plan;
+      const photo=expectStatus(await add('inspection_evidence',title+' photo',{inspectionId:native.id,observed:scheduledDay,category:'photo_reference',observation:'Actual recorded reference',reference:'SYN-PHOTO-'+title}),201);
+      const capture={requestId:randomUUID(),planId:plan.id,planSha256:plan.sha256,note:prep.note,evidence:[source(0,photo)],
+       capture:{requirementIndex:1,title:title+' report',observed:scheduledDay,reference:'SYN-REPORT-'+title,observation:'Actual recorded report'},confirmedActualReference:true};
+      expectStatus(await call(staff,'POST',path+'/capture-and-prepare',capture),404);
+      expectStatus(await call(owner,'POST',path+'/capture-and-prepare',{...capture,evidence:[source(0,originalProof)]}),409);
+      assert.equal(expectStatus(await call(owner,'GET',path),200).evidence.length,1);
+      const prepared=expectStatus(await call(owner,'POST',path+'/capture-and-prepare',capture),201).preparation;
+      assert.equal(prepared.facts.evidence[1].source.reference,capture.capture.reference);
+      assert.deepEqual(expectStatus(await call(owner,'POST',path+'/capture-and-prepare',capture),200).preparation,prepared);
+      assert.equal(expectStatus(await call(owner,'GET',path),200).evidence.length,2);
+      return {jobId,native,path,plan,prepared,photo};
+    }
+    const dailyOne=await setupDaily(project.id,permit.id,'Daily one'),dailyTwo=await setupDaily(neighborJob.id,secondPermit.id,'Daily two');
+    const daily='/preinspection-daily-review';
+    expectStatus(await call(staff,'GET',daily),404);
+    assert.ok(!expectStatus(await call(owner,'GET',daily),200).candidates.some((r:{inspectionId:string})=>[dailyOne.native.id,dailyTwo.native.id].includes(r.inspectionId)));
+    const queue=expectStatus(await call(nextWorker,'GET',daily),200).candidates;assert.ok(queue.some((r:{inspectionId:string})=>r.inspectionId===dailyOne.native.id));assert.ok(queue.some((r:{inspectionId:string})=>r.inspectionId===dailyTwo.native.id));
+    const selections=[dailyOne,dailyTwo].map((d,i)=>({projectId:d.jobId,inspectionId:d.native.id,planId:d.plan.id,planSha256:d.plan.sha256,preparationId:d.prepared.id,preparationSha256:d.prepared.sha256,decision:i?'return':'accept',note:i?'Return for corrected field evidence':'Independent evidence verified'}));
+    expectStatus(await call(owner,'POST',daily+'/review',{selections}),409);
+    const reviewedDaily=expectStatus(await call(nextWorker,'POST',daily+'/review',{selections}),200).review;
+    const dailyRequest={selections,requestId:randomUUID(),expectedSha256:reviewedDaily.sha256,confirmedInternalOnly:true};
+    await db.update(moduleWorkflowItems).set({version:dailyTwo.photo.version+1}).where(eq(moduleWorkflowItems.id,dailyTwo.photo.id));
+    expectStatus(await call(nextWorker,'POST',daily+'/apply',dailyRequest),409);
+    assert.equal(expectStatus(await call(nextWorker,'GET',dailyOne.path),200).current.decision,null);
+    await db.update(moduleWorkflowItems).set({version:dailyTwo.photo.version}).where(eq(moduleWorkflowItems.id,dailyTwo.photo.id));
+    const dailyRaces=await Promise.all([call(nextWorker,'POST',daily+'/apply',dailyRequest),call(nextWorker,'POST',daily+'/apply',dailyRequest)]);
+    assert.deepEqual(dailyRaces.map(r=>r.statusCode).sort(),[200,201]);
+    const dailyReceipt=dailyRaces[0].json().receipt;assert.deepEqual(dailyRaces[1].json().receipt,dailyReceipt);assert.equal(dailyReceipt.decisions.length,2);
+    assert.deepEqual(expectStatus(await call(nextWorker,'GET',daily+'/receipts/'+dailyRequest.requestId),200).receipt,dailyReceipt);
+    expectStatus(await call(owner,'GET',daily+'/receipts/'+dailyRequest.requestId),404);
+    for(const [d,outcome] of [[dailyOne,'accept'],[dailyTwo,'return']] as const){const current=expectStatus(await call(nextWorker,'GET',d.path),200).current;assert.equal(current.decision.facts.decision,outcome);assert.ok(dailyReceipt.decisions.some((r:{decisionId:string})=>r.decisionId===current.decision.id));}
+    const realNative=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyOne.native.id),dailyOne.native);assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyTwo.native.id),dailyTwo.native);
+
+    const returnedDaily=expectStatus(await call(owner,'GET',dailyTwo.path),200).current.decision;
+    const originalChoices=dailyTwo.prepared.facts.evidence.map((e:{requirementIndex:number;source:{id:string;version:number}})=>source(e.requirementIndex,e.source));
+    const correctionInput={planId:dailyTwo.plan.id,planSha256:dailyTwo.plan.sha256,preparationId:dailyTwo.prepared.id,preparationSha256:dailyTwo.prepared.sha256,returnId:returnedDaily.id,returnSha256:returnedDaily.sha256,evidence:originalChoices,note:'Corrected actual source after manager return'};
+    const correctedReview=dailyTwo.path+'/corrected-review',correctedSubmit=dailyTwo.path+'/corrected-submit';
+    expectStatus(await call(staff,'POST',correctedReview,correctionInput),404);
+    expectStatus(await call(owner,'POST',correctedReview,correctionInput),409);
+    const correctedPhoto=expectStatus(await add('inspection_evidence','Post-return actual corrected panel photo',{inspectionId:dailyTwo.native.id,observed:scheduledDay,category:'photo_reference',observation:'Corrected photo recorded after review',reference:'SYN-CORRECTED-DAILY-PANEL'}),201);
+    const exactCorrection={...correctionInput,evidence:[source(0,correctedPhoto),originalChoices[1]]};
+    const preparedCorrection=expectStatus(await call(owner,'POST',correctedReview,exactCorrection),200).review;
+    const correctedRequest={input:exactCorrection,requestId:randomUUID(),expectedSha256:preparedCorrection.sha256,confirmedCorrectedEvidence:true};
+    expectStatus(await call(owner,'POST',correctedSubmit,{...correctedRequest,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',dailyTwo.path),200).plans.length,1);
+    const correctedRace=await Promise.all([call(owner,'POST',correctedSubmit,correctedRequest),call(owner,'POST',correctedSubmit,correctedRequest)]);
+    assert.deepEqual(correctedRace.map(r=>r.statusCode).sort(),[200,201]);
+    const correctedReceipt=correctedRace[0].json().receipt;assert.deepEqual(correctedRace[1].json().receipt,correctedReceipt);
+    assert.deepEqual(expectStatus(await call(owner,'GET',dailyTwo.path+'/corrected-receipts/'+correctedRequest.requestId),200).receipt,correctedReceipt);
+    expectStatus(await call(nextWorker,'GET',dailyTwo.path+'/corrected-receipts/'+correctedRequest.requestId),404);
+    const afterCorrection=expectStatus(await call(owner,'GET',dailyTwo.path),200);
+    assert.equal(afterCorrection.plans.length,2);assert.equal(afterCorrection.preparations.length,2);assert.equal(afterCorrection.current.plan.facts.previousPlanId,dailyTwo.plan.id);assert.equal(afterCorrection.current.preparation.id,correctedReceipt.preparationId);assert.equal(afterCorrection.current.decision,null);
+    assert.equal(afterCorrection.current.canReview,false);assert.equal(expectStatus(await call(nextWorker,'GET',dailyTwo.path),200).current.canReview,true);
+    assert.deepEqual(afterCorrection.decisions[0],returnedDaily);
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===dailyTwo.native.id),dailyTwo.native);
+
   }finally{
     await app.close();
     if(membership){

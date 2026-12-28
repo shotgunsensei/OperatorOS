@@ -1,7 +1,7 @@
 import type {quoteRegisterMenuSelection} from '@operatoros/sdk/food-register-pricing';
 import type {FoodRegisterOrderInput} from '@/lib/auth';
 
-export type HeldAttempt={id:string;order:FoodRegisterOrderInput;quote:ReturnType<typeof quoteRegisterMenuSelection>};
+export type HeldAttempt={id:string;order:FoodRegisterOrderInput;quote:ReturnType<typeof quoteRegisterMenuSelection>;pickup?:{stopId:string;planRevision:number;slotStart:string}};
 const obj=(value:unknown):Record<string,unknown>|null=>
   value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const money=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<=999_999_999;

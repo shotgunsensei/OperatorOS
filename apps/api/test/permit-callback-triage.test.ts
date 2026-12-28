@@ -53,6 +53,23 @@ test('signed manager callback triage binds native reported version, ownership an
     const stale=check(await call(second,'GET',path),200);assert.equal(stale.state,'untriaged');assert.equal(stale.current,null);assert.equal(stale.history.length,4);
     const fresh=check(await call(second,'POST',path,{...take,requestId:randomUUID(),expectedClaimVersion:updated.version}),201).receipt;
     assert.notEqual(fresh.id,retake.id);
+    const daily='/callback-triage-work',dailyBefore=await call(second,'GET',daily);
+    assert.equal(dailyBefore.headers['cache-control'],'private, no-store');
+    assert.doesNotMatch(dailyBefore.body,/SYNTHETIC-PRIVATE|Investigate reported symptom/);
+    assert.deepEqual(check(dailyBefore,200).work.map((r:any)=>[r.claimId,r.state,r.canComplete]),[[claim.id,'in_review',true]]);
+    check(await call(staff,'GET',daily),404);assert.deepEqual(check(await call(foreign,'GET',daily),200).work,[]);
+    const otherClaim=check(await call(owner,'POST','/industry-operations',{kind:'warranty',title:'Second synthetic callback',data:{projectId:otherJob.id,reported:'2026-12-28',due:'2027-01-07',contact:'SYNTHETIC-CONTACT',note:'SYNTHETIC-NOTE',resolution:''}}),201);
+    const batchItems=[{projectId:job.id,claimId:claim.id,command:{...complete,requestId:randomUUID(),expectedClaimVersion:updated.version,previousId:fresh.id}},
+     {projectId:otherJob.id,claimId:otherClaim.id,command:{...take,requestId:randomUUID(),expectedClaimVersion:otherClaim.version,reason:'Review second callback independently.'}}];
+    check(await call(staff,'POST',daily+'/batch',{items:batchItems}),403);
+    check(await call(second,'POST',daily+'/batch',{items:[batchItems[0],{...batchItems[1],command:{...batchItems[1].command,expectedClaimVersion:otherClaim.version+1}}]}),409);
+    assert.equal(check(await call(second,'GET',path),200).state,'in_review');
+    const savedBatch=check(await call(second,'POST',daily+'/batch',{items:batchItems}),201),replayBatch=check(await call(second,'POST',daily+'/batch',{items:batchItems}),200);
+    assert.deepEqual(savedBatch.receipts.map((r:any)=>r.receipt.action),['complete','take']);
+    assert.deepEqual(replayBatch.receipts.map((r:any)=>r.receipt),savedBatch.receipts.map((r:any)=>r.receipt));
+    const current=check(await call(second,'GET',daily),200).work;assert.deepEqual(current.map((r:any)=>[r.claimId,r.state]),[[claim.id,'triaged'],[otherClaim.id,'in_review']]);
+    const [untouched]=await db.select().from(items).where(eq(items.id,otherClaim.id));assert.equal(untouched.status,'reported');assert.equal(untouched.version,otherClaim.version);
+
   }finally{
     await app.close();
     if(tenant){await db.delete(activityFeed).where(eq(activityFeed.tenantId,tenant));await db.delete(items).where(eq(items.tenantId,tenant));}

@@ -77,6 +77,17 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal((await call('POST',scope,linked)).json().id,priced.id);
     const closed=await success('POST',scope+'/cash-shift/'+newShift+'/close',{countedCents:2877,verified:true,note:'Synthetic net sale blind count'});
     assert.equal(closed.varianceCents,0);
+    const dayPath=scope+'/drawer-day-review',dayQuery='?date='+today;
+    assert.equal((await call('GET',dayPath+dayQuery,undefined,staff)).statusCode,403);
+    const foreignDay=await success('GET',dayPath+dayQuery,undefined,outsider,outsider.currentTenantId);assert.equal(foreignDay.complete,false);assert.equal(foreignDay.totals,null);
+    const originalDay=await success('GET',dayPath+dayQuery);assert.equal(originalDay.complete,true);assert.deepEqual(originalDay.totals,{drawerCount:2,receiptCount:2,itemCount:3,saleBasisCents:4750,externalTaxCents:327,cashTenderCents:5077,shortageCents:0,overageCents:0});
+    const shortShift=randomUUID();await success('POST',scope+'/cash-shift/open',{shiftId:shortShift,openingCents:1000,verified:true});
+    const incompleteDay=await success('GET',dayPath+dayQuery);assert.equal(incompleteDay.complete,false);assert.equal(incompleteDay.totals,null);assert.ok(incompleteDay.rows.some((r:any)=>r.state==='open'));assert.equal((await call('GET',dayPath+'.csv'+dayQuery+'&digest='+originalDay.digest)).statusCode,409);
+    await success('POST',scope+'/cash-shift/'+shortShift+'/close',{countedCents:950,verified:true,note:'Synthetic short blind count'});
+    const overShift=randomUUID();await success('POST',scope+'/cash-shift/open',{shiftId:overShift,openingCents:1000,verified:true});await success('POST',scope+'/cash-shift/'+overShift+'/close',{countedCents:1050,verified:true,note:'Synthetic over blind count'});
+    const dayBefore=await originals(),newDay=await success('GET',dayPath+dayQuery);assert.equal(newDay.complete,true);assert.equal(newDay.totals.drawerCount,4);assert.equal(newDay.totals.cashTenderCents,5077);assert.equal(newDay.totals.shortageCents,50);assert.equal(newDay.totals.overageCents,50);
+    const dayCsv=await call('GET',dayPath+'.csv'+dayQuery+'&digest='+newDay.digest);assert.equal(dayCsv.statusCode,200);assert.equal(dayCsv.headers['x-consignment-day-digest'],newDay.digest);assert.doesNotMatch(dayCsv.body,/PRIVATE-|Synthetic|count note/);assert.match(dayCsv.body,/day_summary,.*5077,,,,,50,50/);assert.deepEqual(await originals(),dayBefore);
+
     const pricedJournal=await success('GET',path+query);
     assert.equal(pricedJournal.totals.saleBasisCents,current.totals.saleBasisCents+1750);
     assert.equal(pricedJournal.totals.externalTaxCents,current.totals.externalTaxCents+127);
@@ -93,6 +104,24 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal(exactReturn.data.consignorShareReversalCents,600);assert.equal(exactReturn.data.shopShareReversalCents,400);
     assert.equal((await success('GET',path+query)).totals.refundCents,current.totals.refundCents+1000);
     assert.equal((await call('POST',scope+'/checkout-recovery',linked.data)).statusCode,200);
+    const ledgerPath=path+'/tender-ledger',ledgerBefore=await originals();
+    assert.equal((await call('GET',ledgerPath+query,undefined,staff)).statusCode,403);
+    const ledger=await success('GET',ledgerPath+query);
+    assert.equal(ledger.totals.listedCents,17478);assert.equal(ledger.totals.discountCents,1127);assert.equal(ledger.totals.saleBasisCents,16351);
+    assert.equal(ledger.totals.consignorSalesCents,9811);assert.equal(ledger.totals.shopSalesCents,6540);assert.equal(ledger.totals.netConsignorMovementCents,3210);assert.equal(ledger.totals.netShopMovementCents,2140);
+    assert.deepEqual(ledger.consignors,[{consignorId:seller.id,saleCents:16351,refundCents:11001,shareSalesCents:9811,shareReversalCents:6601,netShareMovementCents:3210}]);
+    const full=await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest);assert.equal(full.statusCode,200,full.body);
+    assert.equal(full.headers['x-consignment-ledger-digest'],ledger.digest);assert.doesNotMatch(full.body,/PRIVATE-|SYNTH-MANAGER|PRICE-A|Synthetic item/);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('sale_allocation,')).length,6);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('return_allocation,')).length,2);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('sale_receipt,')).length,5);
+    assert.equal((await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest,undefined,outsider,outsider.currentTenantId)).statusCode,409);
+    assert.deepEqual(await originals(),ledgerBefore);
+    const [changedStock]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,y.id));
+    await db.update(moduleWorkflowItems).set({data:{...changedStock.data,consignorShareBps:5999}}).where(eq(moduleWorkflowItems.id,y.id));
+    assert.equal((await call('GET',ledgerPath+query)).statusCode,409);assert.equal((await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest)).statusCode,409);
+    await db.update(moduleWorkflowItems).set({data:changedStock.data}).where(eq(moduleWorkflowItems.id,y.id));
+    assert.equal((await success('GET',ledgerPath+query)).digest,ledger.digest);
     await db.update(moduleWorkflowItems).set({data:{...returned.data,consignorShareReversalCents:6000}}).where(eq(moduleWorkflowItems.id,returned.id));
     assert.equal((await call('GET',path+query)).statusCode,409);
   } finally {

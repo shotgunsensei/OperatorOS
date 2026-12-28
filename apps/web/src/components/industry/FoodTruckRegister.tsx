@@ -9,21 +9,28 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, ty
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup, type FoodReceiptHistoryQuery, type FoodReceiptHistorySummary } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup, type FoodReceiptHistoryQuery, type FoodReceiptHistorySummary, type FoodHeldCorrectionInput, type FoodHeldCorrectionRecorded, type FoodHeldCorrectionCancelled } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import {verifyOriginalReceipt} from '@/lib/food-receipt-print';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
+import FoodTruckPartialCash from './FoodTruckPartialCash';
 import CashDenominationCounter from './CashDenominationCounter';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
+import FoodTruckPaidWaste from './FoodTruckPaidWaste';
 import FoodTruckVoidReviews from './FoodTruckVoidReviews';
 import FoodTruckStationDayClose from './FoodTruckStationDayClose';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
+import FoodTruckShiftJournal from './FoodTruckShiftJournal';
+import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
+import FoodTruckVoidRequest,{FoodTruckVoidRequestDesk} from './FoodTruckVoidRequest';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckDiscountRequest from './FoodTruckDiscountRequest';
+import FoodTruckHeldCorrection from './FoodTruckHeldCorrection';
+import {readCorrectionMarker,retainCorrectionMarker,clearCorrectionMarker,verifyCorrectionOutcome,type CorrectionMarker} from './food-held-correction-recovery';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
@@ -34,6 +41,7 @@ import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruc
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
 import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
 import { readWorkspaceOfflineStatus, resumeWorkspaceOfflineDrawer } from './food-offline-recovery';
+import FoodTruckOfflineRecovery from './FoodTruckOfflineRecovery';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 import {foodVoidMarkerKey,readFoodVoidMarker,exactFoodVoidReceipt,currentFoodVoidOutcome,type FoodVoidBasis} from './food-exact-ticket-void';
@@ -150,6 +158,9 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         :<>
           {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckVoidRequestDesk key={'void-requests:'+station.activeDrawer.id} tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckPartialCash key={'partial:'+station.activeDrawer.id}
+            tenant={tenantId} station={station.id} drawer={station.activeDrawer.id}/>}
           <p role="status">Only the assigned cashier can take orders on this register.</p>
         </>}
     </>)}
@@ -348,6 +359,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&!closedReceipt&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
+        {canManage&&<FoodTruckPaidWaste key={'waste-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
         <FoodTruckCashRefunds key={station+':'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} manager={canManage&&!closedReceipt} onRecorded={refreshRefundStatus}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
@@ -357,6 +369,8 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <p>Counted {usd(shift.countedCents)} · Expected {usd(shift.expectedCents)} · {shift.varianceCents===0?'Balanced':
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
+        {canManage&&<FoodTruckShiftJournal key={tenant+station+shift.drawerId} tenant={tenant} station={station} drawer={shift.drawerId}/>}
+        {canManage&&<FoodTruckShiftHandoff key={tenant+station+shift.drawerId+':custody'} tenant={tenant} station={station} drawer={shift.drawerId}/>}
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId} summarySealedAt={canManage?shift.closedAt:undefined}
           summaryRevision={handoffRevisions[shift.drawerId]} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)}/>
@@ -528,7 +542,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
 }
 
 function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:string;actor:string;station:string}) {
-  const [offered,setOffered]=useState<'ready'|'pending'|null>(null);
+  const [offered,setOffered]=useState<'ready'|'pending'|'used'|null>(null);
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -539,6 +553,7 @@ function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:st
     return()=>abort.abort();
   },[tenant,drawer]);
   if(!offered)return null;
+  if(offered==='used')return <FoodTruckOfflineRecovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>;
   if(offered==='pending')return <div>
     <p role="status">An offline test drawer is already pending. Return to the original browser to reconcile it. Do not collect cash again or clear browser storage.</p>
     <button type="button" style={button} disabled={busy} onClick={async()=>{
@@ -548,6 +563,7 @@ function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:st
       catch{setBusy(false);setFailed(true);}
     }}>Resume original offline test drawer</button>
     {failed&&<p role="alert">The original local drawer could not be verified. Ask a manager to reconcile it; do not collect cash again or open another drawer.</p>}
+    <FoodTruckOfflineRecovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>
   </div>;
   const open=async()=>{
     if(busy)return;
@@ -678,11 +694,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
   const [cashTip,setCashTip]=useState('');
-  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(null);
+  const scheduledKey='food-native-pickup-hold:'+tenant+':'+stationId+':'+drawer.id;
+  const [scheduledUnreadable,setScheduledUnreadable]=useState(false);
+  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{const raw=sessionStorage.getItem(scheduledKey);if(!raw)return null;const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')return null;return m;}catch{return null;}});
+  useEffect(()=>{try{const raw=sessionStorage.getItem(scheduledKey);if(raw){const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')setScheduledUnreadable(true);else setSaveAttempt(m);}}catch{setScheduledUnreadable(true);}},[scheduledKey]);
+  const [pickupChoices,setPickupChoices]=useState<{planRevision:number;choices:{start:string;end:string;limit:number}[]}|null>(null);
+  const [pickupSlot,setPickupSlot]=useState('');
+  useEffect(()=>{setPickupChoices(null);setPickupSlot('');},[stopContext?.stopId,stopContext?.planRevision]);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
   const [retryCashReference,setRetryCashReference]=useState<string|null>(null);
   const [voidRecovery,setVoidRecovery]=useState<VoidRecovery>(()=>loadVoidRecovery(tenant,stationId,drawer.id));
-  const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable;
+  const [correctionRecovery,setCorrectionRecovery]=useState(()=>readCorrectionMarker(tenant,stationId,drawer.id));
+  const correctionBlocked=!!correctionRecovery.marker||correctionRecovery.blocked;
+  const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable||correctionBlocked;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
@@ -697,6 +721,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const movementPending=movement.pending;
   const movementBlocked=!!movementPending||movement.unreadable;
   const [closePending,setClosePending]=useState<number|null>(recoveredClose?.countedCents??null);
+  const [blindReview,setBlindReview]=useState<Awaited<ReturnType<typeof api.reviewBlindClose>>|null>(null);
+  const [blindCountEpoch,setBlindCountEpoch]=useState(0);
+  const [blindRequested,setBlindRequested]=useState(!!recoveredClose?.reviewBasis);
   const [countedCash,setCountedCash]=useState(recoveredClose?(recoveredClose.countedCents/100).toFixed(2):'');
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
@@ -787,10 +814,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     return true;
   }
   function clearHeldDraft() {
+    if(saveAttempt?.pickup){try{sessionStorage.removeItem(scheduledKey);}catch{setScheduledUnreadable(true);}}
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
+    if(attempt?.pickup){void hold();return;}
     if(!attempt||operation.current||recovery.command||recovery.unreadable||voidBlocked||closing||closePending!==null)return;
     setNotice('');
     void run(async()=>{
@@ -822,37 +851,54 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       const uuid=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
       if(!uuid(s.stopId)||!uuid(s.menuId)||!Number.isSafeInteger(s.planRevision)||s.planRevision<1||typeof s.title!=='string'||
         !Number.isFinite(Date.parse(s.windowStart))||!Number.isFinite(Date.parse(s.windowEnd))||s.windowStart>=s.windowEnd)throw Error('Could not verify the exact reviewed stop.');
-      setStopContext(s);setStopInvalid(false);setNotice('Reviewed stop selected. New tickets are checked against its exact scheduled menu; pickup slots are still assigned separately.');
+      setStopContext(s);setStopInvalid(false);setNotice('Reviewed stop selected. New tickets are checked against its exact scheduled menu; choose a pickup slot when holding a scheduled pickup ticket.');
       if(menu?.id!==s.menuId)refreshMenu();
     });
   }
-  async function hold(cashTrigger?:HTMLButtonElement) {
-    if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+  async function loadPickupChoices(){
+    if(!stopContext||stopMenuMismatch||saveAttempt)return;
+    await run(async()=>{const desk=await api.pickupAllocations(tenant,stopContext.stopId,stationId);
+      if(getActiveTenantId()!==tenant||!desk.canAllocate||desk.planRevision!==stopContext.planRevision)throw Error('The exact reviewed pickup plan changed. Reload the stop.');
+      setPickupChoices({planRevision:desk.planRevision,choices:desk.choices});setPickupSlot('');});
+  }
+  async function hold(cashTrigger?:HTMLButtonElement,slot?:string) {
+    if(scheduledUnreadable||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+    if(slot&&(!stopContext||!pickupChoices||channel!=='pickup'||pickupChoices.planRevision!==stopContext.planRevision||!pickupChoices.choices.some(c=>c.start===slot)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
     let attempt=saveAttempt;
     if(!attempt){
+      if(!menu)return;
       const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line),...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
-      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order)};}
+      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};if(attempt.pickup)sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));}
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
     const original=attempt;
-    const directCash=!!cashTrigger&&!saveAttempt;
+    const directCash=!!cashTrigger&&!saveAttempt&&!original.pickup;
     await run(async()=>{
       setNotice('');setSaveAttempt(original);
       let held:FoodRegisterOrder|null=null;
       try {
-        const order=await api.create(tenant,drawer.id,original.id,original.order);
+        if(original.pickup){
+          const p=original.pickup,r=await api.createPickupPreorder(tenant,p.stopId,stationId,drawer.id,original.id,{order:original.order,planRevision:p.planRevision,slotStart:p.slotStart,reviewed:true});
+          if(getActiveTenantId()!==tenant||r.commandId!==original.id||r.orderId!==original.id||r.stationId!==stationId||r.drawerId!==drawer.id||r.stopId!==p.stopId||
+            r.allocation.action!=='allocate'||r.allocation.revision!==1||r.allocation.planRevision!==p.planRevision||r.allocation.localStart!==p.slotStart)throw Error('Original held pickup slot not confirmed. Retry the same reference.');
+        }
+        const order=original.pickup?await api.order(tenant,drawer.id,original.id):await api.create(tenant,drawer.id,original.id,original.order);
         if(getActiveTenantId()!==tenant||!exactHeldQuote(order,original,stationId,drawer.id))
           throw new Error('Could not verify this exact held ticket. Keep the original draft and check again.');
         const stillHeld=!order.voidedAt&&order.remainingCents>0;
         setOrders(value=>stillHeld?[order,...value.filter(o=>o.id!==original.id)]:value.filter(o=>o.id!==original.id));
+        if(original.pickup){sessionStorage.removeItem(scheduledKey);setNotice('Held pickup ticket and reviewed slot saved together. No cash recorded.');}
         clearHeldDraft();
         if(stillHeld)held=order;
         if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
-        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT'||reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAPACITY'||reason==='REGISTER_NATIVE_CAP_SCOPE')setSaveAttempt(null);
+        if(['REGISTER_MENU_CHANGED','REGISTER_INVALID_ORDER','REGISTER_ITEM_SOLD_OUT','REGISTER_STOP_MENU_CHANGED','REGISTER_NATIVE_CAPACITY','REGISTER_NATIVE_CAP_SCOPE','PICKUP_ALLOCATION_FULL','PICKUP_ALLOCATION_PLAN','PICKUP_ALLOCATION_MENU','PICKUP_ALLOCATION_OFFLINE'].includes(String(reason))){
+          if(original.pickup){sessionStorage.removeItem(scheduledKey);setPickupChoices(null);setPickupSlot('');}
+          setSaveAttempt(null);
+        }
         if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAP_SCOPE'&&stopContext||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
         throw error;
@@ -927,6 +973,34 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setTicket(current);
       if(current.version!==selection.version||current.remainingCents!==selection.remainingCents)
         setNotice('This ticket changed. Check the current balance before taking cash.');
+    });
+  }
+  async function finishCorrection(marker:CorrectionMarker,value:FoodHeldCorrectionRecorded|FoodHeldCorrectionCancelled){
+    const outcome=verifyCorrectionOutcome(value,marker);
+    if(!outcome||getActiveTenantId()!==tenant)throw Error('Could not verify the exact original correction. Keep its saved reference.');
+    clearCorrectionMarker(marker);setCorrectionRecovery({marker:null,blocked:false});setTicket(null);setCashValue('');setChange(null);onCloseChange();
+    await reloadHeldOrders();setNotice(outcome==='cancelled'?'Original uncertain correction was cancelled; its delayed command cannot replace the ticket. Review the refreshed held list.':
+      outcome==='different-replacement'?'A different correction replaced the original ticket. Review the refreshed held list before taking cash.':
+        'Corrected replacement held. Original ticket was superseded atomically; no cash was recorded.');
+  }
+  function beginCorrection(input:FoodHeldCorrectionInput){
+    if(!ticket||ticket.version!==input.expectedVersion||ticket.remainingCents!==ticket.quote.totalCents||voidBlocked||recovery.command||recovery.unreadable||closing||closePending!==null||operation.current)return;
+    const marker:CorrectionMarker={tenant,station:stationId,drawer:drawer.id,originalId:ticket.id,commandId:crypto.randomUUID(),expectedVersion:input.expectedVersion,expectedTotalCents:input.expectedTotalCents};
+    void run(async()=>{
+      try{retainCorrectionMarker(marker);}catch(error){setCorrectionRecovery(readCorrectionMarker(tenant,stationId,drawer.id));throw error;}
+      setCorrectionRecovery({marker,blocked:false});setNotice('');onCloseChange();
+      const result=await api.replaceHeld(tenant,drawer.id,marker.originalId,marker.commandId,input);
+      await finishCorrection(marker,result);
+    });
+  }
+  function recoverCorrection(cancel=false){
+    const marker=correctionRecovery.marker;if(!marker||operation.current||getActiveTenantId()!==tenant)return;
+    void run(async()=>{
+      if(cancel){const result=await api.cancelHeldCorrection(tenant,drawer.id,marker.originalId,marker.commandId,marker.expectedVersion);await finishCorrection(marker,result);return;}
+      const result=await api.heldCorrection(tenant,drawer.id,marker.originalId,marker.commandId);
+      if(result.state==='replaced'||result.state==='cancelled'){await finishCorrection(marker,result);return;}
+      if(result.originalId!==marker.originalId||result.drawerId!==marker.drawer||result.stationId!==marker.station)throw Error('Original correction identity changed.');
+      setNotice('No replacement is confirmed at this check. Cancel the original command to safely prevent a delayed replacement before resuming work.');
     });
   }
   async function refreshHeldOrder(orderId:string) {
@@ -1079,7 +1153,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
     });
   }
-  const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count});
+  const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count,
+    ...((recoveredClose?.reviewBasis??blindReview?.basis)?{reviewBasis:recoveredClose?.reviewBasis??blindReview?.basis}:{})});
+  async function prepareBlindClose(){
+    if(operation.current||closing||closePending!==null||getActiveTenantId()!==tenant)return;
+    setBlindRequested(true);setBlindReview(null);setCountedCash('');setBlindCountEpoch(n=>n+1);
+    await run(async()=>{
+      const review=await api.reviewBlindClose(tenant,drawer.id);
+      if(getActiveTenantId()!==tenant||review.drawerId!==drawer.id||!/^[a-f0-9]{64}$/.test(review.basis)||
+        !Number.isSafeInteger(review.heldTickets)||review.heldTickets<0||review.ready!==(review.heldTickets===0&&!review.offlinePending))
+        throw Error('The exact drawer close review could not be verified.');
+      setBlindReview(review);
+    });
+  }
   function showExactDrawerClose(record:FoodRegisterCloseReceipt,count:number){
     if(getActiveTenantId()!==tenant||!exactDrawerCloseReceipt(record,closingMarker(count)))
       throw new Error('Could not verify this exact drawer close. Check the saved closing count.');
@@ -1094,7 +1180,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||movementBlocked||saveAttempt||
-      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0)))return;
+      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
     if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
@@ -1107,8 +1193,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       const basis=closingMarker(count);
       sessionStorage.setItem(drawerCloseMarkerKey(tenant,stationId),JSON.stringify(basis));
       setClosePending(count);onCloseChange();
-      try{showExactDrawerClose(await api.close(tenant,drawer.id,count),count);}
+      try{showExactDrawerClose(await api.close(tenant,drawer.id,count,basis.reviewBasis),count);}
       catch(error){
+        if(code(error)==='REGISTER_DRAWER_CLOSE_REVIEW_CHANGED'){
+          sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));setClosePending(null);setBlindReview(null);setBlindRequested(true);setCountedCash('');setBlindCountEpoch(n=>n+1);onCloseChange();throw error;
+        }
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
           sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));
           setClosePending(null);onCloseChange();
@@ -1149,7 +1238,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function voidTicket(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidRecovery.unreadable||getActiveTenantId()!==tenant)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidRecovery.unreadable||correctionBlocked||getActiveTenantId()!==tenant)return;
     const reason=text(new FormData(e.currentTarget),'voidReason').trim();
     if(!reason||reason.length>240){setFault('Enter why this ticket should be voided.');return;}
     const pending=voidRecovery.marker;
@@ -1229,6 +1318,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
     {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
       <FoodTruckDiscountDesk tenant={tenant} drawer={drawer.id} onApplied={discountApplied}/>}
+    {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<FoodTruckVoidRequestDesk tenant={tenant} drawer={drawer.id} refresh={()=>void reloadHeldOrders()}/>}
     {notice&&<p role="status">{notice}</p>}
     {fault&&<p role="alert">{fault}</p>}
     {recovery.unreadable&&<p role="alert">This tab cannot verify its last cash command. Do not take another payment; check this drawer’s original receipts.</p>}
@@ -1238,6 +1328,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {retryCashReference===recovery.command.command.operationId&&<button type="button" style={button} disabled={busy}
         onClick={()=>void run(()=>checkOriginalCash(recovery.command!,true))}>Retry original cash posting {usd(recovery.command.command.receivedCents)}</button>}
     </div>}
+    {correctionRecovery.blocked&&<p role="alert">This tab cannot verify its saved correction command. Do not take cash or close this drawer; ask a manager to review the original held tickets.</p>}
+    {correctionRecovery.marker&&<section aria-label="Original held correction recovery" style={section}>
+      <h3>Original correction unconfirmed</h3><p>Do not take payment on the original ticket. Check the server for its exact saved outcome, or cancel the unconfirmed command before continuing.</p>
+      <button type="button" style={button} disabled={busy} onClick={()=>recoverCorrection()}>Check original held correction</button>
+      <button type="button" style={button} disabled={busy} onClick={()=>recoverCorrection(true)}>Cancel unconfirmed correction</button>
+    </section>}
     {voidRecovery.unreadable&&<p role="alert">This tab cannot verify its original void command. Ask a manager to review this drawer before taking cash or closing.</p>}
     {voidRecovery.marker&&<section aria-label="Original unpaid void recovery" style={section}>
       <h3 style={{margin:0}}>Original unpaid void unconfirmed</h3>
@@ -1266,6 +1362,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
+      {canManage&&<FoodTruckPaidWaste key={'waste-'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id}/>}
       {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
@@ -1277,6 +1374,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <p style={{margin:0}}>{line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}</p>
         {!!line.modifiers?.length&&<p style={{margin:0}}>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</p>}
       </div>)}
+      {ticket.remainingCents<ticket.quote.totalCents&&<FoodTruckPartialCash key={ticket.id+':'+ticket.version}
+        tenant={tenant} station={stationId} drawer={drawer.id} ticket={ticket}/>}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} disabled={busy} onChange={e=>setCashValue(e.target.value)} required/></label>
         <div role="group" aria-label="Quick cash tender" style={{...tiles,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,92px),1fr))'}}>
@@ -1293,7 +1392,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </form>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
+        <FoodTruckHeldCorrection key={'correction:'+ticket.id+':'+ticket.version} tenant={tenant} station={stationId} drawer={drawer.id} ticket={ticket} menu={menu} disabled={busy} onCommit={beginCorrection}/>}
+      {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
         <FoodTruckDiscountRequest key={ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} order={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
+      {ticket.remainingCents===ticket.quote.totalCents&&<FoodTruckVoidRequest key={'void-request:'+ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} ticket={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>
         <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
           <label>Void reason<input name="voidReason" style={input} required maxLength={240}/></label>
@@ -1431,6 +1533,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           value={cashTip} disabled={busy||!!saveAttempt} onChange={e=>setCashTip(e.currentTarget.value)}/></label>
         <p>Enter a cash tip only if the customer requests it. Leave blank for no tip. The tip is separate from tax; holding the ticket does not record cash.</p>
         <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
+        {channel==='pickup'&&stopContext&&!saveAttempt&&<section aria-label="Scheduled pickup hold" style={section}>
+          <p>Hold this exact pickup ticket and one reviewed pickup window together. No cash or kitchen admission is recorded.</p>
+          <button type="button" style={button} disabled={busy||stopMenuMismatch} onClick={()=>void loadPickupChoices()}>Load reviewed pickup windows</button>
+          {pickupChoices&&<><label>Reviewed pickup window<select style={input} value={pickupSlot} disabled={busy} onChange={e=>setPickupSlot(e.target.value)}><option value="">Choose a window</option>{pickupChoices.choices.map(c=><option key={c.start} value={c.start}>{c.start} to {c.end}</option>)}</select></label>
+            <button type="button" style={primary} disabled={busy||!pickupSlot||!!choice||!pendingLoaded||unavailableInCart||outdatedDraft||stopMenuMismatch||scheduledUnreadable} onClick={()=>void hold(undefined,pickupSlot)}>Hold pickup and reserve reviewed window</button></>}
+        </section>}
         {saveAttempt&&<p role="status">The hold is unconfirmed. Check for the original ticket before ringing it again.</p>}
         <div style={row}>
           {saveAttempt&&<button type="button" style={button} disabled={busy} onClick={checkOriginalHold}>Check original hold</button>}
@@ -1440,6 +1548,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </div>
       </section>}
     </div>}
+    {scheduledUnreadable&&<p role="alert">Saved scheduled pickup reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
       <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
       {heldRead==='loading'&&<p role="status">Checking this drawer’s held tickets…</p>}
@@ -1479,12 +1589,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </form>
     </details>}
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
-      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id}
-        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
+      {closePending===null&&<section aria-label="Blind close readiness" style={{...section,gap:8}}>
+        <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
+        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||cart.length>0}
+          onClick={()=>void prepareBlindClose()}>{blindReview?'Refresh blind close review':'Prepare blind close'}</button>
+        {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
+        {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
+      </section>}
+      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
+        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
-        value={countedCash} readOnly={closePending!==null||voidBlocked} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
+        value={countedCash} readOnly={closePending!==null||voidBlocked||(blindRequested&&!blindReview?.ready)} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
+      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}

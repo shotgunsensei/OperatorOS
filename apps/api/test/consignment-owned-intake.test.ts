@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {db,databasePool} from '../src/db.js';
 import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
@@ -30,7 +31,11 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',403,'',owned('OWN-REF-1'),clerk);await call('POST',404,'',owned('OWN-REF-1'),other,tenant);
     const party=await call('POST',201,'',post('consignor',{reference:'SYN-CONSIGNOR'}));
     const stock=(sku:string)=>post('stock_item',{consignorId:party.id,sku,askingPriceCents:1500,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
-    await call('POST',201,'',stock('CONSIGNED-A'));
+    const consigned=await call('POST',201,'',stock('CONSIGNED-A'));
+    const oldCatalog=process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION;delete process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION;
+    const catalogPath='/received-catalog-correction',command={stockId:consigned.id,version:consigned.version,sku:'CONSIGNED-A',originalTitle:consigned.title,originalAskingCents:1500,title:'Corrected jacket',askingCents:1501,reference:'CORRECT-CAT-1',reason:'Verified original receiving transcription'},catalog={correction:command,reviewed:true};
+    let corrected;try{await call('POST',409,catalogPath,catalog);process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION='1';await call('POST',403,catalogPath,catalog,clerk);await call('POST',409,catalogPath,catalog,other,other.currentTenantId);await call('POST',409,catalogPath,{...catalog,correction:{...command,version:2}});corrected=await call('POST',201,catalogPath,catalog);assert.equal(corrected.askingCents,1501);assert.equal(corrected.newVersion,2);const current=(await call('GET',200)).records.find((r:any)=>r.id===consigned.id);assert.equal(current.title,'Corrected jacket');assert.deepEqual(current.data,{...consigned.data,askingPriceCents:1501});delete process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION;assert.deepEqual(await call('GET',200,catalogPath+'/receipt?reference=CORRECT-CAT-1'),corrected);assert.deepEqual(await call('POST',200,catalogPath,catalog),corrected);await call('GET',404,catalogPath+'/receipt?reference=CORRECT-CAT-1',undefined,other,other.currentTenantId);process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION='1';const reverse={...command,version:2,originalTitle:command.title,originalAskingCents:1501,title:command.originalTitle,askingCents:1500,reference:'CORRECT-CAT-2'};await call('POST',201,catalogPath,{correction:reverse,reviewed:true});}finally{if(oldCatalog===undefined)delete process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION;else process.env.OPERATOROS_CONSIGNMENT_RECEIVED_CATALOG_CORRECTION=oldCatalog;}
+    const floor=await call('PATCH',200,'/'+consigned.id,{expectedVersion:3,status:'on_floor'});
     await call('POST',409,'',owned('COLLISION',[line('OWN-WOULD-BE-NEW'),line('CONSIGNED-A')]));
     assert.equal((await call('GET',200)).records.filter((r:{kind:string})=>r.kind.startsWith('owned_')).length,0);
     const created=await call('POST',201,'',owned('OWN-REF-1'));
@@ -43,23 +48,64 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',400,'',post('owned_stock_item',{sku:'BYPASS'}));
     assert.equal((await call('GET',200,'',undefined,clerk)).records.some((r:{kind:string})=>r.kind.startsWith('owned_')),false);
     const first=items.find((r:{data:{sku:string}})=>r.data.sku==='OWN-A');
+    const tag=(r:{id:string;version:number;data:{sku:string}},version=r.version)=>({id:r.id,version,sku:r.data.sku});
+    const firstTag=tag(first),tagPath='/owned-tag-reprint';
+    const custodyTag=await call('POST',200,tagPath,firstTag);
+    assert.deepEqual(custodyTag,{id:first.id,version:1,sku:'OWN-A',title:first.title,ownership:'shop_owned',bin:'RECV/A1',condition:'good',checkoutAllowed:false});
+    await call('POST',403,tagPath,firstTag,clerk);await call('POST',409,tagPath,firstTag,other,other.currentTenantId);
+    await call('POST',409,'/tag-reprint',firstTag);await call('POST',409,tagPath,tag(first,2));
+    const mixed={format:'thermal',reviewed:true,selection:[{...tag(floor),ownership:'consigned',askingCents:1500},{...firstTag,ownership:'shop_owned'}]};
+    const mixedTags=await call('POST',200,'/mixed-tag-print-batch',mixed);assert.equal(mixedTags.lines.length,2);assert.equal(mixedTags.lines[0].askingCents,1500);assert.equal(mixedTags.lines[0].ownership,'consigned');assert.deepEqual(mixedTags.lines[1],custodyTag);
+    await call('POST',403,'/mixed-tag-print-batch',mixed,clerk);await call('POST',409,'/mixed-tag-print-batch',mixed,other,other.currentTenantId);await call('POST',400,'/mixed-tag-print-batch',{...mixed,selection:[mixed.selection[0],{...mixed.selection[1],askingCents:2000}]});await call('POST',409,'/mixed-tag-print-batch',{...mixed,selection:[{...mixed.selection[0],askingCents:1499},mixed.selection[1]]});
+    const duplicate=await db.insert(moduleWorkflowItems).values({id:randomUUID(),tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',status:'on_floor',
+      title:'Synthetic ambiguous consignment',data:{...stock('OWN-A').data,sku:' own-a '}}).returning();
+    await call('POST',409,tagPath,firstTag);await call('POST',409,'/tag-reprint',{id:duplicate[0].id,version:1,sku:' own-a '});await call('POST',409,'/mixed-tag-print-batch',mixed);
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicate[0].id));
+    const [originalAcquisition]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,created.id));
+    await db.update(moduleWorkflowItems).set({data:{...originalAcquisition.data,receiptRows:'[]'}}).where(eq(moduleWorkflowItems.id,created.id));
+    await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
+
     const movement=(reference:string,action:string,version:number,status:string,bin:string,condition:string,destination:string,nextCondition:string)=>post('owned_stock_movement',{stockId:first.id,intakeId:created.id,expectedVersion:version,expectedStatus:status,expectedBin:bin,expectedCondition:condition,action,destination,condition:nextCondition,reference,reason:'Physically verified synthetic stock action',verified:true});
     const move=movement('MOVE-OWN-1','move',1,'received','RECV/A1','good','SHOP/B2','good');
     await call('POST',403,'',move,clerk);await call('POST',404,'',move,other,other.currentTenantId);
     const moved=await call('POST',201,'',move);assert.equal(moved.data.newVersion,2);assert.equal(moved.data.newStatus,'received');
+    await call('POST',409,tagPath,firstTag);assert.equal((await call('POST',200,tagPath,tag(first,2))).bin,'SHOP/B2');
     await call('POST',409,'',movement('STALE','move',1,'received','RECV/A1','good','SHOP/B3','good'));
-    const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');
-    const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');
-    const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');
+    const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');await call('POST',409,tagPath,tag(first,3));
+    const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');assert.equal((await call('POST',200,tagPath,tag(first,4))).condition,'fair');
+    const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');await call('POST',409,tagPath,tag(first,5));
     await call('PATCH',409,'/'+moved.id,{expectedVersion:1,title:'Rewrite'});
     const final=(await call('GET',200)).records.find((r:{id:string})=>r.id===first.id);assert.equal(final.status,'retired');assert.equal(final.data.intakeBinCode,'RECV/A1');assert.equal(final.data.intakeCondition,'good');assert.equal(final.data.acquisitionCostCents,400);assert.equal(final.data.askingPriceCents,2000);
     await call('POST',409,'',movement('RETIRED-MOVE','move',5,'received','SHOP/B4','fair','SHOP/B5','fair'));
     delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;
+    const retained=items.find((r:{data:{sku:string}})=>r.data.sku==='OWN-B');assert.equal((await call('POST',200,tagPath,tag(retained))).checkoutAllowed,false);
     const originalMove=await call('POST',200,'',move);assert.equal(originalMove.id,moved.id);
     const replay=await call('POST',200,'',owned('OWN-REF-1'));assert.equal(replay.id,created.id);
     await call('POST',409,'',owned('OWN-REF-1',[line('OWN-C')]));
     const after=await call('GET',200);assert.equal(after.records.filter((r:{kind:string})=>r.kind==='owned_stock_item').length,2);assert.equal(after.records.filter((r:{kind:string})=>r.kind==='stock_item').length,1);
     assert.equal(after.records.some((r:{kind:string})=>r.kind==='period_statement'||r.kind==='recorded_cart'||r.kind==='recorded_batch_payout'),false);
+    process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
+    const batchAcquisition=await call('POST',201,'',owned('OWN-BATCH-ACQ',[line('BATCH-A'),line('BATCH-B'),line('BATCH-C')]));
+    const batchItems=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);
+    const batch={reference:'OWN-BULK-MOVE',action:'move',destination:'SHOP/BULK',reason:'Physically reviewed synthetic group',verified:true,selection:batchItems.map((r:any)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition}))};
+    await call('POST',403,'/owned-movement-batch',batch,clerk);await call('POST',409,'/owned-movement-batch',batch,other,other.currentTenantId);
+    await call('POST',409,'/owned-movement-batch',{...batch,selection:[batch.selection[0],{...batch.selection[1],expectedVersion:9},batch.selection[2]]});
+    const noMove=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);assert.ok(noMove.every((r:any)=>r.version===1&&r.data.binCode==='RECV/A1'));
+    const custodyBatch=(rows:any[])=>({intakeId:batchAcquisition.id,selection:rows.map(r=>tag(r)),reviewed:true});
+    const initialLabels=await call('POST',200,'/owned-tag-print-batch',custodyBatch(batchItems));assert.equal(initialLabels.lines.length,3);assert.ok(initialLabels.lines.every((line:any)=>line.ownership==='shop_owned'&&line.checkoutAllowed===false&&!Object.hasOwn(line,'askingCents')&&!Object.hasOwn(line,'acquisitionCostCents')));
+    await call('POST',403,'/owned-tag-print-batch',custodyBatch(batchItems),clerk);await call('POST',409,'/owned-tag-print-batch',custodyBatch(batchItems),other,other.currentTenantId);
+    await call('POST',409,'/owned-tag-print-batch',{...custodyBatch(batchItems),intakeId:created.id});
+    const group=await call('POST',201,'/owned-movement-batch',batch);assert.equal(group.records.length,3);
+    const groupItems=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===batchAcquisition.id);assert.ok(groupItems.every((r:any)=>r.version===2&&r.data.binCode==='SHOP/BULK'&&r.data.intakeBinCode==='RECV/A1'&&r.data.acquisitionCostCents===400&&r.data.askingPriceCents===2000));
+    await call('POST',409,'/owned-tag-print-batch',custodyBatch(batchItems));assert.ok((await call('POST',200,'/owned-tag-print-batch',custodyBatch(groupItems))).lines.every((r:any)=>r.bin==='SHOP/BULK'));
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;
+    assert.deepEqual((await call('POST',200,'/owned-movement-batch',batch)).records,group.records);
+    await call('POST',409,'/owned-movement-batch',{...batch,selection:batch.selection.slice(0,2)});
+    const quarantineBatch={...batch,reference:'OWN-BULK-HOLD',action:'quarantine',destination:'HOLD/BULK',selection:groupItems.map((r:any)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition}))};
+    await call('POST',409,'/owned-movement-batch',quarantineBatch);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
+    const groupHold=await call('POST',201,'/owned-movement-batch',quarantineBatch);assert.ok(groupHold.records.every((r:any)=>r.newStatus==='quarantined'&&r.condition==='needs_review'));await call('POST',409,'/owned-tag-print-batch',custodyBatch(groupItems.map((r:any)=>({...r,version:r.version+1}))));
+    assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
+
   }finally{
     if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;else process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE=old;
     await app?.close();for(const p of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,p.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,p.currentTenantId));await cleanupUser(p.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();

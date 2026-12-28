@@ -4,6 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import ConsignmentDrawerRecount from './ConsignmentDrawerRecount';
 import ConsignmentDrawerSourceReview from './ConsignmentDrawerSourceReview';
+import ConsignmentDailyDrawerReview from './ConsignmentDailyDrawerReview';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -113,6 +114,7 @@ function DrawerReviewDesk({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   },[tenantId,offset,refresh]);
   return <section aria-label="Drawer discrepancy reviews" style={panel}>
     <h2>Drawer discrepancy reviews</h2>
+    <ConsignmentDailyDrawerReview key={'daily:'+tenantId} tenantId={tenantId}/>
     <ConsignmentDrawerSourceReview key={tenantId} tenantId={tenantId}/>
     <p>Review nonzero variances on already sealed drawer counts. A review preserves the original count and only records what the manager could verify.</p>
     <button type="button" style={buttonStyles.secondary} onClick={()=>setRefresh(n=>n+1)}>Reload drawer discrepancies</button>

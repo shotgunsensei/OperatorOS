@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
@@ -17,6 +18,10 @@ const command=z.discriminatedUnion('action',[
   z.object({...keys,action:z.literal('correct'),memberId:id,state:z.enum(['present','absent']),
     previousId:id,reason:z.string().trim().min(3).max(180)}).strict(),
 ]);
+const rollCall=z.object({...keys,confirmed:z.literal(true),entries:z.array(z.object({memberId:id,previousId:id.nullable(),
+  state:z.enum(['present','absent','unmarked'])}).strict()).max(200)}).strict();
+const rollCallKind='church_group_roll_call_close';
+const rollCallDigest=(input:z.infer<typeof rollCall>)=>createHash('sha256').update(JSON.stringify({...input,entries:[...input.entries].sort((a,b)=>a.memberId.localeCompare(b.memberId))})).digest('hex');
 const release=z.object({groupId:id,groupVersion:version,memberId:id,memberVersion:version,approvedRequestId:id,
   approvedRequestVersion:version,requestId:id,reason:z.enum(['member-request','assignment-ended']),confirmed:z.literal(true)}).strict();
 const releaseKind='church_small_group_roster_release';
@@ -235,6 +240,60 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
       return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
+  // Finish the actual meeting roll call in one transaction, never deriving
+  // attendance from intent or marking a silent/unobserved member absent.
+  app.post(base+'/close-roll-call',{...opts,bodyLimit:32768},async(request,reply)=>{
+    try{
+      const actor=auth(request),input=rollCall.parse(request.body),digest=rollCallDigest(input);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);await assignedGroup(tx,actor,input.groupId);
+        const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,rollCallKind),
+          eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
+        const receipt=(row:typeof items.$inferSelect)=>({receiptId:row.id,groupId:row.data.groupId,meetingId:row.data.meetingId,
+          requestId:row.data.requestId,meetingVersion:row.data.meetingVersion,resultVersion:row.data.resultVersion,
+          present:row.data.present,absent:row.data.absent,unmarked:row.data.unmarked});
+        if(prior){
+          if(prior.data.digest!==digest)throw conflict('This exact roll call reference was already used.');
+          return receipt(prior);
+        }
+        const [meeting]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_meeting'),
+          eq(items.id,input.meetingId),eq(field('groupId'),input.groupId))).limit(1);
+        if(!meeting)throw missing();
+        if(meeting.status!=='planned'||meeting.version!==input.meetingVersion)throw conflict('The meeting changed. Review the current roll call.');
+        const roster=await groupRoster(tx,actor,input.groupId),selected=new Map(input.entries.map(entry=>[entry.memberId,entry]));
+        if(selected.size!==input.entries.length||selected.size!==roster.length||roster.some(row=>!selected.has(row.id)))
+          throw conflict('The current adult roster changed. Reload and review all entries.');
+        const where=[...scope(actor.tenantId,'church_group_attendance'),eq(field('meetingId'),meeting.id),eq(field('groupId'),input.groupId)];
+        const history=await tx.select().from(items).where(and(...where))
+          .orderBy(desc(sql`(${items.data} ->> 'sequence')::integer`),desc(items.id)).limit(1001);
+        if(history.length>1000)throw conflict('This meeting is over its attendance audit limit.');
+        const latest=new Map<string,typeof items.$inferSelect>();
+        for(const row of history){const memberId=String(row.data.memberId);if(!latest.has(memberId))latest.set(memberId,row);}
+        const additions:typeof items.$inferInsert[]=[];
+        const totals={present:0,absent:0,unmarked:0};
+        for(const entry of input.entries){
+          const priorMark=latest.get(entry.memberId);
+          if((priorMark?.id??null)!==entry.previousId||priorMark&&priorMark.data.state!==entry.state)
+            throw conflict('An attendance entry changed, or requires an individual reasoned correction. Reload.');
+          totals[entry.state]++;
+          if(!priorMark&&entry.state!=='unmarked')additions.push({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+            itemType:'industry_v1:church_group_attendance',title:'Small group attendance evidence',status:'recorded',
+            data:{groupId:input.groupId,meetingId:meeting.id,memberId:entry.memberId,state:entry.state,sequence:1,previousId:null,reason:''}});
+        }
+        if(history.length+additions.length>1000)throw conflict('This meeting is at its attendance audit limit.');
+        if(additions.length)await tx.insert(items).values(additions);
+        const [closed]=await tx.update(items).set({status:'closed',version:meeting.version+1,updatedAt:new Date()}).where(and(
+          ...scope(actor.tenantId,'church_group_meeting'),eq(items.id,meeting.id),eq(items.version,meeting.version),eq(items.status,'planned'))).returning({version:items.version});
+        if(!closed)throw conflict('The exact meeting changed before close.');
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+rollCallKind,title:'Small group roll call closure receipt',status:'recorded',
+          data:{groupId:input.groupId,meetingId:meeting.id,meetingVersion:meeting.version,resultVersion:closed.version,requestId:input.requestId,digest,...totals}}).returning();
+        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_small_group_close',
+          entityType:meeting.itemType,entityId:meeting.id,metadata:{moduleSlug:slug}});
+        return receipt(saved);
+      });
+    }catch(e){return fail(reply,e);}
+  });
   app.post(base+'/record',opts,async(request,reply)=>{
     try {
       const actor=auth(request),input=command.parse(request.body);
@@ -250,6 +309,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
           eq(items.id,input.meetingId),eq(field('groupId'),input.groupId))).limit(1);
         if(!meeting)throw missing();
         if(meeting.version!==input.meetingVersion)throw conflict('The meeting changed. Refresh the current record.');
+        if(meeting.status==='cancelled')throw conflict('This meeting was cancelled. No attendance can be recorded or corrected.');
         if(input.action==='close') {
           if(meeting.status!=='planned')throw conflict('This meeting has already been closed.');
           await tx.update(items).set({status:'closed',version:meeting.version+1,updatedAt:new Date()}).where(eq(items.id,meeting.id));

@@ -152,6 +152,9 @@ const resourceOutage=(input:unknown)=>{
   return outageFields({startEpoch:'',endEpoch:'',releasedEpoch:'',conflictsAtCreate:'',...input});
 };
 
+const cueFields=record({serviceId:id,time:{max:5,required:true,check:v=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)},owner:required(120),instruction:required(450),durationMinutes:{max:3,check:v=>v===''||/^[1-9]\d{0,2}$/.test(v)&&Number(v)<=180}});
+const serviceCue=(input:unknown)=>{if(!input||typeof input!=='object'||Array.isArray(input))throw Error('INDUSTRY_FIELDS_INVALID');const data=cueFields({durationMinutes:'',...input});if(!data.durationMinutes)delete data.durationMinutes;return data;};
+
 export const churchContract = {
   church_resource_outage: {
     parse:resourceOutage,initial:'active',managerWriteOnly:true,parent:{kind:'church_resource',field:'resourceId'},
@@ -394,8 +397,11 @@ export const churchContract = {
     },
   },
   service_cue: {
-    parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
-    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
+    parse: serviceCue,
+    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting'],skipped:[]},
+    validateState(next,current) {
+      if(current?.status==='skipped'||next.status==='skipped')throw new Error('Reviewed skipped cue evidence is locked. Add a separate new cue if needed.');
+    },
   },
   service: {
     parse: service, initial: 'planned',

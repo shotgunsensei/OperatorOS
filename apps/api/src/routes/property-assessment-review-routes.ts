@@ -7,7 +7,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
 import {isPropertyReceivableReviewMounted} from '../lib/industry/property-receivable-review-integration.js';
-import {propertyAssessmentReviewService} from '../lib/industry/property-assessment-review.js';
+import {propertyAssessmentReviewService,assessmentScopeReason} from '../lib/industry/property-assessment-review.js';
 
 const base='/v1/modules/'+slug+'/assessment-reviews';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -21,9 +21,10 @@ function dateOnly(){
   });
 }
 const preview=z.object({effectiveOn:dateOnly(),label:z.string().trim().min(4).max(120),
-  centsPerUnit:z.number().int().min(1).max(1000000),unitIds:z.array(uuid).min(1).max(100)}).strict()
+  centsPerUnit:z.number().int().min(1).max(1000000),unitIds:z.array(uuid).min(1).max(100),
+  excludedUnits:z.array(z.object({unitId:uuid,reason:assessmentScopeReason}).strict()).min(1).max(99).optional()}).strict()
   .refine(input=>new Set(input.unitIds).size===input.unitIds.length);
-const confirmation=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true)}).strict();
+const confirmation=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),scopeDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),internalOnlyConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -43,8 +44,8 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
 export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,service=propertyAssessmentReviewService(databasePool)){
-  function capability<T extends {state:string}>(review:T){
-    return review.state==='approved'&&isPropertyReceivableReviewMounted(app)?{...review,receivableSourceReviewAvailable:true as const}:review;
+  function capability<T extends {state:string;planningScope?:unknown}>(review:T){
+    return review.state==='approved'&&!review.planningScope&&isPropertyReceivableReviewMounted(app)?{...review,receivableSourceReviewAvailable:true as const}:review;
   }
   const read={
     onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
@@ -60,6 +61,14 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
       return {...result,agingAssessments:aging.reviews,moreAgingAssessments:aging.more};
     }
     catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/pending',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.pending(actor(request));}catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/confirm-batch',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({reviews:z.array(confirmation.omit({internalOnlyConfirmed:true}).extend({reviewId:uuid})).min(2).max(8),internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.approveBatch(actor(request),input.reviews);
+    }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
     try{
@@ -78,7 +87,8 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
   app.put(base+'/:reviewId/confirm',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
-      return capability(await service.approve(actor(request),reviewPath.parse(request.params).reviewId,confirmation.parse(request.body).reviewDigest));
+      const input=confirmation.parse(request.body);
+      return capability(await service.approve(actor(request),reviewPath.parse(request.params).reviewId,input.reviewDigest,input.scopeDigest));
     }catch(error){return sendError(reply,request,error);}
   });
 }
