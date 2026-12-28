@@ -27,6 +27,7 @@ import ChurchNoShowReview from './ChurchNoShowReview';
 import { ManagerSubstitutionOffer,ReplacementRequestQueue } from './ChurchSubstitutionOffer';
 import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import ChurchCoverageReconciliation from './ChurchCoverageReconciliation';
+import ChurchFutureRoleRelease from './ChurchFutureRoleRelease';
 import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import {ChurchProducerResourceManager} from './ChurchProducerResources';
@@ -345,6 +346,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       </div>
       {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
         create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+      {canWrite&&canManage&&<ChurchFutureRoleRelease key={'release:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
       {canWrite&&canManage&&<ChurchCoverageReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>

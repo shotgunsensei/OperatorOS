@@ -141,6 +141,22 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
     assert.equal(latest.filter((r:any)=>r.kind==='coverage_receipt'&&[morning.coverageId,western.coverageId].includes(r.data.coverageId)).length,2);
     const got=check(await app.inject({method:'GET',url:base+'/coverage-shortlist/batch/receipt/'+exact.requestId,headers:headers(owner)}),200);assert.equal(got.receipt.id,receipt.id);
     check(await app.inject({method:'GET',url:base+'/coverage-shortlist/batch/receipt/'+exact.requestId,headers:headers(outsider)}),404);
+    const release=(path:string,payload:Record<string,unknown>,user=owner)=>app.inject({method:'POST',url:base+'/future-role-release/'+path,headers:headers(user),payload});
+    const adult={volunteerId:d.id,volunteerVersion:d.version};
+    check(await release('review',adult,staff),404);
+    const review=check(await release('review',adult),200);
+    assert.equal(review.entries.length,1);assert.equal(review.entries[0].coverageId,western.coverageId);assert.equal(review.entries[0].eligible,true);
+    const releaseCommand={...adult,digest:review.digest,requestId:randomUUID(),selected:[western.coverageId],reason:'adult-unavailable',confirmed:true};
+    check(await release('confirm',{...releaseCommand,selected:[morning.coverageId]}),409);
+    const reopened=check(await release('confirm',releaseCommand),200);
+    assert.deepEqual(check(await release('confirm',releaseCommand),200),reopened);
+    assert.equal(reopened.entries.length,1);assert.equal(reopened.entries[0].resultVersion,western.coverageVersion+2);
+    const releaseRows=check(await list(),200).records;
+    assert.equal(releaseRows.find((r:any)=>r.id===western.coverageId).status,'open');
+    assert.equal(releaseRows.find((r:any)=>r.id===western.coverageId).data.volunteerId,'');
+    assert.equal(releaseRows.find((r:any)=>r.id===morning.coverageId).data.volunteerId,c.id);
+    assert.equal(releaseRows.find((r:any)=>r.id===d.id).status,'active');
+    assert.equal(releaseRows.find((r:any)=>r.id===reopened.entries[0].receiptId).data.source,'reviewed-future-role-release');
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
