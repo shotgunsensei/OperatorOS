@@ -11,6 +11,7 @@ import {manager,resident,type Scope,type Binding} from './property-resident-arc-
 
 const base='/v1/modules/'+slug+'/resident-visit-availability';
 const kind='private_hoa_resident_visit_availability_v1';
+const appliedKind='private_hoa_resident_visit_preference_application_v1';
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),version=z.number().int().positive().max(2147483646);
 const choice=z.enum(['available','not_available','different_window']);
 const disposition=z.enum(['reviewed','seek_new_window']);
@@ -66,7 +67,7 @@ async function source(db:PoolClient,s:Scope,jobId:string,recipientId:string){
  const b=(await resident(db,s.tenant,recipientId,native.unitId))[0];if(!b)return null;
  const binding=exactBinding(b),window:Window={revision:native.revision,localStart:native.localStart,localEnd:native.localEnd,zone:native.zone};
  const who=(await db.query<{name:string}>("SELECT name FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL",[recipientId])).rows[0];if(!who)return null;
- return {binding,window,recipientName:who.name,unitLabel:b.label,expiresAt:new Date(Math.min(Date.now()+7*86400000,Date.parse(native.startAt))).toISOString(),
+ return {binding,window,native,recipientName:who.name,unitLabel:b.label,expiresAt:new Date(Math.min(Date.now()+7*86400000,Date.parse(native.startAt))).toISOString(),
  sourceDigest:sha(['hoa-resident-visit-v1',s.tenant,jobId,recipientId,native,binding])};
 }
 type Proof=NonNullable<Awaited<ReturnType<typeof source>>>;
@@ -94,6 +95,7 @@ async function adminView(db:PoolClient,s:Scope,jobId:string,recipientId:string){
  await manager(db,s);const p=await source(db,s,jobId,recipientId);const old=await latest(db,s.tenant,jobId,recipientId);
  const valid=!!old&&active(old.row,old.data)&&same(old.data,p);
  return {tenantId:s.tenant,jobId,recipientId,source:p?{sourceDigest:p.sourceDigest,window:p.window,unitId:p.binding.unitId,unitLabel:p.unitLabel,recipientName:p.recipientName}:null,priorId:old?.row.id??null,
+  canApplyPreference:!!valid&&!!old?.data.response?.preferredWindow&&old.data.review?.disposition==='seek_new_window',
   canRelease:!!p&&(!old||!active(old.row,old.data)),grant:old?{id:old.row.id,version:old.row.version,state:old.row.status==='revoked'?'revoked':valid?'current':'stale',
   exactByMe:old.row.created_by_user_id===s.actor,revokedByMe:old.data.revokedBy===s.actor,response:valid?old.data.response:null,review:valid?old.data.review:null}:null};
 }
@@ -131,6 +133,62 @@ export function registerPropertyResidentVisitAvailability(app:FastifyInstance){
    if(old.row.version!==i.expectedVersion)throw changed();
    await update(db,s.tenant,old.row,{...old.data,review:{id:i.reviewId,disposition:i.disposition,actorId:s.actor,reviewedAt:new Date().toISOString()}});return {grantId:old.row.id};
   });
+ }catch(e){return failure(r,reply,e);}});
+ const applyPreference=pair.extend({grantId:id,expectedVersion:version,responseId:id,reviewId:id,sourceDigest:digest,proposalId:id,confirmed:z.literal(true)}).strict();
+ const applicationRecord=applyPreference.omit({confirmed:true}).extend({actorId:id,proposalHash:digest,revision:version}).strict();
+ type Application=z.infer<typeof applicationRecord>;
+ async function appliedReceipt(db:PoolClient,s:Scope,jobId:string,recipientId:string,proposalId:string){
+  await manager(db,s);
+  const marker=await db.query<Row>(`SELECT id,status,version,created_by_user_id,data FROM module_workflow_items
+    WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 AND deleted_at IS NULL`,[s.tenant,slug,appliedKind,proposalId]);
+  if(marker.rows.length!==1||marker.rows[0].status!=='recorded'||marker.rows[0].version!==1||marker.rows[0].created_by_user_id!==s.actor)throw missing();
+  const d=applicationRecord.parse(marker.rows[0].data);
+  if(d.actorId!==s.actor||d.jobId!==jobId||d.recipientId!==recipientId||d.proposalId!==proposalId)throw missing();
+  // Same native work lock/source and actor as the normal proposal desk; no vendor exposure of resident data.
+  const proposal=await service.readReviewedPreferenceReceipt(db,{tenantId:s.tenant,userId:s.actor,manager:s.manager},jobId,proposalId);
+  if(proposal.proposalHash!==d.proposalHash||proposal.revision!==d.revision)throw changed();
+  const old=await latest(db,s.tenant,jobId,recipientId);
+  if(!old||old.row.id!==d.grantId||!active(old.row,old.data)||old.row.version!==d.expectedVersion||
+    old.data.sourceDigest!==d.sourceDigest||old.data.response?.id!==d.responseId||old.data.review?.id!==d.reviewId||
+    old.data.review?.disposition!=='seek_new_window'||old.data.response?.preferredWindow?.localStart!==proposal.localStart||
+    old.data.response?.preferredWindow?.localEnd!==proposal.localEnd)throw changed();
+  const binding=(await resident(db,s.tenant,recipientId,old.data.binding.unitId))[0];
+  if(!binding||sha(exactBinding(binding))!==sha(old.data.binding))throw missing();
+  return {proposalId,proposalHash:proposal.proposalHash,revision:proposal.revision,localStart:proposal.localStart,localEnd:proposal.localEnd,
+    zone:proposal.zone,grantId:d.grantId,responseId:d.responseId,reviewId:d.reviewId,internalProposalOnly:true as const};
+ }
+ app.get(base+'/admin/preference-receipt',read,async(r,reply)=>{try{
+  const s=scope(r),p=pair.extend({proposalId:id}).strict().parse(r.query);
+  return await tx(db=>appliedReceipt(db,s,p.jobId,p.recipientId,p.proposalId));
+ }catch(e){return failure(r,reply,e);}});
+ app.post(base+'/admin/apply-preference',write,async(r,reply)=>{try{
+  const s=scope(r),i=applyPreference.parse(r.body);
+  const result=await tx(async db=>{
+   await manager(db,s);
+   // A retry discovers the redacted original marker without trying to reuse the stale prior proposal.
+   const prior=await db.query<Row>(`SELECT id,status,version,created_by_user_id,data FROM module_workflow_items
+    WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 AND deleted_at IS NULL`,[s.tenant,slug,appliedKind,i.proposalId]);
+   if(prior.rows.length){
+    const d=applicationRecord.parse(prior.rows[0].data);
+    if(d.actorId!==s.actor||d.jobId!==i.jobId||d.recipientId!==i.recipientId||d.grantId!==i.grantId||
+      d.expectedVersion!==i.expectedVersion||d.responseId!==i.responseId||d.reviewId!==i.reviewId||d.sourceDigest!==i.sourceDigest)throw changed();
+    return {created:false,receipt:await appliedReceipt(db,s,i.jobId,i.recipientId,i.proposalId)};
+   }
+   const p=await source(db,s,i.jobId,i.recipientId),old=await latest(db,s.tenant,i.jobId,i.recipientId);
+   if(!p||!old||old.row.id!==i.grantId||old.row.version!==i.expectedVersion||!active(old.row,old.data)||
+     !same(old.data,p)||i.sourceDigest!==p.sourceDigest||old.data.response?.id!==i.responseId||old.data.review?.id!==i.reviewId||
+     old.data.review?.disposition!=='seek_new_window'||old.data.response?.choice!=='different_window'||!old.data.response?.preferredWindow)throw changed();
+   const pref=old.data.response.preferredWindow;if(!validPreference(pref,p.window,Date.now()))throw changed();
+   const result=await service.proposeReviewedPreference(db,{tenantId:s.tenant,userId:s.actor,manager:s.manager},i.jobId,i.proposalId,
+      p.native.proposalHash,p.native.ackHash,pref.localStart,pref.localEnd);
+   if(!result.created||result.proposal.revision!==p.window.revision+1)throw changed();
+   const {confirmed:_,...command}=i;
+   const record:Application={...command,actorId:s.actor,proposalHash:result.proposal.proposalHash,revision:result.proposal.revision};
+   await db.query(`INSERT INTO module_workflow_items(id,tenant_id,module_slug,item_type,title,status,created_by_user_id,data)
+    VALUES($1,$2,$3,$4,'Private reviewed visit preference application','recorded',$5,$6)`,[i.proposalId,s.tenant,slug,appliedKind,s.actor,record]);
+   return {created:true,receipt:await appliedReceipt(db,s,i.jobId,i.recipientId,i.proposalId)};
+  });
+  return reply.code(result.created?201:200).send(result.receipt);
  }catch(e){return failure(r,reply,e);}});
  app.get(base+'/mine',read,async(r,reply)=>{try{empty.parse(r.query);const s=scope(r);if(!s.portal)throw missing();return await tx(async db=>{
   if(!(await resident(db,s.tenant,s.actor)).length)return {tenantId:s.tenant,recipientId:s.actor,requests:[]};
