@@ -527,7 +527,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
       {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} userId={user?.id} tenantId={activeTenant?.id ?? user?.currentTenantId} canWrite={canWriteModule} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
-      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} />}
+      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} hrefFor={hrefFor} />}
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
@@ -1376,7 +1376,7 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
   );
 }
 
-function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string; platformAdmin:boolean }) {
+function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin, hrefFor }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string; platformAdmin:boolean; hrefFor:(path:string)=>string }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
   const requestedPurchase = searchParams.get('purchase') ?? '';
@@ -1392,6 +1392,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
   const [creditLoadFinished, setCreditLoadFinished] = useState(false);
   const creditRead = useRef(0);
+  const previewRead=useRef(0);
+  const [preview,setPreview]=useState<{diagnosticId:string;state:'loading'|'unavailable'|'ready';units?:number}|null>(null);
   const mounted = useRef(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
   const [purchaseReference, setPurchaseReference] = useState(requestedPurchase);
@@ -1404,6 +1406,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   const load = useCallback(async () => {
     if (!mounted.current) return;
     const read = ++creditRead.current;
+    previewRead.current++;setPreview(null);
     setCreditLoadFinished(false);
     setStatus(null);
     setLedger(null);
@@ -1420,7 +1423,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   useEffect(() => {
     mounted.current = true;
     void load();
-    return () => { mounted.current = false; creditRead.current++; };
+    return () => { mounted.current = false; creditRead.current++; previewRead.current++; };
   }, [load]);
   const rememberIntent = useCallback((next:TorquePurchaseIntent|null):boolean => {
     try {
@@ -1575,6 +1578,26 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   }
 
   const selectedDiagnosticExists = diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId);
+  const selectedDiagnostic=diagnostics.find(diagnostic=>diagnostic.id===selectedDiagnosticId);
+  const exactBalance=creditLoadFinished&&status?.ledgerAuthoritative===true&&ledger&&
+    Number.isSafeInteger(ledger.availableBalance)&&ledger.availableBalance>=0&&status.availableBalance===ledger.availableBalance?ledger.availableBalance:null;
+  const selectedPreview=preview?.diagnosticId===selectedDiagnosticId&&selectedDiagnosticExists?preview:null;
+  const estimate=selectedPreview?.state==='ready'&&typeof selectedPreview.units==='number'?selectedPreview.units:null;
+  const shortfall=estimate!==null&&exactBalance!==null?Math.max(0,estimate-exactBalance):null;
+  async function previewCreditPlan(){
+    if(!selectedDiagnosticExists||!creditLoadFinished||!mounted.current||busy||intent||returnLocked)return;
+    const id=selectedDiagnosticId,read=++previewRead.current;
+    setPreview({diagnosticId:id,state:'loading'});
+    try{
+      const current=await moduleShellApi.torqueshed.getTorqueAssistContext(id);
+      if(!mounted.current||read!==previewRead.current)return;
+      if(current.diagnosticSessionId!==id||!Number.isSafeInteger(current.estimatedUnits)||current.estimatedUnits<=0)throw Error('Unconfirmed estimate');
+      setPreview({diagnosticId:id,state:'ready',units:current.estimatedUnits});
+    }catch{if(mounted.current&&read===previewRead.current)setPreview({diagnosticId:id,state:'unavailable'});}
+  }
+  const eligiblePackages=status?.purchaseReadiness.ready&&['test','live'].includes(status.purchaseReadiness.providerMode)?status.packages.filter(pack=>
+    Number.isSafeInteger(pack.units)&&pack.units>0&&Number.isSafeInteger(pack.amountMinor)&&pack.amountMinor>=0&&typeof pack.currency==='string'&&pack.currency.toLowerCase()==='usd'):[];
+
   const paymentsDisabled = !canWrite || Boolean(busy) || !storageReady || Boolean(storageError) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists || Boolean(intent) || returnLocked;
   const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
@@ -1632,11 +1655,33 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
         )}
         <label style={label}>
           Diagnostic session
-          <select aria-label="Diagnostic session for credit purchase" disabled={Boolean(busy)||Boolean(intent)||returnLocked} aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
+          <select aria-label="Diagnostic session for credit purchase" disabled={Boolean(busy)||Boolean(intent)||returnLocked} aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => {previewRead.current++;setPreview(null);setSelectedDiagnosticId(event.target.value);}} style={input}>
             <option value="">Select a diagnostic</option>
             {diagnostics.map((diagnostic) => <option key={diagnostic.id} value={diagnostic.id}>{diagnostic.title}</option>)}
           </select>
         </label>
+        <section data-testid="torque-credit-plan" aria-label="Diagnostic credit planner" style={{...cardStyle,display:'grid',gap:10,marginTop:space.md,borderInlineStart:'3px solid #f59e0b',minWidth:0}}>
+          <div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,alignItems:'center'}}><div><small>WORKSHOP / COST CHECK</small><h3 style={{margin:'4px 0'}}>Plan this diagnosis before spending</h3></div>
+            <button type="button" style={button} disabled={!selectedDiagnosticExists||!creditLoadFinished||Boolean(busy)||Boolean(intent)||returnLocked||selectedPreview?.state==='loading'} onClick={()=>void previewCreditPlan()}>Check current analysis estimate</button></div>
+          <p style={{margin:0,color:semantic.textMuted}}>Read-only check of the selected garage diagnostic and existing credit balance. No analysis, purchase, reservation or charge is started.</p>
+          {selectedPreview?.state==='loading'&&<p role="status">Checking the current diagnostic context…</p>}
+          {selectedPreview?.state==='unavailable'&&<p role="status">The exact analysis estimate is unavailable. Recheck the diagnostic or refresh credits and pricing.</p>}
+          {estimate!==null&&<>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,10rem),1fr))',gap:10}}>
+              <div><small>Current estimated requirement</small><br/><strong>{estimate.toLocaleString()} credits</strong></div>
+              <div><small>Confirmed available balance</small><br/><strong>{exactBalance===null?'Refresh needed':exactBalance.toLocaleString()+' credits'}</strong></div>
+              <div><small>Estimated additional credits</small><br/><strong>{shortfall===null?'Unconfirmed':shortfall.toLocaleString()+' credits'}</strong></div>
+            </div>
+            <p style={{margin:0}}>{exactBalance===null?'The current status and ledger balance could not be reconciled. Refresh both before planning a purchase.':shortfall===0?'Available credits cover this current estimate. No extra pack is indicated by this preview.':'The current estimate exceeds the confirmed available balance. Compare an eligible single pack below before deciding.'}</p>
+            <p style={{margin:0,color:semantic.textMuted}}>Analysis provider: {status?.provider.state==='configured'?'Configured':status?.provider.state==='test'?'Test only':status?.provider.state==='disabled'?'Disabled':'Unconfirmed'}. {status?.provider.state==='disabled'?'No analysis is available until the provider is configured.':''} Actual usage and eligibility are revalidated when an analysis is requested.</p>
+            {shortfall!==null&&shortfall>0&&eligiblePackages.length>0&&<div aria-label="Read-only eligible credit pack comparison" style={{display:'grid',gap:6}}>
+              {status?.purchaseReadiness.providerMode==='test'&&<small>Test prices only; no real purchase is represented.</small>}
+              {eligiblePackages.map(pack=><div key={pack.key} style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,borderTop:`1px solid ${semantic.border}`,paddingTop:8}}><strong>{pack.name}</strong><span>{pack.units.toLocaleString()} credits · {money(pack.amountMinor)}</span><small>{pack.units>=shortfall?`${(pack.units-shortfall).toLocaleString()} credits above this estimated gap`:`${(shortfall-pack.units).toLocaleString()} credits still short`}</small></div>)}
+            </div>}
+            {shortfall!==null&&shortfall>0&&!eligiblePackages.length&&<p style={{margin:0,color:semantic.textMuted}}>No verified eligible pack comparison is available. Review the checkout readiness below.</p>}
+          </>}
+          {selectedDiagnostic&&<Link href={hrefFor(`/diagnostics/${encodeURIComponent(selectedDiagnostic.id)}/assist`)} style={{...button,justifySelf:'start',textDecoration:'none'}}>Review selected diagnostic in Torque Assist</Link>}
+        </section>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 10, marginTop: space.md }}>
           {status?.packages.map((tokenPackage) => (
             <button type="button" key={tokenPackage.key} disabled={paymentsDisabled} onClick={() => void purchase(tokenPackage.key)} style={{ ...button, minHeight: 76, background: semantic.bgPanel, color: semantic.text, border: `1px solid ${semantic.border}`, display: 'grid' }}>

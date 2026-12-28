@@ -241,7 +241,30 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await diagnosticPicker.selectOption(String(diagnostic.id));
     await expect(roadside).toBeEnabled();
     await expect(page.getByText('That diagnostic is not available. Select a diagnostic from this garage.')).toHaveCount(0);
+    await page.setViewportSize({width:390,height:844});
+    const planner=page.getByTestId('torque-credit-plan');
+    const ledgerBefore=await sameOriginApi<{availableBalance:number;entries:unknown[];purchases:unknown[]}>(page,'/modules/torqueshed/token-ledger');
+    const mutations:string[]=[];
+    const captureMutation=(request:{url():string;method():string})=>{if(request.url().includes('/api/modules/torqueshed/')&&request.method()!=='GET')mutations.push(request.method());};
+    page.on('request',captureMutation);
+    const [estimateReply]=await Promise.all([
+      page.waitForResponse(response=>new URL(response.url()).pathname===`/api/modules/torqueshed/diagnostics/${diagnostic.id}/torque-assist/context`&&response.request().method()==='GET'&&response.ok()),
+      planner.getByRole('button',{name:'Check current analysis estimate',exact:true}).click(),
+    ]);
+    const currentEstimate=await estimateReply.json();
+    expect(currentEstimate.diagnosticSessionId).toBe(diagnostic.id);
+    await expect(planner).toContainText(`${Number(currentEstimate.estimatedUnits).toLocaleString()} credits`);
+    await expect(planner).toContainText(`${ledgerBefore.availableBalance.toLocaleString()} credits`);
+    if(currentEstimate.estimatedUnits>ledgerBefore.availableBalance)await expect(planner.getByLabel('Read-only eligible credit pack comparison')).toContainText('Test prices only');
+    else await expect(planner).toContainText('Available credits cover this current estimate.');
+    await expect(planner.getByRole('link',{name:'Review selected diagnostic in Torque Assist'})).toHaveAttribute('href',`/diagnostics/${diagnostic.id}/assist`);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    const ledgerAfter=await sameOriginApi<typeof ledgerBefore>(page,'/modules/torqueshed/token-ledger');
+    expect(ledgerAfter).toMatchObject({availableBalance:ledgerBefore.availableBalance,entries:ledgerBefore.entries,purchases:ledgerBefore.purchases});
+    page.off('request',captureMutation);expect(mutations).toEqual([]);
     await diagnosticPicker.selectOption('');
+    await expect(planner.getByRole('button',{name:'Check current analysis estimate'})).toBeDisabled();
+    await expect(planner.getByText('Current estimated requirement')).toHaveCount(0);
     await expect(diagnosticPicker).toHaveValue('');
     await expect(roadside).toBeDisabled();
     // Replay the signed fixture response with only readiness disabled. Node's
