@@ -86,7 +86,7 @@ function matchesAppliedVisit(saved:IndustryRecord,before:IndustryRecord,date:str
       .every(key=>key==='date'||key==='startTime'||saved.data[key]===before.data[key]);
 }
 function matchesMoveReceipt(receipt:IndustryRecord,request:IndustryRecord,reviews:IndustryRecord[]){
-  if(receipt.tenantId!==request.tenantId||receipt.kind!=='request_slot_apply_receipt'||receipt.status!=='recorded')return false;
+  if(receipt.tenantId!==request.tenantId||receipt.kind!=='request_slot_apply_receipt'||receipt.status!=='recorded'||receipt.version!==1)return false;
   const d=receipt.data,p=request.data;
   if(d.requestId!==request.id||d.visitId!==p.visitId||!exactVersion(d.requestVersion)||d.requestVersion>request.version||
     !exactVersion(d.previousVisitVersion)||d.previousVisitVersion!==p.visitVersion||d.appliedVisitVersion!==d.previousVisitVersion+1||
@@ -100,12 +100,60 @@ function matchesMoveReceipt(receipt:IndustryRecord,request:IndustryRecord,review
 }
 
 
+// A changed booking is only eligible for applied closure if the precise
+// persisted move still describes its current version. Never infer a move
+// from the requested date, latest appointment, or an HTTP success alone.
+export function currentAppliedMove(request:IndustryRecord,records:IndustryRecord[]){
+  if(request.status!=='pending'||request.data.requestType!=='alternate_time')return null;
+  const reviews=records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_review'&&row.status==='recorded');
+  const candidates=records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_apply_receipt'&&
+    row.data.requestId===request.id&&row.data.requestVersion===request.version&&row.data.visitId===request.data.visitId);
+  if(candidates.length!==1||!matchesMoveReceipt(candidates[0],request,reviews))return null;
+  const receipt=candidates[0],d=receipt.data;
+  const current=records.filter(row=>row.tenantId===request.tenantId&&row.kind==='service_booking'&&
+    row.id===d.visitId&&row.status==='booked'&&row.version===d.appliedVisitVersion&&row.data.petId===request.data.petId&&
+    row.data.date===d.newDate&&row.data.startTime===d.newTime);
+  return current.length===1?receipt:null;
+}
+export function verifiedAppliedClosure(request:IndustryRecord,records:IndustryRecord[]){
+  if(request.status!=='closed_stale'||request.data.timingAppliedVerified!==true||
+    request.data.reviewReason!=='booking_changed')return null;
+  const reviews=records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_review'&&row.status==='recorded');
+  const candidates=records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_apply_receipt'&&
+    row.data.requestId===request.id&&row.data.requestVersion===request.version-1&&row.data.visitId===request.data.visitId);
+  if(candidates.length!==1)return null;
+  const receipt=candidates[0];
+  return receipt.id===request.data.timingAppliedReceiptId&&receipt.version===request.data.timingAppliedReceiptVersion&&
+    matchesMoveReceipt(receipt,request,reviews)?receipt:null;
+}
+
 export function PetRequestSlotReview({request,store,current,canWrite}:{request:IndustryRecord;store:Store;current:boolean;canWrite:boolean}){
   const [intent,setIntent]=useState<{id:string;first:string;second:string}|null>(null);
   const [selected,setSelected]=useState<{reviewId:string;time:string}|null>(null);
   const [applied,setApplied]=useState('');
   const [applyError,setApplyError]=useState('');
   const [closing,setClosing]=useState(false);
+  const [closingApplied,setClosingApplied]=useState(false);
+  const [appliedCloseError,setAppliedCloseError]=useState('');
+  const appliedMove=currentAppliedMove(request,store.records);
+  const appliedClosure=verifiedAppliedClosure(request,store.records);
+  async function closeApplied(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!appliedMove||!canWrite||store.loading||store.working||store.refreshRequired||
+      !new FormData(event.currentTarget).has('verifiedMove'))return;
+    setAppliedCloseError('');
+    const expected={reviewReason:'booking_changed',timingAppliedReceiptId:appliedMove.id,
+      timingAppliedReceiptVersion:appliedMove.version,timingAppliedVerified:true};
+    try{
+      await store.update(request,{status:'closed_stale',data:expected},saved=>
+        saved.id===request.id&&saved.tenantId===request.tenantId&&saved.kind===request.kind&&
+        saved.status==='closed_stale'&&saved.version===request.version+1&&
+        Object.entries(expected).every(([key,value])=>saved.data[key]===value)&&
+        Object.entries(request.data).every(([key,value])=>saved.data[key]===value));
+      setClosingApplied(false);
+    }catch{setAppliedCloseError('The exact request closure could not be confirmed. Refresh and check the retained move before retrying.');}
+  }
+
   const receipts=store.records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
   const dated=receipts.flatMap(row=>{
     const value=row.data.checkedAt;
@@ -210,6 +258,18 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
         <button type="submit" style={buttonStyles.primary} disabled={store.loading||store.working||store.refreshRequired}>Record without rebooking</button>
       </form>}
     </div>}
+    {appliedMove&&canWrite&&<div aria-label="Close applied timing request">
+      <p>The retained move is the current appointment: {appliedMove.data.newDate} at {appliedMove.data.newTime}.</p>
+      <button type="button" aria-expanded={closingApplied} style={buttonStyles.secondary}
+        disabled={store.loading||store.working||store.refreshRequired} onClick={()=>setClosingApplied(!closingApplied)}>Close applied request</button>
+      {closingApplied&&<form aria-label="Confirm internal appointment move outcome" onSubmit={event=>void closeApplied(event)} style={css.cols}>
+        <label><input type="checkbox" name="verifiedMove" required/> I verified the recorded internal appointment move.</label>
+        <p style={css.quiet}>Closes this request only. Does not contact the household, confirm client acceptance, rebook, or bill anything.</p>
+        <button type="submit" style={buttonStyles.primary} disabled={store.loading||store.working||store.refreshRequired}>Record applied outcome</button>
+      </form>}
+    </div>}
+    {appliedCloseError&&<p role="alert">{appliedCloseError}</p>}
+    {appliedClosure&&<p role="status">Applied request closed: {appliedClosure.data.newDate} at {appliedClosure.data.newTime}. The internal move and original request remain in history. No household confirmation or notice is implied.</p>}
     {appliedHistory.map(row=><p key={row.id} role="status">Internal move recorded: {row.data.originalDate} at {row.data.originalTime}
       {' → '}{row.data.newDate} at {row.data.newTime}. The original request and timing review are retained.</p>)}
     {latest.slice(0,2).map(({row})=><div key={row.id} aria-label="Latest recorded slot check">
