@@ -107,6 +107,26 @@ test('Manager due queue uses archived service campus date and preserves exact ow
     assert.deepEqual(outstanding.tasks.map((row:{id:string})=>row.id),[next.id,unknown.id]);
     assert.equal(outstanding.nextDueId,next.id);
     assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===overdue.id).status,'completed');
+    // Acknowledged ordinary task transfer retains the original archive and due,
+    // revokes the former owner's view, and forces the new owner to acknowledge.
+    const priorOwnerAck=check(await api(other,'/'+next.id+'/action',{action:'acknowledge',expectedVersion:next.version}),200).task;
+    const transfer={expectedVersion:priorOwnerAck.version,expectedOwnerId:other.id,newOwnerId:assignee.id,archiveId:source.id,
+      requestId:randomUUID(),verifiedAdult:true,confirmed:true,reason:'coverage-handoff'};
+    const transferPath='/manager/task/'+next.id+'/reassign-operational';
+    check(await api(other,transferPath,transfer),403);
+    check(await api(owner,transferPath,{...transfer,newOwnerId:outsider.id}),404);
+    check(await api(owner,transferPath,{...transfer,archiveId:randomUUID()}),409);
+    const transferred=check(await api(owner,transferPath,transfer),200).receipt;
+    assert.equal(transferred.previousStage,'acknowledged');
+    assert.deepEqual(check(await api(owner,transferPath,transfer),200).receipt,transferred);
+    check(await api(other,'/'+next.id+'/archive'),404);
+    assert.ok(!check(await api(other,''),200).tasks.some((row:any)=>row.id===next.id));
+    const current=check(await api(assignee,''),200).tasks.find((row:any)=>row.id===next.id);
+    assert.equal(current.status,'assigned');assert.equal(current.acknowledgedAt,null);assert.equal(current.due,date(5));
+    assert.equal(current.ownerTransfer.receiptId,transferred.id);
+    check(await api(assignee,'/'+next.id+'/action',{action:'complete',expectedVersion:current.version}),409);
+    const newAck=check(await api(assignee,'/'+next.id+'/action',{action:'acknowledge',expectedVersion:current.version}),200).task;
+    assert.equal(newAck.status,'acknowledged');
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
