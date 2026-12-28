@@ -32,7 +32,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   const [view,setView]=useState<View|null>(null),[query,setQuery]=useState(''),[candidate,setCandidate]=useState('');
   const [pending,setPending]=useState<{body:Action;label:string;departureRosterId?:string}|null>(null),[adult,setAdult]=useState(false);
   const [departureSearch,setDepartureSearch]=useState('');
-  const [batchMode,setBatchMode]=useState<'admit'|'depart'|null>(null),[batchIds,setBatchIds]=useState<string[]>([]);
+  const [batchMode,setBatchMode]=useState<'admit'|'depart'|null>(null),[batchIds,setBatchIds]=useState<string[]>([]),[batchExpanded,setBatchExpanded]=useState(false);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const busy=useRef(false),arrivalInput=useRef<HTMLInputElement>(null),arrivalSelect=useRef<HTMLSelectElement>(null);
   const focusNext=useRef(false);
@@ -152,7 +152,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
         {row.action} · Door v{row.resultVersion} · Receipt {row.id}
       </li>)}</ul>}
     </>}
-    {view&&desk&&!pending&&<details><summary>Individually verified adult arrivals and departures together</summary>
+    {view&&desk&&!pending&&<details open={batchExpanded} onToggle={event=>setBatchExpanded(event.currentTarget.open)}><summary>Individually verified adult arrivals and departures together</summary>
       <p>For a busy staffed entrance or exit, select only the exact adults personally observed. Each gets a native receipt. No blanket check-ins, no child or pickup authority.</p>
       <button type="button" disabled={disabled||working||!!batchMode||stale||view.inside.length+2>desk.capacity} onClick={()=>{setBatchMode('admit');setBatchIds([]);}}>Review several adult arrivals</button>
       <button type="button" disabled={disabled||working||!!batchMode||view.inside.length<2} onClick={()=>{setBatchMode('depart');setBatchIds([]);}}>Review several adult departures</button>
