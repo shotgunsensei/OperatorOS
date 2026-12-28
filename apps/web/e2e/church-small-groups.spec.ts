@@ -132,3 +132,65 @@ test('Phone coordinator schedules an exact adult group meeting and sees its save
   expect(commands).toEqual([{kind:'church_group_meeting',status:'planned',title:'Next gathering',
     data:{groupId:'one',date:'2027-12-12',time:'09:30'}}]);
 });
+
+test('Phone leader completes physical roll call without inferring attendance',async({page})=>{
+  const origin='http://127.0.0.1:41894',tenant='church-group-tenant';
+  const path='/api/modules/church-ops/industry-operations/small-groups';
+  const actions:Array<Record<string,unknown>>=[],history:Array<Record<string,unknown>>=[];
+  const group={id:'group-a',title:'Synthetic Group A'},member={id:'member-a',name:'Synthetic Adult Member'};
+  const other={id:'member-b',name:'Second Roster Member'};
+  const meeting={id:'meeting-a',title:'Synthetic meeting',date:'2027-12-05',time:'09:00',status:'planned',version:1};
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import ChurchSmallGroupLeader from './src/components/industry/ChurchSmallGroups';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<ChurchSmallGroupLeader/>);
+  `},bundle:true,write:false,outfile:'church-small-group-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(url.pathname===path)return route.fulfill({json:{groups:[group]}});
+    if(url.pathname===path+'/'+group.id)return route.fulfill({json:{group,members:[member],meetings:[meeting]}});
+    if(url.pathname===path+'/'+group.id+'/'+meeting.id)return route.fulfill({json:{meeting,members:[member,other],history}});
+    if(url.pathname===path+'/close-roll-call'){
+      const body=route.request().postDataJSON();actions.push(body);
+      meeting.status='closed';meeting.version=2;
+      for(const entry of body.entries)if(entry.state!=='unmarked')history.push({id:'new-evidence',memberId:entry.memberId,state:entry.state,sequence:1,reason:'',previousId:null});
+      return route.fulfill({json:{receiptId:'roll-close',groupId:group.id,meetingId:meeting.id,requestId:body.requestId,meetingVersion:1,resultVersion:2,present:1,absent:0,unmarked:1}});
+    }
+    if(url.pathname===path+'/record'){
+      const body=route.request().postDataJSON();actions.push(body);
+      if(body.action==='close'){meeting.status='closed';meeting.version=2;}
+      else history.push({id:'evidence-'+(history.length+1),memberId:member.id,state:body.state,sequence:history.length+1,
+        reason:body.reason??'',previousId:body.previousId??null});
+      return route.fulfill({json:{receiptId:'receipt-'+actions.length}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  const js=bundle.outputFiles.find(file=>file.path.endsWith('.js'));
+  if(!js)throw new Error('Missing Church small-group fixture script');
+  await page.goto(origin);
+  await page.addScriptTag({content:js.text});
+  await page.getByRole('button',{name:'Load my groups',exact:true}).click();
+  await page.getByRole('button',{name:'Synthetic Group A',exact:true}).click();
+  await page.getByRole('button',{name:/Synthetic meeting/}).click();
+  await page.getByText('Finish meeting roll call',{exact:true}).click();
+  const review=page.getByRole('button',{name:'Review final roll call and close'});
+  await expect(review).toBeDisabled();
+  await page.getByLabel('Roll call for '+member.name).selectOption('present');
+  await page.getByLabel('Roll call for '+other.name).selectOption('unmarked');
+  await review.click();
+  await expect(page.getByRole('region',{name:'Review small group action'})).toContainText('1 present, 0 absent, 1 deliberately unmarked');
+  expect(actions).toHaveLength(0);
+  await page.getByRole('button',{name:'Confirm roll-call',exact:true}).click();
+  await expect(page.getByText('Meeting closed',{exact:true})).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('roll-close');
+  expect(actions).toHaveLength(1);
+  expect(actions[0]).toMatchObject({entries:[{memberId:member.id,previousId:null,state:'present'},{memberId:other.id,previousId:null,state:'unmarked'}],confirmed:true});
+  await expect(page.getByRole('article',{name:other.name})).toContainText('Not marked');
+});

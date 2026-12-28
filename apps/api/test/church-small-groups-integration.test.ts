@@ -124,6 +124,32 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.deepEqual(history.map((row:{state:string})=>row.state),['present','absent']);
     assert.equal(history[1].previousId,saved.id);
     assert.equal(history[1].reason,'Corrected mistaken roll call');
+    // Exact working-sheet close: prior marks unchanged, unobserved adults stay unmarked.
+    const third=check(await post('volunteer','Synthetic C Member',{team:'Fixture'}),201);
+    const fourth=check(await post('volunteer','Synthetic D Member',{team:'Fixture'}),201);
+    const cMember=check(await enroll(primary.id,third.id),201);
+    const dMember=check(await enroll(primary.id,fourth.id),201);
+    const rollPath='/'+primary.id+'/'+duplicate.id;
+    const oldMark=check(await api(a,rollPath),200).history[0];
+    const roll={groupId:primary.id,meetingId:duplicate.id,meetingVersion:duplicate.version,requestId:randomUUID(),confirmed:true,
+      entries:[{memberId:aMember.id,previousId:oldMark.id,state:'present'},{memberId:cMember.id,previousId:null,state:'absent'},
+        {memberId:dMember.id,previousId:null,state:'unmarked'}]};
+    check(await api(b,'/close-roll-call',roll),404);
+    check(await api(a,'/close-roll-call',{...roll,entries:roll.entries.slice(0,2)}),409);
+    check(await api(a,'/close-roll-call',{...roll,entries:[{...roll.entries[0],state:'absent'},...roll.entries.slice(1)]}),409);
+    assert.equal(check(await api(a,rollPath),200).meeting.status,'planned');
+    const close=check(await api(a,'/close-roll-call',roll),200);
+    assert.deepEqual([close.present,close.absent,close.unmarked,close.resultVersion],[1,1,1,duplicate.version+1]);
+    assert.deepEqual(check(await api(a,'/close-roll-call',roll),200),close);
+    check(await api(a,'/close-roll-call',{...roll,requestId:randomUUID()}),409);
+    const finalRoll=check(await api(a,rollPath),200);
+    assert.equal(finalRoll.meeting.status,'closed');
+    assert.equal(finalRoll.history.length,2);
+    assert.ok(finalRoll.history.some((r:any)=>r.id===oldMark.id));
+    assert.ok(finalRoll.history.some((r:any)=>r.memberId===cMember.id&&r.state==='absent'));
+    assert.ok(!finalRoll.history.some((r:any)=>r.memberId===dMember.id));
+    check(await patch(cMember,'removed'),200);
+    check(await patch(dMember,'removed'),200);
     check(await patch(aMember,'removed'),200);
     const reduced=check(await api(a,path),200);
     assert.deepEqual(reduced.members,[]);
