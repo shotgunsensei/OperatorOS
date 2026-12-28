@@ -3,6 +3,7 @@
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
 import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
+import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
@@ -130,6 +131,8 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         {selected.witnessedAcceptanceAvailable&&<FoodTruckCateringWitnessedAcceptance key={'witness-'+selected.quote.requestId}
           tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}
           subtotal={selected.quote.subtotalCents} approvedAt={selected.quote.approvedAt}/>}
+        {selected.witnessedAcceptanceAvailable&&<FoodTruckCateringInvoiceDraft key={JSON.stringify([tenant,selected.inquiry,selected.quote])}
+          tenant={tenant} source={selected} disabled={disabled}/>}
       </section>}
       {selected.prepBrief&&<section aria-label="Catering prep brief">
         <h4>Catering prep brief</h4>

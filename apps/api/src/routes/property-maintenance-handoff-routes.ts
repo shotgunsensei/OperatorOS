@@ -27,6 +27,8 @@ const finish=z.object({snapshotDigest:digest,outcome:z.enum(['accepted','superse
   reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
 const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),
   reason:z.string().trim().min(8).max(600),returnConfirmed:z.literal(true)}).strict();
+const publication=z.object({sourceVersion:z.number().int().min(1).max(2147483646),snapshotDigest:digest,reviewDigest:digest,
+  residentVisibleConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -61,6 +63,15 @@ export function registerPropertyMaintenanceHandoffRoutes(app:FastifyInstance,ser
   });
   app.get(base+'/:handoffId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.read(actor(request),handoffPath.parse(request.params).handoffId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/:handoffId/resident-update',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.residentUpdatePreview(actor(request),handoffPath.parse(request.params).handoffId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:handoffId/resident-update',write,async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.publishResidentUpdate(actor(request),handoffPath.parse(request.params).handoffId,publication.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:handoffId',write,async(request,reply)=>{
