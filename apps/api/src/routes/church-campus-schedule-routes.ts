@@ -1,6 +1,6 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
 import { createHash } from 'node:crypto';
-import { and,eq,sql } from 'drizzle-orm';
+import { and,desc,eq,inArray,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
@@ -14,6 +14,10 @@ const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
   return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
 });
 const review=z.object({seriesId:z.string().uuid(),date}).strict();
+const batchDraft=z.object({seriesIds:z.array(z.string().uuid()).min(1).max(6).refine(v=>new Set(v).size===v.length),from:date,through:date}).strict().refine(v=>{const span=(Date.parse(v.through)-Date.parse(v.from))/86400000;return span>=0&&span<28;});
+const selectedOccurrence=z.object({seriesId:z.string().uuid(),date}).strict();
+const batchConfirm=z.object({seriesIds:z.array(z.string().uuid()).min(1).max(6).refine(v=>new Set(v).size===v.length),from:date,through:date,requestId:z.string().uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/),selected:z.array(selectedOccurrence).min(1).max(24).refine(v=>new Set(v.map(o=>o.seriesId+':'+o.date)).size===v.length),confirmed:z.literal(true)}).strict();
+const batchKind='church_campus_batch_receipt';
 const confirm=review.extend({digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 type Actor={tenantId:string;userId:string};
 type Selection=z.infer<typeof review>;
@@ -50,6 +54,43 @@ async function proposal(tx:CampusTx,actor:Actor,input:Selection) {
     exceptionId:exception?.id??null,date:input.date,time,location,durationMinutes:String(version.data.durationMinutes??''),title:String(version.data.serviceName)};
   return {...result,digest:createHash('sha256').update(JSON.stringify([result,series.version,campus.version,version.version,exception?.version??null])).digest('hex')};
 }
+type Resolved=Awaited<ReturnType<typeof proposal>>;
+type BatchDraft=z.infer<typeof batchDraft>;
+const pairKey=(o:{seriesId:string;date:string})=>o.seriesId+':'+o.date;
+const sorted=(v:readonly string[])=>[...v].sort();
+async function materializeReviewed(tx:CampusTx,actor:Actor,resolved:Resolved){
+ const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+  itemType:'industry_v1:service',title:resolved.title,status:'planned',data:{date:resolved.date,time:resolved.time,location:resolved.location,handoff:'',...(resolved.durationMinutes?{durationMinutes:resolved.durationMinutes}:{}),recurringCampusId:resolved.campusId,recurringSeriesId:resolved.seriesId,recurringVersionId:resolved.versionId,recurringDate:resolved.date}}).returning();
+ await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_service_materialized',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,seriesId:resolved.seriesId,versionId:resolved.versionId}});
+ return {serviceId:saved.id,date:resolved.date,time:resolved.time,campusId:resolved.campusId,seriesId:resolved.seriesId,versionId:resolved.versionId,exceptionId:resolved.exceptionId,digest:resolved.digest};
+}
+async function batchReview(tx:CampusTx,actor:Actor,input:BatchDraft){
+ const seriesIds=sorted(input.seriesIds),occurrences:{seriesId:string;date:string;campusId:string;campus:string;seriesTitle:string;timeZone:string;reason:string|null;review:Resolved|null;existingServiceId:string|null}[]=[];
+ for(const seriesId of seriesIds){
+  const {series,campus}=await campusSeries(tx,actor.tenantId,seriesId,missing);
+  const versions=await tx.select().from(items).where(and(...campusScope(actor.tenantId,'church_series_version'),eq(campusField('seriesId'),seriesId),sql`${campusField('effectiveFrom')}<=${input.through}`)).orderBy(desc(campusField('effectiveFrom')),desc(items.id)).limit(101);
+  if(versions.length>100)throw conflict('Too many series versions to verify the range. Review this series individually.');
+  for(let stamp=Date.parse(input.from),end=Date.parse(input.through);stamp<=end;stamp+=86400000){
+   const d=new Date(stamp).toISOString().slice(0,10),v=versions.find(x=>String(x.data.effectiveFrom)<=d);
+   if(!v||Number(v.data.weeklyDay)!==churchCivilWeekday(d))continue;
+   const facts={seriesId,date:d,campusId:campus.id,campus:campus.title,seriesTitle:series.title,timeZone:String(campus.data.timeZone)};
+   const existing=await materializedOccurrence(tx,actor.tenantId,seriesId,d);
+   if(existing){occurrences.push({...facts,reason:'Already materialized; retained unchanged.',review:null,existingServiceId:existing.id});continue;}
+   try{const checked=await proposal(tx,actor,{seriesId,date:d});occurrences.push({...facts,reason:null,review:checked,existingServiceId:null});}
+   catch(e){if(e instanceof Refusal&&e.status===409)occurrences.push({...facts,reason:e.message,review:null,existingServiceId:null});else throw e;}
+  }
+ }
+ const facts={seriesIds,from:input.from,through:input.through,occurrences:occurrences.sort((a,b)=>a.date.localeCompare(b.date)||a.seriesId.localeCompare(b.seriesId))};
+ return {...facts,digest:createHash('sha256').update(JSON.stringify([actor.tenantId,actor.userId,facts])).digest('hex')};
+}
+const storedBatch=z.object({requestId:z.string().uuid(),actorId:z.string().uuid(),digest:z.string(),seriesIds:z.array(z.string().uuid()),from:date,through:date,recordedAt:z.string().datetime(),entries:z.array(z.object({serviceId:z.string().uuid(),seriesId:z.string().uuid(),campusId:z.string().uuid(),versionId:z.string().uuid(),exceptionId:z.string().uuid().nullable(),date,time:z.string(),digest:z.string(),title:z.string(),campus:z.string(),timeZone:z.string()}).strict()).min(1).max(24)}).strict();
+type BatchRow=typeof items.$inferSelect;
+async function batchReceipt(tx:CampusTx,t:string,r:BatchRow){
+ const d=storedBatch.parse(JSON.parse(String(r.data.receipt)));
+ const current=await tx.select({id:items.id,status:items.status,version:items.version,data:items.data}).from(items).where(and(...campusScope(t,'service'),inArray(items.id,d.entries.map(e=>e.serviceId))));
+ return {id:r.id,...d,entries:d.entries.map(e=>{const c=current.find(row=>row.id===e.serviceId&&row.data.recurringSeriesId===e.seriesId&&row.data.recurringDate===e.date&&row.data.recurringVersionId===e.versionId);return {...e,currentStatus:c?.status??'unavailable',currentVersion:c?.version??null};})};
+}
+async function findBatch(tx:CampusTx,t:string,requestId:string){const rows=await tx.select().from(items).where(and(...campusScope(t,batchKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw conflict('Batch receipt reference is ambiguous. Contact the coordinator.');return rows[0];}
 export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
@@ -74,15 +115,24 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
         await lock(tx,actor.tenantId);
         const resolved=await proposal(tx,actor,input);
         if(resolved.digest!==input.digest)throw conflict('The series or one-date exception changed. Review this date again.');
-        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
-          itemType:'industry_v1:service',title:resolved.title,status:'planned',data:{date:resolved.date,time:resolved.time,
-            location:resolved.location,handoff:'',...(resolved.durationMinutes?{durationMinutes:resolved.durationMinutes}:{}),recurringCampusId:resolved.campusId,recurringSeriesId:resolved.seriesId,
-            recurringVersionId:resolved.versionId,recurringDate:resolved.date}}).returning();
-        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_service_materialized',
-          entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,seriesId:resolved.seriesId,versionId:resolved.versionId}});
-        return {serviceId:saved.id,date:resolved.date,time:resolved.time,campusId:resolved.campusId,seriesId:resolved.seriesId,
-          versionId:resolved.versionId,exceptionId:resolved.exceptionId,digest:resolved.digest};
+        return await materializeReviewed(tx,actor,resolved);
       });
     }catch(e){return fail(reply,e);}
   });
+  // Native multi-campus manager workflow. No platform-role-only operations.
+  function batchActor(req:unknown){manager(req);const a=req as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;status:string;membershipRole?:string};authTokenFingerprint?:string};if(!a.authTokenFingerprint||a.tenantContext.viaPlatformRole||a.tenantContext.status!=='active'||!['owner','admin','member'].includes(a.tenantContext.membershipRole??''))throw missing();return auth(req);}
+  app.post(base+'/batch/review',opts,async(req,reply)=>{try{const actor=batchActor(req),input=batchDraft.parse(req.body);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);return {review:await batchReview(tx,actor,input)};});}catch(e){return fail(reply,e);}});
+  app.post(base+'/batch/confirm',opts,async(req,reply)=>{try{const actor=batchActor(req),input=batchConfirm.parse(req.body),d=batchDraft.parse({seriesIds:input.seriesIds,from:input.from,through:input.through});return await db.transaction(async tx=>{await lock(tx,actor.tenantId);
+   const prior=await findBatch(tx,actor.tenantId,input.requestId);if(prior){const saved=await batchReceipt(tx,actor.tenantId,prior);if(saved.actorId!==actor.userId||saved.digest!==input.digest||saved.from!==d.from||saved.through!==d.through||saved.seriesIds.join()!==sorted(d.seriesIds).join()||sorted(saved.entries.map(pairKey)).join()!==sorted(input.selected.map(pairKey)).join())throw conflict('This batch reference was already used for a different exact review.');return {receipt:saved};}
+   const checked=await batchReview(tx,actor,d);if(checked.digest!==input.digest)throw conflict('The campus, series, exception or existing service changed. Review all dates again. No services were created.');
+   const keys=new Set(input.selected.map(pairKey)),chosen=checked.occurrences.filter(o=>keys.has(pairKey(o)));
+   if(chosen.length!==input.selected.length||chosen.some(o=>!o.review||o.reason))throw conflict('Only exact available reviewed occurrences may be created.');
+   const entries=[];for(const o of chosen){const v=o.review!;entries.push({...await materializeReviewed(tx,actor,v),title:v.title,campus:v.campus,timeZone:v.timeZone});}
+   const savedData=storedBatch.parse({requestId:input.requestId,actorId:actor.userId,digest:input.digest,seriesIds:checked.seriesIds,from:d.from,through:d.through,recordedAt:new Date().toISOString(),entries});
+   const [row]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,title:'Reviewed multi-campus service batch',createdByUserId:actor.userId,status:'recorded',data:{requestId:input.requestId,receipt:JSON.stringify(savedData)}}).returning();
+   return {receipt:await batchReceipt(tx,actor.tenantId,row)};
+  });}catch(e){return fail(reply,e);}});
+  app.get(base+'/batch/receipt/:requestId',opts,async(req,reply)=>{try{const actor=batchActor(req),p=z.object({requestId:z.string().uuid()}).parse(req.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const row=await findBatch(tx,actor.tenantId,p.requestId);if(!row)throw missing();return {receipt:await batchReceipt(tx,actor.tenantId,row)};});}catch(e){return fail(reply,e);}});
+  app.get(base+'/batch/history',opts,async(req,reply)=>{try{const actor=batchActor(req);return await db.transaction(async tx=>{const rows=await tx.select().from(items).where(and(...campusScope(actor.tenantId,batchKind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>batchReceipt(tx,actor.tenantId,row))),truncated:rows.length>20};});}catch(e){return fail(reply,e);}});
+
 }
