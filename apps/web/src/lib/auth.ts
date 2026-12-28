@@ -3359,6 +3359,7 @@ export type FoodHeldCorrectionCancelled=FoodHeldCorrectionIdentity&{state:'cance
 export type FoodHeldCorrection=FoodHeldCorrectionRecorded|FoodHeldCorrectionCancelled|{state:'unavailable';originalId:string;stationId:string;drawerId:string}|{
   state:'ready';originalId:string;stationId:string;drawerId:string;version:number;input:FoodRegisterOrderInput;quote:FoodRegisterQuote};
 export interface FoodRegisterQuote {
+  subtotalCents?:number;
   totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number; discountRequestId?:string;
   lines: { name: string; quantity: number; lineCents: number; variantName?: string;
     modifiers?: { name: string; cents: number }[] }[];
