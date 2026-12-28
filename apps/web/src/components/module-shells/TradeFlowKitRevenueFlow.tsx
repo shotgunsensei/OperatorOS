@@ -1,4 +1,5 @@
 'use client';
+import TradeFlowKitQuoteFollowup from './TradeFlowKitQuoteFollowup';
 
 import SharedCustomerPicker from './SharedCustomerPicker';
 
@@ -554,7 +555,7 @@ function RevenueWorkspace({
               {selectedInvoiceIds.size > 0 && <button type="button" disabled={pending} onClick={() => setSelectedInvoiceIds(new Set())} style={button(c.muted)}>Clear</button>}
             </section>}
             {data.quotes.length === 0 && data.invoices.length === 0 ? <div style={{ color: c.muted, textAlign: 'center', padding: 18, background: c.soft, borderRadius: 8 }}>No matching active quotes or invoices on these pages.</div> : null}
-            {quoteRecords.map((quote) => <QuoteRow key={quote.id} quote={quote} customer={customerById.get(quote.customerId)} job={quote.jobId ? jobById.get(quote.jobId) : undefined} current={isCurrent} hasInvoice={invoiceQuoteIds.has(quote.id)} selected={quote.id === deepQuoteId} pending={pending} canManage={canWrite} run={run} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('quotes', quote.id)} />)}
+            {quoteRecords.map((quote) => <QuoteRow key={quote.id} tenantKey={tenantKey} quote={quote} customer={customerById.get(quote.customerId)} job={quote.jobId ? jobById.get(quote.jobId) : undefined} current={isCurrent} hasInvoice={invoiceQuoteIds.has(quote.id)} selected={quote.id === deepQuoteId} pending={pending} canManage={canWrite} run={run} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('quotes', quote.id)} />)}
             {invoiceRecords.map((invoice) => <InvoiceRow key={invoice.id} invoice={invoice} customer={customerById.get(invoice.customerId)} job={invoice.jobId ? jobById.get(invoice.jobId) : undefined} current={isCurrent} selected={invoice.id === deepInvoiceId} batchSelected={selectedInvoiceIds.has(invoice.id)} batchSelectionFull={selectedInvoiceIds.size >= 25} pending={pending} canManage={canWrite} run={run} onToggleBatch={() => toggleInvoice(invoice.id)} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('invoices', invoice.id)} />)}
           </div>
         </>
@@ -648,8 +649,8 @@ function CustomerRow({ customer, selected, pending, canManage, run, onSelect, ro
   </article>;
 }
 
-function QuoteRow({ quote, customer, job, current, hasInvoice, selected, pending, canManage, run, routePrefix, onPublicLink }: {
-  quote: TradeFlowKitQuote; customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
+function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, selected, pending, canManage, run, routePrefix, onPublicLink }: {
+  tenantKey:string; quote: TradeFlowKitQuote; customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
   current: () => boolean; hasInvoice: boolean; selected: boolean;
   pending: boolean; canManage: boolean; run: (fn: () => Promise<unknown>) => Promise<void>; routePrefix: string; onPublicLink: () => void;
 }) {
@@ -685,6 +686,7 @@ function QuoteRow({ quote, customer, job, current, hasInvoice, selected, pending
         }} />}
         {hasInvoice && <span style={{ color: 'var(--tfk-success)', fontWeight: 800, fontSize: 12 }}>Invoiced</span>}
       </div>
+      {selected&&!hasInvoice&&job&&<TradeFlowKitQuoteFollowup key={quote.id+':'+quote.version} tenantKey={tenantKey} quote={quote} current={current} canWrite={canManage} pending={pending} routePrefix={routePrefix}/>}
     </div>
   );
 }
