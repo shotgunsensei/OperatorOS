@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentTenderLedger from './ConsignmentTenderLedger';
 import {getActiveTenantId} from '@/lib/auth';
 
 const path='/api/modules/consignment/industry-operations/period-journal';
@@ -40,7 +41,7 @@ export default function ConsignmentPeriodJournal({tenantId}:{tenantId:string}){
     }catch(e){if(!controller.signal.aborted){setPreview(null);setError(e instanceof Error?e.message:'Unable to check the original journal.');}}
     finally{if(!controller.signal.aborted)setBusy(false);}
   }
-  return <section aria-label="Native sales and outside returns journal" style={{...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
+  return <><section aria-label="Native sales and outside returns journal" style={{...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
     <h2>Native sales and outside returns journal</h2><p>Review up to 31 UTC days and 500 native records for your accountant. Original sale basis is recorded item proceeds, not pre-discount gross. Only native dated receipts are included; manual sales, imports, taxes on returns, fees, balances and settlement are outside this journal.</p>
     <p>Drawer-linked receipts are not a drawer close. Outside refunds are not subtracted from a cash count or assumed to use the original tender. Unknown refund medium remains separate. This report records no refund or accounting posting.</p>
     <label>From UTC <input type="date" value={from} max={today()} onChange={e=>change(setFrom,e.target.value)}/></label>
@@ -49,5 +50,5 @@ export default function ConsignmentPeriodJournal({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Checking original evidence.</p>}{error&&<p role="alert">{error}</p>}
     {preview&&<><strong>Verified native records for this window</strong><dl>{Object.entries(labels).map(([key,label])=><div key={key}><dt>{label}</dt><dd>{key.endsWith('Cents')?usd.format(preview.totals[key as keyof Totals]/100):preview.totals[key as keyof Totals]}</dd></div>)}</dl>
       <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>void read(true)}>Download verified native period CSV</button></>}
-  </section>;
+  </section><ConsignmentTenderLedger tenantId={tenantId}/></>;
 }
