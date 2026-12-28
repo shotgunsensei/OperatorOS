@@ -137,6 +137,38 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(attempts.filter(r=>r.statusCode===201).length,1);
   assert.ok(attempts.some(r=>[404,409].includes(r.statusCode)),attempts.map(r=>r.body).join('\n'));
   const [current]=await db.select().from(items).where(eq(items.id,concurrent.work.id));assert.notEqual(current.status,'accepted');
+
+  const bulkOne=await make('Synthetic east unit workload');
+  const unitTwo=await create('unit','Synthetic second unit',{propertyName:'Synthetic association',unitCode:'UNIT-02'});
+  const workTwo=await schedule(await create('maintenance','Synthetic west unit workload',{unitId:unitTwo.id,category:'common_area',priority:'standard',description:'Synthetic distinct unit assignment',dueDate:today,assignee:null,scheduledDate:null,resolution:null,reviewNote:null}));
+  const bulkTwo={work:workTwo,source:{unitId:unitTwo.id,unitVersion:unitTwo.version,workVersion:workTwo.version},url:internal+'/'+workTwo.id};
+  const input={ownerUserId:who.id,ownerMembershipId:who.membershipId,orders:[bulkOne,bulkTwo].map(b=>({...b.source,workId:b.work.id}))};
+  const bulkReview=internal+'/batch-review',bulkBind=internal+'/batch-bind';
+  check(await call(staff,'POST',bulkReview,input),404);
+  check(await call(portal,'POST',bulkReview,input),403);
+  check(await call(manager,'POST',bulkReview,{...input,orders:[input.orders[0],input.orders[0]]}),409);
+  const reviewBulk=check(await call(manager,'POST',bulkReview,input),200).review;
+  assert.equal(reviewBulk.selected.length,2);
+  assert.equal(JSON.stringify(reviewBulk).includes('Synthetic distinct unit assignment'),false);
+  const staleBulk={...input,requestId:randomUUID(),expectedDigest:'0'.repeat(64),internalStaffOnlyConfirmed:true};
+  check(await call(manager,'POST',bulkBind,staleBulk),409);
+  assert.equal(check(await view(manager,bulkOne),200).task,null);
+  assert.equal(check(await view(manager,bulkTwo),200).task,null);
+  const exactBulk={...staleBulk,requestId:randomUUID(),expectedDigest:reviewBulk.digest};
+  const bulkRace=await Promise.all([call(manager,'POST',bulkBind,exactBulk),call(manager,'POST',bulkBind,exactBulk)]);
+  assert.deepEqual(bulkRace.map(r=>r.statusCode).sort(),[200,201]);
+  const batchReceipt=bulkRace[0].json().receipt;assert.deepEqual(bulkRace[1].json().receipt,batchReceipt);
+  assert.equal(batchReceipt.assigned.length,2);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/batch-receipts/'+exactBulk.requestId),200).receipt,batchReceipt);
+  check(await call(reviewer,'GET',internal+'/batch-receipts/'+exactBulk.requestId),404);
+  for(const b of [bulkOne,bulkTwo]){
+   const stored=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
+   const after={...b,source:{...b.source,workVersion:stored.workVersion}};
+   assert.equal(check(await view(staff,after),200).task.canAcknowledge,true);
+   const [order]=await db.select().from(items).where(eq(items.id,b.work.id));
+   assert.equal(order.data.scheduledDate,today);assert.equal(order.status,'scheduled');
+   check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
+  }
   await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
   check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
