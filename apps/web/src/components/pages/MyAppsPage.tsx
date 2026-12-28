@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  Image as ImageIcon,
   Ban,
   Building2,
   CheckCircle2,
@@ -24,6 +25,7 @@ import {
   Store,
 } from 'lucide-react';
 import AppLogo from '@/components/AppLogo';
+import CatalogAppArtwork from '@/components/CatalogAppArtwork';
 import { getAppIdentity, WORKSPACE_START_APPS } from '@/lib/app-logos';
 import { useWorkspaceLayout, setWorkspaceLayout } from '@/lib/workspace-layout';
 import desktopStyles from './WorkspaceDesktop.module.css';
@@ -352,8 +354,20 @@ function workspaceTileStyle(slug: string, stacked: boolean): React.CSSProperties
   };
 }
 
-function NativeLaunchTile({ slug, stacked = false }: { slug: string; stacked?: boolean }) {
+const NATIVE_APP_CONTEXT: Readonly<Record<string,string>>=Object.freeze({
+  'church-ops':'Congregation and staff operations','consignment':'Intake, sales and consignor records','permit-warranty':'Job, permit and warranty administration',
+  'food-truck-ops':'Mobile counter and kitchen workflows','hoa-property-management':'Community and property operations','pet-service-manager':'Pet care scheduling and service records',
+});
+function GalleryTileBody({slug,name,category,description,status}:{slug:string;name:string;category:string;description?:string;status?:string}){
+  const identity=getAppIdentity(slug);
+  return <><CatalogAppArtwork slug={slug}/><div className={desktopStyles.galleryCopy}>
+    <div className={desktopStyles.galleryTitle}><AppLogo slug={slug} name={name} size={38}/><div><small style={{color:identity?.accent??'#c4d4e3'}}>{category}</small><strong>{name}</strong></div></div>
+    {description&&<p>{description}</p>}<span className={desktopStyles.galleryOpen}>{status&&<small>{status}</small>}<span>Open <ArrowRight size={15} aria-hidden="true"/></span></span>
+  </div></>;
+}
+function NativeLaunchTile({ slug, stacked = false, gallery = false }: { slug: string; stacked?: boolean; gallery?:boolean }) {
   const label = NATIVE_APP_LABELS[slug];
+  if(gallery)return <a href={`/app/apps/${slug}`} className={desktopStyles.galleryTile} aria-label={label} data-testid={`workspace-gallery-${slug}`}><GalleryTileBody slug={slug} name={label} category="Industry app" description={NATIVE_APP_CONTEXT[slug]}/></a>;
   return (
     <a href={`/app/apps/${slug}`} className={stacked ? desktopStyles.appIcon : undefined} style={workspaceTileStyle(slug, stacked)}>
       <AppLogo name={label} slug={slug} size={stacked ? 42 : 32} /><span>{label}</span>
@@ -382,6 +396,10 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
     { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug) && card.registry.slug !== 'ninja-pool-hall') },
   ];
   const [collection, setCollection] = useState('All apps');
+  const [gallery,setGallery]=useState(false);
+  useEffect(()=>{try{setGallery(!!pinScope&&window.localStorage.getItem('operatoros.workspaceGallery.v1:'+pinScope)==='true');}catch{setGallery(false);}},[pinScope]);
+  function toggleGallery(){const next=!gallery;setGallery(next);canvas.current?.scrollTo({top:0});if(pinScope)try{window.localStorage.setItem('operatoros.workspaceGallery.v1:'+pinScope,String(next));}catch{/* layout remains session-only */}}
+
   const games = lunchBreakGames();
   const visibleGroups = groups.filter(g => g.items.length || (nativeSlugs.length && g.title === 'Industry apps'));
   const collections = ['All apps', ...visibleGroups.map(g => g.title), 'Lunch Break'];
@@ -416,6 +434,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
         </div>
         <div className={desktopStyles.systemActions}>
           <button type="button" aria-haspopup="dialog" onClick={onControls}><SlidersHorizontal size={16} /> {needsSetup ? 'Workspace setup' : 'Workspace controls'}</button>
+          <button type="button" aria-pressed={gallery} onClick={toggleGallery}><ImageIcon size={16} aria-hidden="true"/> Artwork view</button>
           <button type="button" onClick={onClassic}><Monitor size={15} /> Classic view</button>
         </div>
       </header>
@@ -423,17 +442,17 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
         {collections.map(name => <button key={name} aria-pressed={activeCollection === name} type="button" onClick={() => changeCollection(name)}>{name}</button>)}
       </div>
       <div ref={canvas} className={desktopStyles.groups} role="region" tabIndex={0} aria-label="Desktop applications">
+      {gallery&&<aside className={desktopStyles.galleryBanner} style={{backgroundImage:'linear-gradient(90deg,#111b2cf5,#111b2cbf 58%,#111b2c35),url("/app-brand/operatoros-hero.webp")'}} aria-label="Visual application directory"><span>OPERATOROS / APP COLLECTION</span><h2>Your visual app library</h2><p>Choose from the applications available to this organization. Artwork helps identify each app; opening uses its normal authenticated launch.</p></aside>}
       {visibleGroups.filter(group => activeCollection === 'All apps' || group.title === activeCollection).map(group => (
         <section key={group.title} aria-label={group.title} className={desktopStyles.group}>
           <h3>{group.title}</h3>
-          <div className={desktopStyles.iconGrid}>
-            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked />)}
+          <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
+            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked gallery={gallery} />)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
                 data-testid={'button-launch-' + card.registry.slug}
-                className={desktopStyles.appIcon} style={workspaceTileStyle(card.registry.slug, true)}>
-                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} />
-                <span>{card.name}</span>
+                aria-label={gallery?card.name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon} style={gallery?undefined:workspaceTileStyle(card.registry.slug, true)}>
+                {gallery?<GalleryTileBody slug={card.registry.slug} name={card.name} category={group.title} description={card.description} status={card.statusLabel}/>:<><AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} /><span>{card.name}</span></>}
               </ModuleLaunchLink>
             ))}
           </div>
@@ -442,11 +461,11 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
       {(activeCollection === 'All apps' || activeCollection === 'Lunch Break') && <section aria-label="Lunch Break" className={desktopStyles.group}>
         <h3><a href={LUNCH_BREAK_PATH} data-testid="lunch-break-entry">Lunch Break</a></h3>
-        <div className={desktopStyles.iconGrid}>
+        <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
           {games.map(({ id, name }) => (
-            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} className={desktopStyles.appIcon}
-              style={workspaceTileStyle(id, true)}>
-              <AppLogo name={name} slug={id} size={44} /><span>{name}</span>
+            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} aria-label={gallery?name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon}
+              style={gallery?undefined:workspaceTileStyle(id, true)}>
+              {gallery?<GalleryTileBody slug={id} name={name} category="Lunch Break" description="Open the existing Lunch Break entry."/>:<><AppLogo name={name} slug={id} size={44} /><span>{name}</span></>}
             </a>
           ))}
         </div>
