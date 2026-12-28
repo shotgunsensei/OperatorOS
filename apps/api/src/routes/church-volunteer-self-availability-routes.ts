@@ -1,9 +1,9 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { createHash } from 'node:crypto';
-import { and,eq,inArray,sql } from 'drizzle-orm';
+import { createHash,randomUUID } from 'node:crypto';
+import { and,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { churchScope } from '../lib/industry/church-service-handoff.js';
@@ -58,13 +58,7 @@ async function evidence(tx:Tx,a:Actor,link:Link,values:Row['data']){
     itemType:'industry_v1:'+receiptKind,title:'Private volunteer availability receipt',status:'recorded',data:{...values,linkId:link.linkId}}).returning();
   return receipt(row);
 }
-async function proposal(tx:Tx,a:Actor,link:Link,input:z.infer<typeof dates>){
-  if(input.from>input.through||(Date.parse(input.through)-Date.parse(input.from))/86_400_000>=366)
-    throw conflict('Choose an ordered date range of at most 366 inclusive dates.');
-  const active=await blocks(tx,a,link);
-  if(active.length>=100)throw conflict('This roster reached the active availability limit.');
-  if(active.some(r=>String(r.data.from)<=input.through&&String(r.data.through)>=input.from))
-    throw conflict('These dates overlap an active block. Review your recorded dates before adding another.');
+async function dutyConflicts(tx:Tx,a:Actor,link:Link,windows:{from:string;through:string}[]){
   const planned=tx.select({id:items.id}).from(items).where(and(...churchScope(a.tenantId,'service'),eq(items.status,'planned')));
   const coverage=await tx.select().from(items).where(and(...churchScope(a.tenantId,'coverage'),
     eq(field('volunteerId'),link.volunteerId),inArray(items.status,['assigned','confirmed']),
@@ -74,7 +68,7 @@ async function proposal(tx:Tx,a:Actor,link:Link,input:z.infer<typeof dates>){
   const services=ids.length?await tx.select().from(items).where(and(...churchScope(a.tenantId,'service'),inArray(items.id,ids))):[];
   const campusIds=[...new Set(services.flatMap(s=>typeof s.data.recurringCampusId==='string'?[s.data.recurringCampusId]:[]))];
   const campuses=campusIds.length?await tx.select().from(items).where(and(...churchScope(a.tenantId,'church_campus'),inArray(items.id,campusIds))):[];
-  const conflicts=coverage.flatMap(role=>{
+  return coverage.flatMap(role=>{
     const service=services.find(candidate=>candidate.id===role.data.serviceId);
     if(!service)throw conflict('One assigned duty could not be verified.');
     const campus=campuses.find(row=>row.id===service.data.recurringCampusId);
@@ -82,10 +76,57 @@ async function proposal(tx:Tx,a:Actor,link:Link,input:z.infer<typeof dates>){
     if(service.data.recurringCampusId&&!timezone)throw conflict('An assigned duty has no verifiable campus clock.');
     const span=churchVolunteerWindow(service.data,timezone);
     if(!span)throw conflict('An assigned duty has no verifiable schedule window.');
-    return span.from<=input.through&&span.through>=input.from?[{id:role.id,version:role.version,title:role.title,
+    return windows.some(input=>span.from<=input.through&&span.through>=input.from)?[{id:role.id,version:role.version,title:role.title,
       service:service.title,serviceVersion:service.version,date:service.data.date,status:role.status}]:[];
   }).sort((a,b)=>a.id.localeCompare(b.id));
+}
+async function proposal(tx:Tx,a:Actor,link:Link,input:z.infer<typeof dates>){
+  if(input.from>input.through||(Date.parse(input.through)-Date.parse(input.from))/86_400_000>=366)
+    throw conflict('Choose an ordered date range of at most 366 inclusive dates.');
+  const active=await blocks(tx,a,link);
+  if(active.length>=100)throw conflict('This roster reached the active availability limit.');
+  if(active.some(r=>String(r.data.from)<=input.through&&String(r.data.through)>=input.from))
+    throw conflict('These dates overlap an active block. Review your recorded dates before adding another.');
+  const conflicts=await dutyConflicts(tx,a,link,[input]);
   return {conflicts,digest:digest([a.tenantId,a.userId,link,input,conflicts])};
+}
+
+const batchKind='church_volunteer_availability_batch';
+const batchDates=z.object({dates:z.array(date).min(2).max(12).refine(v=>new Set(v).size===v.length)}).strict();
+const batchCommit=batchDates.extend({digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,confirmed:z.literal(true)}).strict();
+async function exactLinked(tx:Tx,a:Actor){
+ const link=await linked(tx,a);
+ const members=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+  eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),inArray(tenantUsers.role,['owner','admin','member']),
+  eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+ const aliases=await tx.select().from(items).where(and(...churchScope(a.tenantId,'volunteer_identity_link'),eq(items.status,'active'),eq(field('volunteerId'),link.volunteerId))).limit(2);
+ if(members.length!==1||aliases.length!==1||aliases[0].id!==link.linkId||aliases[0].data.membershipId!==members[0].id)throw missing();
+ return {...link,membershipId:members[0].id};
+}
+async function batchReview(tx:Tx,a:Actor,link:Awaited<ReturnType<typeof exactLinked>>,input:z.infer<typeof batchDates>){
+ const days=[...input.dates].sort(),today=new Date().toISOString().slice(0,10);
+ if(days[0]<today||(Date.parse(days.at(-1)!)-Date.parse(days[0]))/86400000>=90)throw conflict('Select future dates over no more than 90 calendar days.');
+ const active=await blocks(tx,a,link);if(active.length+days.length>100)throw conflict('This roster reached the active availability limit.');
+ if(active.some(r=>days.some(day=>String(r.data.from)<=day&&String(r.data.through)>=day)))throw conflict('A selected day overlaps an existing active availability block.');
+ const conflicts=await dutyConflicts(tx,a,link,days.map(day=>({from:day,through:day})));
+ return {dates:days,conflicts,digest:digest([a.tenantId,a.userId,link,days,conflicts,active.map(r=>[r.id,r.version])])};
+}
+const batchStored=z.object({requestId:uuid,actorId:uuid,membershipId:uuid,linkId:uuid,linkVersion:version,digest:z.string(),dates:z.array(date).min(2).max(12),
+ entries:z.array(z.object({date,blockId:uuid,blockVersion:version,receiptId:uuid}).strict()).min(2).max(12)}).strict();
+async function findBatch(tx:Tx,a:Actor,requestId:string){
+ const rows=await tx.select().from(items).where(and(...churchScope(a.tenantId,batchKind),eq(items.createdByUserId,a.userId),eq(field('requestId'),requestId))).limit(2);
+ if(rows.length>1)throw conflict('This batch reference is ambiguous.');return rows[0];
+}
+async function batchReceipt(tx:Tx,a:Actor,link:Awaited<ReturnType<typeof exactLinked>>,row:Row){
+ const d=batchStored.parse(JSON.parse(String(row.data.receipt)));
+ if(d.actorId!==a.userId||d.membershipId!==link.membershipId||d.linkId!==link.linkId||d.linkVersion!==link.linkVersion)throw missing();
+ const entries=[];
+ for(const e of d.entries){
+  const [native]=await tx.select().from(items).where(and(...churchScope(a.tenantId,blockKind),eq(items.id,e.blockId),eq(field('volunteerId'),link.volunteerId))).limit(1);
+  if(!native||native.data.from!==e.date||native.data.through!==e.date)throw conflict('A native date block could not be verified.');
+  entries.push({...e,currentVersion:native.version,currentStatus:native.status});
+ }
+ return {id:row.id,requestId:d.requestId,digest:d.digest,dates:d.dates,entries};
 }
 export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance){
   const opts={preHandler:[requireTenantMember],bodyLimit:4096,
@@ -107,10 +148,12 @@ export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance){
       const a=await who(request);
       return await db.transaction(async tx=>{
         await lock(tx,a.tenantId);const link=await linked(tx,a),active=await blocks(tx,a,link);
-        const own=active.length?await tx.select({id:field('blockId')}).from(items).where(and(...churchScope(a.tenantId,receiptKind),
+        const own=active.length?await tx.select({id:field('blockId'),data:items.data}).from(items).where(and(...churchScope(a.tenantId,receiptKind),
           eq(items.createdByUserId,a.userId),eq(field('linkId'),link.linkId),eq(field('action'),'block'),inArray(field('blockId'),active.map(row=>row.id)))):[];
+        let exactMembership:string|null=null;
+        if(own.some(r=>r.data.membershipId!==undefined)){try{exactMembership=(await exactLinked(tx,a)).membershipId;}catch(e){if(!(e instanceof Refusal))throw e;}}
         return {blocks:active.map(row=>({id:row.id,version:row.version,from:row.data.from,through:row.data.through,
-          canWithdraw:own.some(entry=>entry.id===row.id)}))};
+          canWithdraw:own.some(entry=>entry.id===row.id&&(entry.data.membershipId===undefined||entry.data.membershipId===exactMembership))}))};
       });
     }catch(e){return fail(reply,e);}
   });
@@ -147,20 +190,55 @@ export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance){
         await lock(tx,a.tenantId);const link=await linked(tx,a);
         const prior=await previous(tx,a,link,input.requestId);
         if(prior){
+          if(prior.data.membershipId!==undefined&&(await exactLinked(tx,a)).membershipId!==prior.data.membershipId)throw missing();
           if(prior.data.action==='withdraw'&&prior.data.blockId===input.blockId&&prior.data.expectedVersion===input.expectedVersion)
             return {receipt:receipt(prior)};
           throw conflict('This request reference was already used for a different action.');
         }
-        const [origin]=await tx.select({id:items.id}).from(items).where(and(...churchScope(a.tenantId,receiptKind),
+        const [origin]=await tx.select({id:items.id,data:items.data}).from(items).where(and(...churchScope(a.tenantId,receiptKind),
           eq(items.createdByUserId,a.userId),eq(field('linkId'),link.linkId),eq(field('blockId'),input.blockId),eq(field('action'),'block'))).limit(1);
         if(!origin)throw missing();
+        if(origin.data.membershipId!==undefined&&(await exactLinked(tx,a)).membershipId!==origin.data.membershipId)throw missing();
         const [saved]=await tx.update(items).set({status:'withdrawn',version:input.expectedVersion+1,updatedAt:new Date()})
           .where(and(...churchScope(a.tenantId,blockKind),eq(items.id,input.blockId),eq(field('volunteerId'),link.volunteerId),
             eq(items.status,'blocked'),eq(items.version,input.expectedVersion))).returning({id:items.id,version:items.version});
         if(!saved)throw conflict('The exact availability block changed. Load your active dates again.');
         return {receipt:await evidence(tx,a,link,{action:'withdraw',blockId:saved.id,blockVersion:saved.version,
-          expectedVersion:input.expectedVersion,requestId:input.requestId})};
+          expectedVersion:input.expectedVersion,requestId:input.requestId,...(origin.data.membershipId!==undefined?{membershipId:origin.data.membershipId}:{})})};
       });
     }catch(e){return fail(reply,e);}
   });
+  function signedBatch(request:unknown){
+   const r=request as {authTokenFingerprint?:string;tenantContext:{status:string;membershipRole?:string;viaPlatformRole?:boolean}};
+   if(!r.authTokenFingerprint||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();
+  }
+  app.post(base+'/batch/review',opts,async(request,reply)=>{try{
+   signedBatch(request);const a=await who(request),input=batchDates.parse(request.body);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);return batchReview(tx,a,await exactLinked(tx,a),input);});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/batch/confirm',opts,async(request,reply)=>{try{
+   signedBatch(request);const a=await who(request),p=batchCommit.parse(request.body);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);const link=await exactLinked(tx,a),prior=await findBatch(tx,a,p.requestId);
+    if(prior){const receipt=await batchReceipt(tx,a,link,prior);if(receipt.digest!==p.digest||receipt.dates.join()!==[...p.dates].sort().join())throw conflict('This exact batch reference already has a different outcome.');return {batch:receipt};}
+    if(await previous(tx,a,link,p.requestId))throw conflict('This request reference belongs to another availability action.');
+    const v=await batchReview(tx,a,link,{dates:p.dates});if(v.digest!==p.digest)throw conflict('The exact private calendar or duty evidence changed. Review your dates again.');
+    const entries=[];for(const day of v.dates){
+     const [native]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+blockKind,
+      title:'Volunteer unavailable dates',status:'blocked',data:{volunteerId:link.volunteerId,from:day,through:day}}).returning();
+     const record=await evidence(tx,a,link,{action:'block',blockId:native.id,blockVersion:native.version,requestId:randomUUID(),from:day,through:day,digest:p.digest,
+      membershipId:link.membershipId,batchRequestId:p.requestId});
+     entries.push({date:day,blockId:native.id,blockVersion:native.version,receiptId:record.id});
+    }
+    const stored=batchStored.parse({requestId:p.requestId,actorId:a.userId,membershipId:link.membershipId,linkId:link.linkId,linkVersion:link.linkVersion,digest:p.digest,dates:v.dates,entries});
+    const [saved]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,title:'Reviewed volunteer unavailable dates batch',status:'recorded',
+      data:{requestId:p.requestId,receipt:JSON.stringify(stored)}}).returning();
+    return {batch:await batchReceipt(tx,a,link,saved)};
+   });
+  }catch(e){return fail(reply,e);}});
+  app.get(base+'/batch/receipt/:requestId',opts,async(request,reply)=>{try{
+   signedBatch(request);const a=await who(request),{requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);const link=await exactLinked(tx,a),found=await findBatch(tx,a,requestId);
+    if(!found)throw missing();return {batch:await batchReceipt(tx,a,link,found)};});
+  }catch(e){return fail(reply,e);}});
+
 }
