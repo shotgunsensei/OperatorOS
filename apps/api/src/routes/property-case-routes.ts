@@ -79,6 +79,14 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     });
     // A reporter's closure request is durable private follow-up evidence, not a
     // case state transition. Only a separately assigned reviewer may close.
+    app.put(base+'/:caseId/closure-decision',write,async(request,reply)=>{
+      try{
+        empty.parse(request.query);const {caseId}=casePath.parse(request.params);
+        const {expectedVersion,digest,requestId,decision,reason}=z.object({expectedVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,
+          decision:z.enum(['close','continue']),reason:z.string().trim().min(3).max(240),reviewConfirmed:z.literal(true)}).strict().parse(request.body);
+        return await service.decideClosureRequest(actor(request),caseId,expectedVersion,digest,requestId,decision,reason);
+      }catch(error){return respond(reply,request,error);}
+    });
     app.put(base+'/:caseId/request-closure',write,async(request,reply)=>{
       try{
         empty.parse(request.query);const identity=actor(request),{caseId}=casePath.parse(request.params);

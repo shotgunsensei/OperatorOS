@@ -40,6 +40,15 @@ export function closureRequestKey(actor:PropertyActor,id:string,reason:ClosureRe
   return hash.slice(0,8)+'-'+hash.slice(8,12)+'-5'+hash.slice(13,16)+'-a'+hash.slice(17,20)+'-'+hash.slice(20,32);
 }
 
+function currentClosureRequests(actor:PropertyActor,row:Row,notes:FollowupRow[]){
+  if(!row.reporter_id)return [];
+  const reporter={...actor,userId:row.reporter_id};
+  return notes.flatMap(note=>{
+    const reason=(Object.keys(closureRequestNotes) as ClosureRequestReason[]).find(key=>
+      note.note===closureRequestNotes[key]&&note.followup_id===closureRequestKey(reporter,row.case_id,key));
+    return reason?[{id:note.followup_id,reason}]:[];
+  });
+}
 type Event = 'resident_granted' | 'resident_revoked' | 'submitted' | 'reviewer_assigned' | 'reviewer_removed' | 'review_updated';
 
 export class PropertyCaseError extends Error {
@@ -356,7 +365,23 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         return {followups:notes.slice(0,50).map(followupReceipt),...(forClosure?{closureBasis:{
           caseId:row.case_id,caseVersion:row.version,noteCount:notes.length,
           digest:row.status==='under_review'&&notes.length?closureDigest(actor,row,notes):null,
-        }}:{})};
+        },closureRequests:currentClosureRequests(actor,row,notes)}:{})};
+      });
+    },
+
+    async decideClosureRequest(actor:PropertyActor,id:string,expectedVersion:number,digest:string,requestId:string,decision:'close'|'continue',reason:string){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,id,true);
+        if(!(await canReview(client,actor,row)))throw absent();
+        if(row.status!=='under_review'||row.version!==expectedVersion||!row.reporter_id||!await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw conflict();
+        const notes=await caseFollowups(client,actor.tenantId,id);
+        if(notes.length>50||!currentClosureRequests(actor,row,notes).some(item=>item.id===requestId)||closureDigest(actor,row,notes)!==digest)throw conflict();
+        const status=decision==='close'?'closed':'under_review';
+        const update=(decision==='close'?'Closure request reviewed; report closed. ':'Closure request reviewed; report remains open. ')+reason;
+        const {rows}=await client.query<Row>(`UPDATE hoa_private_cases SET status=$3,public_note=$4,version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note`,[actor.tenantId,id,status,update]);
+        await log(client,actor,'review_updated',row.unit_id,rows[0]);
+        return receipt(rows[0]);
       });
     },
 

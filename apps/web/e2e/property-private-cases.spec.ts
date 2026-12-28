@@ -278,6 +278,36 @@ test('390px closure explicitly confirms the exact resident follow-ups; changed n
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('390px assigned reviewer decides exact resident closure request without changing private notes',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),requestId=randomUUID(),digest='3'.repeat(64),reason='Inspection still required.';
+  let version=5,update='Review started',writes=0;
+  await installBundle(context,({path,method,body})=>{
+    const row={id,status:'under_review',version,update};
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true,followups:true}};
+    if(path==='/mine')return {status:200,body:{reports:[],units:[]}};
+    if(path==='/assigned')return {status:200,body:{assigned:[row]}};
+    if(path==='/'+id+'/review')return {status:200,body:{...row,description,internalNote:'Private existing reviewer note'}};
+    if(path==='/'+id+'/follow-ups')return {status:200,body:{followups:[{id:requestId,note:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',receivedAt:'2026-12-13T00:00:00Z'}],closureBasis:{caseId:id,caseVersion:version,noteCount:1,digest},closureRequests:[{id:requestId,reason:'resolved'}]}};
+    if(path==='/'+id+'/closure-decision'&&method==='PUT'){
+      expect(body).toEqual({expectedVersion:5,digest,requestId,decision:'continue',reason,reviewConfirmed:true});writes++;version++;update='Closure request reviewed; report remains open. '+reason;
+      return {status:200,body:{...row,version,update}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);await page.getByRole('button',{name:'Assigned reviews'}).click();
+  const open=page.getByRole('button',{name:new RegExp(id)});await open.click();
+  const form=page.getByRole('form',{name:'Decide resident closure request'});
+  await form.getByLabel('Current resident request').selectOption(requestId);
+  await form.getByLabel('Reviewer decision').selectOption('continue');
+  await form.getByLabel('Resident-visible reason').fill(reason);
+  await form.getByRole('checkbox',{name:/I reviewed the exact current report/}).check();
+  await form.getByRole('button',{name:'Save closure request decision'}).click();
+  await expect(page.getByText('Reviewed closure request; report remains open.')).toBeVisible();expect(writes).toBe(1);
+  await open.click();await expect(page.getByLabel('Board-only note')).toHaveValue('Private existing reviewer note');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px reviewer returns the exact private review, and an unconfirmed return recovers one redacted receipt',async({page,context})=>{
  const id=randomUUID(),path='/'+id;
  const row={id,status:'under_review',version:4,update:'The unchanged resident wording.'};
