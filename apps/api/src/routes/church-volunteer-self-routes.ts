@@ -27,7 +27,7 @@ const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashte
 const uuid=z.string().uuid();
 const version=z.number().int().positive().max(2_147_483_646);
 const linkSchema=z.discriminatedUnion('action',[
-  z.object({action:z.literal('link'),userId:uuid,volunteerId:uuid}).strict(),
+  z.object({action:z.literal('link'),userId:uuid,volunteerId:uuid,verifiedPair:z.object({membershipId:uuid,rosterVersion:version}).strict().optional()}).strict(),
   z.object({action:z.literal('revoke'),userId:uuid,volunteerId:uuid}).strict(),
 ]);
 const responseSchema=z.object({coverageId:uuid,coverageVersion:version,serviceVersion:version,requestId:uuid,
@@ -97,6 +97,30 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   };
   const home={onRequest:noCache,preHandler:[requireTenantMember,sameModule],bodyLimit:4096};
   const manager={...home,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  // Resolve one exact existing account inside the selected organization. No roster
+  // linking, invitation, email delivery, enumeration or authority is granted by lookup.
+  app.post(base+'/link-lookup',{...manager,bodyLimit:1024},async(request,reply)=>{
+    try{
+      const context=(request as {tenantContext?:{viaPlatformRole?:boolean}}).tenantContext;
+      if(!context||context.viaPlatformRole||!hasManagerAccess(request))throw new Refusal(403,'Only a Church Ops manager can verify the exact roster account.');
+      const actor=authority(request),input=z.object({volunteerId:uuid,rosterVersion:version,
+        email:z.string().trim().max(254).email().transform(v=>v.toLowerCase())}).strict().parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const [roster]=await tx.select({id:items.id,version:items.version,title:items.title}).from(items).where(and(
+          ...scope(actor.tenantId,'volunteer'),eq(items.id,input.volunteerId),eq(items.version,input.rosterVersion),eq(items.status,'active'))).limit(1);
+        if(!roster)throw notFound();
+        const candidates=await tx.select({userId:users.id,membershipId:tenantUsers.id,name:users.name}).from(tenantUsers)
+          .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+            inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt),
+            sql`lower(${users.email})=${input.email}`)).limit(2).for('share');
+        if(candidates.length!==1)throw notFound();
+        const account=candidates[0];
+        return {userId:account.userId,membershipId:account.membershipId,volunteerId:roster.id,rosterVersion:roster.version,
+          name:account.name.includes('@')?'Verified organization member':account.name};
+      });
+    }catch(error){return failure(reply,error);}
+  });
   app.get(base+'/link',manager,async(request,reply)=>{
     try {
       if(!hasManagerAccess(request))throw new Refusal(403,'Only a Church Ops manager can review a roster account.');
@@ -132,9 +156,11 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
           return {linked:false};
         }
         const membershipId=await member(tx,{...actor,userId:input.userId});
-        const [roster]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
+        const [roster]=await tx.select({id:items.id,version:items.version}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
           eq(items.id,input.volunteerId),eq(items.status,'active'))).limit(1);
         if(!roster)throw notFound();
+        if(input.verifiedPair&&(input.verifiedPair.membershipId!==membershipId||input.verifiedPair.rosterVersion!==roster.version))
+          throw badState('The verified account membership or roster entry changed. Look up and review the exact pair again.');
         if(exact){if(exact.data.membershipId!==undefined&&exact.data.membershipId!==membershipId)throw badState('The member link belongs to a previous membership. Revoke that exact link before linking again.');return {linked:true};}
         if(active.length)throw badState('This account or roster entry already has an active link. Revoke that exact link first.');
         const [linked]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,
