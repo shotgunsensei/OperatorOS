@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { isOperatorOSTestEnvironment } from './shared-service-safety.js';
@@ -18,6 +18,14 @@ function encryptionKey(): { key: Buffer; version: string; live: boolean } {
     throw Object.assign(new Error('SHARED_SECRET_ENCRYPTION_KEY must decode to exactly 32 bytes'), { code: 'SHARED_SECRET_ENCRYPTION_INVALID' });
   }
   return { key, version: process.env.SHARED_SECRET_ENCRYPTION_KEY_VERSION?.trim() || 'v1', live: true };
+}
+
+/** Domain-separated blind index. Reissuing codes is required after a vault key rotation. */
+export function callCommandSecurityConfirmationIndex(tenantId:string,code:string):string {
+  if(!tenantId||!/^\d{6}$/.test(code))throw new Error('Invalid Security Confirmation code.');
+  const {key}=encryptionKey();
+  const indexKey=createHmac('sha256',key).update('operatoros:callcommand:security-confirmation:index-key:v1').digest();
+  return createHmac('sha256',indexKey).update(JSON.stringify(['callcommand-security-confirmation-v1',tenantId,code])).digest('hex');
 }
 
 export function getSharedSecretVaultReadiness() {

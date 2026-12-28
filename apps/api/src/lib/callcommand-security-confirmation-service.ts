@@ -1,0 +1,108 @@
+import {createHash} from 'node:crypto';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {db} from '../db.js';
+import {moduleWorkflowItems as items,activityFeed} from '../schema.js';
+import {consumeMspRateLimit} from './callcommand-msp-service.js';
+import {maskPhone} from './callcommand.js';
+import {advanceSecurityConfirmation,initialSecurityConfirmation,securityCodeDigest,type SecurityConfirmationState} from './callcommand-security-confirmation.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Ex=Pick<typeof db,'execute'|'select'>;
+type Item=typeof items.$inferSelect;
+const lane='callcommand-security-confirmation-private';
+const configKind='security_confirmation_config_v1',assocKind='security_confirmation_association_v1',sessionKind='security_confirmation_session_v1';
+export const securityUuid=(v:unknown): v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
+const scope=(tenant:string,kind:string)=>[eq(items.tenantId,tenant),eq(items.moduleSlug,lane),eq(items.itemType,kind),isNull(items.deletedAt)];
+const lock=(tx:Tx,tenant:string)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-security-confirmation:'+tenant},0))`);
+const exact=(v:unknown,keys:string[]):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=1&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+const email=(v:unknown):v is string=>text(v,254)&&/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(v);
+
+export function parseSecurityAssociation(raw:unknown){
+  if(!exact(raw,['name','email','company','code','expectedRevision'])||!text(raw.name,120)||!email(raw.email)||!text(raw.company,160)||typeof raw.code!=='string'||!/^\d{6}$/.test(raw.code)||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<0)return null;
+  return {name:raw.name,email:raw.email.toLowerCase(),company:raw.company,code:raw.code,expectedRevision:Number(raw.expectedRevision)};
+}
+function publicAssociation(a:Item){return {id:a.id,revision:a.version,status:a.status,name:a.data.name,email:a.data.email,company:a.data.company};}
+async function one(ex:Ex,tenant:string,kind:string,key:string,value:string){
+  const rows=await ex.select().from(items).where(and(...scope(tenant,kind),sql`${items.data}->>${key}=${value}`)).limit(2);
+  if(rows.length>1)throw new Error('Ambiguous security confirmation record.');
+  return rows[0];
+}
+export async function listSecurityAssociations(tenant:string){
+  const rows=await db.select().from(items).where(and(...scope(tenant,assocKind))).orderBy(items.title,items.id).limit(501);
+  if(rows.length>500)throw new Error('Association limit exceeded.');return rows.map(publicAssociation);
+}
+export async function saveSecurityAssociation(tenant:string,actor:string,id:string|null,input:NonNullable<ReturnType<typeof parseSecurityAssociation>>){
+  const digest=securityCodeDigest(tenant,input.code);
+  return db.transaction(async tx=>{await lock(tx,tenant);
+    const prior=id?(await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.id,id))).limit(1))[0]:undefined;
+    if(id&&(!prior||prior.version!==input.expectedRevision)||!id&&input.expectedRevision!==0)return null;
+    const duplicate=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'),sql`${items.data}->>'codeDigest'=${digest}`)).limit(2);
+    if(duplicate.some(row=>row.id!==id))return null;
+    const arr=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind))).limit(500);
+    if(!id&&arr.length>=500)return null;
+    const data={name:input.name,email:input.email,company:input.company,codeDigest:digest};
+    const [saved]=prior?await tx.update(items).set({data,status:'active',title:'Caller association',version:prior.version+1,updatedAt:new Date()}).where(and(...scope(tenant,assocKind),eq(items.id,prior.id),eq(items.version,prior.version))).returning():await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:assocKind,status:'active',title:'Caller association',data}).returning();
+    if(!saved)return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_saved',entityType:assocKind,entityId:saved.id,metadata:{revision:saved.version}});
+    return publicAssociation(saved);
+  });
+}
+export async function revokeSecurityAssociation(tenant:string,actor:string,id:string,revision:number){return db.transaction(async tx=>{await lock(tx,tenant);
+  const [row]=await tx.update(items).set({status:'revoked',data:sql`${items.data}-'codeDigest'`,version:revision+1,updatedAt:new Date()}).where(and(...scope(tenant,assocKind),eq(items.id,id),eq(items.version,revision),eq(items.status,'active'))).returning();
+  if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);
+});}
+
+export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)};}));}
+export async function setSecurityLine(tenant:string,actor:string,id:string,raw:unknown){
+  if(!exact(raw,['enabled','expectedRevision','flowId','flowVersion'])||typeof raw.enabled!=='boolean'||!Number.isSafeInteger(raw.expectedRevision)||!securityUuid(raw.flowId)||!Number.isSafeInteger(raw.flowVersion))return null;
+  return db.transaction(async tx=>{await lock(tx,tenant);
+    const channel=await tx.execute(sql`SELECT c.id FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id WHERE c.tenant_id=${tenant} AND c.id=${id} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' AND f.status='active' AND f.deleted_at IS NULL AND f.id=${raw.flowId} AND f.active_version=${raw.flowVersion} FOR SHARE OF c,f`);
+    if(!channel.rows[0])return null;
+    if(raw.enabled===true){securityCodeDigest(tenant,'000000');const active=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(1);if(!active.length)return null;}
+    const prior=await one(tx,tenant,configKind,'channelId',id);if((prior?.version??0)!==raw.expectedRevision)return null;
+    const data={channelId:id,enabled:raw.enabled as boolean,flowId:String(raw.flowId),flowVersion:Number(raw.flowVersion)};
+    const [saved]=prior?await tx.update(items).set({data,version:prior.version+1,updatedAt:new Date()}).where(and(...scope(tenant,configKind),eq(items.id,prior.id),eq(items.version,prior.version))).returning():await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:configKind,status:'recorded',title:'Security Confirmation',data}).returning();
+    if(!saved)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.configured',entityType:configKind,entityId:saved.id,metadata:{channelId:id,enabled:data.enabled,flowId:data.flowId,flowVersion:data.flowVersion}});return {id,revision:saved.version,enabled:data.enabled};
+  });
+}
+
+type Call={id:string;tenant_id:string;channel_id:string;provider_call_sid:string;phone_fingerprint:string;status:string;direction:string};
+function state(row:Item):SecurityConfirmationState{return {attempt:row.data.attempt===2?2:1,outcome:row.data.outcome==='code_matched'?'code_matched':row.data.outcome==='guest'?'guest':'pending',associationId:typeof row.data.associationId==='string'?row.data.associationId:null,associationVersion:typeof row.data.associationVersion==='number'?row.data.associationVersion:null};}
+export async function beginSecurityConfirmation(call:Call){return db.transaction(async tx=>{await lock(tx,call.tenant_id);
+  const prior=await one(tx,call.tenant_id,sessionKind,'callId',call.id);if(prior)return state(prior);
+  const config=await one(tx,call.tenant_id,configKind,'channelId',call.channel_id);if(!config||config.data.enabled!==true)return null;
+  const current=await tx.execute(sql`SELECT c.id FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.channel_id} AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.deleted_at IS NULL AND f.status='active' AND f.deleted_at IS NULL AND f.id=${config.data.flowId} AND f.active_version=${config.data.flowVersion}`);
+  if(!current.rows[0])return null;const initial=initialSecurityConfirmation();
+  const [saved]=await tx.insert(items).values({tenantId:call.tenant_id,createdByUserId:config.createdByUserId,moduleSlug:lane,itemType:sessionKind,status:'recorded',title:'Security Confirmation result',data:{callId:call.id,channelId:call.channel_id,providerSid:call.provider_call_sid,flowId:String(config.data.flowId),flowVersion:Number(config.data.flowVersion),...initial}}).returning();return state(saved);
+});}
+
+export async function answerSecurityConfirmation(call:Call,attempt:number,digits:unknown){return db.transaction(async tx=>{await lock(tx,call.tenant_id);const row=await one(tx,call.tenant_id,sessionKind,'callId',call.id);
+  if(!row||row.data.providerSid!==call.provider_call_sid||row.data.channelId!==call.channel_id||call.direction!=='inbound'||call.status!=='in_progress')return null;
+  const active=await tx.execute(sql`SELECT c.id FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.id} AND c.channel_id=${call.channel_id} AND c.provider='twilio' AND c.provider_call_sid=${call.provider_call_sid} AND c.phone_fingerprint=${call.phone_fingerprint} AND c.direction='inbound' AND c.status='in_progress' AND l.status='active' AND l.expires_at>NOW() FOR UPDATE OF c`);
+  if(!active.rows[0])return null;
+  const prior=state(row);const next=await advanceSecurityConfirmation(prior,attempt,digits,async code=>{
+    const line=await consumeMspRateLimit({tenantId:call.tenant_id,scope:'SECURITY_CONFIRMATION_LINE',subjectHmac:sha(call.tenant_id+':'+call.phone_fingerprint),limit:5,windowSeconds:900,blockSeconds:900},tx);
+    const tenant=await consumeMspRateLimit({tenantId:call.tenant_id,scope:'SECURITY_CONFIRMATION_TENANT',subjectHmac:sha(call.tenant_id),limit:100,windowSeconds:900,blockSeconds:900},tx);
+    if(!line.allowed||!tenant.allowed)return null;
+    let digest:string;try{digest=securityCodeDigest(call.tenant_id,code);}catch{return null;}
+    const matches=await tx.select().from(items).where(and(...scope(call.tenant_id,assocKind),eq(items.status,'active'),sql`${items.data}->>'codeDigest'=${digest}`)).limit(2);
+    return matches.length===1?{id:matches[0].id,version:matches[0].version}:null;
+  });
+  if(next!==prior)await tx.update(items).set({data:{...row.data,...next},version:row.version+1,updatedAt:new Date()}).where(and(...scope(call.tenant_id,sessionKind),eq(items.id,row.id),eq(items.version,row.version)));
+  return {state:next,firstTerminal:prior.outcome==='pending'&&next.outcome!=='pending'};
+});}
+
+export async function securityIdentityForCall(ex:Pick<typeof db,'execute'>,tenant:string,callId:string){
+  const result=await ex.execute(sql`SELECT s.data->>'outcome' AS outcome,a.data->>'name' AS name,a.data->>'email' AS email,a.data->>'company' AS company FROM module_workflow_items s JOIN callcommand_calls c ON c.tenant_id=s.tenant_id AND c.id=${callId} AND c.direction='inbound' AND c.provider='twilio' AND c.provider_call_sid=s.data->>'providerSid' AND c.channel_id=s.data->>'channelId' LEFT JOIN module_workflow_items a ON a.tenant_id=s.tenant_id AND a.module_slug=${lane} AND a.item_type=${assocKind} AND a.id=s.data->>'associationId' AND a.version::text=s.data->>'associationVersion' AND a.status='active' AND a.deleted_at IS NULL WHERE s.tenant_id=${tenant} AND s.module_slug=${lane} AND s.item_type=${sessionKind} AND s.deleted_at IS NULL AND s.data->>'callId'=${callId} LIMIT 2`);
+  if(result.rows.length!==1)return null;const row=result.rows[0];
+  if(row.outcome!=='code_matched')return {outcome:row.outcome==='guest'?'guest':'pending',name:null,email:null,company:null};
+  if(!text(row.name,120)||!email(row.email)||!text(row.company,160))return {outcome:'association_changed',name:null,email:null,company:null};
+  return {outcome:'code_matched',name:row.name,email:row.email,company:row.company};
+}
+export function securityIdentityText(identity:Awaited<ReturnType<typeof securityIdentityForCall>>):string {
+  if(!identity)return '';
+  if(identity.outcome!=='code_matched')return `Security Confirmation: ${identity.outcome==='guest'?'guest/unverified':'unverified; association unavailable'}.`;
+  return `Security Confirmation: code matched for support routing (not account authentication).\nCaller: ${identity.name}\nCompany: ${identity.company}\nContact email: ${identity.email}`;
+}

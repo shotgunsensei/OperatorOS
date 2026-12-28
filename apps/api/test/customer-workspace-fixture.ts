@@ -95,7 +95,12 @@ export function workspaceFixture() {
   } }; }
   const database = { execute: executor([]).execute, async transaction(task: (tx: Row) => Promise<any>) { const releases: Array<() => void> = []; try { return await task(executor(releases)); } finally { for (const release of releases.reverse()) release(); } } };
   const helper = loadWorkspaceSource('lib/customer-workspace.ts', { '../db.js': { db: database } });
-  const adapter = loadWorkspaceSource('lib/cross-module-workflow-adapters.ts', { '../db.js': { db: database }, './customer-workspace.js': helper, './shared-attachments.js': {}, './faultlinelab-domain.js': {}, './ninja-launch-kit-access.js': {}, './ninja-launch-kit-phase34.js': {} });
+  const adapter = loadWorkspaceSource('lib/cross-module-workflow-adapters.ts', { '../db.js': { db: database }, './customer-workspace.js': helper, './shared-attachments.js': {}, './faultlinelab-domain.js': {}, './ninja-launch-kit-access.js': {}, './ninja-launch-kit-phase34.js': {},
+    './callcommand-security-confirmation-service.js': {
+      securityIdentityForCall() { throw new Error('Unexpected CallCommand identity access in customer workspace fixture'); },
+      securityIdentityText() { throw new Error('Unexpected CallCommand identity rendering in customer workspace fixture'); },
+    },
+  });
   const selection = { organizationId: ids.organization, contactId: ids.contact, siteId: ids.site };
   return { organization, contact, association, site, job, native, cases, reports, statements, database, helper, selection,
     beforeSourceLock(task: () => void) { sourceLockHook = task; },
