@@ -4,7 +4,7 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import { ChurchGroupAvailabilityLeader } from './ChurchGroupAvailability';
-import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager} from './ChurchGroupScheduleChange';
+import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager,ChurchNewMeetingLeader,ChurchNewMeetingManager} from './ChurchGroupScheduleChange';
 import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
@@ -60,6 +60,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
     <p>Assign an existing adult group leader by the exact ID of their organization account. Only that leader can run their group meetings; this does not grant full Church Ops access.</p>
     <Link href="/church-small-groups">My assigned small groups</Link>
     <ChurchGroupScheduleChangeManager disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
+    <ChurchNewMeetingManager disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
     <form aria-label="Create adult small group" onSubmit={e=>submit(e,'church_small_group','active',f=>String(f.get('title')),
       f=>({leaderUserId:String(f.get('leader')).trim()}))}>
       <label>Group name <input name="title" required maxLength={160}/></label>
@@ -278,7 +279,8 @@ export default function ChurchSmallGroupLeader() {
     {groups?.map(group=><button key={group.id} type="button" disabled={working||releasing||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
     {selected&&<section aria-label="Assigned group meetings">
       <h2>{selected.title}</h2>
-      <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
+      <ChurchNewMeetingLeader key={tenant+selected.id+':new-meeting'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending} onRefresh={()=>void run(()=>openGroup(selected))}/>
+        <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>
       {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||releasing||!!pending}
         onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}</button>)}

@@ -121,3 +121,90 @@ export function ChurchGroupScheduleChangeManager({disabled,onChanged}:{disabled:
   {error&&<p role="alert">{error}</p>}
  </section>;
 }
+
+type NewMeeting={id:string;version:number;status:string;groupId:string;groupVersion:number;date:string;time:string;
+ requestId:string;meetingId:string|null;decisionRequestId:string|null;action:string|null};
+type NewMeetingReview=NewMeeting&{group:string;canApprove:boolean;canReview:boolean};
+type NewMeetingInput={groupId:string;groupVersion:number;date:string;time:string;requestId:string;confirmed:true};
+type NewMeetingChoice={proposalId:string;proposalVersion:number;requestId:string;action:'approve'|'reject'|'withdraw';confirmed:true};
+function verifyNewMeeting(row:NewMeeting,command:NewMeetingChoice,saved:NewMeeting){
+ const status=command.action==='approve'?'approved':command.action==='reject'?'rejected':'withdrawn';
+ return saved.id===row.id&&saved.groupId===row.groupId&&saved.groupVersion===row.groupVersion&&
+  saved.requestId===row.requestId&&saved.date===row.date&&saved.time===row.time&&saved.version===row.version+1&&
+  saved.status===status&&saved.decisionRequestId===command.requestId&&saved.action===command.action&&
+  (command.action==='approve'?typeof saved.meetingId==='string'&&!!saved.meetingId:saved.meetingId===null);
+}
+export function ChurchNewMeetingLeader({tenant,groupId,disabled,onRefresh}:{tenant:string;groupId:string;disabled:boolean;onRefresh:()=>void}){
+ const [data,setData]=useState<{groupId:string;groupVersion:number;proposals:NewMeeting[]}|null>(null);
+ const [pending,setPending]=useState<NewMeetingInput|null>(null),[decision,setDecision]=useState<{row:NewMeeting;command:NewMeetingChoice}|null>(null);
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');const gate=useRef(false);
+ async function run(fn:()=>Promise<void>){if(gate.current||disabled)return;gate.current=true;setBusy(true);setError('');
+  try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not verify the meeting proposal.');}finally{gate.current=false;setBusy(false);}}
+ async function load(){const result=await api<NonNullable<typeof data>>(tenant,'/new-meeting/leader/'+groupId);
+  if(result.groupId!==groupId||!result.proposals.every(p=>p.groupId===groupId))throw Error('Wrong group returned.');setData(result);}
+ async function submit(command:NewMeetingInput){
+  const {proposal}=await api<{proposal:NewMeeting}>(tenant,'/new-meeting/leader/request',command);
+  if(!proposal.id||proposal.groupId!==command.groupId||proposal.groupVersion!==command.groupVersion||proposal.date!==command.date||
+    proposal.time!==command.time||proposal.requestId!==command.requestId)throw Error('Exact proposal not verified. Retry the same request.');
+  setPending(null);setMessage('New meeting proposal recorded. A coordinator must approve before a meeting is created.');await load();
+ }
+ async function withdraw(row:NewMeeting,command:NewMeetingChoice){
+  const {proposal}=await api<{proposal:NewMeeting}>(tenant,'/new-meeting/leader/decision',command);
+  if(!verifyNewMeeting(row,command,proposal))throw Error('Exact withdrawal not verified.');setDecision(null);setMessage('Meeting proposal withdrawn.');await load();
+ }
+ function request(e:FormEvent<HTMLFormElement>){e.preventDefault();if(!data||pending||decision)return;
+  const values=new FormData(e.currentTarget);if(values.get('confirm')!=='on')return;
+  const command:NewMeetingInput={groupId,groupVersion:data.groupVersion,date:String(values.get('date')),time:String(values.get('time')),requestId:crypto.randomUUID(),confirmed:true};
+  setPending(command);void run(()=>submit(command));
+ }
+ return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>Propose a new group meeting</summary>
+  <p>Choose a future recorded local date and start. Independent coordinator approval creates the real planned meeting. No time zone, attendance or invitations are inferred.</p>
+  <button type="button" disabled={busy||disabled||!!pending||!!decision} onClick={()=>void run(load)}>Load new meeting proposals</button>
+  {data&&!pending&&!decision&&<form onSubmit={request}><label>New meeting date <input name="date" type="date" required/></label>
+    <label>New meeting local start <input name="time" type="time" required/></label>
+    <label><input name="confirm" type="checkbox" required/> I reviewed this requested meeting.</label>
+    <button type="submit" disabled={busy||disabled}>Request new meeting</button></form>}
+  {pending&&<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>submit(pending))}>Retry same new meeting request</button>}
+  {decision&&<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>withdraw(decision.row,decision.command))}>Retry same meeting withdrawal</button>}
+  {data?.proposals.map(row=><article key={row.id}><p>{when(row.date,row.time)}: {row.status}</p>
+    {row.status==='pending'&&<button type="button" disabled={busy||disabled||!!pending||!!decision} onClick={()=>void run(async()=>{
+      const command:NewMeetingChoice={proposalId:row.id,proposalVersion:row.version,requestId:crypto.randomUUID(),action:'withdraw',confirmed:true};
+      setDecision({row,command});await withdraw(row,command);
+    })}>Withdraw new meeting proposal</button>}
+    {row.status==='approved'&&row.meetingId&&<button type="button" disabled={busy||disabled} onClick={onRefresh}>Refresh scheduled meetings</button>}
+  </article>)}
+  {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
+ </details>;
+}
+export function ChurchNewMeetingManager({disabled,onChanged}:{disabled:boolean;onChanged:()=>void}){
+ const [rows,setRows]=useState<NewMeetingReview[]|null>(null),[selected,setSelected]=useState<NewMeetingReview|null>(null);
+ const [decision,setDecision]=useState<NewMeetingChoice|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
+ const [message,setMessage]=useState(''),[error,setError]=useState('');const gate=useRef(false),scope=useRef('');
+ async function run(fn:(tenant:string)=>Promise<void>){if(gate.current||disabled)return;const tenant=getActiveTenantId();
+  if(!tenant||scope.current&&scope.current!==tenant){setRows(null);setSelected(null);setDecision(null);setConfirmed(false);scope.current='';setError('Select the organization and reload.');return;}
+  scope.current=tenant;gate.current=true;setBusy(true);setError('');
+  try{await fn(tenant);}catch(e){setError(e instanceof Error?e.message:'Could not verify the new meeting decision.');}finally{gate.current=false;setBusy(false);}}
+ async function load(tenant:string){setRows((await api<{proposals:NewMeetingReview[]}>(tenant,'/new-meeting/manager')).proposals);}
+ async function decide(tenant:string,row:NewMeetingReview,command:NewMeetingChoice){
+  const {proposal}=await api<{proposal:NewMeeting}>(tenant,'/new-meeting/manager/decision',command);
+  if(!verifyNewMeeting(row,command,proposal))throw Error('Exact decision not verified. Retry the same decision.');
+  setMessage(command.action==='approve'?'New planned group meeting created. No notice sent.':'New meeting proposal rejected.');
+  setDecision(null);setSelected(null);setConfirmed(false);onChanged();await load(tenant);
+ }
+ return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>New meeting proposals from group leaders</summary>
+  <button type="button" disabled={busy||disabled||!!decision} onClick={()=>void run(load)}>Load new meeting approval queue</button>
+  {rows?.length===0&&<p>No pending new meeting proposals.</p>}
+  {rows?.map(row=><article key={row.id}><h6>{row.group}</h6><p>{when(row.date,row.time)}</p>
+   <button type="button" disabled={busy||disabled||!!decision||!row.canReview} onClick={()=>{setSelected(row);setConfirmed(false);setMessage('');}}>Review new meeting proposal</button></article>)}
+  {selected&&<section aria-label="Review new meeting proposal"><p>{selected.group}: {when(selected.date,selected.time)}</p><p>Approval creates one planned adult group meeting if the group and assigned leader are unchanged and no duplicate date exists.</p>
+   {!decision&&<><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact new meeting.</label>
+    {(['approve','reject'] as const).map(action=><button key={action} type="button" disabled={busy||disabled||!confirmed||!selected.canReview||(action==='approve'&&!selected.canApprove)}
+     onClick={()=>void run(async tenant=>{const command:NewMeetingChoice={proposalId:selected.id,proposalVersion:selected.version,requestId:crypto.randomUUID(),action,confirmed:true};
+       setDecision(command);await decide(tenant,selected,command);})}>{action==='approve'?'Approve and create meeting':'Reject new meeting proposal'}</button>)}
+    <button type="button" disabled={busy||disabled} onClick={()=>setSelected(null)}>Cancel meeting review</button></>}
+   {decision&&<><button type="button" disabled={busy||disabled} onClick={()=>void run(tenant=>decide(tenant,selected,decision))}>Retry exact new meeting decision</button>
+    <button type="button" disabled={busy||disabled} onClick={()=>{setSelected(null);setDecision(null);setRows(null);}}>Close uncertain decision and reload</button></>}
+  </section>}
+  {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
+ </details>;
+}
