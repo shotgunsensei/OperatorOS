@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
@@ -173,6 +174,39 @@ test('A named replacement may retract conditional availability and only one exac
     const retract=check(await call(staff,'/respond',{offerId:secondAvailable.id,offerVersion:secondAvailable.version,decision:'withdraw-availability'}),200).offer;
     assert.equal(retract.status,'availability-withdrawn');
     check(await call(owner,'/offer',{...open,coverageId:secondSlot.id,coverageVersion:secondConfirmed.version}),409);
+    // Review the actual present qualification gap, not a direct cancellation or guessed substitute.
+    const thirdDate=after(14),thirdPreview=check(await schedule('/preview',{seriesId:series.id,date:thirdDate}),200).review;
+    const thirdServiceId=check(await schedule('/materialize',{seriesId:series.id,date:thirdDate,digest:thirdPreview.digest}),200).serviceId;
+    const gapProof=async(person:{id:string},proofRef:string)=>check(await post('volunteer_qualification','Reviewed adult proof',{volunteerId:person.id,code,from:thirdDate,through:after(16),proofRef,adultAttestation:'verified'}),201);
+    const oldProof=await gapProof(source,'QF-GAPSOURCE');const candidateProof=await gapProof(replacement,'QF-GAPCANDIDATE');
+    const gapRole=check(await post('coverage','Gap audio',{serviceId:thirdServiceId,assignment:'',handoff:'PRIVATE-GAP-HANDOFF',volunteerId:'',qualificationCode:code}),201);
+    const gapAssigned=check(await patch(gapRole,'assigned',owner,{assignment:source.title,volunteerId:source.id}),200);
+    const exactGap={coverageId:gapRole.id,coverageVersion:gapAssigned.version,serviceVersion:1};
+    check(await call(owner,'/qualification-gap/review',exactGap),409);
+    check(await patch(oldProof,'revoked'),200);
+    check(await call(staff,'/qualification-gap/review',exactGap),404);
+    const reviewedGap=await call(owner,'/qualification-gap/review',exactGap);assert.doesNotMatch(reviewedGap.body,/PRIVATE-GAP-HANDOFF|PRIVATE-OFFER-ROSTER|QF-GAP/);
+    const gr=check(reviewedGap,200).review;assert.equal(gr.candidates.length,1);assert.equal(gr.candidates[0].candidateId,replacement.id);
+    const offerCmd={...exactGap,candidateId:replacement.id,candidateVersion:replacement.version,digest:gr.candidates[0].digest,requestId:randomUUID(),verifiedAdult:true,confirmed:true};
+    const gapOffer=check(await call(owner,'/qualification-gap/offer',offerCmd),200).offer;assert.deepEqual(check(await call(owner,'/qualification-gap/offer',offerCmd),200).offer,gapOffer);
+    let kept=check(await list(),200).records.find((r:any)=>r.id===gapRole.id);assert.equal(kept.data.volunteerId,source.id);
+    const availableGap=check(await call(staff,'/respond',{offerId:gapOffer.id,offerVersion:gapOffer.version,decision:'available'}),200).offer;
+    const restored=await gapProof(source,'QF-GAPRESTORED');
+    check(await call(owner,'/manage',{offerId:availableGap.id,offerVersion:availableGap.version,action:'assign'}),409);
+    check(await call(owner,'/manage',{offerId:availableGap.id,offerVersion:availableGap.version,action:'withdraw'}),200);
+    check(await patch(restored,'revoked'),200);
+    const reviewedAgain=check(await call(owner,'/qualification-gap/review',exactGap),200).review;
+    const finalOffer=check(await call(owner,'/qualification-gap/offer',{...offerCmd,requestId:randomUUID(),digest:reviewedAgain.candidates[0].digest}),200).offer;
+    const finalAvailable=check(await call(staff,'/respond',{offerId:finalOffer.id,offerVersion:finalOffer.version,decision:'available'}),200).offer;
+    check(await patch(candidateProof,'revoked'),200);
+    check(await call(owner,'/manage',{offerId:finalAvailable.id,offerVersion:finalAvailable.version,action:'assign'}),409);
+    check(await call(owner,'/manage',{offerId:finalAvailable.id,offerVersion:finalAvailable.version,action:'withdraw'}),200);
+    await gapProof(replacement,'QF-GAPCANDIDATENEW');
+    const thirdReview=check(await call(owner,'/qualification-gap/review',exactGap),200).review;
+    const thirdOffer=check(await call(owner,'/qualification-gap/offer',{...offerCmd,requestId:randomUUID(),digest:thirdReview.candidates[0].digest}),200).offer;
+    const thirdAvailable=check(await call(staff,'/respond',{offerId:thirdOffer.id,offerVersion:thirdOffer.version,decision:'available'}),200).offer;
+    check(await call(owner,'/manage',{offerId:thirdAvailable.id,offerVersion:thirdAvailable.version,action:'assign'}),200);
+    kept=check(await list(),200).records.find((r:any)=>r.id===gapRole.id);assert.equal(kept.data.volunteerId,replacement.id);assert.equal(kept.status,'assigned');assert.equal(kept.version,gapAssigned.version+1);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
