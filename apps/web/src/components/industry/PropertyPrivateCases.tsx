@@ -54,7 +54,8 @@ type Mode='resident'|'reviewer'|'manager';
 type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
 type Followup={id:string;note:string;receivedAt:string};
 type ClosureBasis={caseId:string;caseVersion:number;noteCount:number;digest:string|null};
-type Thread={caseId:string;notes:Followup[];closureBasis?:ClosureBasis};
+type ClosureRequest={id:string;reason:ClosureRequestReason};
+type Thread={caseId:string;notes:Followup[];closureBasis?:ClosureBasis;closureRequests?:ClosureRequest[]};
 const reviewedThread=(item:Review,thread:Thread|null)=>{
   const basis=thread?.closureBasis;
   return thread?.caseId===item.id&&basis?.caseId===item.id&&basis.caseVersion===item.version&&basis.noteCount===thread.notes.length&&
@@ -341,8 +342,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
   async function readThread(id:string,signal:AbortSignal,forClosure=false) {
-    const result=await request<{followups:Followup[];closureBasis?:ClosureBasis}>(tenantId,threadPath(id)+(forClosure?'?forClosure=1':''),signal);
-    if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis});
+    const result=await request<{followups:Followup[];closureBasis?:ClosureBasis;closureRequests?:ClosureRequest[]}>(tenantId,threadPath(id)+(forClosure?'?forClosure=1':''),signal);
+    if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis,closureRequests:result.closureRequests});
   }
   function openFollowups(id:string) {
     setThread(null);setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
@@ -421,6 +422,25 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       if(!signal.aborted)setSelected(detail);
     });
   }
+  function decideClosure(event:FormEvent<HTMLFormElement>,item:Review){
+    event.preventDefault();const fields=new FormData(event.currentTarget),digest=reviewedThread(item,thread),id=text(fields,'requestId'),decision=text(fields,'decision'),reason=text(fields,'reason');
+    if(mode!=='reviewer'||busy||item.status!=='under_review'||!digest||fields.get('confirm')!=='on'||!thread?.closureRequests?.some(row=>row.id===id)||!['close','continue'].includes(decision)||reason.length<3||reason.length>240)return;
+    const update=(decision==='close'?'Closure request reviewed; report closed. ':'Closure request reviewed; report remains open. ')+reason;
+    void run(async signal=>{
+      try{
+        const receipt=await request<Receipt>(tenantId,reference(item.id)+'/closure-decision',signal,'PUT',{expectedVersion:item.version,digest,requestId:id,decision,reason,reviewConfirmed:true});
+        if(!exactPrivateReport(receipt,item.id)||receipt.version!==item.version+1||receipt.status!==(decision==='close'?'closed':'under_review')||receipt.update!==update)throw new Error('Unconfirmed closure decision');
+        if(signal.aborted)return;
+        setSelected(null);setThread(null);setThreadConfirmed(false);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>row.id===receipt.id?receipt:row)}));
+        setAnnouncement(decision==='close'?'Reviewed closure request; report closed.':'Reviewed closure request; report remains open.');
+      }catch(cause){
+        if(!signal.aborted){setSelected(null);setThread(null);setThreadConfirmed(false);}
+        throw cause instanceof CaseError?cause:new CaseError(409,'The decision could not be confirmed. Reopen the exact assigned report before another action.');
+      }
+    });
+  }
+
   function saveReview(event:FormEvent<HTMLFormElement>,item:Review) {
     event.preventDefault();const fields=new FormData(event.currentTarget),status=text(fields,'status');
     const acknowledge=status==='closed'&&followups&&thread?.caseId===item.id&&thread.notes.length>0;
@@ -649,6 +669,17 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         <p style={wrap}>{selected.description}</p>
         {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
+        {selected.status==='under_review'&&thread?.caseId===selected.id&&reviewedThread(selected,thread)&&!!thread.closureRequests?.length&&<form style={card} aria-label="Decide resident closure request" key={selected.id+':closure:'+selected.version} onSubmit={event=>decideClosure(event,selected)}>
+          <h3 style={{margin:0}}>Decide resident closure request</h3>
+          <p style={{margin:0}}>Review the full current thread and the original report. Decide whether work is complete or needs further attention; private board notes remain unchanged. This is not an external notice or legal release.</p>
+          <label style={label}>Current resident request<select name="requestId" required disabled={busy}>
+            <option value="">Choose an exact request</option>{thread.closureRequests.map(row=><option key={row.id} value={row.id}>{closureReasonLabels[row.reason]}</option>)}
+          </select></label>
+          <label style={label}>Reviewer decision<select name="decision" required disabled={busy}><option value="">Select a decision</option><option value="close">Close this reviewed report</option><option value="continue">Keep open for further action</option></select></label>
+          <label style={label}>Resident-visible reason<textarea name="reason" rows={3} required minLength={3} maxLength={240} disabled={busy}/></label>
+          <label><input type="checkbox" name="confirm" required disabled={busy}/> I reviewed the exact current report and all resident follow-ups before deciding.</label>
+          <button style={buttonStyles.primary} disabled={busy}>Save closure request decision</button>
+        </form>}
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
           <form style={label} onSubmit={event=>saveReview(event,selected)}>
