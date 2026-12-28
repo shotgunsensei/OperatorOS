@@ -2,9 +2,10 @@
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
-  type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+  type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
+import FoodTruckStockCountBatch from './FoodTruckStockCountBatch';
 import FoodTruckStockWasteBatch from './FoodTruckStockWasteBatch';
 import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
@@ -60,6 +61,9 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [wasteMarker,setWasteMarker]=useState<{id:string;input:FoodStockWasteBatchInput}|null>(null);
   const markerKey='food-measured-spoilage:'+tenant+':'+station;
   useEffect(()=>{try{const saved=sessionStorage.getItem(markerKey);setWasteMarker(saved?JSON.parse(saved):null);}catch{setWasteMarker(null);}},[markerKey]);
+  const [countMarker,setCountMarker]=useState<{id:string;input:FoodStockCountBatchInput}|null>(null);
+  const countMarkerKey='food-physical-count-sheet:'+tenant+':'+station;
+  useEffect(()=>{try{const saved=sessionStorage.getItem(countMarkerKey);setCountMarker(saved?JSON.parse(saved):null);}catch{setCountMarker(null);}},[countMarkerKey]);
   const [pending,setPending]=useState<Attempt|null>(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
@@ -67,7 +71,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [formEpoch,setFormEpoch]=useState(0);
   const lock=useRef(false);
   const current=stock?.ingredients.find(i=>i.id===selected);
-  const disabled=busy||!!pending||!!recountReceipt||!!wasteMarker;
+  const disabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker;
   const [itemId,variantId]=pair.split(':');
   const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
   const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
@@ -194,6 +198,29 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
       return result.movements.length+' measured ingredient losses recorded together. Reference: '+id+' / '+input.reason;
     });
   }
+  function countBatch(input:FoodStockCountBatchInput,done:()=>void){
+    if(disabled||lock.current)return;
+    const id=crypto.randomUUID();
+    const marker={id,input};
+    try{sessionStorage.setItem(countMarkerKey,JSON.stringify(marker));}catch{setError('Cannot preserve the original physical count reference. No movement submitted.');return;}
+    setCountMarker(marker);
+    retryCountBatch(marker,done);
+  }
+  function retryCountBatch(marker:{id:string;input:FoodStockCountBatchInput},done:()=>void=()=>{}){
+    const {id,input}=marker;
+    attempt(async()=>{
+      let result;
+      try{result=await api.recordStockCountBatch(tenant,station,id,input);}catch(e){
+        if(e&&typeof e==='object'&&'code' in e&&['REGISTER_STOCK_CHANGED','REGISTER_STOCK_TOO_LOW','REGISTER_STOCK_INITIAL_COUNT_REQUIRED'].includes(String(e.code))){sessionStorage.removeItem(countMarkerKey);setCountMarker(null);}
+        throw e;
+      }
+      if(result.commandId!==id||result.stationId!==station||result.movements.length!==input.measurements.length||
+        result.movements.some((m,index)=>m.ingredientId!==input.measurements[index].ingredientId||m.quantity!==input.measurements[index].quantity||m.unit!==input.measurements[index].unit||m.revision!==input.measurements[index].revision||m.priorOnHand!==input.measurements[index].priorOnHand||m.onHand!==m.quantity||m.delta!==m.quantity-(m.priorOnHand??0)))throw new Error('Could not verify the original physical count batch.');
+      for(const m of result.movements)patchStock(m.ingredientId,{revision:m.revision+1,onHand:m.onHand});
+      sessionStorage.removeItem(countMarkerKey);setCountMarker(null);setHistory(null);done();
+      return result.movements.length+' measured physical counts recorded together. Reference: '+id+' / '+input.reason;
+    });
+  }
   const refreshMenu=()=>void run(async()=>{
     setPair('');setDraft([]);setBatchYield('1');setPublished(null);
     setMenu(await api.menu(tenant,station));
@@ -231,6 +258,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     <section style={panel} aria-label="Stock and recipes">
       <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, an exact configured modifier recipe where applicable, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+      {countMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryCountBatch(countMarker)}>Retry original atomic physical count sheet</button>}
       {wasteMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryWasteBatch(wasteMarker)}>Retry original measured spoilage batch</button>}
       {pending&&<button type="button" style={button} disabled={busy} onClick={()=>attempt(pending)}>Retry original stock action</button>}
       <div style={row}>
@@ -288,6 +316,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
         </form>
         <FoodTruckStockCountRun key={tenant+':'+station} ingredients={stock.ingredients} disabled={disabled}
           refresh={()=>loadStock()} record={countRunMovement} spotCountRequest={spotCountRequest} reportDraft={setCountDraft}/>
+        <FoodTruckStockCountBatch ingredients={stock.ingredients} disabled={disabled} record={countBatch}/>
         <FoodTruckStockWasteBatch ingredients={stock.ingredients} disabled={disabled} record={wasteBatch}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{
           setSelected(event.currentTarget.value);setKind('count');setHistory(null);

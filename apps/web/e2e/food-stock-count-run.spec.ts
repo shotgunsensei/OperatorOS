@@ -13,6 +13,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   ];
   const requests:{id:string;item:string;body:unknown}[]=[];
   let bRev=3, lost=false, reads=0;
+  const countBatches:{id:string;body:unknown}[]=[];
   const reason='Thursday truck physical count';
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -29,6 +30,11 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===prefix&&req.method()==='GET'){
       reads++;return route.fulfill({json:{ingredients:initial.map(i=>i.id==='bottles'?{...i,revision:bRev}:i),nextCursor:null}});
+    }
+    if(url.pathname.startsWith(prefix.replace(/ingredients$/,'count-batches/'))&&req.method()==='PUT'){
+      const id=url.pathname.split('/').at(-1)!;const body=req.postDataJSON();countBatches.push({id,body});
+      if(countBatches.length===1)return route.abort();
+      return route.fulfill({status:200,json:{commandId:id,stationId:station,input:body,movements:body.measurements.map((m:{ingredientId:string;priorOnHand:number|null;quantity:number})=>({...m,movementId:'fake-'+m.ingredientId,name:m.ingredientId,onHand:m.quantity,delta:m.quantity-(m.priorOnHand??0)}))}});
     }
     if(url.pathname.startsWith(prefix+'/')&&req.method()==='PUT'){
       const [item,segment,id]=url.pathname.slice(prefix.length+1).split('/');
@@ -127,5 +133,21 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
   expect(requests).toHaveLength(5);
   expect(reads).toBe(2);
+  await page.getByText('Atomic physical count sheet',{exact:true}).click();
+  const sheet=page.getByRole('region',{name:'Atomic physical count sheet'});
+  await sheet.getByLabel('Private physical count reason').fill('Closing shelf review');
+  await sheet.getByLabel(/Cups physical count/).fill('0');
+  await sheet.getByLabel(/Water bottles physical count/).fill('6');
+  await sheet.getByRole('button',{name:'Review physical count sheet'}).click();
+  await expect(sheet.getByText(/24 to 0 each; -24 each variance/)).toBeVisible();
+  await expect(sheet.getByText(/9 to 6 each; -3 each variance/)).toBeVisible();
+  await sheet.getByLabel(/I physically counted every selected/).check();
+  await sheet.getByRole('button',{name:'Record atomic physical count sheet'}).click();
+  await page.getByRole('button',{name:'Retry original stock action',exact:true}).click();
+  await expect(page.getByText(/2 measured physical counts recorded together/)).toBeVisible();
+  expect(countBatches[1]).toEqual(countBatches[0]);
+  expect(countBatches[0].body).toMatchObject({reason:'Closing shelf review',physicallyCounted:true,measurements:[
+    {ingredientId:'bottles',unit:'each',revision:5,priorOnHand:9,quantity:6},
+    {ingredientId:'cups',unit:'each',revision:3,priorOnHand:24,quantity:0}]});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

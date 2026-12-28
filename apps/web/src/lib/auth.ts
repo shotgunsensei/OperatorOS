@@ -3464,6 +3464,8 @@ export type FoodWasteReview={from:string;through:string;ingredientCount:string;i
   onHand:number|null;lowStockAt:number|null;lowStock:boolean;
 }[]};
 export type FoodStockIngredient=FoodStockIngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
+export type FoodStockCountBatchInput={reason:string;physicallyCounted:true;measurements:{ingredientId:string;unit:FoodStockUnit;revision:number;priorOnHand:number|null;quantity:number}[]};
+export type FoodStockCountBatchReceipt={commandId:string;stationId:string;actorId:string;input:FoodStockCountBatchInput;movements:(FoodStockCountBatchInput['measurements'][number]&{movementId:string;name:string;onHand:number;delta:number;recordedAt:string})[]};
 export type FoodStockWasteBatchInput={reason:string;additionalOnly:true;measurements:{ingredientId:string;unit:FoodStockUnit;revision:number;quantity:number}[]};
 export type FoodStockWasteBatchReceipt={commandId:string;stationId:string;actorId:string;input:FoodStockWasteBatchInput;movements:(FoodStockWasteBatchInput['measurements'][number]&{movementId:string;name:string;onHand:number;recordedAt:string})[]};
 export type FoodStockMovementInput={kind:'count'|'receive'|'waste';quantity:number;revision:number;reason:string};
@@ -3684,6 +3686,8 @@ export const foodRegisterApi = {
   reviewReorder:(tenant:string,station:string,ingredient:string,id:string,reviewId:string,input:{reason:string;reviewed:true})=>
     foodRegisterFetch<FoodReorderWorksheet>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(id)+
       '/reviews/'+encodeURIComponent(reviewId),'PUT',input),
+  recordStockCountBatch:(tenant:string,station:string,id:string,input:FoodStockCountBatchInput)=>
+    foodRegisterFetch<FoodStockCountBatchReceipt>(tenant,stockPath(station)+'/count-batches/'+encodeURIComponent(id),'PUT',input),
   recordStockWasteBatch:(tenant:string,station:string,id:string,input:FoodStockWasteBatchInput)=>
     foodRegisterFetch<FoodStockWasteBatchReceipt>(tenant,stockPath(station)+'/waste-batches/'+encodeURIComponent(id),'PUT',input),
   stockWasteReview:(tenant:string,station:string)=>
