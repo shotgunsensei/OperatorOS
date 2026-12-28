@@ -857,3 +857,73 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const withheld=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withheld.statusCode,409);
   const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222/);
 });
+
+test('expired rejected realtime parent requires exact provider terminal evidence, then next signed inbound continues without changing unknown billing',async()=>{
+  const tenantId=owner.currentTenantId;
+  const oldSid=`CA${randomBytes(16).toString('hex')}`;
+  const oldIncoming=await injectSigned(INCOMING_PATH,{CallSid:oldSid,From:'+15550107130',To:GENERAL_PHONE});
+  assert.equal(oldIncoming.statusCode,200,oldIncoming.body);
+  const old=(await db.execute(sql`SELECT c.id,l.id lease_id FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id
+    WHERE c.tenant_id=${tenantId} AND c.provider_call_sid=${oldSid} AND l.status='active'`)).rows[0];
+  assert.ok(old,'original signed call acquired the base lane');
+  const started=new Date(Date.now()-20*60_000),ended=new Date(started.getTime()+30_000);
+  await db.execute(sql`UPDATE callcommand_calls SET started_at=${started},realtime_status='failed',openai_realtime_call_id=${`rtc_${randomBytes(16).toString('hex')}`} WHERE tenant_id=${tenantId} AND id=${old.id}`);
+  await db.execute(sql`UPDATE callcommand_lane_leases SET acquired_at=${started},expires_at=${new Date(started.getTime()+900_000)} WHERE tenant_id=${tenantId} AND id=${old.lease_id}`);
+  const originalFetch=globalThis.fetch;let providerStatus='in-progress';let calls=0;
+  globalThis.fetch=(async (url,options)=>{
+    assert.equal(String(url),`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Calls/${oldSid}.json`);
+    assert.equal(options?.method,'GET');assert.equal(options?.redirect,'error');calls+=1;
+    return Response.json({sid:oldSid,account_sid:process.env.TWILIO_ACCOUNT_SID,parent_call_sid:null,direction:'inbound',to:GENERAL_PHONE,
+      status:providerStatus,start_time:started.toUTCString(),end_time:ended.toUTCString(),duration:'30',price:null,price_unit:null});
+  }) as typeof fetch;
+  try{
+    const blockedSid=`CA${randomBytes(16).toString('hex')}`;
+    const blocked=await injectSigned(INCOMING_PATH,{CallSid:blockedSid,From:'+15550107131',To:GENERAL_PHONE});
+    assert.match(blocked.body,/All live assistants are busy/);assert.equal(calls,1);
+    const oldBefore=(await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE id=${old.lease_id}`)).rows[0];assert.equal(oldBefore.status,'active');
+    const blockedCall=(await db.execute(sql`SELECT id,started_at,created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${blockedSid}`)).rows[0];
+    const blockedTerminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${blockedCall.id}`,{CallSid:blockedSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'4',Timestamp:new Date(Date.now()+5_000).toUTCString()});assert.equal(blockedTerminal.statusCode,200,blockedTerminal.body);
+    const denied=(await db.execute(sql`SELECT status,error_code,provider_outcome FROM callcommand_calls WHERE id=${blockedCall.id}`)).rows[0];assert.equal(denied.status,'blocked');assert.equal(denied.error_code,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');assert.equal(denied.provider_outcome,'completed');
+    providerStatus='completed';
+    const admittedSid=`CA${randomBytes(16).toString('hex')}`;
+    const admitted=await injectSigned(INCOMING_PATH,{CallSid:admittedSid,From:'+15550107132',To:GENERAL_PHONE});
+    assert.equal(admitted.statusCode,200,admitted.body);assert.doesNotMatch(admitted.body,/All live assistants are busy/);assert.equal(calls,2);
+    const recovered=(await db.execute(sql`SELECT c.status,c.error_code,c.provider_outcome,c.terminal_reconciled_at,c.ended_at,l.status AS lease_status,l.release_reason,s.state AS session_state,s.ended_at AS session_end,
+      (SELECT count(*)::int FROM callcommand_usage_events e WHERE e.call_id=c.id AND e.event_type='call.terminal') AS usage_count
+      FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id JOIN callcommand_live_sessions s ON s.tenant_id=c.tenant_id AND s.call_id=c.id WHERE c.id=${old.id}`)).rows[0];
+    assert.equal(recovered.status,'failed');assert.equal(recovered.error_code,'CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION');assert.equal(recovered.provider_outcome,'completed');assert.equal(recovered.terminal_reconciled_at,null);assert.equal(recovered.usage_count,0);assert.equal(recovered.lease_status,'released');assert.equal(recovered.release_reason,'provider_terminal_confirmed_recovery');assert.equal(recovered.session_state,'failed');assert.ok(recovered.ended_at&&recovered.session_end);
+    const [{id:newId}]=(await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${admittedSid}`)).rows;
+    const { releaseCallCommandLane }=await import('../src/lib/callcommand-capacity.js');await releaseCallCommandLane({tenantId,callId:String(newId),reason:'test_completed'});
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test('managed stale lane uses exact tenant account and fences same-row generation changes before known-cost settlement',async()=>{
+  const tenantId=owner.currentTenantId;
+  const channel=(await db.execute(sql`SELECT c.id,c.profile_id,c.phone_e164,a.provider_account_sid FROM callcommand_channels c
+    JOIN callcommand_telephony_accounts a ON a.tenant_id=c.tenant_id AND a.id=c.telephony_account_id
+    WHERE c.tenant_id=${tenantId} AND c.id=${managedChannelId}`)).rows[0];assert.ok(channel);
+  const parentSid=`CA${randomBytes(16).toString('hex')}`,startedAt=new Date(Date.now()-25*60_000),endedAt=new Date(startedAt.getTime()+30_000);
+  const old=(await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,recording_status,realtime_status,openai_realtime_call_id,started_at)
+    VALUES(${tenantId},${channel.id},${channel.profile_id},${randomUUID()},'***0133','+15550107133','inbound','support','twilio',${parentSid},'in_progress',${randomUUID()},'disabled','failed',${`rtc_${randomBytes(16).toString('hex')}`},${startedAt}) RETURNING id`)).rows[0];
+  await db.execute(sql`INSERT INTO callcommand_live_sessions(tenant_id,call_id,channel_id,provider_call_sid,state,caller_phone_masked)
+    VALUES(${tenantId},${old.id},${channel.id},${parentSid},'failed','***0133')`);
+  const {acquireCallCommandLane}=await import('../src/lib/callcommand-capacity.js');
+  const admission=await acquireCallCommandLane({tenantId,callId:String(old.id),idempotencyKey:randomUUID(),providerCallSid:parentSid,now:startedAt});assert.equal(admission.admitted,true);
+  if(!admission.admitted)throw new Error('fixture missing lane');
+  const leaseId=String(admission.lease!.id);
+  const {recoverCallCommandExpiredFailedLane}=await import('../src/lib/callcommand-expired-lane-recovery.js');
+  const basePayload={sid:parentSid,account_sid:channel.provider_account_sid,parent_call_sid:null,direction:'inbound',to:channel.phone_e164,status:'completed',start_time:startedAt.toUTCString(),end_time:endedAt.toUTCString(),duration:'30',price:'-0.03',price_unit:'USD'};
+  let mode:'wrong-account'|'generation-race'|'correct'='wrong-account';let requests=0;
+  const fetcher=(async (url,options)=>{
+    requests+=1;assert.equal(String(url),`https://api.twilio.com/2010-04-01/Accounts/${channel.provider_account_sid}/Calls/${parentSid}.json`);assert.equal(options?.method,'GET');
+    if(mode==='generation-race')await db.execute(sql`UPDATE callcommand_lane_leases SET acquired_at=acquired_at+INTERVAL '1 millisecond' WHERE id=${leaseId}`);
+    return Response.json(mode==='wrong-account'?{...basePayload,account_sid:`AC${'f'.repeat(32)}`}:basePayload);
+  }) as typeof fetch;
+  const state=async()=>(await db.execute(sql`SELECT c.status,c.terminal_reconciled_at,c.telephony_cost_minor,l.status AS lease_status,(SELECT count(*)::int FROM callcommand_usage_events e WHERE e.call_id=c.id AND e.event_type='call.terminal') AS usage_count
+    FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id WHERE c.id=${old.id}`)).rows[0];
+  assert.equal(await recoverCallCommandExpiredFailedLane(tenantId,fetcher),false);assert.equal((await state()).lease_status,'active');
+  mode='generation-race';assert.equal(await recoverCallCommandExpiredFailedLane(tenantId,fetcher),false);assert.equal((await state()).lease_status,'active');assert.equal((await state()).usage_count,0);
+  mode='correct';assert.equal(await recoverCallCommandExpiredFailedLane(tenantId,fetcher),true);
+  const done=await state();assert.equal(done.status,'failed');assert.ok(done.terminal_reconciled_at);assert.equal(Number(done.telephony_cost_minor),3);assert.equal(done.lease_status,'released');assert.equal(done.usage_count,1);assert.equal(requests,3);
+  assert.equal(await recoverCallCommandExpiredFailedLane(tenantId,fetcher),false);assert.equal(requests,3);
+});
