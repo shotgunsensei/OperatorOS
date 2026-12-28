@@ -127,6 +127,7 @@ if (code === 0) {
     'test/disposable/property-issue-cure-http.test.ts',
     'test/disposable/property-board-followthrough-http.test.ts',
     'test/disposable/property-policy-records-http.test.ts',
+    'test/disposable/property-policy-batch-http.test.ts',
     'test/industry-food-pet-workflows.test.ts',
     'test/platform-tenant-hard-delete.test.ts',
   ], { env: applyEnv });

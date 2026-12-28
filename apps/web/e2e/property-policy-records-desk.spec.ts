@@ -263,3 +263,35 @@ test('390px HOA close receipt is exact, redacted, and not a document release',as
   expect(attempts).toBe(2);
   expect(await timeline.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
+
+test('Private current policy batch validates every receipt and reopens actual request rows at phone and desktop widths',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Packet Officer'};
+  const docs=['Agenda policy','Grounds rules','Pool rules'].map((title,i)=>({id:randomUUID(),title,revision:1,digest:String(i+1).repeat(64),sourceRef:'PRIVATE-'+i,note:'Fictional source.'}));
+  const requests:Array<Record<string,unknown>>=[];let pathKey='',writes=0;
+  await installBundle(context,({path,method,body})=>{
+    if(path===''&&method==='GET')return {status:200,body:{documents:docs,requests,officers:[officer]}};
+    if(method==='PUT'&&path.startsWith('/request-batches/')){
+      const input=body as {documents:Array<{documentId:string;revision:number;digest:string}>;officerId:string;purpose:string};
+      expect(input.documents).toEqual(docs.slice(0,2).map(d=>({documentId:d.id,revision:d.revision,digest:d.digest})));expect(input.officerId).toBe(officer.id);
+      writes++;if(writes===1){pathKey=path;requests.push(...input.documents.map((d,i)=>({id:`00000000-0000-8000-8000-00000000000${i}`,documentId:d.documentId,requestedRevision:d.revision,requestedDigest:d.digest,purpose:input.purpose,state:'open',version:1,canWithdraw:true})));}
+      else expect(path).toBe(pathKey);
+      const receipt={batchId:path.split('/').at(-1),officerId:officer.id,purpose:input.purpose,requests:requests.map(r=>({requestId:r.id,documentId:r.documentId,revision:r.requestedRevision,digest:r.requestedDigest}))};
+      return {status:writes===1?201:200,body:writes===1?{...receipt,requests:receipt.requests.slice(0,1)}:receipt};
+    }
+    if(method==='GET'&&path.startsWith('/requests/')){
+      const r=requests.find(item=>item.id===path.split('/').at(-1));if(!r)return {status:404};
+      return {status:200,body:{request:r,document:docs.find(d=>d.id===r.documentId),events:[],canWithdraw:true}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);await page.getByText('Prepare several current records together',{exact:true}).click();
+  await page.getByRole('checkbox',{name:'Agenda policy (v1)',exact:true}).check();await page.getByRole('checkbox',{name:'Grounds rules (v1)',exact:true}).check();
+  await page.getByLabel('Batch preparation officer').selectOption(officer.id);await page.getByLabel('Shared internal preparation purpose').fill('Prepare fictional board packet references.');
+  await page.getByRole('button',{name:'Open exact private preparation requests'}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');await expect(page.getByText('2 private preparation requests recorded.')).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same operation'}).click();await expect(page.getByRole('status').filter({hasText:'2 private preparation requests recorded'})).toBeVisible();
+  await page.getByLabel('Open my internal request').selectOption(String(requests[0].id));await expect(page.getByRole('region',{name:'Internal request timeline'})).toContainText('Agenda policy');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);await page.setViewportSize({width:1280,height:900});
+  await page.reload();await expect(page.getByLabel('Open my internal request')).toContainText('Grounds rules');expect(writes).toBe(2);
+});

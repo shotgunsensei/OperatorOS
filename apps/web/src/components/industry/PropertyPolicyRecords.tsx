@@ -2,7 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,type PolicyVersionInput,type PolicyRequestInput} from './property-policy-creation-receipt';
+import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,matchesPolicyBatch,type PolicyVersionInput,type PolicyRequestInput,type PolicyBatchInput} from './property-policy-creation-receipt';
 const root='/api/modules/hoa-property-management/policy-records';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -21,6 +21,7 @@ type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';req
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
 type Draft={path:string;body:PolicyVersionInput;type:'save';id:string;versionId:string;target:'document'}|
  {path:string;body:PolicyRequestInput;type:'request';id:string;target:'request'}|
+ {path:string;body:PolicyBatchInput;type:'batch';id:string;target:'batch'}|
  {path:string;body:PreparationCommand;type:'status';id:string;target:'request';source:Entry;eventId:string}|
  {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
@@ -49,6 +50,8 @@ function Desk({tenantId}:{tenantId:string}){
   const [doc,setDoc]=useState<{versions:Doc[];canSupersede:boolean}|null>(null);
   const [detail,setDetail]=useState<Detail|null>(null);
   const [selectedVersion,setSelectedVersion]=useState('');
+  const [batchSelection,setBatchSelection]=useState<Doc[]>([]);
+  const [batchFormKey,setBatchFormKey]=useState(0);
   const [drafting,setDrafting]=useState<'new'|'supersede'|null>(null);
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
@@ -66,7 +69,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof RecordError&&[401,403].includes(cause.status)){
-          setOverview(null);setDoc(null);setDetail(null);setDrafting(null);pending.current=null;setRetry(null);
+          setOverview(null);setDoc(null);setDetail(null);setDrafting(null);setBatchSelection([]);pending.current=null;setRetry(null);
         }
         setError(cause instanceof RecordError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -150,6 +153,8 @@ function Desk({tenantId}:{tenantId:string}){
           throw new Error('Could not confirm the exact indexed version.');
         if(draft.type==='request'&&!matchesOpenedPolicyRequest(result,draft.id,draft.body))
           throw new Error('Could not confirm the exact opened request.');
+        if(draft.type==='batch'&&!matchesPolicyBatch(result,draft.id,draft.body))
+          throw new Error('Could not confirm every exact preparation request.');
         if(draft.type==='status'){
           const r=result?.request,e=result?.event,b=draft.body,source=draft.source,expected=b.expectedVersion+1;
           if(!r||!e||r.id!==source.id||r.documentId!==source.documentId||r.requestedRevision!==source.requestedRevision||
@@ -173,6 +178,11 @@ function Desk({tenantId}:{tenantId:string}){
       }
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setDrafting(null);setDoc(null);setDetail(null);
+      if(draft.type==='batch'){
+        setBatchSelection([]);setBatchFormKey(key=>key+1);
+        setNote(`${draft.body.documents.length} private preparation requests recorded. This is not a release or proof of delivery.`);
+        await load(signal);return;
+      }
       if(draft.type==='withdrawal'){
         setNote('Request withdrawn. The assigned officer can no longer open this request.');
         await load(signal);
@@ -207,6 +217,15 @@ function Desk({tenantId}:{tenantId:string}){
     const fields=new FormData(event.currentTarget),id=crypto.randomUUID();
     save({id,path:'/requests'+ref(id),type:'request',target:'request',body:{documentId:version.id,revision:version.revision,digest:version.digest,
       officerId:String(fields.get('officer')??''),purpose:String(fields.get('purpose')??'').trim()}});
+  }
+  const batchStale=batchSelection.some(source=>!overview?.documents.some(d=>d.id===source.id&&d.revision===source.revision&&d.digest===source.digest));
+  function openBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current||batchStale||batchSelection.length<2||batchSelection.length>5)return;
+    const fields=new FormData(event.currentTarget),id=crypto.randomUUID();
+    save({id,path:'/request-batches'+ref(id),type:'batch',target:'batch',body:{
+      documents:batchSelection.map(d=>({documentId:d.id,revision:d.revision,digest:d.digest})),officerId:String(fields.get('batchOfficer')??''),
+      purpose:String(fields.get('batchPurpose')??'').trim(),
+    }});
   }
   function withdraw(event:FormEvent<HTMLFormElement>,entry:Entry,reopenTimeline=false){
     event.preventDefault();
@@ -244,6 +263,24 @@ function Desk({tenantId}:{tenantId:string}){
     <label style={field}>Open policy record<select style={{width:'100%',minWidth:0}} value={latest?.id??''} disabled={locked} onChange={e=>chooseDoc(e.target.value)}>
       <option value="">Select a document</option>{overview?.documents.map(item=><option value={item.id} key={item.id}>{item.title}</option>)}
     </select></label>
+    {overview&&overview.documents.length>=2&&<details style={card}>
+      <summary>Prepare several current records together</summary>
+      <p>Select 2 to 5 exact current indexed versions for one eligible officer and shared internal purpose. Each becomes a separate private request; no record is sent or released.</p>
+      <form style={field} key={batchFormKey} onSubmit={openBatch}>
+        <fieldset style={{...field,maxHeight:240,overflowY:'auto'}}><legend>Current indexed records ({batchSelection.length}/5)</legend>
+          {overview.documents.map(d=>{const selected=batchSelection.some(item=>item.id===d.id);return <label key={d.id} style={{...wrap,display:'flex',gap:8,alignItems:'flex-start'}}>
+            <input type="checkbox" checked={selected} disabled={locked||(!selected&&batchSelection.length>=5)}
+              onChange={event=>setBatchSelection(items=>event.target.checked?[...items,d]:items.filter(item=>item.id!==d.id))}/>
+            <span>{d.title} (v{d.revision})</span></label>;})}
+        </fieldset>
+        {batchStale&&<p role="alert">An exact selected version is no longer current. Clear and explicitly review the current list before submitting.</p>}
+        <button type="button" style={buttonStyles.secondary} disabled={locked||!batchSelection.length} onClick={()=>setBatchSelection([])}>Clear selected records</button>
+        <label style={field}>Batch preparation officer<select name="batchOfficer" required defaultValue="" disabled={locked}>
+          <option value="">Select an eligible officer</option>{overview.officers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label style={field}>Shared internal preparation purpose<textarea name="batchPurpose" required minLength={10} maxLength={600} rows={3} disabled={locked}/></label>
+        <button style={buttonStyles.primary} disabled={locked||batchStale||batchSelection.length<2||!overview.officers.length}>Open exact private preparation requests</button>
+      </form>
+    </details>}
     {overview&&<section aria-label="My assigned preparation queue" style={card}>
       <h3>My assigned preparation queue</h3>
       <p>These are internal preparation steps. Nothing is sent or released.</p>
