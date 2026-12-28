@@ -21,6 +21,7 @@ import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
+import ChurchMyReadinessTasks from './ChurchMyReadinessTasks';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
 import { ManagerSubstitutionOffer,ReplacementRequestQueue } from './ChurchSubstitutionOffer';
@@ -417,6 +418,13 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
+      {canWrite&&<ChurchMyReadinessTasks key={tenantId+':my-readiness-work'} tenantId={tenantId} disabled={disabled||!!error} reload={reload} onOpen={target=>{
+          if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+          const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&row.status==='planned'&&row.version===target.serviceVersion);
+          const exactBlocker=records.find(row=>row.tenantId===tenantId&&row.id===target.blockerId&&row.kind==='service_blocker'&&row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
+          if(!exactService||!exactBlocker)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+      }}/>}
       {canManage&&<ChurchReadinessQueue key={tenantId+':readiness-blockers'} tenantId={tenantId} records={records} today={today}
         disabled={disabled||!!error} reload={reload} onOpen={target=>{
           if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;

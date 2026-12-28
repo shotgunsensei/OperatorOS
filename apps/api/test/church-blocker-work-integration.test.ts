@@ -128,7 +128,21 @@ test('Signed staff execution stays separate from independent manager native bloc
   const xr=savedBatch.entries.find((e:any)=>e.blockerId===x.id);const xp={serviceId:third.id,serviceVersion:third.version,blockerVersion:x.version};
   const xv=check(await call(staff,'GET',work+'/'+x.id+query(xp)),200);assert.equal(xv.task.id,xr.taskId);assert.equal(xv.task.canWork,true);
   check(await call(manager,'PATCH',base+'/'+x.id,{status:'resolved',expectedVersion:x.version,data:{...x.data,decision:'Bypass'}}),409);
-  check(await call(staff,'POST',work+'/'+x.id,{...xp,action:'acknowledge',taskId:xr.taskId,taskVersion:1,requestId:randomUUID(),confirmed:true}),201);
+  const personal=check(await call(staff,'GET',work+'/mine'),200);assert.equal(personal.entries.length,2);
+  assert.deepEqual(personal.entries.map((e:any)=>e.blockerId).sort(),[x.id,y.id].sort());
+  const otherList=check(await call(other,'GET',work+'/mine'),200);assert(otherList.entries.every((e:any)=>e.blockerId!==x.id&&e.blockerId!==y.id));
+  const pick=(e:any)=>({serviceId:e.serviceId,serviceVersion:e.serviceVersion,blockerId:e.blockerId,blockerVersion:e.blockerVersion,taskId:e.taskId,taskVersion:e.taskVersion,digest:e.digest});
+  const ownCmd={requestId:randomUUID(),choices:personal.entries.map(pick),confirmed:true};
+  check(await call(other,'POST',work+'/mine/acknowledge',ownCmd),404);
+  check(await call(staff,'POST',work+'/mine/acknowledge',{...ownCmd,choices:[{...ownCmd.choices[0],digest:'0'.repeat(64)},ownCmd.choices[1]]}),409);
+  const acks=await Promise.all([call(staff,'POST',work+'/mine/acknowledge',ownCmd),call(staff,'POST',work+'/mine/acknowledge',ownCmd)]);
+  const ownReceipt=check(acks[0],200).receipt;assert.deepEqual(check(acks[1],200).receipt,ownReceipt);assert.equal(ownReceipt.entries.length,2);
+  check(await call(staff,'POST',work+'/mine/acknowledge',{...ownCmd,requestId:randomUUID()}),409);
+  check(await call(manager,'GET',work+'/mine/receipt/'+ownCmd.requestId),404);
+  assert.deepEqual(check(await call(staff,'GET',work+'/mine/receipt/'+ownCmd.requestId),200).receipt,ownReceipt);
+  assert(check(await call(staff,'GET',work+'/mine'),200).entries.every((e:any)=>e.status==='acknowledged'&&e.digest===null));
+  assert.equal(check(await call(staff,'GET',work+'/mine/history'),200).receipts[0].id,ownReceipt.id);
+
   check(await call(staff,'POST',work+'/'+x.id,{...xp,action:'submit',taskId:xr.taskId,taskVersion:2,requestId:randomUUID(),confirmed:true}),201);
   const reviewedBatch=check(await call(manager,'GET',work+'/batch/history'),200).receipts[0];assert.equal(reviewedBatch.entries.find((e:any)=>e.blockerId===x.id).currentTaskStatus,'submitted');
   check(await call(reviewer,'POST',work+'/'+x.id,{...xp,action:'resolve',taskId:xr.taskId,taskVersion:3,requestId:randomUUID(),confirmed:true}),201);

@@ -385,6 +385,7 @@ try {
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-blocker-work.spec.ts',
       'e2e/church-readiness-batch-assignment.spec.ts',
+      'e2e/church-my-readiness-tasks.spec.ts',
       'e2e/church-blocker-handoff.spec.ts',
       'e2e/church-resource-turnover.spec.ts',
       'e2e/church-resource-series.spec.ts',
