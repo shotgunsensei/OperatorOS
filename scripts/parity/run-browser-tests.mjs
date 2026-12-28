@@ -334,6 +334,7 @@ try {
       'e2e/food-held-correction.spec.ts',
       'e2e/food-shift-journal.spec.ts',
       'e2e/food-native-stock-adjustment.spec.ts',
+      'e2e/food-pickup-staff-queue.spec.ts',
       'e2e/food-stop-register-ledger-component.spec.ts',
       'e2e/food-station-close-csv.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
