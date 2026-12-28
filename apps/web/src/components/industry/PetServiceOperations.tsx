@@ -41,6 +41,7 @@ import { PetVisitTimeReview } from './PetVisitTimeReview';
 import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
+import {PetWorkerAbsence} from './PetWorkerAbsence';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
@@ -1003,6 +1004,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetRoomUsageReport key={'room-usage:'+tenantId} store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
       <PetVisitTimeReview key={'visit-time-review:'+tenantId} tenantId={tenantId} store={store} defaultDay={day} canWrite={canWrite}/>
       <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
+      {canWrite&&<PetWorkerAbsence key={'worker-absence:'+tenantId} tenantId={tenantId} manager={store.canManage} ready={ready&&!store.refreshRequired} reload={store.reload}
+        workers={store.records.filter(r=>r.kind==='worker_qualification'&&typeof r.data.workerId==='string').map(r=>({id:String(r.data.workerId),label:r.title}))}/>}
       <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
       <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     </section>
