@@ -38,6 +38,7 @@ import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReview
 import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
+import { ConstructionCloseoutReviewWork } from './ConstructionCloseoutReviewWork';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
@@ -70,6 +71,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
   const [showCallbackDaily,setShowCallbackDaily]=useState(false);
+  const [showCloseoutReviewWork,setShowCloseoutReviewWork]=useState(false);
   const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
   const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
@@ -236,6 +238,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
           onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
@@ -253,6 +256,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showCloseoutReviewWork&&canManage&&<ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/>}
     {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
     {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}
