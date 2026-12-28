@@ -176,9 +176,7 @@ export async function readRegisterPickupDisposition(s:Scope,code:string,input:{a
   });
 }
 
-export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
-  return db.transaction(async tx=>{
-    await authorize(tx,s,true);
+async function endRegisterPickupInTx(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
     if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
     const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null}>(sql`
       SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor
@@ -214,6 +212,53 @@ export async function endRegisterPickup(s:Scope,code:string,input:{action:Pickup
       WHERE ${entriesScope(s)} AND e.code=${code} AND e.terminal_action IS NULL RETURNING code`);
     if(!updated.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
     return {created:true,value:{code,action:input.action}};
+}
+export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}){return db.transaction(async tx=>{await authorize(tx,s,true);return endRegisterPickupInTx(tx,s,code,input);});}
+
+const collectionBatchKind='private_food_pickup_disposition_batch_v1';
+const batchIdSchema=z.string().uuid(),batchCode=z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/);
+const batchEntry=z.object({code:batchCode,action:z.enum(['collected','dismissed']),commandId:batchIdSchema,physicallyChecked:z.literal(true)}).strict();
+export const pickupDispositionBatchInput=z.object({expectedActorId:batchIdSchema,entries:z.array(batchEntry).min(2).max(12)}).strict().refine(v=>
+  new Set(v.entries.map(e=>e.code)).size===v.entries.length&&new Set(v.entries.map(e=>e.commandId)).size===v.entries.length);
+const batchRecord=z.object({stationId:batchIdSchema,actorId:batchIdSchema,entries:z.array(batchEntry).min(2).max(12),
+  dispositions:z.array(z.object({code:batchCode,action:z.enum(['collected','dismissed'])}).strict()).min(2).max(12)}).strict();
+type BatchRow={id:string;actorId:string;status:string;version:number;data:unknown};
+function parseDispositionBatch(row:BatchRow){
+  const v=batchRecord.safeParse(row.data);
+  if(!v.success||row.actorId!==v.data.actorId||row.version!==1||row.status!=='recorded'||v.data.entries.length!==v.data.dispositions.length||
+    v.data.entries.some(e=>!v.data.dispositions.some(d=>d.code===e.code&&d.action===e.action)))throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+  return {id:row.id,...v.data};
+}
+/** All reviewed anonymous code dispositions are recorded together or none are.
+ * A database refusal is not evidence that a physical handoff did not happen. */
+export async function endRegisterPickupBatch(s:Scope,id:string,input:z.infer<typeof pickupDispositionBatchInput>){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    if(input.expectedActorId!==s.actor||input.entries.some(e=>e.commandId===id))throw notFound();
+    const entries=[...input.entries].sort((a,b)=>a.code.localeCompare(b.code));
+    const prior=(await tx.execute<BatchRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${collectionBatchKind} AND deleted_at IS NULL AND id=${id}`)).rows[0];
+    if(prior){
+      const r=parseDispositionBatch(prior);
+      if(r.actorId!==s.actor||r.stationId!==s.station||JSON.stringify(r.entries)!==JSON.stringify(entries))throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+      return {created:false,value:r};
+    }
+    // Preserve station -> drawer fences, acquire drawer locks in deterministic order.
+    await tx.execute(sql`SELECT d.id FROM food_register_drawers d WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station}
+      AND EXISTS(SELECT 1 FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.drawer_id=d.id AND e.code IN
+        (${sql.join(entries.filter(e=>e.action==='collected').map(e=>sql`${e.code}`).concat([sql`''`]),sql`,`)})) ORDER BY d.id FOR SHARE OF d`);
+    // The individual path still rechecks exact eligibility after locks; a missing source is rejected below.
+    const dispositions=[];
+    for(const e of entries){
+      const saved=await endRegisterPickupInTx(tx,s,e.code,{action:e.action,commandId:e.commandId,expectedActorId:input.expectedActorId});
+      if(!saved.created)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+      dispositions.push(saved.value);
+    }
+    const data={stationId:s.station,actorId:s.actor,entries,dispositions};
+    const row=(await tx.execute<BatchRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${collectionBatchKind},'Private pickup disposition batch','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0];
+    if(!row)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');return {created:true,value:parseDispositionBatch(row)};
   });
 }
 

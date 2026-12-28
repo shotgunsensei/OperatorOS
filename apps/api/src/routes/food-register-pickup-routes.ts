@@ -6,7 +6,7 @@ import { requireSessionSecret } from '../lib/session-secret.js';
 import { getRequestHostRole,getRequestPublicOrigin } from '../lib/public-url.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStaffQueue,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError,readCustomerPickupGrant,issueCustomerPickupGrant,
-  verifyCustomerPickupGrant,revokeCustomerPickupGrant,verifyCustomerPickupRevoked,readCustomerPickupStatus } from '../lib/industry/food-register-pickup.js';
+  verifyCustomerPickupGrant,revokeCustomerPickupGrant,verifyCustomerPickupRevoked,readCustomerPickupStatus,endRegisterPickupBatch,pickupDispositionBatchInput } from '../lib/industry/food-register-pickup.js';
 import { isSelectedPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
 
 const slug='food-truck-ops';
@@ -99,6 +99,11 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
       const result=await endRegisterPickup(scope(request,path.data.stationId),path.data.code,body.data);
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/disposition-batches/:batchId',guard,async(request,reply)=>{
+    const p=station.extend({batchId:id}).safeParse(request.params),b=pickupDispositionBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const out=await endRegisterPickupBatch(scope(request,p.data.stationId),p.data.batchId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   // The public route is not registered at all except for this exact opted-in
   // paid-pickup pilot tenant. The existing staff pickup display is independent.
