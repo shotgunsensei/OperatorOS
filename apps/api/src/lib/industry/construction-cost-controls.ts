@@ -18,10 +18,11 @@ type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;estimateId:string;actorId:string};
 type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string;expectedComparisonSha256:string};
 type Commit={action:'commit_cost';trade:string;description:string;amountCents:number;sourceReference:string;occurredOn:string};
+type BidCommit={action:'commit_reviewed_bid';reviewId:string;quoteReference:string;sourceSha256:string;sourceReference:string;occurredOn:string;reason:string;confirmWritten:true};
 type Incurred={action:'record_actual';commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
 type Release={action:'release_commitment';commitmentId:string;expectedCommitmentVersion:number;sourceSha256:string;
   sourceReference:string;occurredOn:string;reason:string};
-type Input=(Approval|Commit|Incurred|Release)&{requestId:string};
+type Input=(Approval|Commit|BidCommit|Incurred|Release)&{requestId:string};
 export class ConstructionCostError extends Error{
   constructor(readonly status:404|409,message:string){super(message);}
 }
@@ -230,6 +231,24 @@ export async function recordConstructionCost(s:Scope,c:Input){
     }else if(c.action==='commit_cost'){
       type=commitmentType;title=c.trade;
       data={trade:c.trade,description:c.description,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
+    }else if(c.action==='commit_reviewed_bid'){
+      const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(20);
+      const selected=history.find(r=>r.id===c.reviewId);if(!selected)throw missing();
+      const review=bidReviewDto(selected),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+      if(source.sha256!==c.sourceSha256||review.estimateVersion!==estimate.version||
+        history.find(r=>normalize(field(r,'trade'))===normalize(String(review.trade)))?.id!==selected.id)
+        throw blocked('The accepted estimate, current quote comparison or cost ledger changed. Reload the review before recording the written commitment.');
+      if(rows.some(r=>r.itemType===commitmentType&&r.data.bidReviewId===selected.id))throw blocked('This sealed quote comparison already has an internal commitment.');
+      const bid=review.bids.find(b=>b.reference===c.quoteReference);
+      if(!bid||!validDay(c.occurredOn)||c.occurredOn<field(estimate,'decidedOn')||!field(estimate,'approvalRef').trim())
+        throw blocked('Select the exact received quote and a documented written commitment date on or after estimate acceptance.');
+      const afterExposure=addCents(current.exposureCents,bid.amountCents),afterBudgetLeft=addCents(current.budgetCents,-afterExposure);
+      const facts={reviewId:selected.id,reviewVersion:selected.version,reviewDigest:selected.data.inputDigest,quoteReference:bid.reference,
+        scope:bid.scope,exclusions:bid.exclusions,amountCents:bid.amountCents,spreadCents:bid.spreadCents,sourceSha256:c.sourceSha256,
+        budgetCents:current.budgetCents,exposureBeforeCents:current.exposureCents,exposureAfterCents:afterExposure,budgetLeftAfterCents:afterBudgetLeft};
+      type=commitmentType;title=String(review.trade);
+      data={trade:title,description:bid.scope,amountCents:bid.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn,
+        bidReviewId:selected.id,bidQuoteReference:bid.reference,bidReason:c.reason,bidComparison:JSON.stringify(facts),bidComparisonSha256:digest(facts)};
     }else if(c.action==='release_commitment'){
       const link=rows.find(row=>row.itemType===commitmentType&&row.id===c.commitmentId);
       if(!link)throw missing();
@@ -475,12 +494,23 @@ function bidReviewDto(row:Row){
     return {id:row.id,recordedAt:row.createdAt.toISOString(),projectId,estimateId,estimateVersion,trade,note,bids:rows};
   }catch{throw blocked('The stored quote comparison is inconsistent.');}
 }
+function bidCommitmentSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
+  const current=totals(baselineCents,rows);
+  const facts={projectId:s.projectId,estimateId:estimate.id,estimateVersion:estimate.version,acceptanceDate:field(estimate,'decidedOn'),
+    acceptanceReference:field(estimate,'approvalRef'),baselineCents,rows:rows.map(r=>({id:r.id,version:r.version,status:r.status,data:r.data}))};
+  return {sha256:digest(facts),budgetCents:current.budgetCents,exposureCents:current.exposureCents,budgetLeftCents:current.budgetLeftCents};
+}
 export function listConstructionBidReviews(s:Scope){
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const {estimate}=await accepted(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
     const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(21);
-    return {estimateVersion:estimate.version,reviews:history.slice(0,20).map(bidReviewDto),hasEarlier:history.length>20};
+    const rows=await ledgers(tx,s),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+    return {estimateVersion:estimate.version,commitmentSource:source,reviews:history.slice(0,20).map(row=>{
+      const review=bidReviewDto(row),commitment=rows.find(r=>r.itemType===commitmentType&&r.data.bidReviewId===row.id);
+      return {...review,commitmentId:commitment?.id??null,canCommit:!commitment&&review.estimateVersion===estimate.version&&
+        history.find(r=>normalize(field(r,'trade'))===normalize(String(review.trade)))?.id===row.id};
+    }),hasEarlier:history.length>20};
   });
 }
 export function recordConstructionBidReview(s:Scope,input:BidReviewInput){

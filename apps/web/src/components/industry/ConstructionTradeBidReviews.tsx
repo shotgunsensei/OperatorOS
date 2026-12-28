@@ -4,8 +4,10 @@ import {getActiveTenantId} from '@/lib/auth';
 import {estimateDollarsToCents} from './field-service-reports';
 
 type Bid={reference:string;amountCents:number;scope:string;exclusions:string;spreadCents:number};
-type Review={id:string;recordedAt:string;projectId:string;estimateId:string;estimateVersion:number;trade:string;note:string;bids:Bid[]};
-type List={estimateVersion:number;reviews:Review[];hasEarlier:boolean};
+type Review={id:string;recordedAt:string;projectId:string;estimateId:string;estimateVersion:number;trade:string;note:string;bids:Bid[];canCommit?:boolean;commitmentId?:string|null};
+type Source={sha256:string;budgetCents:number;exposureCents:number;budgetLeftCents:number};
+type List={estimateVersion:number;reviews:Review[];hasEarlier:boolean;commitmentSource?:Source};
+type CommitAttempt={action:"commit_reviewed_bid";requestId:string;reviewId:string;quoteReference:string;sourceSha256:string;sourceReference:string;occurredOn:string;reason:string;confirmWritten:true};
 type Submitted={estimateVersion:number;trade:string;note:string;confirmedReceived:boolean;bids:Omit<Bid,'spreadCents'>[];requestId:string};
 const referenceKey=(value:string)=>value.normalize('NFKC').trim().toUpperCase();
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
@@ -25,17 +27,19 @@ function exactReview(row:Review|undefined,submitted:Submitted,projectId:string,e
   });
 }
 
-export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWrite}:{
-  tenantId:string;projectId:string;estimateId:string;canWrite:boolean;
+export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWrite,onCommitted}:{
+  tenantId:string;projectId:string;estimateId:string;canWrite:boolean;onCommitted?:()=>void;
 }){
   const [entryCount,setEntryCount]=useState(2),[ledger,setLedger]=useState<List|null>(null);
   const [message,setMessage]=useState(''),[error,setError]=useState(''),[working,setWorking]=useState(false);
   const [awaitingReceipt,setAwaitingReceipt]=useState(false),[reference,setReference]=useState('');
   const pending=useRef(false),retry=useRef<Submitted>();
+  const commitRetry=useRef<{attempt:CommitAttempt;review:Review;bid:Bid}>();
+  const [commitPending,setCommitPending]=useState(false),[chosen,setChosen]=useState<Record<string,string>>({});
   const api='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls/bid-reviews';
-  async function request<T>(body?:object):Promise<T>{
+  async function request<T>(body?:object,cost=false):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Choose the original organization again.');
-    const res=await fetch(api,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+    const res=await fetch(cost?api.slice(0,-'/bid-reviews'.length):api,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
     const data=await res.json().catch(()=>null);
     if(getActiveTenantId()!==tenantId)throw new Error('The organization changed. Reopen this estimate.');
@@ -96,14 +100,43 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
       await sendSavedInput();
     });
   }
+  async function sendCommitment(){
+    const pendingCommit=commitRetry.current;if(!canWrite||!pendingCommit)return;
+    const {attempt,review,bid}=pendingCommit;
+    try{
+      const receipt=await request<{record:{id:string;kind:string;data:Record<string,unknown>}}>(attempt,true);
+      const r=receipt?.record,d=r?.data;
+      if(!r?.id||r.kind!=='trade_commitment'||d?.projectId!==projectId||d?.estimateId!==estimateId||d?.bidReviewId!==review.id||
+        d?.bidQuoteReference!==bid.reference||d.amountCents!==bid.amountCents||d.description!==bid.scope||d.trade!==review.trade||
+        d.sourceReference!==attempt.sourceReference||d.occurredOn!==attempt.occurredOn||d.bidReason!==attempt.reason)
+        throw new Error('No exact commitment receipt returned.');
+      commitRetry.current=undefined;setCommitPending(false);setMessage('Documented trade commitment recorded: '+r.id+'. Nothing was ordered or paid.');
+      onCommitted?.();try{await reload();}catch{setError('The exact commitment was recorded. Reload history to see it.');}
+    }catch(e){
+      if(e instanceof BidRequestFailure&&[400,401,403,404,409].includes(e.status)){
+        commitRetry.current=undefined;setCommitPending(false);throw e;
+      }
+      setLedger(null);setError('The written commitment may be recorded. Retry the same exact request to verify its receipt; do not enter another commitment.');
+    }
+  }
+  function recordCommitment(e:FormEvent<HTMLFormElement>,review:Review,bid:Bid){
+    e.preventDefault();const source=ledger?.commitmentSource;
+    if(!canWrite||!review.canCommit||!source||commitRetry.current||pending.current||getActiveTenantId()!==tenantId)return;
+    const f=new FormData(e.currentTarget);if(!f.get('confirmWritten'))return;
+    const field=(key:string)=>String(f.get(key)??'').trim();
+    commitRetry.current={review,bid,attempt:{action:'commit_reviewed_bid',requestId:crypto.randomUUID(),reviewId:review.id,quoteReference:bid.reference,
+      sourceSha256:source.sha256,sourceReference:field('writtenReference'),occurredOn:field('writtenDate'),reason:field('selectionReason'),confirmWritten:true}};
+    setCommitPending(true);void run(sendCommitment);
+  }
   const key=referenceKey(reference);
   const matches=ledger?.reviews.filter(review=>!key||referenceKey(review.id)===key||
     review.bids.some(bid=>referenceKey(bid.reference)===key));
   return <details style={layout}>
     <summary>Compare received trade bids</summary>
     <p>Compare two to four received quotes for one trade on this exact estimate. Review scope and exclusions before sealing. No bid is selected, nothing is sent, and no purchase order or commitment is created.</p>
-    <button type="button" disabled={working||awaitingReceipt} onClick={()=>void run(reload)}>Load bid comparison history</button>
+    <button type="button" disabled={working||awaitingReceipt||commitPending} onClick={()=>void run(reload)}>Load bid comparison history</button>
     {awaitingReceipt&&canWrite&&<button type="button" disabled={working} onClick={()=>void run(sendSavedInput)}>Retry the same comparison</button>}
+    {commitPending&&canWrite&&<button type="button" disabled={working} onClick={()=>void run(sendCommitment)}>Retry the exact written commitment</button>}
     {working&&<p role="status">Checking bid evidenceâ€¦</p>}
     {error&&<p role="alert">{error}</p>}
     {message&&<p role="status">{message}</p>}
@@ -120,9 +153,23 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
         <strong>{bid.reference}: {money(bid.amountCents)}</strong> Â· {money(bid.spreadCents)} above lowest recorded price
         <div>Scope: {bid.scope}</div><div>Exclusions: {bid.exclusions}</div>
       </li>)}</ul>
+      {review.commitmentId&&<p>Linked internal trade commitment: {review.commitmentId}</p>}
+      {review.canCommit&&canWrite&&ledger?.commitmentSource&&!commitPending&&!awaitingReceipt&&<form style={layout} onSubmit={e=>{
+        const bid=review.bids.find(b=>b.reference===chosen[review.id]);if(bid)recordCommitment(e,review,bid);
+      }}>
+        <h4>Record already documented written trade commitment</h4><p>Use a written commitment that already exists outside this app. No award, purchase order, message, payment or invoice is created.</p>
+        <p>Current job budget {money(ledger.commitmentSource.budgetCents)} · recorded exposure {money(ledger.commitmentSource.exposureCents)} · remaining budget {money(ledger.commitmentSource.budgetLeftCents)}</p>
+        <label>Exact received quote <select style={{display:'block',width:'100%',minWidth:0,maxWidth:'100%'}} required value={chosen[review.id]??''} onChange={e=>setChosen(v=>({...v,[review.id]:e.target.value}))}><option value="">Choose recorded quote</option>{review.bids.map(b=><option key={b.reference} value={b.reference}>{b.reference} · {money(b.amountCents)}</option>)}</select></label>
+        {review.bids.filter(b=>b.reference===chosen[review.id]).map(b=><p key={b.reference}>Projected exposure {money(ledger.commitmentSource!.exposureCents+b.amountCents)} · remaining budget {money(ledger.commitmentSource!.budgetLeftCents-b.amountCents)}. Scope: {b.scope}. Exclusions: {b.exclusions}.</p>)}
+        <label>Written commitment reference <input name="writtenReference" required minLength={2} maxLength={240}/></label>
+        <label>Actual written commitment date <input name="writtenDate" type="date" max={new Date().toISOString().slice(0,10)} required/></label>
+        <label>Selection rationale <textarea name="selectionReason" required minLength={6} maxLength={550}/></label>
+        <label><input type="checkbox" name="confirmWritten" required/> I checked the actual written commitment matches this quote and scope, and has not already been entered.</label>
+        <button disabled={working}>Record written commitment in cost ledger</button>
+      </form>}
     </details>)}
     {ledger?.hasEarlier&&<p>Showing the latest 20 comparisons.</p>}
-    {ledger&&canWrite&&!awaitingReceipt&&<form onSubmit={seal} style={layout}>
+    {ledger&&canWrite&&!awaitingReceipt&&!commitPending&&<form onSubmit={seal} style={layout}>
       <label>Trade <input name="trade" required minLength={2} maxLength={100}/></label>
       {Array.from({length:entryCount},(_,i)=><fieldset key={i} style={layout}>
         <legend>Received quote {i+1}</legend>

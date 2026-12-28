@@ -128,3 +128,27 @@ for(const canWrite of [true,false])test('390px exact bid history finds shared qu
   await expect(page.getByRole('searchbox')).toHaveCount(0);
   await expect(page.getByText(/foreign-review/)).toHaveCount(0);
 });
+
+test('390px reviewed trade bid becomes an exact internal written commitment using one request identity',async({page})=>{
+ const origin='https://desk.invalid',tenant='permit-bid-fixture';const bundle=await buildBidFixture(tenant),day=new Date().toISOString().slice(0,10);
+ const source={sha256:'a'.repeat(64),budgetCents:100000,exposureCents:80000,budgetLeftCents:20000};
+ const review={id:'sealed-review',projectId:'job',estimateId:'estimate',estimateVersion:7,recordedAt:'2026-12-14T00:00:00Z',trade:'Electrical',note:'Scope checked',canCommit:true,commitmentId:null,bids:[{reference:'QUOTE-A',amountCents:30025,scope:'Install equipment',exclusions:'Cleanup',spreadCents:1025},{reference:'QUOTE-B',amountCents:29000,scope:'Install equipment',exclusions:'Disposal',spreadCents:0}]};
+ let posts=0, first:unknown;
+ await page.route('**/*',async route=>{
+  const url=new URL(route.request().url());if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(url.pathname.endsWith('/bid-reviews'))return route.fulfill({json:{estimateVersion:7,hasEarlier:false,commitmentSource:source,reviews:[posts>1?{...review,canCommit:false,commitmentId:'commit-one'}:review]}});
+  if(url.pathname.endsWith('/cost-controls')&&route.request().method()==='POST'){
+   const data=route.request().postDataJSON();posts++;expect(data).toMatchObject({action:'commit_reviewed_bid',reviewId:'sealed-review',quoteReference:'QUOTE-A',sourceSha256:source.sha256,sourceReference:'WRITTEN-PO-1',occurredOn:day,reason:'Confirmed exact written scope.',confirmWritten:true});
+   if(posts===1){first=data;return route.abort('failed');}expect(data).toEqual(first);
+   return route.fulfill({json:{record:{id:'commit-one',kind:'trade_commitment',data:{projectId:'job',estimateId:'estimate',bidReviewId:'sealed-review',bidQuoteReference:'QUOTE-A',amountCents:30025,description:'Install equipment',trade:'Electrical',sourceReference:'WRITTEN-PO-1',occurredOn:day,bidReason:'Confirmed exact written scope.'}}}});
+  }return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Compare received trade bids',{exact:true}).click();await page.getByRole('button',{name:'Load bid comparison history'}).click();await page.getByText('Electrical · 2026-12-14 UTC · 2 quotes').click();
+ await page.getByLabel('Exact received quote').selectOption('QUOTE-A');await expect(page.getByText('Projected exposure $1,100.25',{exact:false})).toBeVisible();
+ await page.getByLabel('Written commitment reference').fill('WRITTEN-PO-1');await page.getByLabel('Actual written commitment date').fill(day);await page.getByLabel('Selection rationale').fill('Confirmed exact written scope.');
+ await page.getByLabel('I checked the actual written commitment',{exact:false}).check();await page.getByRole('button',{name:'Record written commitment in cost ledger'}).click();await expect(page.getByRole('alert')).toContainText('may be recorded');
+ await page.getByRole('button',{name:'Retry the exact written commitment'}).click();await expect(page.getByRole('status')).toContainText('Documented trade commitment recorded');expect(posts).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

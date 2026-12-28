@@ -107,7 +107,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   const plan=ledger?.unapprovedPlans.find(p=>p.id===planId);
   return <section aria-label="Accepted estimate cost controls" style={layout}>
     <h4>Estimate vs trade costs</h4>
-    <ConstructionTradeBidReviews key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite}/>
+    <ConstructionTradeBidReviews key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} onCommitted={()=>void run(refresh)}/>
     <ConstructionCostToComplete tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} ledgerRevision={ledgerRevision}/>
     <p>This private ledger records written approvals, committed trade costs and actual incurred costs. It does not create invoices, move money or send anything.</p>
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
