@@ -1,3 +1,4 @@
+import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
 import {registerPetFreezeReplacement} from './pet-package-freeze-replacement-routes.js';
 import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
@@ -418,6 +419,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetWorkerAbsence(app,path+'/worker-absence',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{
+          try{
+            const contract=kinds.worker_time_off;
+            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,undefined,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetIntakeCorrection(app,path+'/intake-correction',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
