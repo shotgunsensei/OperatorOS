@@ -1,3 +1,5 @@
+import {consignmentCheckoutPricing} from '@operatoros/sdk/consignment-checkout-pricing';
+import {readConsignmentCheckoutLines} from './consignment.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -30,6 +32,19 @@ function archiveShape(close:Drawer){
     varianceCents!==countedCents-expectedCents)return null;
   return {shiftId,shiftOn,closedOn,openingCents,recordedCashCents,expectedCents,countedCents,varianceCents,receiptCount,receiptDigest};
 }
+// Legacy archives pin tender IDs and totals; future reviewed receipts additionally
+// prove original listed prices, net lines and calculated tax before accepting them.
+function reviewedSourceMatches(data:Data){
+  if(data.pricingReview===undefined)return true;
+  try{
+    const refs=readConsignmentCheckoutLines(data.itemRefs), pricing=consignmentCheckoutPricing(refs,data.pricingReview);
+    if(typeof data.receiptLines!=='string'||data.receiptLines.length>6000||pricing.taxCents!==data.externalTaxCents||pricing.proceedsCents!==data.proceedsCents||
+      pricing.proceedsCents+(pricing.taxCents??0)!==data.recordedTenderCents)return false;
+    const lines=JSON.parse(data.receiptLines);
+    return Array.isArray(lines)&&lines.length===refs.length&&lines.length===data.itemCount&&new Set(lines.map(l=>l.id)).size===refs.length&&
+      lines.every(l=>pricing.netLines.some(r=>r.id===l.id&&r.proceedsCents===l.proceedsCents&&r.askingCents===l.askingCents&&r.discountCents===l.discountCents));
+  }catch{return false;}
+}
 type ResultStatus='verified'|'archive_unavailable'|'shift_unavailable'|'sources_missing'|'source_mismatch'|'source_limit';
 export function verifyConsignmentDrawerSources(close:Drawer,shift:Source|undefined,sources:Source[]){
   const archive=archiveShape(close);
@@ -43,7 +58,7 @@ export function verifyConsignmentDrawerSources(close:Drawer,shift:Source|undefin
   if(sources.length<archive.receiptCount)return fail('sources_missing');
   if(sources.length!==archive.receiptCount||new Set(sources.map(s=>s.id)).size!==sources.length||sources.some(row=>
     !id(row.id)||row.status!=='recorded'||row.createdByUserId!==close.createdByUserId||row.data.drawerShiftId!==archive.shiftId||
-    row.data.recordedOn!==archive.shiftOn||row.data.tenderMethod!=='cash'))return fail('source_mismatch');
+    row.data.recordedOn!==archive.shiftOn||row.data.tenderMethod!=='cash'||!reviewedSourceMatches(row.data)))return fail('source_mismatch');
   const totals=computeConsignmentBlindClose(archive.openingCents,sources.map(row=>row.data.recordedTenderCents),archive.countedCents);
   if(!totals||Object.entries(totals).some(([k,v])=>close.data[k]!==v))return fail('source_mismatch');
   const ordered=[...sources].sort((a,b)=>a.id.localeCompare(b.id));

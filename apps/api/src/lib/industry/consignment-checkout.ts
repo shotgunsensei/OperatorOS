@@ -15,7 +15,7 @@ const stockType='industry_v1:stock_item', receiptType='industry_v1:recorded_cart
 type ReceiptRecoveryRow={id:string;status:string;createdByUserId:string;data:Data};
 function sameRecordedCheckout(prior:Pick<ReceiptRecoveryRow,'createdByUserId'|'data'>,actorId:string,data:Data){
   return prior.createdByUserId===actorId&&(prior.data.drawerShiftId??null)===(data.drawerShiftId??null)&&
-    Object.keys(data).every(key=>prior.data[key]===data[key]);
+    (prior.data.pricingReview??null)===(data.pricingReview??null)&&Object.keys(data).every(key=>prior.data[key]===data[key]);
 }
 export function consignmentCheckoutRecoveryReceipt(rows:readonly ReceiptRecoveryRow[],actorId:string,data:Data){
   if(rows.length!==1||rows[0].status!=='recorded'||!sameRecordedCheckout(rows[0],actorId,data))return null;
@@ -34,6 +34,7 @@ export async function recordConsignmentCheckout(
     throw badState('This external tender reference is already recorded. Refresh receipts and do not record it again.');
   }
 
+  if(data.pricingReview!==undefined)throw badState('New reviewed-pricing checkout is unavailable on this release. Recover any existing receipt; do not collect payment again.');
   const now=new Date(),today=now.toISOString().slice(0,10);
   if(data.recordedOn!==today)throw badState('This cart is for a different UTC date. Review the actual tender before continuing.');
   if(typeof data.drawerShiftId==='string')await assertConsignmentCashShift(tx,{tenantId,actorId},data.drawerShiftId,today,badState);

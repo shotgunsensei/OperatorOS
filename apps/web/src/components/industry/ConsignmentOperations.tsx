@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {consignmentCheckoutPricing} from '@operatoros/sdk/consignment-checkout-pricing';
 import { getActiveTenantId } from '@/lib/auth';
 import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
 import {cashReviewExpiry} from './consignment-cash-change-preview';
@@ -57,7 +58,7 @@ function checkoutMoney(value:string,maximum:number,minimum:number) {
   if(cents<minimum||cents>maximum)throw new Error('The amount is outside the supported range.');
   return cents;
 }
-function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number}>{
+function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number;askingCents?:number;discountCents?:number;consignorShareBps?:number}>{
   if(typeof value!=='string'||value.length>5000)return [];
   try{
     const rows=JSON.parse(value);
@@ -74,16 +75,21 @@ function matchesCheckoutReceipt(saved:IndustryRecord,attempt:CheckoutRecoveryAtt
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(saved.id)||
     data.tenderReference!==original.tenderReference||data.tenderMethod!==original.tenderMethod||data.recordedOn!==original.recordedOn||
     data.externalTaxCents!==original.externalTaxCents||data.recordedTenderCents!==original.recordedTenderCents||
-    (data.drawerShiftId??null)!==(original.drawerShiftId??null)||data.itemCount!==basket.length||
+    (data.drawerShiftId??null)!==(original.drawerShiftId??null)||(data.pricingReview??null)!==(original.pricingReview??null)||data.itemCount!==basket.length||
     typeof data.itemRefs!=='string'||data.itemRefs.length>2000)return false;
   const lines=receiptLines(data.receiptLines);
   const expected=new Map(basket.map(item=>[item.id,item]));
   if(expected.size!==basket.length||lines.length!==basket.length||new Set(lines.map(line=>line.id)).size!==basket.length)return false;
   const proceeds=lines.reduce((sum,line)=>sum+line.proceedsCents,0);
   if(data.proceedsCents!==proceeds||proceeds+original.externalTaxCents!==original.recordedTenderCents)return false;
+  let priced:ReturnType<typeof consignmentCheckoutPricing>;
+  try{priced=consignmentCheckoutPricing(basket.map(r=>({id:r.id,askingCents:Number(r.data.askingPriceCents)})),original.pricingReview);}
+  catch{return false;}
+  if(priced.proceedsCents!==proceeds||(priced.taxCents!==undefined&&priced.taxCents!==original.externalTaxCents))return false;
   const allLinesMatch=lines.every(line=>{
-    const item=expected.get(line.id);
-    return item&&item.data.sku===line.sku&&item.title===line.title&&item.data.askingPriceCents===line.proceedsCents;
+    const item=expected.get(line.id),net=priced.netLines.find(row=>row.id===line.id);
+    return item&&net&&item.data.sku===line.sku&&item.title===line.title&&net.proceedsCents===line.proceedsCents&&
+      (!priced.review||(line.askingCents===net.askingCents&&line.discountCents===net.discountCents&&line.consignorShareBps===item.data.consignorShareBps));
   });
   if(!allLinesMatch)return false;
   try{
@@ -755,6 +761,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <div style={panel}>
             <span>Receipt {r.id} · {String(r.data.itemCount)} item(s)</span>
             {receiptLines(r.data.receiptLines).map(line=><span key={line.id}>{line.sku} · {line.title} · {money(line.proceedsCents)}</span>)}
+            {typeof r.data.pricingReview==='string'&&receiptLines(r.data.receiptLines).map(line=><span key={'pricing:'+line.id}>{line.sku}: original {money(line.askingCents??line.proceedsCents)}, discount {money(line.discountCents??0)}, final proceeds {money(line.proceedsCents)}</span>)}
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
             {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate}
