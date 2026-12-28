@@ -2126,6 +2126,7 @@
         "GET item.invoiceId",
         "GET path",
         "GET path",
+        "GET path",
         "PATCH /v1/modules/tradeflowkit/customers/:id",
         "PATCH /v1/modules/tradeflowkit/invoices/:id",
         "PATCH /v1/modules/tradeflowkit/jobs/:id",
@@ -2187,6 +2188,7 @@
         "POST /v1/public/tradeflowkit/leads/source/:publicToken/:adapterKey",
         "POST /v1/public/tradeflowkit/quotes/:token/respond",
         "POST /v1/webhooks/tradeflowkit/stripe-connect",
+        "POST path",
         "POST path",
         "POST path"
       ],
@@ -2386,7 +2388,8 @@
         "POST path",
         "PUT /v1/modules/techdeck/intake/policies",
         "PUT `${nativeBase}/semantic`",
-        "PUT root+'/tickets/:ticketId/dispatch/:commandId'"
+        "PUT root+'/tickets/:ticketId/dispatch/:commandId'",
+        "PUT root+'/tickets/:ticketId/work-log/:commandId'"
       ],
       "databaseObjects": [
         "techdeck_assets",
@@ -3081,6 +3084,7 @@
         "PATCH `${base}/labor/:id`",
         "PATCH `${base}/parts/:id`",
         "PATCH `${base}/reports/:id`",
+        "PATCH `${base}/templates/:id`",
         "POST `${base}/branding/logo`",
         "POST `${base}/cases/:id/archive`",
         "POST `${base}/cases/:id/comments`",
@@ -3332,6 +3336,7 @@
         "GET `${base}/workspace`",
         "GET alias",
         "GET base",
+        "GET base+'/:id'",
         "GET invocation.name",
         "GET name",
         "GET root+'/calls/:id'",
@@ -3421,6 +3426,7 @@
         "POST `${base}/trusted-lines`",
         "POST `${base}/upload-intents/:id/content`",
         "POST `${base}/upload-intents`",
+        "POST base+'/:id'",
         "POST base+'/associations'",
         "POST base+'/associations/:id/revoke'",
         "POST root+'/calls/:id/preview'",
@@ -4014,7 +4020,7 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/studyforge-ai/sessions/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 3045,
+      "line": 3047,
       "ownerCapabilityId": "module-studyforge-ai"
     },
     {
@@ -4042,7 +4048,7 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/techdeck/attachments/:objectType/:objectId/:attachmentId",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 709,
+      "line": 711,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -4056,14 +4062,14 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/techdeck/relationships/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 377,
+      "line": 379,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/techdeck/tickets/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2799,
+      "line": 2801,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -4203,21 +4209,21 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/customers/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1187,
+      "line": 1189,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/invoices/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2129,
+      "line": 2131,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/jobs/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1824,
+      "line": 1826,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -4231,7 +4237,7 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/leads/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 911,
+      "line": 913,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -4245,28 +4251,28 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/quotes/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1664,
+      "line": 1666,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/saved-views/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 566,
+      "line": 568,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/tasks/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1644,
+      "line": 1646,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "DELETE /v1/modules/tradeflowkit/workflows/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1413,
+      "line": 1415,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -4476,7 +4482,7 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/share-links/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1593,
+      "line": 1615,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -4497,7 +4503,7 @@
       "type": "apiRoute",
       "key": "DELETE `${basePath}/:id`",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2944,
+      "line": 2946,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -4630,7 +4636,7 @@
       "type": "apiRoute",
       "key": "DELETE moduleStudySessions",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 3060,
+      "line": 3062,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -4966,7 +4972,7 @@
       "type": "apiRoute",
       "key": "DELETE tradeflowkitInvoiceItems",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2110,
+      "line": 2112,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -4987,7 +4993,7 @@
       "type": "apiRoute",
       "key": "DELETE tradeflowkitQuoteItems",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1645,
+      "line": 1647,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -5946,7 +5952,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/studyforge-ai/sessions",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2973,
+      "line": 2975,
       "ownerCapabilityId": "module-studyforge-ai"
     },
     {
@@ -5974,14 +5980,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/attachments/:objectType/:objectId",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 664,
+      "line": 666,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/attachments/:objectType/:objectId/:attachmentId/content",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 695,
+      "line": 697,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6002,28 +6008,28 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/configuration-items",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 290,
+      "line": 292,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/configuration-items/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 296,
+      "line": 298,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/documents",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 404,
+      "line": 406,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/documents/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 411,
+      "line": 413,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6044,7 +6050,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/evidence/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 542,
+      "line": 544,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6093,7 +6099,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/ops",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2224,
+      "line": 2226,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6128,14 +6134,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/reports/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 580,
+      "line": 582,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/reports/:id/download",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 592,
+      "line": 594,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6163,14 +6169,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/tickets",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2492,
+      "line": 2494,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/tickets/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2539,
+      "line": 2541,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6191,7 +6197,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/techdeck/workspace",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 265,
+      "line": 267,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -6492,63 +6498,63 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/activity",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1670,
+      "line": 1672,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/comments/:entityType/:entityId",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2123,
+      "line": 2125,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/:kind.csv",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1510,
+      "line": 1512,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/quickbooks.iif",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1479,
+      "line": 1481,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/quickbooks/invoices.csv",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1485,
+      "line": 1487,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/xero/customers.csv",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1491,
+      "line": 1493,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/xero/invoices.csv",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1497,
+      "line": 1499,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/exports/xero/payments.csv",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1503,
+      "line": 1505,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/jobs/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1752,
+      "line": 1754,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -6569,14 +6575,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/leads",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 737,
+      "line": 739,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/leads/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 777,
+      "line": 779,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -6611,7 +6617,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/operations",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 484,
+      "line": 486,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -6646,63 +6652,63 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/revenue",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 953,
+      "line": 955,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/saved-views",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 515,
+      "line": 517,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/search",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 589,
+      "line": 591,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/settings",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2165,
+      "line": 2167,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/tags",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2142,
+      "line": 2144,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/tasks",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1531,
+      "line": 1533,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/tasks/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1615,
+      "line": 1617,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/trash",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 757,
+      "line": 759,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/tradeflowkit/workflows",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1093,
+      "line": 1095,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -6877,14 +6883,14 @@
       "type": "apiRoute",
       "key": "GET /v1/public/snapproofos/reports/:token",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1610,
+      "line": 1632,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/public/snapproofos/reports/:token/download",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1647,
+      "line": 1669,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -6919,14 +6925,14 @@
       "type": "apiRoute",
       "key": "GET /v1/public/tradeflowkit/customers/:token",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2267,
+      "line": 2269,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/public/tradeflowkit/invoices/:token",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2252,
+      "line": 2254,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -6940,7 +6946,7 @@
       "type": "apiRoute",
       "key": "GET /v1/public/tradeflowkit/quotes/:token",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2214,
+      "line": 2216,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -7388,14 +7394,14 @@
       "type": "apiRoute",
       "key": "GET `${base}/branding/logo`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1357,
+      "line": 1379,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/branding`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1266,
+      "line": 1288,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7675,7 +7681,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/exports/:id/download`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1513,
+      "line": 1535,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7696,7 +7702,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/exports`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1507,
+      "line": 1529,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7878,7 +7884,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/reports/:id/share-links`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1544,
+      "line": 1566,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7990,7 +7996,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/templates`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1190,
+      "line": 1204,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8720,6 +8726,13 @@
       "source": "apps/api/src/routes/property-maintenance-handoff-routes.ts",
       "line": 68,
       "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET base+'/:id'",
+      "source": "apps/api/src/routes/callcommand-failure-followup-routes.ts",
+      "line": 58,
+      "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
@@ -10020,7 +10033,7 @@
       "type": "apiRoute",
       "key": "GET basePath",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2842,
+      "line": 2844,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -10076,7 +10089,7 @@
       "type": "apiRoute",
       "key": "GET customerKey",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1432,
+      "line": 1434,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -10398,7 +10411,7 @@
       "type": "apiRoute",
       "key": "GET invoice.id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 425,
+      "line": 426,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -10412,7 +10425,7 @@
       "type": "apiRoute",
       "key": "GET item.invoiceId",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 417,
+      "line": 418,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -10482,7 +10495,7 @@
       "type": "apiRoute",
       "key": "GET key",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1915,
+      "line": 1917,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -10868,6 +10881,13 @@
       "key": "GET path",
       "source": "apps/api/src/routes/tradeflowkit-dispatch-routes.ts",
       "line": 18,
+      "ownerCapabilityId": "module-tradeflowkit"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET path",
+      "source": "apps/api/src/routes/tradeflowkit-quote-followup-routes.ts",
+      "line": 19,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -12603,21 +12623,21 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/techdeck/assets/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2288,
+      "line": 2290,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/techdeck/configuration-items/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 322,
+      "line": 324,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/techdeck/documents/:id",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 451,
+      "line": 453,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -12652,14 +12672,14 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/techdeck/tickets/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2622,
+      "line": 2624,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/techdeck/tickets/:id/status",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2711,
+      "line": 2713,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -12750,28 +12770,28 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/customers/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1001,
+      "line": 1003,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/invoices/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2073,
+      "line": 2075,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/jobs/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1771,
+      "line": 1773,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/leads/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 843,
+      "line": 845,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -12792,7 +12812,7 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/quotes/:id",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1608,
+      "line": 1610,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -12806,28 +12826,28 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/settings",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2172,
+      "line": 2174,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/tasks/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1945,
+      "line": 1947,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/workflow-stages/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1341,
+      "line": 1343,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/tradeflowkit/workflows/:id",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1210,
+      "line": 1212,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -12918,7 +12938,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/branding`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1275,
+      "line": 1297,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -13093,7 +13113,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/reports/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1434,
+      "line": 1456,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -13126,9 +13146,16 @@
     },
     {
       "type": "apiRoute",
+      "key": "PATCH `${base}/templates/:id`",
+      "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
+      "line": 1229,
+      "ownerCapabilityId": "module-snapproofos"
+    },
+    {
+      "type": "apiRoute",
       "key": "PATCH `${basePath}/:id`",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2895,
+      "line": 2897,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -14479,7 +14506,7 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/studyforge-ai/sessions",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2994,
+      "line": 2996,
       "ownerCapabilityId": "module-studyforge-ai"
     },
     {
@@ -14521,14 +14548,14 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/assets",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2255,
+      "line": 2257,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/attachments/:objectType/:objectId",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 670,
+      "line": 672,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -14542,28 +14569,28 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/configuration-items",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 308,
+      "line": 310,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/documents",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 430,
+      "line": 432,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/documents/:id/links",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 506,
+      "line": 508,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/evidence",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 521,
+      "line": 523,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -14577,7 +14604,7 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/folders",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 386,
+      "line": 388,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -14661,35 +14688,35 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/relationships",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 353,
+      "line": 355,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/reports",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 554,
+      "line": 556,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/runbooks",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2341,
+      "line": 2343,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/runbooks/:id/approve",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2375,
+      "line": 2377,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/runbooks/:id/retire",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2432,
+      "line": 2434,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -14717,21 +14744,21 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/tickets",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2561,
+      "line": 2563,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/tickets/:id/comments",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 651,
+      "line": 653,
       "ownerCapabilityId": "module-techdeck"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/techdeck/time",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 635,
+      "line": 637,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -15053,112 +15080,112 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/:documentType/:id/public-link",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2201,
+      "line": 2203,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/:entityType/:entityId/message",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2519,
+      "line": 2521,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/comments/:entityType/:entityId",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2130,
+      "line": 2132,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/customers",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 965,
+      "line": 967,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/customers/import",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1262,
+      "line": 1264,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1833,
+      "line": 1835,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/:id/pay",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2188,
+      "line": 2190,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/:id/payment-link",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2407,
+      "line": 2409,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/:id/payment-session",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2406,
+      "line": 2408,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/:id/payments",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2280,
+      "line": 2282,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/:id/transition",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2165,
+      "line": 2167,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/bulk-mark-paid",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1057,
+      "line": 1059,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/invoices/import",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1880,
+      "line": 1882,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/jobs",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1515,
+      "line": 1517,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/jobs/:id/tasks",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1898,
+      "line": 1900,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/jobs/:id/workflow-transition",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1694,
+      "line": 1696,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15172,28 +15199,28 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/jobs/bulk-status",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 979,
+      "line": 981,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/jobs/import",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1398,
+      "line": 1400,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/leads",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 797,
+      "line": 799,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/leads/:id/convert",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2038,
+      "line": 2040,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15214,14 +15241,14 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/leads/:id/send-email",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2516,
+      "line": 2518,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/leads/:id/send-sms",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2517,
+      "line": 2519,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15249,35 +15276,35 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/payments/:id/test-complete",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2409,
+      "line": 2411,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/quotes",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1572,
+      "line": 1574,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/quotes/:id/invoice",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1792,
+      "line": 1794,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/quotes/:id/job",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1703,
+      "line": 1705,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/quotes/:id/transition",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1756,
+      "line": 1758,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15291,77 +15318,77 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/saved-views",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 533,
+      "line": 535,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/tags",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2144,
+      "line": 2146,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/tags/:id/assign",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2153,
+      "line": 2155,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/tasks/:id/dependencies",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2013,
+      "line": 2015,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/trash/customers/:id/restore",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 815,
+      "line": 817,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/trash/invoices/:id/restore",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 920,
+      "line": 922,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/trash/invoices/bulk-restore",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1025,
+      "line": 1027,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/trash/jobs/:id/restore",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 859,
+      "line": 861,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/trash/jobs/bulk-restore",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1003,
+      "line": 1005,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/workflows",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1120,
+      "line": 1122,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/tradeflowkit/workflows/:id/stages",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 1283,
+      "line": 1285,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15571,7 +15598,7 @@
       "type": "apiRoute",
       "key": "POST /v1/public/tradeflowkit/quotes/:token/respond",
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2229,
+      "line": 2231,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -15928,7 +15955,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/branding/logo`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1296,
+      "line": 1318,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -16369,7 +16396,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/apply-template`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1223,
+      "line": 1242,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -16544,7 +16571,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/:id/exports`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1461,
+      "line": 1483,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -16558,7 +16585,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/:id/share-links`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1555,
+      "line": 1577,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -16572,7 +16599,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/generate`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1391,
+      "line": 1413,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -16712,7 +16739,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/templates`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1196,
+      "line": 1211,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17085,6 +17112,13 @@
       "source": "apps/api/src/routes/church-free-event-readiness-routes.ts",
       "line": 154,
       "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "POST base+'/:id'",
+      "source": "apps/api/src/routes/callcommand-failure-followup-routes.ts",
+      "line": 62,
+      "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
@@ -18273,7 +18307,7 @@
       "type": "apiRoute",
       "key": "POST basePath",
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2862,
+      "line": 2864,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -18686,7 +18720,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 484,
+      "line": 486,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -18701,6 +18735,13 @@
       "key": "POST path",
       "source": "apps/api/src/routes/tradeflowkit-dispatch-routes.ts",
       "line": 19,
+      "ownerCapabilityId": "module-tradeflowkit"
+    },
+    {
+      "type": "apiRoute",
+      "key": "POST path",
+      "source": "apps/api/src/routes/tradeflowkit-quote-followup-routes.ts",
+      "line": 20,
       "ownerCapabilityId": "module-tradeflowkit"
     },
     {
@@ -20927,6 +20968,13 @@
       "key": "PUT root+'/tickets/:ticketId/dispatch/:commandId'",
       "source": "apps/api/src/routes/techdeck-dispatch-routes.ts",
       "line": 37,
+      "ownerCapabilityId": "module-techdeck"
+    },
+    {
+      "type": "apiRoute",
+      "key": "PUT root+'/tickets/:ticketId/work-log/:commandId'",
+      "source": "apps/api/src/routes/techdeck-work-routes.ts",
+      "line": 21,
       "ownerCapabilityId": "module-techdeck"
     },
     {
@@ -34686,7 +34734,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 213,
+      "line": 214,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34694,7 +34742,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 220,
+      "line": 221,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34702,7 +34750,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 226,
+      "line": 227,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34710,7 +34758,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 232,
+      "line": 233,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34718,7 +34766,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 240,
+      "line": 241,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34726,7 +34774,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 244,
+      "line": 245,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34734,7 +34782,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 249,
+      "line": 250,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34742,7 +34790,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 262,
+      "line": 263,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34750,7 +34798,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 270,
+      "line": 271,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34758,7 +34806,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 274,
+      "line": 275,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34766,7 +34814,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 279,
+      "line": 280,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34774,7 +34822,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 283,
+      "line": 284,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34782,7 +34830,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 537,
+      "line": 538,
       "term": "module_unavailable",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34790,7 +34838,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 542,
+      "line": 543,
       "term": "module_unavailable",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34798,7 +34846,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 595,
+      "line": 596,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34806,7 +34854,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 648,
+      "line": 649,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34814,7 +34862,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1056,
+      "line": 1058,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34822,7 +34870,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1070,
+      "line": 1072,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34830,7 +34878,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1099,
+      "line": 1101,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34838,7 +34886,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1123,
+      "line": 1125,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34846,7 +34894,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1140,
+      "line": 1142,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34854,7 +34902,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1282,
+      "line": 1284,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34862,7 +34910,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1509,
+      "line": 1511,
       "term": "module_unavailable",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34870,7 +34918,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1509,
+      "line": 1511,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34878,7 +34926,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1527,
+      "line": 1529,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34886,7 +34934,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1568,
+      "line": 1570,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34894,7 +34942,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 1741,
+      "line": 1743,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34902,7 +34950,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2067,
+      "line": 2069,
       "term": "module_unavailable",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34910,7 +34958,7 @@
     },
     {
       "source": "apps/api/src/routes/module-shell-routes.ts",
-      "line": 2067,
+      "line": 2069,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35526,7 +35574,7 @@
     },
     {
       "source": "apps/api/src/routes/techdeck-routes.ts",
-      "line": 151,
+      "line": 152,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35789,6 +35837,14 @@
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
+      "source": "apps/api/src/routes/tradeflowkit-quote-followup-routes.ts",
+      "line": 35,
+      "term": "todo",
+      "classification": "workflow-status-vocabulary",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Persisted task status vocabulary, not an unfinished marker."
+    },
+    {
       "source": "apps/api/src/routes/tradeflowkit-recurring-routes.ts",
       "line": 71,
       "term": "MODULE_UNAVAILABLE",
@@ -35806,7 +35862,7 @@
     },
     {
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 68,
+      "line": 69,
       "term": "todo",
       "classification": "workflow-status-vocabulary",
       "status": "ACTIVE_AND_PROVEN",
@@ -35814,7 +35870,7 @@
     },
     {
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 444,
+      "line": 445,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35822,7 +35878,7 @@
     },
     {
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2065,
+      "line": 2067,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35830,7 +35886,7 @@
     },
     {
       "source": "apps/api/src/routes/tradeflowkit-routes.ts",
-      "line": 2113,
+      "line": 2115,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90414,7 +90470,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 158,
+      "line": 159,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90422,7 +90478,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 175,
+      "line": 176,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90430,7 +90486,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 361,
+      "line": 362,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90438,7 +90494,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 430,
+      "line": 431,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90446,7 +90502,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 482,
+      "line": 483,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90454,7 +90510,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 490,
+      "line": 491,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90462,7 +90518,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 569,
+      "line": 570,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90470,7 +90526,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 670,
+      "line": 671,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90478,7 +90534,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 702,
+      "line": 703,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90486,15 +90542,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 711,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 714,
+      "line": 712,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90507,14 +90555,6 @@
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 716,
-      "term": "placeholder",
-      "classification": "input-guidance",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
@@ -90591,14 +90631,6 @@
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
       "line": 721,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 727,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -90606,7 +90638,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 727,
+      "line": 721,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90614,7 +90646,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 729,
+      "line": 722,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90622,7 +90654,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 729,
+      "line": 728,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
+      "line": 728,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90630,7 +90670,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 765,
+      "line": 730,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90638,7 +90678,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 790,
+      "line": 730,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90646,7 +90686,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 790,
+      "line": 766,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90654,7 +90694,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 790,
+      "line": 791,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90662,7 +90702,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 855,
+      "line": 791,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
+      "line": 791,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90686,7 +90734,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 867,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90694,7 +90742,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 874,
+      "line": 868,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90710,7 +90758,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 883,
+      "line": 876,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90726,7 +90774,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 894,
+      "line": 885,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
+      "line": 895,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -90734,7 +90790,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 894,
+      "line": 895,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90742,7 +90798,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 898,
+      "line": 899,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90750,7 +90806,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 898,
+      "line": 899,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90758,7 +90814,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 910,
+      "line": 911,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -90766,7 +90822,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 910,
+      "line": 911,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90774,7 +90830,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 910,
+      "line": 911,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90782,7 +90838,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 910,
+      "line": 911,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90790,7 +90846,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 910,
+      "line": 911,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90798,7 +90854,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 914,
+      "line": 915,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90806,7 +90862,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 947,
+      "line": 948,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90814,7 +90870,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 949,
+      "line": 950,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -90822,7 +90878,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1023,
+      "line": 997,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90830,7 +90886,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1046,
+      "line": 1026,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90838,7 +90894,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1068,
+      "line": 1049,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90846,7 +90902,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1090,
+      "line": 1071,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90854,7 +90910,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1182,
+      "line": 1093,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90862,7 +90918,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
-      "line": 1229,
+      "line": 1186,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx",
+      "line": 1233,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -90927,6 +90991,78 @@
     {
       "source": "apps/web/src/components/module-shells/CallCommandExistingLine.tsx",
       "line": 57,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 10,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 10,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 41,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 41,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 45,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 45,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 46,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandFailureFollowup.tsx",
+      "line": 46,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94790,7 +94926,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1376,
+      "line": 1378,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94798,7 +94934,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1381,
+      "line": 1383,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94806,7 +94942,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1381,
+      "line": 1383,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -94814,7 +94950,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1390,
+      "line": 1392,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94822,7 +94958,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1403,
+      "line": 1405,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94830,7 +94966,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1432,
+      "line": 1435,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94838,7 +94974,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1440,
+      "line": 1443,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94846,7 +94982,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1445,
+      "line": 1448,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94854,7 +94990,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1497,
+      "line": 1502,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94862,7 +94998,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1497,
+      "line": 1502,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94870,15 +95006,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1499,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1504,
+      "line": 1502,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94894,7 +95022,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1507,
+      "line": 1510,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94902,7 +95030,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1508,
+      "line": 1511,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94910,7 +95038,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1509,
+      "line": 1512,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94918,7 +95046,39 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1708,
+      "line": 1513,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
+      "line": 1515,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
+      "line": 1516,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
+      "line": 1517,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
+      "line": 1716,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94926,7 +95086,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1738,
+      "line": 1746,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94934,7 +95094,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1781,
+      "line": 1789,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94942,7 +95102,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1785,
+      "line": 1793,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94950,7 +95110,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1829,
+      "line": 1837,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -94958,7 +95118,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx",
-      "line": 1858,
+      "line": 1866,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96054,7 +96214,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 407,
+      "line": 408,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96062,7 +96222,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 458,
+      "line": 460,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -96070,7 +96230,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 501,
+      "line": 503,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -96078,7 +96238,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 513,
+      "line": 515,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96086,7 +96246,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 539,
+      "line": 541,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -96094,7 +96254,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 583,
+      "line": 585,
       "term": "skeleton",
       "classification": "loading-state",
       "status": "ACTIVE_AND_PROVEN",
@@ -96102,7 +96262,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 661,
+      "line": 663,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96110,7 +96270,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 674,
+      "line": 676,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96118,7 +96278,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 685,
+      "line": 687,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96126,7 +96286,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 704,
+      "line": 706,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96134,7 +96294,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 786,
+      "line": 788,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96142,7 +96302,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 786,
+      "line": 788,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -96150,27 +96310,11 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 786,
+      "line": 788,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 820,
-      "term": "skeleton",
-      "classification": "loading-state",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Customer loading feedback, not a substitute for functionality."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
-      "line": 821,
-      "term": "skeleton",
-      "classification": "loading-state",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Customer loading feedback, not a substitute for functionality."
     },
     {
       "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
@@ -96195,6 +96339,86 @@
       "classification": "loading-state",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Customer loading feedback, not a substitute for functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
+      "line": 825,
+      "term": "skeleton",
+      "classification": "loading-state",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Customer loading feedback, not a substitute for functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckTicketQueue.tsx",
+      "line": 826,
+      "term": "skeleton",
+      "classification": "loading-state",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Customer loading feedback, not a substitute for functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 37,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 38,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 39,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 41,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 42,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 43,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 44,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TechDeckWorkLog.tsx",
+      "line": 45,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/module-shells/TorqueShedFeatureGarage.tsx",
@@ -97741,6 +97965,38 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitQuoteFollowup.tsx",
+      "line": 26,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitQuoteFollowup.tsx",
+      "line": 28,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitQuoteFollowup.tsx",
+      "line": 29,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitQuoteFollowup.tsx",
+      "line": 30,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRecordPicker.tsx",
       "line": 14,
       "term": "disabled",
@@ -97854,7 +98110,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 67,
+      "line": 68,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97862,15 +98118,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 70,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 74,
+      "line": 71,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97886,16 +98134,8 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 78,
+      "line": 76,
       "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 78,
-      "term": "Unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
@@ -97910,7 +98150,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 83,
+      "line": 79,
+      "term": "Unsupported",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 80,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97918,7 +98166,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 435,
+      "line": 84,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97926,7 +98174,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 458,
+      "line": 436,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 459,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97934,7 +98190,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 469,
+      "line": 470,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97942,7 +98198,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 469,
+      "line": 470,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97950,7 +98206,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 474,
+      "line": 475,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -97958,7 +98214,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 474,
+      "line": 475,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -97966,7 +98222,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 474,
+      "line": 475,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97974,7 +98230,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 486,
+      "line": 487,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97982,7 +98238,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 498,
+      "line": 499,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97990,7 +98246,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 500,
+      "line": 501,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97998,7 +98254,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 500,
+      "line": 501,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -98006,7 +98262,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 500,
+      "line": 501,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98014,7 +98270,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 511,
+      "line": 512,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98022,15 +98278,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 518,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 520,
+      "line": 519,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98046,15 +98294,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 523,
-      "term": "placeholder",
-      "classification": "input-guidance",
+      "line": 522,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 530,
+      "line": 524,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -98063,14 +98311,6 @@
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
       "line": 531,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 552,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -98078,11 +98318,19 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 553,
+      "line": 532,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 553,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
@@ -98094,23 +98342,31 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 566,
+      "line": 555,
       "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
       "line": 567,
       "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 568,
+      "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 570,
+      "line": 571,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -98118,7 +98374,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 572,
+      "line": 573,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98126,23 +98382,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 572,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 574,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 574,
+      "line": 573,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98182,11 +98422,19 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 621,
-      "term": "placeholder",
-      "classification": "input-guidance",
+      "line": 577,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 577,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
@@ -98198,7 +98446,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 624,
+      "line": 623,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -98214,11 +98462,11 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 627,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
+      "line": 626,
+      "term": "placeholder",
+      "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "rationale": "Form hint text; the control has a real handler or mutation."
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
@@ -98230,7 +98478,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 642,
+      "line": 629,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98254,7 +98502,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 672,
+      "line": 645,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98270,7 +98518,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 673,
+      "line": 674,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98278,7 +98526,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 676,
+      "line": 674,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98286,7 +98534,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 678,
+      "line": 677,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98294,7 +98542,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 681,
+      "line": 679,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98318,7 +98566,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 709,
+      "line": 684,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 711,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98326,15 +98582,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 719,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 727,
+      "line": 721,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98350,7 +98598,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 729,
+      "line": 731,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98358,7 +98606,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 732,
+      "line": 731,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98366,7 +98614,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 737,
+      "line": 734,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98375,6 +98623,14 @@
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
       "line": 739,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
+      "line": 741,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98382,7 +98638,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 742,
+      "line": 744,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98390,7 +98646,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 823,
+      "line": 825,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98398,7 +98654,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 829,
+      "line": 831,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98406,7 +98662,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 830,
+      "line": 832,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98414,7 +98670,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 838,
+      "line": 840,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98422,7 +98678,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 841,
+      "line": 843,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98430,7 +98686,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 845,
+      "line": 847,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -98438,7 +98694,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 848,
+      "line": 850,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98446,7 +98702,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 849,
+      "line": 851,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98454,7 +98710,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98462,7 +98718,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98470,7 +98726,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98478,7 +98734,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98486,7 +98742,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98494,7 +98750,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx",
-      "line": 856,
+      "line": 858,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -99239,6 +99495,14 @@
     {
       "source": "apps/web/src/components/pages/AccountSessions.tsx",
       "line": 30,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/pages/AccountSetupOverview.tsx",
+      "line": 35,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100262,7 +100526,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 105,
+      "line": 119,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -100270,7 +100534,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 218,
+      "line": 235,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -100278,7 +100542,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 225,
+      "line": 242,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100286,15 +100550,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 248,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 263,
+      "line": 265,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100310,7 +100566,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 300,
+      "line": 297,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100318,7 +100574,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 305,
+      "line": 317,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100326,7 +100582,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 332,
+      "line": 322,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100334,7 +100590,7 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 360,
+      "line": 349,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100342,7 +100598,15 @@
     },
     {
       "source": "apps/web/src/components/pages/SettingsPage.tsx",
-      "line": 382,
+      "line": 377,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/pages/SettingsPage.tsx",
+      "line": 399,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100870,7 +101134,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1107,
+      "line": 1109,
       "term": "todo",
       "classification": "workflow-status-vocabulary",
       "status": "ACTIVE_AND_PROVEN",
@@ -100878,7 +101142,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1229,
+      "line": 1231,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100886,7 +101150,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1230,
+      "line": 1232,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100894,7 +101158,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1237,
+      "line": 1239,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100902,7 +101166,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 2445,
+      "line": 2450,
       "term": "sample",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -100910,7 +101174,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 2447,
+      "line": 2452,
       "term": "sample",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -100918,7 +101182,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3456,
+      "line": 3461,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100926,7 +101190,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3503,
+      "line": 3508,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -100934,7 +101198,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3589,
+      "line": 3594,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
