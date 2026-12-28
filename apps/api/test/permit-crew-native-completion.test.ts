@@ -116,6 +116,22 @@ test('Native crew milestone finalization pins the independently ready worker han
   assert.equal(mixedAudits.filter(e=>e.metadata?.status==='complete').length,1);
   if(mixedRace[0].statusCode===201)assert.deepEqual(check(await call(owner,'GET',mixed.final+'/receipt/'+liveCommand.requestId),200).receipt,mixedRace[0].json().receipt);
   else assert.deepEqual(check(await call(owner,'GET',mixed.handoff),200).completion,mixedRace[1].json().completion);
+  const batchA=await create('Batch independently ready',reviewer,0),batchB=await create('Batch independently returned',other,0);
+  const batchOfferA=await offer(batchA,reviewer,'BATCH-OFFER-A'),batchOfferB=await offer(batchB,other,'BATCH-OFFER-B');
+  const batchItem=(w:any,o:any,decision:string)=>({projectId:job.id,appointmentId:w.a.id,command:{action:'review',requestId:randomUUID(),
+   expectedVersion:w.a.version,expectedMilestoneVersion:w.m.version,offerId:o.id,offerSha256:o.sha256,decision}});
+  const batchItems=[batchItem(batchA,batchOfferA,'ready_for_manager_completion'),batchItem(batchB,batchOfferB,'return_for_new_reference')];
+  const batchUrl=inbox+'/batch';
+  check(await call(worker,'POST',batchUrl,{items:batchItems}),404);
+  check(await call(owner,'POST',batchUrl,{items:[batchItems[0],{...batchItems[1],command:{...batchItems[1].command,offerSha256:'0'.repeat(64)}}]}),409);
+  assert.equal(check(await call(owner,'GET',batchA.handoff),200).canReview,true);
+  const batchSaved=check(await call(owner,'POST',batchUrl,{items:batchItems}),201);
+  assert.deepEqual(batchSaved.receipts.map((x:any)=>x.receipt.status),['ready','returned']);
+  const batchRetry=check(await call(owner,'POST',batchUrl,{items:batchItems}),200);
+  assert.deepEqual(batchRetry.receipts.map((x:any)=>x.receipt),batchSaved.receipts.map((x:any)=>x.receipt));
+  assert.equal((await lookup(batchA.m)).status,'in_progress');assert.equal((await lookup(batchB.m)).status,'in_progress');
+  assert.equal(check(await call(owner,'GET',batchA.handoff),200).history.length,2);
+  assert.equal(check(await call(owner,'GET',batchB.handoff),200).history.length,2);
   // Rejoining the organization after the old field evidence was recorded
   // cannot resurrect it. Explicit appointment cancellation is still allowed.
   const w2=await create('Rejoin safety case',other,-1);

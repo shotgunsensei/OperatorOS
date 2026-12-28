@@ -755,7 +755,9 @@ export async function readCrewCompletionHandoff(s:Scope,id:string){
   });
 }
 export async function writeCrewCompletionHandoff(s:Scope,id:string,c:CrewHandoffCommand){
-  return db.transaction(async tx=>{
+  return db.transaction(tx=>writeCrewCompletionHandoffLocked(tx,s,id,c));
+}
+async function writeCrewCompletionHandoffLocked(tx:Tx,s:Scope,id:string,c:CrewHandoffCommand){
     const b=await handoffContext(tx,s,id);
     const worker=b.row.data.assigneeId===s.actorId;
     if((c.action==='offer'&&!worker)||(c.action==='review'&&(!s.manager||worker)))throw new DispatchError(403,
@@ -794,7 +796,6 @@ export async function writeCrewCompletionHandoff(s:Scope,id:string,c:CrewHandoff
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:crewHandoffType,entityId:saved.id,
       action:'permit_crew_completion_handoff_'+fact.status,metadata:{projectId:s.projectId,appointmentVersion:b.row.version,milestoneVersion:b.m.version}});
     return {receipt:handoffReceipt({id:saved.id,recordedAt:saved.createdAt.toISOString(),sha256,fact}),replayed:false};
-  });
 }
 
 const finalizationType='construction_crew_native_completion_v1';
@@ -863,10 +864,27 @@ export async function listCrewCompletionReviewWork(scope:{tenantId:string;actorI
     else continue;
     work.push({id:r.id,projectId:r.projectId,projectTitle:r.projectTitle,milestoneId:b.m.id,milestoneTitle:b.m.title,
      appointmentVersion:b.row.version,milestoneVersion:b.m.version,stage,workOn:b.offer.fact.workOn,reference:b.offer.fact.reference,
-     submittedAt:b.offer.recordedAt,workArea:b.m.data.workArea,crew:b.m.data.crew});
+     offerId:b.offer.id,offerSha256:b.offer.sha256,submittedAt:b.offer.recordedAt,workArea:b.m.data.workArea,crew:b.m.data.crew});
    }catch(e){if(!(e instanceof DispatchError))throw e;unverified++;}
   }
   return {work,truncated:candidates.rows.length>100,unverified};
+ });
+}
+type BatchCrewReviewItem={projectId:string;appointmentId:string;command:Extract<CrewHandoffCommand,{action:'review'}>};
+/** Exact independent review of each selected source in one native transaction; no milestone completion. */
+export async function recordBatchCrewReviews(scope:{tenantId:string;actorId:string},batch:BatchCrewReviewItem[]){
+ const root={...scope,projectId:'',manager:true};
+ if(batch.length<2||batch.length>20||new Set(batch.map(r=>r.appointmentId)).size!==batch.length||
+  new Set(batch.map(r=>r.command.requestId)).size!==batch.length)throw blocked('Choose two to twenty distinct current handoffs.');
+ return db.transaction(async tx=>{
+  await lock(tx,root);await eligibleParticipant(tx,root,scope.actorId,true);
+  const receipts=[];
+  for(const r of batch){
+   const result=await writeCrewCompletionHandoffLocked(tx,{...root,projectId:r.projectId},r.appointmentId,r.command);
+   receipts.push({projectId:r.projectId,appointmentId:r.appointmentId,requestId:r.command.requestId,...result});
+  }
+  if(receipts.some(r=>r.replayed)&&!receipts.every(r=>r.replayed))throw blocked('Do not mix previous decisions with new handoffs. Recover the original selection separately.');
+  return {receipts,replayed:receipts.every(r=>r.replayed)};
  });
 }
 export async function readCrewFinalization(s:Scope,appointmentId:string,requestId?:string){
