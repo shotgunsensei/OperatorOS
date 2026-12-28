@@ -1,3 +1,4 @@
+import {registerPetOfferRotation} from './pet-class-offer-rotation-routes.js';
 import {registerConsignmentUnpaidHoldRelease} from '../lib/industry/consignment-unpaid-hold-release.js';
 import {registerPetMultipetBooking} from './pet-multipet-booking-routes.js';
 import {registerConsignmentPickupFollowupBatch} from '../lib/industry/consignment-pickup-followup-batch.js';
@@ -559,6 +560,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetOfferRotation(app,path+'/offer-rotation',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.class_waitlist;if(!contract.transitions[current.status]?.includes(next.status))throw badState('The exact waitlist stage changed.');
+            await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWaitlistTransfer(app,path+'/waitlist-transfer',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

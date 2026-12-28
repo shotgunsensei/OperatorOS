@@ -4,6 +4,7 @@ import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
+import {PetOfferRotation} from './PetOfferRotation';
 import {PetWaitlistTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
@@ -307,6 +308,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
+            {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetOfferRotation tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. The hold ends at the offer deadline; recording expiry closes its history without making a reservation. No message is sent here.</p>
             {waiting.map(row=>{
               const live=liveOffer(row,now);
