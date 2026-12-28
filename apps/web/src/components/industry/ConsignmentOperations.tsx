@@ -43,6 +43,7 @@ import { useIndustryRecords,type IndustryRecord } from './useIndustryRecords';
 import {intakePricePreview} from './consignment-intake-price-preview';
 import {latestPayoutStatement,exactPayoutWorksheet,exactPayoutReceipt,type PayoutEvidence} from './consignment-payout-exact-receipt';
 import ConsignmentPayoutApproval,{payoutApprovalAllowsRecording} from './ConsignmentPayoutApproval';
+import ConsignmentIndependentPayoutDesk from './ConsignmentIndependentPayoutDesk';
 import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
 import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
@@ -870,6 +871,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>}
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
+      {ops.canManage&&<ConsignmentIndependentPayoutDesk tenantId={tenantId} ops={ops} canEdit={canEdit} onOpen={(partyId,worksheetId)=>{setFormError('');setSettlementConsignor(partyId);setFocusedWorksheet(worksheetId);}}/>}
       <div style={panel}>
         <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setCorrectionStatement('');setFormError('');}}>
           <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
