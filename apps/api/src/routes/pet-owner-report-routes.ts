@@ -1,3 +1,4 @@
+import {registerPetOwnerSummaryRevision} from './pet-owner-summary-revision-routes.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -300,6 +301,7 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     return {releaseId:original.row.id,reportDigest:d.reportDigest,state:'released' as const,addendumId:row.id,
       correctionDigest:approved.correctionDigest,content:approved.content,receipt};
   }
+  registerPetOwnerSummaryRevision(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   registerPetOwnerPractice(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   app.get(path+'/admin/correction',manager,async(request,reply)=>{
     try{
