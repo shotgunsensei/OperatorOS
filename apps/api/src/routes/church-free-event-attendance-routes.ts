@@ -164,6 +164,115 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
     if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();
   }
 
+
+  // Anonymous physical companion-seat evidence is distinct from named adult
+  // lead attendance and its immutable closeout. No companion identifiers,
+  // individual attendance, pickup, condition, or contact data is collected.
+  const cohortKind='church_free_event_companion_count';
+  const cohortPin=z.object({originalId:id,leadEffectiveId:id,eventVersion:version,registrationId:id,registrationVersion:version,
+    observedCompanions:z.number().int().min(0).max(5),observedVerified:z.literal(true),requestId:id}).strict();
+  const countCommand=z.discriminatedUnion('action',[
+    cohortPin.extend({action:z.literal('record')}).strict(),
+    cohortPin.extend({action:z.literal('correct'),previousId:id,reason:z.enum(['entry-error','verified-recount'])}).strict(),
+  ]);
+  async function countActor(tx:Tx,request:unknown,actor:Actor){
+    const r=request as {tenantContext?:{status?:string;viaPlatformRole?:boolean};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+    if(!r.tenantContext||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!r.authTokenFingerprint||
+      (r.authSession?.sessionType==='module'&&r.authSession.moduleId!==slug))throw missing();
+    const rows=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+      eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']),
+      eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+    if(rows.length!==1)throw missing();return rows[0].id;
+  }
+  const countProject=(r:Row)=>({id:r.id,originalId:r.data.originalId,leadEffectiveId:r.data.leadEffectiveId,eventVersion:r.data.eventVersion,
+    registrationId:r.data.registrationId,registrationVersion:r.data.registrationVersion,seatCount:r.data.seatCount,observedCompanions:r.data.observedCompanions,
+    previousId:r.data.previousId??null,revision:r.data.revision,requestId:r.data.requestId,action:r.data.action,reason:r.data.reason??null,recordedAt:r.createdAt.toISOString()});
+  async function currentCountBasis(tx:Tx,actor:Actor,eventId:string,originalId:string,eventVersion:number,history:History){
+    const original=await originalObservation(tx,actor,eventId,originalId,eventVersion),lead=effective(original,history);
+    if(lead.outcome!=='attended')throw conflict('Only a currently attended verified adult lead can have companion-seat observations.');
+    const [seat]=await tx.select().from(items).where(and(...scope(actor,'church_free_registration'),eq(items.id,String(original.data.registrationId)),
+      eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(1);
+    if(!seat||seat.version!==original.data.registrationVersion)throw conflict('The exact confirmed party changed.');
+    const seatCount=churchRegistrationSeatCount(seat.data);
+    if(seatCount<=1)throw conflict('This registration has no reserved companion seats.');
+    return {original,lead,seat,seatCount};
+  }
+  function countChain(rows:Row[],basis:Awaited<ReturnType<typeof currentCountBasis>>){
+    const selected=rows.filter(row=>row.data.originalId===basis.original.id&&row.data.leadEffectiveId===basis.lead.id&&
+      row.data.eventVersion===basis.original.data.eventVersion&&row.data.registrationVersion===basis.seat.version&&row.data.registrationId===basis.seat.id)
+      .sort((a,b)=>Number(a.data.revision)-Number(b.data.revision));
+    let prior:Row|undefined;
+    for(const r of selected){
+      if(r.data.revision!==(prior?Number(prior.data.revision)+1:1)||(r.data.previousId??null)!==(prior?.id??null)||
+        r.data.seatCount!==basis.seatCount||!Number.isInteger(r.data.observedCompanions)||Number(r.data.observedCompanions)<0||
+        Number(r.data.observedCompanions)>=basis.seatCount)throw conflict('Anonymous seat evidence requires exact chain review.');
+      prior=r;
+    }
+    return {prior,selected};
+  }
+  async function countRows(tx:Tx,actor:Actor,eventId:string){
+    const rows=await tx.select().from(items).where(and(...scope(actor,cohortKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).limit(401);
+    if(rows.length>400)throw conflict('This event reached the companion observation history limit.');
+    return rows;
+  }
+  app.get(base+'/:eventId/cohort-counts',opts,async(request,reply)=>{
+    try{
+      manager(request);const actor=auth(request),{eventId}=params.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await countActor(tx,request,actor);
+        const selected=await event(tx,actor,eventId),history=await corrections(tx,actor,eventId),rows=await countRows(tx,actor,eventId);
+        const registrations=await tx.select().from(items).where(and(...scope(actor,'church_free_registration'),eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(201);
+        if(registrations.length>200)throw conflict('Too many confirmed party registrations.');
+        const reserved=registrations.reduce((sum,seat)=>sum+Math.max(0,churchRegistrationSeatCount(seat.data)-1),0);
+        const originals=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).limit(401);
+        if(originals.length>400)throw conflict('Too many adult lead observations.');
+        const eligible=[],used=new Set<string>(),seen=new Set<string>();
+        let occupied=0;
+        for(const original of originals){
+          if(!registrations.some(r=>r.id===original.data.registrationId&&churchRegistrationSeatCount(r.data)>1))continue;
+          let basis:Awaited<ReturnType<typeof currentCountBasis>>;
+          try{basis=await currentCountBasis(tx,actor,eventId,original.id,selected.version,history);}catch(e){if(e instanceof Refusal)continue;throw e;}
+          if(seen.has(basis.seat.id))throw conflict('Duplicated adult lead evidence requires review.');
+          seen.add(basis.seat.id);
+          const {prior,selected:chain}=countChain(rows,basis);
+          for(const row of chain)used.add(row.id);
+          occupied+=prior?Number(prior.data.observedCompanions):0;
+          eligible.push({originalId:original.id,leadEffectiveId:basis.lead.id,eventVersion:selected.version,registrationId:basis.seat.id,registrationVersion:basis.seat.version,
+            seatCount:basis.seatCount,current:prior?countProject(prior):null,canCorrect:!!prior&&prior.createdByUserId!==actor.userId});
+        }
+        if(occupied>reserved)throw conflict('Current anonymous counts exceed reserved companion seats.');
+        return {eventId,eventVersion:selected.version,reserved,observedOccupied:occupied,unobserved:reserved-occupied,eligible,
+          history:rows.map(row=>({...countProject(row),historical:!used.has(row.id)}))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:eventId/cohort-counts',opts,async(request,reply)=>{
+    try{
+      manager(request);const actor=auth(request),{eventId}=params.parse(request.params),input=countCommand.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const actorMembershipId=await countActor(tx,request,actor),rows=await countRows(tx,actor,eventId);
+        const replay=rows.filter(row=>row.createdByUserId===actor.userId&&row.data.requestId===input.requestId);
+        if(replay.length){
+          if(replay.length!==1||replay[0].data.actorMembershipId!==actorMembershipId||
+            Object.entries(input).some(([key,value])=>replay[0].data[key]!==value))throw conflict('The exact anonymous observation reference changed.');
+          return {receipt:countProject(replay[0])};
+        }
+        const basis=await currentCountBasis(tx,actor,eventId,input.originalId,input.eventVersion,await corrections(tx,actor,eventId));
+        if(basis.lead.id!==input.leadEffectiveId||basis.seat.id!==input.registrationId||basis.seat.version!==input.registrationVersion||
+          input.observedCompanions>=basis.seatCount)throw conflict('Current adult lead, reserved companion seats or count changed.');
+        const {prior}=countChain(rows,basis);
+        if(input.action==='record'&&prior)throw conflict('This exact lead already has a companion count.');
+        if(input.action==='correct'&&(!prior||prior.id!==input.previousId||prior.createdByUserId===actor.userId||
+          prior.data.observedCompanions===input.observedCompanions))throw conflict('A different authorized manager must review the exact current count and record a changed observed count.');
+        if(rows.length>=400)throw conflict('This event reached the anonymous observation history limit.');
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,itemType:'industry_v1:'+cohortKind,
+          title:'Anonymous companion occupied-seat observation',status:'recorded',
+          data:{...input,eventId,actorMembershipId,seatCount:basis.seatCount,revision:prior?Number(prior.data.revision)+1:1,previousId:prior?.id??null}}).returning();
+        return {receipt:countProject(saved)};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
   app.get(base+'/:eventId',opts,async(request,reply)=>{
     try {
       manager(request);

@@ -383,6 +383,7 @@ try {
       'e2e/church-producer-plan.spec.ts',
       'e2e/church-free-event-capacity-exact-host.spec.ts',
       'e2e/church-free-event-household.spec.ts',
+      'e2e/church-free-event-companion-count.spec.ts',
       'e2e/church-free-event-readiness.spec.ts',
       'e2e/church-free-event-opening-reserve.spec.ts',
       'e2e/church-roster-capability-refresh.spec.ts',
