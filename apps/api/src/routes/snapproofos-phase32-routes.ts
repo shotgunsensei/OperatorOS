@@ -1196,13 +1196,26 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
   app.post(`${base}/templates`, { preHandler: adminGuards }, async (request, reply) => {
     try {
       const input = body(request);
-      const sections = Array.isArray(input.sections) ? input.sections : null;
-      if (!sections || sections.length > 40)
-        throw new InputError('sections must be an array with at most 40 entries');
+      if (!Array.isArray(input.sections) || input.sections.length < 1 || input.sections.length > 40)
+        throw new InputError('Provide 1 to 40 capture steps');
+      const sections = input.sections.map((step: unknown, index: number) => {
+        if (!step || typeof step !== 'object' || Array.isArray(step)) throw new InputError('Invalid capture step');
+        const value = step as Row;
+        const key = text(value.key, 'step key', 64, true)!;
+        if (!/^[a-z0-9_-]+$/i.test(key)) throw new InputError('Invalid capture step key');
+        return { key, label: text(value.label, 'step '+(index+1)+' label', 160, true)!, guidance: text(value.guidance, 'step '+(index+1)+' guidance', 2000, true)! };
+      });
+      if (new Set(sections.map(step => step.key)).size !== sections.length) throw new InputError('Capture step keys must be unique');
+      const templateId = input.templateId === undefined ? randomUUID() : text(input.templateId, 'templateId', 36, true)!;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(templateId)) throw new InputError('Invalid template command ID');
+      const name = text(input.name, 'name', 160, true)!, description = text(input.description, 'description', 5000), industry = text(input.industry, 'industry', 80), icon = text(input.icon, 'icon', 80), jobType = text(input.defaultJobType, 'defaultJobType', 80) ?? 'field_service';
       const result = await db.execute(
-        sql`INSERT INTO snapproof_templates(tenant_id,created_by_user_id,name,description,industry,icon,default_job_type,sections,is_system) VALUES (${tenant(request)},${actor(request)},${text(input.name, 'name', 160, true)},${text(input.description, 'description', 5000)},${text(input.industry, 'industry', 80)},${text(input.icon, 'icon', 80)},${text(input.defaultJobType, 'defaultJobType', 80) ?? 'field_service'},${JSON.stringify(sections)}::jsonb,FALSE) RETURNING *`,
+        sql`INSERT INTO snapproof_templates(id,tenant_id,created_by_user_id,name,description,industry,icon,default_job_type,sections,is_system) VALUES (${templateId},${tenant(request)},${actor(request)},${name},${description},${industry},${icon},${jobType},${JSON.stringify(sections)}::jsonb,FALSE) ON CONFLICT (id) DO NOTHING RETURNING *`,
       );
-      return reply.code(201).send({ template: camel(result.rows[0]) });
+      if (result.rows[0]) return reply.code(201).send({ template: camel(result.rows[0]) });
+      const exact = await db.execute(sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND tenant_id=${tenant(request)} AND created_by_user_id=${actor(request)} AND NOT is_system AND archived_at IS NULL AND version=1 AND name=${name} AND description IS NOT DISTINCT FROM ${description} AND industry IS NOT DISTINCT FROM ${industry} AND icon IS NOT DISTINCT FROM ${icon} AND default_job_type=${jobType} AND sections=${JSON.stringify(sections)}::jsonb`);
+      if (!exact.rows[0]) throw new InputError('Template command cannot be reused. Review the current guide list.', 'SNAPPROOF_TEMPLATE_COMMAND_CONFLICT', 409);
+      return reply.send({ template: camel(exact.rows[0]) });
     } catch (error) {
       return fail(reply, error);
     }

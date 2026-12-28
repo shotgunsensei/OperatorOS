@@ -1902,6 +1902,8 @@ export const moduleShellApi = {
     downloadJobFile: (id: string): Promise<Blob> =>
       apiDownload(`/modules/snapproofos/files/${encodeURIComponent(id)}/download`),
     templates: (): Promise<{ templates: Array<Record<string, any>> }> => apiFetch('/modules/snapproofos/templates') as Promise<any>,
+    createTemplate: (input: Record<string, unknown>): Promise<Record<string, any>> =>
+      apiFetch('/modules/snapproofos/templates', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     applyTemplate: (id: string, templateId: string, expectedVersion?: number): Promise<Record<string, any>> =>
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/apply-template`, { method: 'POST', body: JSON.stringify({ templateId, expectedVersion }) }) as Promise<any>,
     branding: (): Promise<Record<string, any>> => apiFetch('/modules/snapproofos/branding') as Promise<any>,

@@ -22,7 +22,7 @@ test.beforeAll(async () => {
         const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
-          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'}/>
+          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={location.hash === '#custom-guide'}/>
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
@@ -54,6 +54,7 @@ test.beforeAll(async () => {
           ];
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
+            createTemplate:async payload=>{window.customGuideWrites=(window.customGuideWrites??0)+1;const existing=templates.find(t=>t.id===payload.templateId);if(!existing)templates.push({...payload,id:payload.templateId,isSystem:false});throw Error('Synthetic lost response');},
             jobs:async()=>({jobs}),
             job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
               [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
@@ -92,7 +93,7 @@ test.beforeAll(async () => {
             },
             applyTemplate:async (jobId,templateId,expectedVersion)=>{
               window.applications=(window.applications??0)+1;
-              if(jobId!=='boiler'||templateId!==(location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
+              if(jobId!=='boiler'||templateId!==(location.hash==='#custom-guide'?templates.find(t=>t.name==='Warehouse handoff custom')?.id:location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
               if(location.hash==='#replacement'&&expectedVersion!==7)throw Error('Wrong reviewed revision');
               window.guideSubmission={jobId,templateId,expectedVersion};
               const template=templates.find(item=>item.id===templateId);
@@ -340,4 +341,27 @@ test('new network closet guide stays searchable and follows the exact selected j
   await expect(guide).toContainText('Rack and power inventory');
   await expect(guide).toContainText('Cable and port evidence');
   await expect(guide).toContainText('Changes and next technician');
+});
+
+test('administrator authors a reusable guide at 390px, recovers lost save response and applies actual section snapshot',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'#custom-guide');
+  await page.getByRole('button',{name:'Build a custom capture guide'}).click();
+  await page.getByLabel('Guide name').fill('Warehouse handoff custom');
+  await page.getByLabel('Step 1 title').fill('Arrival');
+  await page.getByLabel('Step 1 instructions').fill('Record visible starting condition');
+  await page.getByRole('button',{name:'Add capture step'}).click();
+  await page.getByLabel('Step 2 title').fill('Handoff');
+  await page.getByLabel('Step 2 instructions').fill('Record checked items and remaining exceptions');
+  await page.getByRole('button',{name:'Review reusable guide'}).click();
+  await page.getByRole('button',{name:'Save organization capture guide'}).click();
+  await expect(page.getByText('Reusable guide saved to this organization.',{exact:false})).toBeVisible();
+  await page.getByRole('button',{name:/Warehouse handoff custom/}).click();
+  await page.getByLabel('Job to update').selectOption('boiler');
+  await page.getByRole('button',{name:'Apply template'}).click();
+  await page.getByRole('button',{name:'Open this job in Mobile Capture'}).click();
+  await page.getByText('What to capture for this job',{exact:false}).click();
+  await expect(page.getByText('Record checked items and remaining exceptions')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(()=>(window as any).customGuideWrites)).toBe(1);
 });

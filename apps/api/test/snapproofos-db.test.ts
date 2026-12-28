@@ -411,6 +411,24 @@ test('SnapProofOS replaces only the reviewed job guide revision', async () => {
   assert.equal(current.sourceContext.templateSections.length, 3);
 });
 
+test('organization administrator creates and reuses exact private capture guide, without cross-tenant or viewer writes', async () => {
+  const base='/v1/modules/snapproofos', requestHeaders=headers(ownerA, ownerA.currentTenantId);
+  const templateId='8d711e9d-1101-405d-8b0b-098c174a0001';
+  const payload={templateId,name:'Reviewed custom field guide',description:'Reusable synthetic instructions',defaultJobType:'field_service',icon:'clipboard',sections:[{key:'before',label:'Baseline',guidance:'Record observed condition'},{key:'after',label:'Verification',guidance:'Record checks actually run'}]};
+  const create=(input:Record<string,unknown>,h=requestHeaders)=>app.inject({method:'POST',url:base+'/templates',headers:h,payload:input});
+  assert.equal((await create(payload,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+  assert.equal((await create({...payload,sections:[payload.sections[0],payload.sections[0]]})).statusCode,400);
+  const saved=await create(payload);assert.equal(saved.statusCode,201,saved.body);
+  assert.equal(saved.json().template.id,templateId);assert.deepEqual(saved.json().template.sections,payload.sections);
+  const replay=await create(payload);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json().template,saved.json().template);
+  assert.equal((await create({...payload,name:'Changed'})).statusCode,409);
+  assert.equal((await create(payload,headers(ownerB,ownerB.currentTenantId))).statusCode,409);
+  const other=await app.inject({method:'GET',url:base+'/templates',headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(other.statusCode,200);assert.equal(other.json().templates.some((x:Record<string,unknown>)=>x.id===templateId),false);
+  const job=await app.inject({method:'POST',url:base+'/jobs',headers:requestHeaders,payload:{title:'Synthetic custom guide job'}});
+  assert.equal(job.statusCode,201,job.body);
+  const applied=await app.inject({method:'POST',url:base+'/jobs/'+job.json().job.id+'/apply-template',headers:requestHeaders,payload:{templateId,expectedVersion:job.json().job.version}});
+  assert.equal(applied.statusCode,200,applied.body);assert.deepEqual(applied.json().job.sourceContext.templateSections,payload.sections);
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',
