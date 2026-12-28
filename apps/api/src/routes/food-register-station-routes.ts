@@ -7,6 +7,7 @@ import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, Re
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
+import {assembleFoodExpo,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
@@ -162,6 +163,28 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     catch(error){return errorResponse(request,reply,error);}
   });
   const privateExpedite=(request:FastifyRequest)=>!context(request).tenantContext.viaPlatformRole&&manager(request);
+  const expoPath=stationPath.extend({drawerId:identifier,orderId:identifier,commandId:identifier});
+  const expoFailure=(request:FastifyRequest,reply:FastifyReply,error:unknown)=>{
+    if(error instanceof FoodExpoError){const missing=error.code==='EXPO_NOT_FOUND';return reply.code(missing?404:409).send({code:error.code,
+      error:missing?'This exact expo order is unavailable.':'The expo order or its original confirmation changed. Refresh the board before proceeding.'});}
+    request.log.error('Food Truck expo evidence could not be confirmed');return reply.code(503).send({code:'EXPO_RETRY',error:'Could not confirm assembly. Refresh the exact order before proceeding.'});
+  };
+  app.get(root+'/:stationId/expo',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=stationPath.safeParse(request.params),q=pageQuery.safeParse(request.query);if(!p.success||!q.success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},q.data.after);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/:drawerId/:orderId/:commandId',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=expoPath.safeParse(request.params),b=expoAssemblyInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await assembleFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
   app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite',write,async(request,reply)=>{
     if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for expedite decisions.'});
     const p=actionPath.safeParse(request.params);
