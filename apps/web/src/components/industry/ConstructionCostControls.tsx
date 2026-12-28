@@ -25,6 +25,19 @@ const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(c:number)=>currency.format(c/100);
 const field=(f:FormData,k:string)=>String(f.get(k)??'').trim();
 const today=()=>new Date().toISOString().slice(0,10);
+function historicalBid(entry:Entry){
+  if(typeof entry.data.bidComparison!=='string'||typeof entry.data.bidReviewId!=='string')return null;
+  try{
+    const f=JSON.parse(entry.data.bidComparison);
+    if(f.reviewId!==entry.data.bidReviewId||f.quoteReference!==entry.data.bidQuoteReference||f.amountCents!==entry.data.amountCents||
+      ![f.budgetCents,f.exposureBeforeCents,f.exposureAfterCents,f.budgetLeftAfterCents,f.spreadCents].every(Number.isSafeInteger)||
+      f.exposureAfterCents-f.exposureBeforeCents!==f.amountCents||f.budgetCents-f.exposureAfterCents!==f.budgetLeftAfterCents)return null;
+    return <details><summary>Historical written bid and budget review</summary><p>Quote {String(f.quoteReference)} · comparison {String(f.reviewId)}</p>
+      <p>Budget at review {money(f.budgetCents)} · exposure before {money(f.exposureBeforeCents)} · after {money(f.exposureAfterCents)} · remaining {money(f.budgetLeftAfterCents)}</p>
+      <p>Price above lowest comparison {money(f.spreadCents)}. Included: {String(f.scope)}. Excluded: {String(f.exclusions)}.</p>
+      <p>Manager reason: {String(entry.data.bidReason)}. These are historical figures, not current totals.</p></details>;
+  }catch{return null;}
+}
 const cents=(f:FormData)=>{
   const value=Number(estimateDollarsToCents(field(f,'amount')));
   if(value<1)throw new Error('Enter an amount of at least one cent.');
