@@ -337,8 +337,9 @@ export async function getJurisdictionLibrary(s:Scope){return db.transaction(asyn
  return {authority:String(p.data.authority),templates:rows.map(templateView).filter(t=>normalized(t.authority)===normalized(String(p.data.authority))),evidence:await jobEvidence(tx,s),review:review(s,p,draft,last),sourceReview:draft?.data.templateDigest?await currentSourceReview(tx,s,p,draft,last):null};});}
 export async function saveJurisdictionTemplate(s:Scope,c:TemplateInput){if(new Set(c.labels.map(normalized)).size!==c.labels.length)throw blocked('Checklist labels must be distinct.');return db.transaction(async tx=>{
  await lock(tx,s);const p=await permit(tx,s),authority=String(p.data.authority),commandHash=checksum(JSON.stringify({...c,authority}));
- const rows=await tx.select().from(items).where(libraryScope(s)).limit(301);if(rows.length>=300)throw blocked('Checklist template library capacity exceeded.');
+ const rows=await tx.select().from(items).where(libraryScope(s)).limit(301);if(rows.length>300)throw blocked('Checklist template library capacity exceeded.');
  const prior=rows.find(r=>r.data.requestId===c.requestId);if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('This template request was already used.');return {template:templateView(prior),replayed:true};}
+ if(rows.length>=300)throw blocked('Checklist template library capacity exceeded.');
  const compared=rows.filter(r=>r.data.templateId===c.templateId).map(templateView).sort((a,b)=>b.version-a.version);
  if(c.templateId){if(!compared[0]||compared[0].version!==c.expectedVersion||normalized(compared[0].authority)!==normalized(authority)||compared[0].title!==c.title)throw blocked('Review the latest exact template edition for this jurisdiction.');}
  else if(c.expectedVersion!==0||rows.map(templateView).some(t=>normalized(t.authority)===normalized(authority)&&normalized(t.title)===normalized(c.title)))throw blocked('Choose the existing template before creating a successor.');
@@ -369,14 +370,17 @@ async function verifyChecks(tx:Tx,s:Scope,p:Row,draft:Row,last:Row|undefined,che
    else if(c.evidenceId!==null||c.evidenceVersion!==null)throw blocked('An external reference review cannot claim a native evidence binding.');
  }return current;
 }
-function sourceReceipt(row:Row){let facts;try{facts=JSON.parse(String(row.data.facts));}catch{throw blocked('Stored source-document review could not be verified.');}if(checksum(JSON.stringify(facts))!==row.data.digest||facts.projectId!==row.data.projectId||facts.permitId!==row.data.permitId)throw blocked('Stored source-document review could not be verified.');return {id:row.id,requestId:String(row.data.requestId),digest:String(row.data.digest),recordedAt:row.createdAt.toISOString(),facts};}
+function sourceReceipt(row:Row){let facts;try{facts=JSON.parse(String(row.data.facts));}catch{throw blocked('Stored source-document review could not be verified.');}if(checksum(JSON.stringify(facts))!==row.data.digest||facts.projectId!==row.data.projectId||facts.permitId!==row.data.permitId||facts.reviewToken!==row.data.reviewToken)throw blocked('Stored source-document review could not be verified.');return {id:row.id,requestId:String(row.data.requestId),digest:String(row.data.digest),recordedAt:row.createdAt.toISOString(),facts};}
 async function currentSourceReview(tx:Tx,s:Scope,p:Row,draft:Row,last?:Row){const current=review(s,p,draft,last);const [row]=await tx.select().from(items).where(and(scoped(s,sourceReviewType),sql`${items.data}->>'reviewToken'=${current.reviewToken}`)).orderBy(desc(items.createdAt),items.id).limit(1);if(!row)return null;const saved=sourceReceipt(row);
+ if(saved.facts.draftVersion!==draft.version||saved.facts.permitVersion!==p.version||saved.facts.templateDigest!==draft.data.templateDigest||saved.facts.reviewToken!==current.reviewToken)return null;
  try{await verifyChecks(tx,s,p,draft,last,saved.facts.checks);}catch(e){if(e instanceof SubmissionPacketError)return null;throw e;}return saved;}
 export async function recordSubmissionSourceReview(s:Scope,c:{requestId:string;reviewToken:string;checks:SourceCheck[]}){return db.transaction(async tx=>{await lock(tx,s);const p=await permit(tx,s),{draft,last}=await latest(tx,s),commandHash=checksum(JSON.stringify(c));
  const [prior]=await tx.select().from(items).where(and(scoped(s,sourceReviewType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
  if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('This document review request was already used.');return {sourceReview:sourceReceipt(prior),replayed:true};}
  if(!draft?.data.templateDigest)throw blocked('Apply a reviewed jurisdiction template before recording source checks.');
  const current=await verifyChecks(tx,s,p,draft,last,c.checks);if(current.reviewToken!==c.reviewToken)throw blocked('The exact checklist changed. Review again.');
+ if(current.alreadyReady)throw blocked('This exact checklist has already been frozen. Review a changed checklist for a successor packet.');
+ if(await currentSourceReview(tx,s,p,draft,last))throw blocked('This exact checklist already has a current source review.');
  const facts={...strand(s),draftVersion:draft.version,permitVersion:p.version,templateDigest:draft.data.templateDigest,reviewToken:c.reviewToken,checks:c.checks,statement:'Recorded references and internal manager checks only. No original bytes or external acceptance verified.'};
  const digest=checksum(JSON.stringify(facts));const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:sourceReviewType,title:'Reviewed checklist document references',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),requestId:c.requestId,commandHash,reviewToken:c.reviewToken,facts:JSON.stringify(facts),digest}}).returning();
  await audit(tx,s,row,'source_reviewed');return {sourceReview:sourceReceipt(row),replayed:false};});}
