@@ -24,8 +24,8 @@ type ReviewedLine={tag:string;stockId:string;expectedVersion:number;oldCents:num
 function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<typeof useIndustryRecords>;
   stock:ReturnType<typeof useIndustryRecords>['records'];canEdit:boolean;tomorrow:string;onResult:(message:string)=>void}){
 
-  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];tenantId:string;effectiveOn:string;reference:string;reason:string}|null>(null);
-  const [error,setError]=useState(''),[sending,setSending]=useState(false);
+  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];tenantId:string;effectiveOn:string;reference:string;reason:string;policy?:string}|null>(null);
+  const [error,setError]=useState(''),[sending,setSending]=useState(false),[policyMode,setPolicyMode]=useState(false);
   const [draft,setDraft]=useState<typeof review>(null);
   const firstTag=useRef<HTMLInputElement>(null);
   const generated=useRef(new Map<number,{id:string;version:number;cents:number}>());
@@ -69,6 +69,13 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
     setError('');onResult('');
     try{
       const refs=new Set<string>();
+      let policy:string|undefined,percent=0,minimum=0;
+      if(policyMode){
+        const reference=String(f.get('policyReference')??'').trim().toUpperCase(),version=String(f.get('policyVersion')??'').trim(),discount=String(f.get('policyPercent')??'').trim();
+        minimum=inputMoney(String(f.get('policyMinimum')??'').trim());percent=Number(discount);
+        if(!/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/.test(reference)||!/^\d{1,10}$/.test(version)||Number(version)<1||Number(version)>2147483647||!/^([1-9]|[1-9][0-9])$/.test(discount)||minimum<1||minimum>99_999_999)throw new Error('Enter a valid policy reference, revision, percentage and positive minimum price.');
+        policy=JSON.stringify({reference,version:Number(version),percent,minimumCents:minimum});
+      }
       let tenantId='';
       const lines=Array.from({length:size},(_,i)=>{
         const tag=String(f.get('tag'+i)??'').trim().toUpperCase();
@@ -80,9 +87,10 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
         tenantId=item.tenantId;
         refs.add(item.id);
         const oldCents=item.data.askingPriceCents,suggestion=generated.current.get(i);
-        if(suggestion&&(suggestion.id!==item.id||suggestion.version!==item.version||suggestion.cents!==oldCents))
+        if(!policyMode&&suggestion&&(suggestion.id!==item.id||suggestion.version!==item.version||suggestion.cents!==oldCents))
           throw new Error('A draft calculation is out of date. Clear that price and fill it again from current stock.');
-        const newCents=inputMoney(String(f.get('price'+i)??'').trim());
+        const newCents=policyMode?Math.floor((Number(oldCents)*(100-percent)+50)/100):inputMoney(String(f.get('price'+i)??'').trim());
+        if(policyMode&&newCents<minimum)throw new Error('Tag '+tag+' falls below the policy minimum. Remove that tag or review it separately; no plan was saved.');
         if(typeof oldCents!=='number'||!Number.isSafeInteger(oldCents)||oldCents>99_999_999||newCents<1||newCents>=oldCents)
           throw new Error('Each new price must be below the exact listed asking price and above zero.');
         return {tag,stockId:item.id,expectedVersion:item.version,oldCents,newCents};
@@ -90,20 +98,21 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
       const effectiveOn=String(f.get('effectiveOn')??'');
       if(!/^20\d\d-\d\d-\d\d$/.test(effectiveOn)||effectiveOn<tomorrow)throw new Error('Choose a future UTC date.');
       generated.current.clear();setFillNotice('');
-      setReview({lines,tenantId,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
+      setReview({lines,tenantId,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim(),policy});
     }catch(cause){setError(cause instanceof Error?cause.message:'Could not verify the selection.');}
   }
   async function seal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked||!review||new FormData(event.currentTarget).get('reviewed')!=='on')return;
     setSending(true);setError('');
     try{
-      const {lines,tenantId,effectiveOn,reference,reason}=review;
+      const {lines,tenantId,effectiveOn,reference,reason,policy}=review;
+      const identity=policy?JSON.parse(policy) as {reference:string;version:number}:undefined;
       const exactLines=JSON.stringify(lines.map(({stockId,expectedVersion,oldCents,newCents})=>({stockId,expectedVersion,oldCents,newCents})));
-      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,lines:exactLines}},
+      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,lines:exactLines,...(policy?{policy}:{})}},
         saved=>{
           if(!saved||saved.tenantId!==tenantId||saved.kind!=='markdown_batch_plan'||saved.status!=='scheduled'||saved.version!==1||
             !planIdPattern.test(saved.id)||saved.data?.effectiveOn!==effectiveOn||saved.data?.reference!==reference||
-            saved.data?.reason!==reason||saved.data?.lines!==exactLines||typeof saved.data?.planIds!=='string')return false;
+            saved.data?.reason!==reason||saved.data?.policy!==policy||saved.data?.policyReference!==identity?.reference||saved.data?.policyVersion!==identity?.version||saved.data?.lines!==exactLines||typeof saved.data?.planIds!=='string')return false;
           try{
             const ids:unknown=JSON.parse(saved.data.planIds);
             return Array.isArray(ids)&&ids.length===lines.length&&new Set(ids).size===ids.length&&
@@ -111,38 +120,49 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
           }catch{return false;}
         });
       onResult(lines.length+' markdowns scheduled. No prices changed. Reference: '+reference+'.');
-      setReview(null);setDraft(null);setSize(2);ops.reload();
+      setReview(null);setDraft(null);setSize(2);setPolicyMode(false);ops.reload();
     }catch(cause){
       setError((cause instanceof Error?cause.message:'Could not verify the request.')+' Reload and verify this batch reference before changing or resubmitting it.');
     }finally{setSending(false);}
   }
+  const savedPolicy=draft?.policy?JSON.parse(draft.policy) as {reference:string;version:number;percent:number;minimumCents:number}:undefined;
+  const reviewedPolicy=review?.policy?JSON.parse(review.policy) as typeof savedPolicy:undefined;
   return <details style={panel}>
     <summary>Review multiple markdowns</summary>
     <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; on the due day, apply an entire still-exact original batch together or review individual history.</p>
     {error&&<p role="alert">{error}</p>}
     {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
+      <label><input type="checkbox" checked={policyMode} onChange={e=>{setPolicyMode(e.target.checked);generated.current.clear();setFillNotice('');}} disabled={locked}/> Apply a reviewed shop markdown policy</label>
+      {policyMode&&<fieldset style={{display:'grid',gap:space.sm,minWidth:0}}><legend>Exact policy revision</legend>
+        <label>Policy reference <input name="policyReference" disabled={locked} defaultValue={savedPolicy?.reference} required maxLength={64}/></label>
+        <label>Policy revision <input name="policyVersion" disabled={locked} defaultValue={savedPolicy?.version} required inputMode="numeric" maxLength={10}/></label>
+        <label>Policy discount (%) <input name="policyPercent" disabled={locked} defaultValue={savedPolicy?.percent} required inputMode="numeric" maxLength={2}/></label>
+        <label>Policy minimum price (USD) <input name="policyMinimum" disabled={locked} defaultValue={savedPolicy?(savedPolicy.minimumCents/100).toFixed(2):undefined} required inputMode="decimal" maxLength={9}/></label>
+        <p>Only selected items that meet the exact discount and minimum floor are eligible. Remove exceptions and review them separately. The policy revision and exact amounts are retained; no background repricing.</p>
+      </fieldset>}
       {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
         <legend>Selected item {i+1}</legend>
         <label>Shop tag {i+1} <input ref={i===0?firstTag:undefined} defaultValue={draft?.lines[i]?.tag} name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}
           onChange={event=>clearSuggestedPrice(event.currentTarget.form,i)}/></label>
-        <label>Batch price {i+1} (USD) <input defaultValue={draft?.lines[i]?(draft.lines[i].newCents/100).toFixed(2):undefined} name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}
-          onChange={()=>{generated.current.delete(i);setFillNotice('');}}/></label>
+        {!policyMode&&<label>Batch price {i+1} (USD) <input defaultValue={draft?.lines[i]?(draft.lines[i].newCents/100).toFixed(2):undefined} name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}
+          onChange={()=>{generated.current.delete(i);setFillNotice('');}}/></label>}
       </fieldset>)}
       {size<8&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n+1)}>Add another tag</button>}
       {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{generated.current.delete(size-1);setFillNotice('');setSize(n=>n-1);}}>Remove last tag</button>}
-      <fieldset style={{display:'grid',gap:space.sm,minWidth:0}}>
+      {!policyMode&&<fieldset style={{display:'grid',gap:space.sm,minWidth:0}}>
         <legend>Draft discounts</legend>
         <label>Discount for blank prices (%) <input name="discountPercent" inputMode="numeric" maxLength={2} disabled={locked}/></label>
         <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked} onClick={fillBlankPrices}>Fill blank markdown prices</button>
         <p>Rounds to the nearest cent and keeps prices you already entered. Nothing is saved.</p>
         {fillNotice&&<p role="status">{fillNotice}</p>}
-      </fieldset>
+      </fieldset>}
       <label>Batch effective date (UTC) <input type="date" defaultValue={draft?.effectiveOn} name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
       <label>Batch reference <input defaultValue={draft?.reference} name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
       <label>Batch reason <textarea defaultValue={draft?.reason} name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
       <button style={buttonStyles.secondary} disabled={locked}>Review selected tags</button>
     </form>:<section aria-label="Review exact markdown batch" style={panel}>
       <p>{review.reference} · {review.effectiveOn} UTC · {review.reason}</p>
+      {reviewedPolicy&&<p>Policy {reviewedPolicy.reference} revision {reviewedPolicy.version}: {reviewedPolicy.percent}% discount, minimum {money(reviewedPolicy.minimumCents)}. Exceptions excluded from this batch.</p>}
       <ul>{review.lines.map(line=><li key={line.stockId}>{line.tag}: {money(line.oldCents)} → {money(line.newCents)}</li>)}</ul>
       <form onSubmit={seal} style={{display:'grid',gap:space.sm}}>
         <label><input type="checkbox" name="reviewed" required disabled={locked}/> I reviewed all selected tags and amounts.</label>
