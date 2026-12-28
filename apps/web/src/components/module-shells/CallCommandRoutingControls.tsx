@@ -26,7 +26,7 @@ export function RoutingAssignments({lines,profiles,flows,canAdmin,busy,onSave}:{
   {line&&<AssignmentEditor key={`${line.id}:${line.version}:${line.profileId}:${line.activeFlowId}`} line={line} profiles={profiles} flows={flows} canAdmin={canAdmin} busy={busy} onSave={onSave}/>}
  </section>;
 }
-function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>}){
+export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>}){
  const availableProfiles=profiles.filter(x=>x.status==='active');
  const publishedFlows=flows.filter(x=>x.status==='active');
  const [profile,setProfile]=useState(String(line.profileId??'')),[flow,setFlow]=useState(String(line.activeFlowId??''));

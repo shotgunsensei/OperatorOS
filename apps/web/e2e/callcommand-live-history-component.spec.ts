@@ -135,3 +135,60 @@ test('390px exact business line acceptance review separates saved destination, h
  await expect(desk.getByRole('link',{name:'Open this exact inbound call in history'})).toHaveAttribute('href','/calls/'+callId);
  expect(reads).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+
+test('390px existing-number setup uses one selected line through defaults, ticket destination and real evidence',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42647',tenant='callcommand-existing-line-fixture';
+ const lineA='11111111-1111-4111-8111-111111111111',lineB='22222222-2222-4222-8222-222222222222';
+ const pA='33333333-3333-4333-8333-333333333333',pB='44444444-4444-4444-8444-444444444444';
+ const fA='55555555-5555-4555-8555-555555555555',fB='66666666-6666-4666-8666-666666666666';
+ const lines=[{id:lineA,version:1,name:'North business',phoneMasked:'***1111',profileId:pA,activeFlowId:fA,status:'active'},
+  {id:lineB,version:1,name:'South business',phoneMasked:'***2222',profileId:pA,activeFlowId:fA,status:'active'}];
+ const profiles=[{id:pA,status:'active',name:'North Reception'},{id:pB,status:'active',name:'South Reception'}];
+ const flows=[{id:fA,status:'active',name:'North Workflow',activeVersion:2},{id:fB,status:'active',name:'South Workflow',activeVersion:4}];
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+   import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
+   import Existing from './src/components/module-shells/CallCommandExistingLine';
+   localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});window.assignmentWrites=[];
+   function Host(){const [lines,setLines]=useState(${JSON.stringify(lines)});
+   const save=async(line,p,f)=>{window.assignmentWrites.push([line.id,line.version,p,f]);setLines(rows=>rows.map(r=>r.id===line.id?{...r,version:r.version+1,profileId:p,activeFlowId:f}:r));};
+   return <Existing lines={lines} profiles={${JSON.stringify(profiles)}} flows={${JSON.stringify(flows)}} numbers={lines} canAdmin disabled={false} runtimeConfigured={true} isSavedReady={()=>false} onSave={save} hrefFor={p=>p}/>;}
+   createRoot(document.getElementById('root')).render(<Host/>);
+ `},bundle:true,write:false,outfile:'existing-line.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+ const writes:unknown[]=[],reads:string[]=[];
+ const root='/api/modules/callcommand-ai/product/ticket-routing';
+ let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null};
+ await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
+   if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+   expect(req.headers()['x-tenant-id']).toBe(tenant);
+   if(url.pathname===root+'/flows/'+fB+'/4'){
+     if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
+     else reads.push(url.pathname);
+     return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[]}});
+   }
+   if(url.pathname===root+'/lines/'+lineB+'/evidence'){reads.push(url.pathname);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{
+     lineId:lineB,lineVersion:2,profileId:pB,profileReady:true,profileVersion:1,flowId:fB,flowReady:true,flowVersion:4,
+     checkedAt:'2026-12-29T14:00:00Z',ticketDestination:'techdeck',ticketRouteRevision:1,ticketDestinationState:'review-required',lastInbound:null}});}
+   throw Error('Unexpected request '+url.pathname);
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ const desk=page.getByRole('region',{name:'Configure an existing business number'});
+ await expect(desk).toContainText('Select a number before editing');
+ const select=desk.getByLabel('Existing business number');await select.selectOption(lineB);
+ await desk.getByRole('button',{name:'1. Set the answering defaults'}).click();
+ await desk.getByLabel('Receptionist for this number').selectOption(pB);await desk.getByLabel('Workflow for this number').selectOption(fB);
+ await desk.getByRole('button',{name:'Save selected phone line assignment'}).click();
+ await expect(desk).toContainText('South Workflow - revision 4');
+ await desk.getByRole('button',{name:'2. Choose the ticket destination'}).click();
+ await desk.getByLabel('Where should reviewed ticket requests go?').selectOption('techdeck');
+ await desk.getByRole('button',{name:'Save preferred ticket destination'}).click();
+ await expect(desk).toContainText('Current saved destination: TechDeck support ticket');
+ await desk.getByRole('button',{name:'3. Review actual calls and readiness'}).click();
+ await desk.getByText("Verify this number's route and last inbound call",{exact:true}).click();
+ await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
+ await expect(desk).toContainText('No real inbound provider call has been recorded');
+ expect(reads).toEqual([root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
+ expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
