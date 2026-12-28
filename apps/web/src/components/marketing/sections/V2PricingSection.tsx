@@ -1,9 +1,11 @@
 import { getV2PlanQuote, V2_PLAN_KEYS } from '@operatoros/sdk';
 import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE } from '@/lib/public-pricing-mode';
+import { publicInquiry } from '@/lib/audience-lanes';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
-export default function V2PricingSection() {
+export default function V2PricingSection({ product }: { product?: string | string[] } = {}) {
+  const inquiry = publicInquiry(product);
   return <section id="build-stack" aria-labelledby="operatoros-v2-price-heading"
     style={{ maxWidth: 1160, margin: '0 auto', padding: 'clamp(24px, 6vw, 80px) 20px' }}>
     <header style={{ marginBottom: 28 }}>
@@ -27,5 +29,11 @@ export default function V2PricingSection() {
     <h2>VIP support for annual tenants</h2>
     <p>Priority consideration for feature requests, priority email onboarding, and a next-business-day initial response. Support hours are 9 a.m.–5 p.m. Eastern, Monday–Friday, excluding observed U.S. federal holidays. An initial response is not a resolution guarantee.</p>
     <p role="status">{V2_PUBLIC_CHECKOUT_NOTICE}</p>
+    <aside aria-labelledby="public-inquiry-heading" style={{ marginTop: 24, padding: 20, border: '1px solid var(--brand-border-soft)', borderRadius: 14 }}>
+      <h2 id="public-inquiry-heading">Interested in {inquiry.product}?</h2>
+      <p>Ask about fit, current availability, or a demonstration. This opens your email app; nothing is submitted and no purchase is created.</p>
+      <a data-testid="public-inquiry-cta" href={inquiry.href} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, padding: '8px 14px', border: '1px solid currentColor', borderRadius: 8, color: 'var(--brand-text-primary)', fontWeight: 700 }}>Email about {inquiry.product}</a>
+      <p style={{ overflowWrap: 'anywhere' }}>john@shotgunninjas.com</p>
+    </aside>
   </section>;
 }

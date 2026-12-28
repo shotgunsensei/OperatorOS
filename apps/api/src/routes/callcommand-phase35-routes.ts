@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import { archiveGeneralCallCommandRoute, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import { requireTenantAdmin, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { inspectCallCommandIngestionAuthority } from '../lib/callcommand-ingestion-authority.js';
@@ -44,6 +45,7 @@ import {
   inspectCallCommandRealtimeReadiness,
 } from '../lib/callcommand-realtime.js';
 import { closeCallCommandRealtimeSideband } from '../lib/callcommand-realtime-session-registry.js';
+import { recoverCallCommandExpiredFailedLane } from '../lib/callcommand-expired-lane-recovery.js';
 import {
   acquireCallCommandLane,
   compileCallCommandInstructions,
@@ -739,10 +741,17 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const businessHours = safeJsonObject(value.businessHours ?? { always: true }, 'businessHours'); isWithinBusinessHours(businessHours, new Date(), timezone);
       const phone = normalizeE164(value.phone ?? value.phoneE164); const forward = value.forwardPhone ? normalizeE164(value.forwardPhone, 'forwardPhone') : null;
       if ((behavior === 'forward_only' || after === 'forward') && !forward) throw new CallCommandPhase35Error('forwardPhone is required for forwarding behavior');
-      const created = await db.execute(sql`
+      const profileId=optionalId(value.profileId,'profileId');
+      const created = await withCallCommandRoutingLock(tenant(request), async tx => {
+        if (profileId) {
+          const profile = await tx.execute(sql`SELECT id FROM callcommand_profiles WHERE tenant_id=${tenant(request)} AND id=${profileId} AND product_mode=${mode} AND status='active' AND deleted_at IS NULL LIMIT 1`);
+          if (!profile.rows[0]) throw new CallCommandPhase35Error('The selected receptionist is not available for this channel', 'CALLCOMMAND_CHANNEL_PROFILE_MODE_MISMATCH', 409);
+        }
+        return tx.execute(sql`
         INSERT INTO callcommand_channels(tenant_id,created_by_user_id,name,phone_e164,timezone,consent_script,recording_enabled,status,business_hours,live_behavior,after_hours_behavior,forward_phone_e164,require_recording_consent,provider_status,profile_id,product_mode)
-        VALUES (${tenant(request)},${actor(request)},${cleanText(value.name,'name',120)},${phone},${timezone},${cleanText(value.consentScript ?? 'This call may be recorded and processed for service.','consentScript',1000)},${value.recordingEnabled === true},'active',${JSON.stringify(businessHours)}::jsonb,${behavior},${after},${forward},${value.requireRecordingConsent !== false},'unavailable',${optionalId(value.profileId,'profileId')},${mode}) RETURNING *
+        VALUES (${tenant(request)},${actor(request)},${cleanText(value.name,'name',120)},${phone},${timezone},${cleanText(value.consentScript ?? 'This call may be recorded and processed for service.','consentScript',1000)},${value.recordingEnabled === true},'active',${JSON.stringify(businessHours)}::jsonb,${behavior},${after},${forward},${value.requireRecordingConsent !== false},'unavailable',${profileId},${mode}) RETURNING *
       `);
+      });
       await activity(request, 'callcommand.channel.created', 'channel', String((created.rows[0] as Row).id), 'Created a live call channel');
       return reply.code(201).send({ channel: camel(created.rows[0] as Row) });
     } catch (error) { return fail(reply, error); }
@@ -750,9 +759,14 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   app.patch(`${base}/channels/:id`, { preHandler: admins }, async (request, reply) => {
     try {
-      const value = body(request); const existing = await db.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${id(request)} AND deleted_at IS NULL LIMIT 1`);
+      const value = body(request);
+      const updated = await withCallCommandRoutingLock(tenant(request), async tx => {
+      const existing = await tx.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${id(request)} AND deleted_at IS NULL FOR UPDATE`);
       if (!existing.rows[0]) throw new CallCommandPhase35Error('Channel was not found', 'CALLCOMMAND_CHANNEL_NOT_FOUND', 404);
-      const row = existing.rows[0] as Row; const behavior = String(value.liveBehavior ?? row.live_behavior); const after = String(value.afterHoursBehavior ?? row.after_hours_behavior);
+      const row = existing.rows[0] as Row;
+      if (value.expectedVersion!==undefined && value.expectedVersion!==Number(row.version)) throw new CallCommandPhase35Error('The phone line changed. Refresh and review its current assignment.', 'CALLCOMMAND_LINE_VERSION_CONFLICT', 409);
+      if ((row.status==='archived'||row.lifecycle_state==='RELEASED') && (value.profileId!==undefined||value.activeFlowId!==undefined)) throw new CallCommandPhase35Error('This number is archived or released.', 'CALLCOMMAND_LINE_UNAVAILABLE', 409);
+      const behavior = String(value.liveBehavior ?? row.live_behavior); const after = String(value.afterHoursBehavior ?? row.after_hours_behavior);
       if (!CALLCOMMAND_LIVE_BEHAVIORS.includes(behavior as any) || !CALLCOMMAND_AFTER_HOURS.includes(after as any)) throw new CallCommandPhase35Error('Channel behavior is invalid');
       const profileId = value.profileId === null
         ? null
@@ -765,7 +779,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           ? row.active_flow_id
           : optionalId(value.activeFlowId, 'activeFlowId');
       if (value.profileId !== undefined && profileId) {
-        const compatibleProfile = await db.execute(sql`
+        const compatibleProfile = await tx.execute(sql`
           SELECT id FROM callcommand_profiles
           WHERE tenant_id=${tenant(request)} AND id=${profileId} AND product_mode=${String(row.product_mode)}
             AND status='active' AND deleted_at IS NULL LIMIT 1
@@ -779,7 +793,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         }
       }
       if (value.activeFlowId !== undefined && activeFlowId) {
-        const compatibleFlow = await db.execute(sql`
+        const compatibleFlow = await tx.execute(sql`
           SELECT id FROM callcommand_flows
           WHERE tenant_id=${tenant(request)} AND id=${activeFlowId} AND product_mode=${String(row.product_mode)}
             AND status='active' AND deleted_at IS NULL LIMIT 1
@@ -792,13 +806,21 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           );
         }
       }
-      const updated = await db.execute(sql`
+      // Existing processing resolves the number's current workflow. Do not change
+      // the route underneath a live (not simulated) unfinished call. The line is
+      // held FOR UPDATE so existing referenced call inserts finish first.
+      if (row.product_mode==='general' && (profileId!==row.profile_id||activeFlowId!==row.active_flow_id)) {
+        const openCall=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant(request)} AND channel_id=${id(request)} AND provider='twilio' AND direction IN ('inbound','outbound') AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+        if (openCall.rows[0]) throw new CallCommandPhase35Error('This phone line has an unfinished live call. Wait for its carrier outcome to be reconciled, then change the assignment.', 'CALLCOMMAND_LINE_OPEN_CALL', 409);
+      }
+      return tx.execute(sql`
         UPDATE callcommand_channels SET name=${value.name ? cleanText(value.name,'name',120) : row.name},business_hours=${JSON.stringify(value.businessHours ?? row.business_hours)}::jsonb,
           live_behavior=${behavior},after_hours_behavior=${after},forward_phone_e164=${value.forwardPhone ? normalizeE164(value.forwardPhone,'forwardPhone') : row.forward_phone_e164},
           require_recording_consent=${value.requireRecordingConsent ?? row.require_recording_consent},recording_enabled=${value.recordingEnabled ?? row.recording_enabled},
           profile_id=${profileId},active_flow_id=${activeFlowId},
           status=${['active','paused','archived'].includes(String(value.status)) ? String(value.status) : row.status},version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${id(request)} RETURNING *
       `);
+      });
       await activity(request, 'callcommand.channel.updated', 'channel', id(request), 'Updated channel behavior and routing');
       return { channel: camel(updated.rows[0] as Row) };
     } catch (error) { return fail(reply, error); }
@@ -901,7 +923,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     try {
       const value = body(request); const validated = validateFlowGraph(value.graph); const flowId = id(request);
       const updated = await db.transaction(async tx => {
-        const locked = await tx.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenant(request)} AND id=${flowId} AND deleted_at IS NULL FOR UPDATE`);
+        const locked = await tx.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenant(request)} AND id=${flowId} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
         if (!locked.rows[0]) throw new CallCommandPhase35Error('Flow was not found', 'CALLCOMMAND_FLOW_NOT_FOUND', 404);
         const nextVersion = Number((locked.rows[0] as Row).version) + 1;
         await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id) VALUES (${tenant(request)},${flowId},${nextVersion},${JSON.stringify(validated.graph)}::jsonb,${JSON.stringify({ valid: true, reachable: validated.reachable })}::jsonb,${actor(request)})`);
@@ -915,13 +937,23 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   app.post(`${base}/flows/:id/publish`, { preHandler: admins }, async (request, reply) => {
     try {
-      const flowId = id(request); const result = await db.execute(sql`UPDATE callcommand_flows SET status='active',active_version=version,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${flowId} AND deleted_at IS NULL RETURNING *`);
+      const flowId = id(request); const result = await db.execute(sql`UPDATE callcommand_flows SET status='active',active_version=version,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${flowId} AND deleted_at IS NULL AND status<>'archived' RETURNING *`);
       if (!result.rows[0]) throw new CallCommandPhase35Error('Flow was not found', 'CALLCOMMAND_FLOW_NOT_FOUND', 404);
       await activity(request, 'callcommand.flow.published', 'call_flow', flowId, `Published call flow version ${(result.rows[0] as Row).active_version}`);
       return { flow: camel(result.rows[0] as Row) };
     } catch (error) { return fail(reply, error); }
   });
 
+  for (const [path,kind] of [['profiles','profile'],['flows','flow']] as const) {
+    app.post(`${base}/${path}/:id/archive`, { preHandler: admins }, async (request, reply) => {
+      try {
+        const routeId=id(request);
+        await archiveGeneralCallCommandRoute(tenant(request),kind,routeId);
+        await activity(request,`callcommand.${kind}.archived`,kind==='profile'?'receptionist_profile':'call_flow',routeId,'Archived unused general-purpose configuration, preserving call and ticket history');
+        return {id:routeId,archived:true};
+      } catch(error) { return fail(reply,error); }
+    });
+  }
   app.post(`${base}/automation-rules`, { preHandler: writes }, async (request, reply) => {
     try {
       const value = body(request); const conditions = safeJsonObject(value.conditions ?? {}, 'conditions');
@@ -1285,9 +1317,12 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String((settings.rows[0] as Row | undefined)?.overflow_policy ?? 'refuse'));
         return sendTwiml(reply, overflow.twiml);
       }
-      const admission = await acquireCallCommandLane({
-        tenantId: String(channel.tenant_id), callId: String(call.id), idempotencyKey: `lane:${sid}`, providerCallSid: sid,
-      });
+      const laneInput={tenantId:String(channel.tenant_id),callId:String(call.id),idempotencyKey:`lane:${sid}`,providerCallSid:sid};
+      let admission=await acquireCallCommandLane(laneInput);
+      if (!admission.admitted && !created.duplicate && admission.code==='CALLCOMMAND_RECONCILIATION_REQUIRED'
+        && await recoverCallCommandExpiredFailedLane(String(channel.tenant_id))) {
+        admission=await acquireCallCommandLane(laneInput);
+      }
       if (!admission.admitted) {
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String(admission.overflowPolicy ?? 'refuse'));
         const sessionState = overflow.policy === 'voicemail' ? 'voicemail' : overflow.policy === 'forward' ? 'transferring' : overflow.policy === 'queue' ? 'holding' : 'failed';
@@ -1708,7 +1743,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const sid=parseTwilioCallSid(value.CallSid); const call=storedParent ?? await loadProviderCall(sid,String(query.call_id ?? '')); if(!call) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
       const rawStatus=String(value.CallStatus ?? '');
       const terminal=['completed','failed','busy','no-answer','canceled'].includes(rawStatus);
-      const state=terminal ? (rawStatus==='completed'?'completed':'failed') : rawStatus==='in-progress'?'connected':'ringing';
+      const state=terminal ? (rawStatus==='completed'&&!(call.status==='blocked'&&String(call.error_code??'').startsWith('CAPACITY_'))&&call.error_code!=='CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION'?'completed':'failed') : rawStatus==='in-progress'?'connected':'ringing';
       const sequence=providerSequence(value.SequenceNumber,Number(call.provider_sequence ?? 0));
       const eventId=`${sid}:status:${value.SequenceNumber || providerPayloadHash(value).slice(0,16)}`;
       const replay=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio',eventId,payloadHash:providerPayloadHash(value),callId:String(call.id)});
