@@ -10,6 +10,7 @@ import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetDailyHandoff} from './PetDailyHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
+import {PetCareQueue} from './PetCareQueue';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {verifiesPetOwnerReport} from './pet-owner-report-proof';
@@ -1006,6 +1007,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
       {canWrite&&<PetWorkerAbsence key={'worker-absence:'+tenantId} tenantId={tenantId} manager={store.canManage} ready={ready&&!store.refreshRequired} reload={store.reload}
         workers={store.records.filter(r=>r.kind==='worker_qualification'&&typeof r.data.workerId==='string').map(r=>({id:String(r.data.workerId),label:r.title}))}/>}
+      {canWrite&&<PetCareQueue key={'care-queue:'+tenantId} tenantId={tenantId} manager={store.canManage} ready={ready&&!store.refreshRequired} defaultDay={day}
+        visitLabels={Object.fromEntries(store.records.filter(r=>r.kind==='service_booking').map(r=>[r.id,r.title]))}/>}
       <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
       <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     </section>
