@@ -116,3 +116,9 @@ export function positivePosReferences(bytes:Uint8Array,inventorySkus:readonly st
  const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
  return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis>0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceSaleOn:input[line.line-2][3],externalReference:input[line.line-2][0]}));
 }
+
+/** Exact original refund transaction and sale references, from the same locally verified file. */
+export function negativePosReferences(bytes:Uint8Array,inventorySkus:readonly string[]){
+ const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis<0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceRefundOn:input[line.line-2][3],refundReference:input[line.line-2][0],originalReference:input[line.line-2][8]}));
+}
