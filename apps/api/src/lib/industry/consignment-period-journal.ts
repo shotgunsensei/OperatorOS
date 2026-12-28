@@ -1,3 +1,4 @@
+import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -22,8 +23,10 @@ function sale(row:Row){
     (Object.hasOwn(d,'drawerShiftId')&&(!id(d.drawerShiftId)||d.tenderMethod!=='cash'))||typeof d.receiptLines!=='string'||d.receiptLines.length>6000)return null;
   try{
     const refs=readConsignmentCheckoutLines(d.itemRefs),lines=JSON.parse(d.receiptLines);
+    const pricing=consignmentCheckoutPricing(refs,d.pricingReview);
+    if(pricing.taxCents!==undefined&&pricing.taxCents!==d.externalTaxCents)return null;
     if(!Array.isArray(lines)||lines.length!==refs.length||refs.length!==d.itemCount||new Set(lines.map(l=>l.id)).size!==refs.length||
-      lines.some(l=>!refs.some(r=>r.id===l.id&&r.askingCents===l.proceedsCents))||refs.reduce((n,r)=>n+r.askingCents,0)!==d.proceedsCents)return null;
+      lines.some(l=>!pricing.netLines.some(r=>r.id===l.id&&r.proceedsCents===l.proceedsCents&&(!pricing.review||(r.askingCents===l.askingCents&&r.discountCents===l.discountCents))))||pricing.proceedsCents!==d.proceedsCents)return null;
     return {sourceId:row.id,on:d.recordedOn,method:d.tenderMethod==='cash'?(id(d.drawerShiftId)?'drawer_linked_cash':'unlinked_cash'):'external_card',
       saleBasisCents:d.proceedsCents,externalTaxCents:d.externalTaxCents,tenderCents:d.recordedTenderCents,refs,pin:sourcePin(row)};
   }catch{return null;}

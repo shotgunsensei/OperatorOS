@@ -1,3 +1,4 @@
+import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -83,12 +84,14 @@ export function readConsignmentDrawerJournal(close:JournalClose,shift:VersionedS
       ||typeof d.receiptLines!=='string'||d.receiptLines.length>6000)return null;
     try{
       const expected=readConsignmentCheckoutLines(d.itemRefs);
+      const pricing=consignmentCheckoutPricing(expected,d.pricingReview);
+      if(pricing.taxCents!==undefined&&pricing.taxCents!==d.externalTaxCents)return null;
       const actual=JSON.parse(d.receiptLines);
       if(!Array.isArray(actual)||actual.length!==expected.length||d.itemCount!==expected.length)return null;
       const seen=new Set<string>();let subtotal=0;
       for(const line of actual){
         if(!line||!id(line.id)||seen.has(line.id)||!cents(line.proceedsCents)
-          ||!expected.some(entry=>entry.id===line.id&&entry.askingCents===line.proceedsCents))return null;
+          ||!pricing.netLines.some(entry=>entry.id===line.id&&entry.proceedsCents===line.proceedsCents&&(!pricing.review||(entry.askingCents===line.askingCents&&entry.discountCents===line.discountCents))))return null;
         seen.add(line.id);subtotal+=line.proceedsCents;
       }
       if(subtotal!==d.proceedsCents)return null;
@@ -96,7 +99,7 @@ export function readConsignmentDrawerJournal(close:JournalClose,shift:VersionedS
         saleBasisCents:d.proceedsCents,externalTaxCents:d.externalTaxCents,cashTenderCents:d.recordedTenderCents,
         // Only opaque native item IDs and integer snapshots enter the digest;
         // titles, SKUs, tender references and other private fields never leave the server.
-        linePin:expected.map(entry=>[entry.id,entry.version,entry.askingCents])});
+        linePin:pricing.review?pricing.netLines.map(entry=>[entry.id,expected.find(r=>r.id===entry.id)!.version,entry.askingCents,entry.discountCents]):expected.map(entry=>[entry.id,entry.version,entry.askingCents])});
       saleBasisCents+=d.proceedsCents;externalTaxCents+=d.externalTaxCents;cashTenderCents+=d.recordedTenderCents;itemCount+=expected.length;
     }catch{return null;}
   }

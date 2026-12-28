@@ -17,6 +17,10 @@
       "production": "./dist/food-register-pricing.js",
       "default": "./src/food-register-pricing.ts"
     },
+    "./consignment-checkout-pricing": {
+      "production": "./dist/consignment-checkout-pricing.js",
+      "default": "./src/consignment-checkout-pricing.ts"
+    },
     "./consignment-pos-evidence": {
       "production": "./dist/consignment-pos-evidence.js",
       "default": "./src/consignment-pos-evidence.ts"

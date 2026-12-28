@@ -1,8 +1,9 @@
+import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import {randomUUID} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
-import {applyConsignmentSaleReturn,consignmentContract} from './consignment.js';
+import {applyConsignmentSaleReturn,consignmentContract,readConsignmentCheckoutLines} from './consignment.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
@@ -24,6 +25,11 @@ export function originalUntaxedReturnLine(receipt:Data,command:Data){
       seen.add(line.id);total+=line.proceedsCents;
     }
     if(receipt.proceedsCents!==total||receipt.recordedTenderCents!==total)return null;
+    if(receipt.pricingReview!==undefined){
+      const pricing=consignmentCheckoutPricing(readConsignmentCheckoutLines(receipt.itemRefs),receipt.pricingReview);
+      if(pricing.taxCents!==0||pricing.proceedsCents!==total||pricing.netLines.length!==lines.length||
+        lines.some(l=>!pricing.netLines.some(r=>r.id===l.id&&r.proceedsCents===l.proceedsCents&&r.askingCents===l.askingCents&&r.discountCents===l.discountCents)))return null;
+    }
     const line=lines.find(item=>item.id===command.stockId);
     if(!line||line.proceedsCents!==command.refundedItemCents)return null;
     return {sku:String(line.sku),cents:Number(line.proceedsCents),basketSize:lines.length};
