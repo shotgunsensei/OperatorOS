@@ -150,6 +150,35 @@ test('HOA assessment review pins integer cents and owner periods, refuses stale 
     const outcome=await call('GET','/'+raceId,manager);
     assert.equal(outcome.json().units.find((entry:{unitId:string})=>entry.unitId===unit.id).ownershipReceiptId,movedId);
     assert.equal(outcome.json().state,raceApproval.statusCode===200?'approved':'previewed');
+    const scopedId=randomUUID(),staleScopeId=randomUUID();
+    const scopedInput={...input,unitIds:[unit.id],label:'Synthetic bounded planning scenario',
+      excludedUnits:[{unitId:unit2.id,reason:'outside_scope'},{unitId:unowned.id,reason:'ownership_review_needed'}]};
+    assert.equal((await call('PUT','/'+randomUUID(),manager,{...scopedInput,excludedUnits:[{unitId:unit.id,reason:'outside_scope'}]})).statusCode,409);
+    assert.equal((await call('PUT','/'+randomUUID(),manager,{...scopedInput,excludedUnits:[{unitId:randomUUID(),reason:'outside_scope'}]})).statusCode,404);
+    assert.equal((await call('PUT','/'+randomUUID(),vendor,scopedInput)).statusCode,403);
+    const scoped=await call('PUT','/'+scopedId,manager,scopedInput);
+    assert.equal(scoped.statusCode,201,scoped.body);
+    assert.equal(scoped.json().totalCents,4267);assert.equal(scoped.json().units.length,1);
+    assert.equal(scoped.json().planningScope.planningOnly,true);
+    assert.equal(scoped.json().planningScope.excluded.length,2);
+    assert.ok(scoped.json().planningScope.excluded.every((p:Record<string,unknown>)=>Object.keys(p).sort().join(',')==='reason,unitId,unitLabel,unitVersion'));
+    assert.deepEqual((await call('PUT','/'+scopedId,manager,{...scopedInput,excludedUnits:[...scopedInput.excludedUnits].reverse()})).json(),scoped.json());
+    assert.equal((await call('PUT','/'+scopedId,manager,{...scopedInput,excludedUnits:[{unitId:unit2.id,reason:'separate_scenario'},{unitId:unowned.id,reason:'ownership_review_needed'}]})).statusCode,409);
+    const scopedAck={reviewDigest:scoped.json().reviewDigest,scopeDigest:scoped.json().planningScope.scopeDigest,internalOnlyConfirmed:true};
+    assert.equal((await call('PUT','/'+scopedId+'/confirm',manager,{reviewDigest:scopedAck.reviewDigest,internalOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('PUT','/'+scopedId+'/confirm',manager,{...scopedAck,scopeDigest:'0'.repeat(64)})).statusCode,409);
+    const approvedScope=await call('PUT','/'+scopedId+'/confirm',manager,scopedAck);
+    assert.equal(approvedScope.statusCode,200,approvedScope.body);assert.equal(approvedScope.json().state,'approved');
+    assert.equal(approvedScope.json().receivableSourceReviewAvailable,undefined);
+    assert.deepEqual((await call('GET','/'+scopedId,manager)).json(),approvedScope.json());
+    assert.deepEqual((await call('PUT','/'+scopedId+'/confirm',manager,scopedAck)).json(),approvedScope.json());
+    const staleScope=await call('PUT','/'+staleScopeId,manager,scopedInput);assert.equal(staleScope.statusCode,201,staleScope.body);
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,unowned.id]);
+    assert.equal((await call('PUT','/'+staleScopeId+'/confirm',manager,{reviewDigest:staleScope.json().reviewDigest,
+      scopeDigest:staleScope.json().planningScope.scopeDigest,internalOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('GET','/'+staleScopeId,manager)).json().state,'previewed');
+    assert.deepEqual((await call('GET','/'+scopedId,manager)).json(),approvedScope.json());
+
   } finally {
     await app?.close();
     if(tenants.length){
