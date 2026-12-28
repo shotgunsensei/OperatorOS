@@ -51,5 +51,77 @@ export default function ChurchQualificationRenewal({tenantId,records,disabled,re
  <label><input type="checkbox" checked={adult} disabled={blocked} onChange={e=>setAdult(e.target.checked)}/> I independently verified the adult and the new operational proof, not a copied prior proof.</label><label><input type="checkbox" checked={confirmed} disabled={blocked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed upcoming duties and any uncovered dates. Record a distinct proof only.</label><button type="button" style={buttonStyles.primary} disabled={blocked||!adult||!confirmed} onClick={()=>save()}>Record exact qualification renewal</button></section>}</>}
  {pending&&<><p>Original renewal awaits verification: {pending.requestId}</p><button type="button" style={button} disabled={blocked} onClick={()=>save(true)}>Check original renewal receipt</button></>}
  <button type="button" style={button} disabled={blocked} onClick={reopen}>Open saved qualification renewals</button>{notice&&<p role="status">{notice}</p>}{history.map(r=><article key={r.id} style={pane}><strong>{r.name} - {r.code}</strong><p>Previous {r.oldFrom} through {r.oldThrough}; new {r.from} through {r.through} - {r.currentStatus}</p>{r.impacted&&<p>{r.impacted.length} duty window(s) reviewed when recorded; not a current staffing report.</p>}{r.gap&&<p>Recorded renewal-date gap: {r.gap.from} through {r.gap.through}.</p>}<small>Receipt {r.id}</small></article>)}
+ <QualificationRenewalBatch tenantId={tenantId} disabled={blocked||!!pending} reload={reload}/>
+ </section></details>;
+}
+
+type BatchReview={batchDigest:string;reviews:Review[]};
+type BatchChoice={priorId:string;reviewDigest:string;requestId:string;reviewedAdult:true;confirmed:true};
+type BatchCommand={requestId:string;batchDigest:string;drafts:Draft[];choices:BatchChoice[]};
+type BatchReceipt={id:string;requestId:string;batchDigest:string;entries:Receipt[]};
+function QualificationRenewalBatch({tenantId,disabled,reload}:{tenantId:string;disabled:boolean;reload:()=>void}){
+ const [queue,setQueue]=useState<Queue|null>(null),[drafts,setDrafts]=useState<Record<string,Draft>>({});
+ const [review,setReview]=useState<BatchReview|null>(null),[attested,setAttested]=useState<Record<string,boolean>>({});
+ const [pending,setPending]=useState<{command:BatchCommand;review:BatchReview}|null>(null),[result,setResult]=useState<BatchReceipt|null>(null);
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState('');const inflight=useRef<AbortController|null>(null);
+ useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setQueue(null);setDrafts({});setReview(null);setAttested({});setResult(null);setMessage('');};
+  const hide=()=>{if(document.visibilityState!=='visible')wipe();};window.addEventListener('storage',wipe);window.addEventListener('offline',wipe);document.addEventListener('visibilitychange',hide);
+  return()=>{inflight.current?.abort();window.removeEventListener('storage',wipe);window.removeEventListener('offline',wipe);document.removeEventListener('visibilitychange',hide);};},[]);
+ const items=Object.values(drafts),blocked=disabled||busy;
+ async function run(task:(api:<T>(suffix:string,body?:unknown)=>Promise<T>)=>Promise<void>){
+  if(blocked||inflight.current||getActiveTenantId()!==tenantId||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();inflight.current=c;setBusy(true);setMessage('');
+  async function api<T>(suffix:string,body?:unknown):Promise<T>{const r=await fetch(base+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   if(c.signal.aborted||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Exact renewal response could not be verified.');
+   const v=await r.json();if(!r.ok)throw new Refusal(r.status,typeof v.error==='string'?v.error:'Qualification batch could not be verified.');return v;}
+  try{await task(api);}catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Qualification batch could not be verified.');}
+  finally{if(inflight.current===c){inflight.current=null;setBusy(false);}}
+ }
+ function invalidate(){setReview(null);setAttested({});setResult(null);setMessage('');}
+ function choose(e:Due,checked:boolean){invalidate();setDrafts(current=>{const next={...current};
+   if(!checked)delete next[e.priorId];else if(Object.keys(next).length<6)next[e.priorId]={priorId:e.priorId,priorVersion:e.priorVersion,
+    volunteerId:e.volunteerId,volunteerVersion:e.volunteerVersion,from:'',through:'',proofRef:''};return next;});}
+ function change(priorId:string,key:'from'|'through'|'proofRef',value:string){invalidate();setDrafts(current=>({...current,[priorId]:{...current[priorId],[key]:key==='proofRef'?value.trim().toUpperCase():value}}));}
+ function load(){invalidate();setQueue(null);setDrafts({});void run(async api=>{const {queue:q}=await api<{queue:Queue}>('/queue',{days:90,volunteerId:null});
+   if(q.days!==90||q.volunteerId!==null||!Array.isArray(q.entries)||q.entries.some(e=>!uuid(e.priorId)||!uuid(e.volunteerId)))throw Error('Queue scope could not be verified.');setQueue(q);});}
+ function prepare(){invalidate();void run(async api=>{const v=await api<BatchReview>('/batch/review',{drafts:items});
+   if(!digest(v.batchDigest)||!Array.isArray(v.reviews)||v.reviews.length!==items.length||new Set(v.reviews.map(r=>r.priorId)).size!==items.length||
+     v.reviews.some(r=>!digest(r.digest)||!items.some(d=>exact(r,d))||!Array.isArray(r.impacted)||r.impacted.some(e=>!uuid(e.serviceId)||!uuid(e.coverageId)||!stateLabel[e.state])))throw Error('The batch did not match these exact proof drafts.');
+   setReview(v);});}
+ function save(receiptOnly=false){
+  const cmd=pending??(review&&review.reviews.every(r=>attested[r.priorId])?{review,command:{requestId:crypto.randomUUID(),batchDigest:review.batchDigest,drafts:items,
+   choices:review.reviews.map(r=>({priorId:r.priorId,reviewDigest:r.digest,requestId:crypto.randomUUID(),reviewedAdult:true as const,confirmed:true as const}))}}:null);
+  if(!cmd)return;setPending(cmd);void run(async api=>{
+   let response:BatchReceipt|undefined;
+   if(!receiptOnly)try{response=(await api<{batch:BatchReceipt}>('/batch/confirm',cmd.command)).batch;}
+   catch(e){if(e instanceof Refusal&&e.status===409){setPending(null);invalidate();throw e;}}
+   if(!response)response=(await api<{batch:BatchReceipt}>('/batch/receipt/'+cmd.command.requestId)).batch;
+   if(!response||!uuid(response.id)||response.requestId!==cmd.command.requestId||response.batchDigest!==cmd.review.batchDigest||
+     !Array.isArray(response.entries)||response.entries.length!==cmd.review.reviews.length||new Set(response.entries.map(r=>r.priorId)).size!==cmd.review.reviews.length||
+     response.entries.some(r=>!cmd.review.reviews.some(v=>v.priorId===r.priorId&&matches(r,{review:v,requestId:cmd.command.choices.find(c=>c.priorId===v.priorId)?.requestId??''}))))
+      throw Error('Original batch remains unconfirmed. Check the exact batch receipt before trying another.');
+   setResult(response);setPending(null);setQueue(null);setDrafts({});setReview(null);setAttested({});setMessage('All reviewed operational qualifications recorded together. Prior proofs and duty assignments remain unchanged.');reload();
+  });
+ }
+ const ready=items.length>=2&&items.every(d=>day(d.from)&&day(d.through)&&/^QF-[A-Z0-9]{6,25}$/.test(d.proofRef))&&new Set(items.map(d=>d.proofRef)).size===items.length;
+ return <details><summary>Review several expiring adult qualifications together</summary><section aria-label="Batch qualification renewal" style={pane}>
+  <p>Choose two to six separate proofs due in 90 days. Enter a different newly verified reference and dates for each adult role; no mass-copy or inferred clearance.</p>
+  {!pending&&<><button type="button" style={button} disabled={blocked} onClick={load}>Load batch renewal candidates</button>
+  {queue?.entries.map(e=><article key={e.priorId} style={pane}><label><input type="checkbox" checked={!!drafts[e.priorId]} disabled={blocked||e.ambiguous||(!drafts[e.priorId]&&items.length>=6)}
+    onChange={event=>choose(e,event.target.checked)}/> {e.name} - {e.code} (through {e.through})</label>
+   {e.ambiguous&&<p>Conflicting latest proofs: review native history first.</p>}
+   {drafts[e.priorId]&&<><label>Reference for {e.name} - {e.code}<input style={field} value={drafts[e.priorId].proofRef} maxLength={28} disabled={blocked} onChange={event=>change(e.priorId,'proofRef',event.target.value)}/></label>
+    <label>Valid from for {e.name} - {e.code}<input type="date" style={field} value={drafts[e.priorId].from} disabled={blocked} onChange={event=>change(e.priorId,'from',event.target.value)}/></label>
+    <label>Valid through for {e.name} - {e.code}<input type="date" style={field} value={drafts[e.priorId].through} disabled={blocked} onChange={event=>change(e.priorId,'through',event.target.value)}/></label></>}
+  </article>)}
+  {queue&&<button type="button" style={button} disabled={blocked||!ready} onClick={prepare}>Review exact batch and affected duties</button>}
+  {review&&<section aria-label="Individually reviewed batch proofs" style={pane}>{review.reviews.map(r=><article key={r.priorId} style={pane}><strong>{r.name} - {r.code}</strong><p>{r.oldThrough} to {r.through}; starts {r.from}; reference {r.proofRef}</p>
+    {r.gap&&<p>Uncovered date gap: {r.gap.from} through {r.gap.through}</p>}
+    {r.impacted.map(e=><p key={e.coverageId}>{e.service} - {e.role} - {e.campus}: {stateLabel[e.state]}</p>)}
+    <label><input type="checkbox" checked={!!attested[r.priorId]} disabled={blocked} onChange={e=>setAttested(a=>({...a,[r.priorId]:e.target.checked}))}/> I independently verified this adult, new operational proof, and affected duty windows for {r.name} - {r.code}.</label>
+   </article>)}<button type="button" style={buttonStyles.primary} disabled={blocked||!review.reviews.every(r=>attested[r.priorId])} onClick={()=>save()}>Record all individually reviewed renewals</button></section>}</>}
+  {pending&&<><p>Awaiting exact batch receipt: {pending.command.requestId}</p><button type="button" style={button} disabled={blocked} onClick={()=>save(true)}>Check original renewal batch receipt</button></>}
+  {message&&<p role="status">{message}</p>}{result&&<ul>{result.entries.map(r=><li key={r.id}>{r.name} - {r.code}: through {r.through} ({r.currentStatus})</li>)}</ul>}
  </section></details>;
 }

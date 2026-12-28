@@ -13,6 +13,10 @@ const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/qualifica
 const id=z.string().uuid(),version=z.number().int().positive().max(2147483646),day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const queueInput=z.object({days:z.union([z.literal(30),z.literal(60),z.literal(90)]),volunteerId:id.nullable()}).strict();
 const draft=z.object({priorId:id,priorVersion:version,volunteerId:id,volunteerVersion:version,from:day,through:day,proofRef:z.string().regex(/^QF-[A-Z0-9]{6,25}$/)}).strict();
+const batchKind='church_qualification_renewal_batch';
+const batchDraft=z.object({drafts:z.array(draft).min(2).max(6).refine(v=>new Set(v.map(x=>x.priorId)).size===v.length&&new Set(v.map(x=>x.proofRef)).size===v.length)}).strict();
+const batchChoice=z.object({priorId:id,reviewDigest:digest,requestId:id,reviewedAdult:z.literal(true),confirmed:z.literal(true)}).strict();
+const batchConfirm=batchDraft.extend({requestId:id,batchDigest:digest,choices:z.array(batchChoice).min(2).max(6).refine(v=>new Set(v.map(x=>x.priorId)).size===v.length&&new Set(v.map(x=>x.requestId)).size===v.length)}).strict();
 const confirm=draft.extend({requestId:id,digest,reviewedAdult:z.literal(true),confirmed:z.literal(true)}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;type Actor={tenantId:string;userId:string};type Draft=z.infer<typeof draft>;
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -76,6 +80,33 @@ async function receipt(tx:Tx,t:string,r:Row){
  return {id:r.id,...v,currentStatus:p&&p.data.volunteerId===v.volunteerId&&p.data.code===v.code&&p.data.from===v.from&&p.data.through===v.through?p.status:'unavailable'};
 }
 async function find(tx:Tx,t:string,requestId:string){const rows=await tx.select().from(items).where(and(...churchScope(t,kind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw stale();return rows[0];}
+async function recordRenewal(tx:Tx,a:Actor,p:z.infer<typeof confirm>,checked:Awaited<ReturnType<typeof review>>,commandHash:string){
+  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:volunteer_qualification',title:'Verified operational role qualification renewal',status:'verified',createdByUserId:a.userId,data:checked.data}).returning();
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church_qualification_renewed',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,priorId:p.priorId}});
+  const f=checked.facts,v=stored.parse({requestId:p.requestId,actorId:a.userId,digest:p.digest,commandHash,priorId:p.priorId,priorVersion:p.priorVersion,volunteerId:p.volunteerId,volunteerVersion:p.volunteerVersion,newProofId:saved.id,newProofVersion:saved.version,name:f.name,code:f.code,oldFrom:f.oldFrom,oldThrough:f.oldThrough,from:f.from,through:f.through,gap:f.gap,impacted:f.impacted,recordedAt:new Date().toISOString()});
+  const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+kind,title:'Reviewed operational qualification renewal',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,receipt:JSON.stringify(v)}}).returning();
+  return receipt(tx,a.tenantId,r);
+}
+
+type BatchDraft=z.infer<typeof batchDraft>;
+const batchStored=z.object({requestId:id,actorId:id,batchDigest:digest,commandDigest:digest,entries:z.array(z.object({priorId:id,reviewDigest:digest,requestId:id}).strict()).min(2).max(6)}).strict();
+async function batchReview(tx:Tx,a:Actor,d:BatchDraft){
+ const drafts=[...d.drafts].sort((x,y)=>x.priorId.localeCompare(y.priorId)),rows=[];
+ for(const entry of drafts)rows.push(await review(tx,a,entry));
+ return {rows,drafts,batchDigest:hash([a.tenantId,a.userId,rows.map((v,i)=>[drafts[i],v.digest])])};
+}
+async function findBatch(tx:Tx,t:string,requestId:string){const rows=await tx.select().from(items).where(and(...churchScope(t,batchKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw stale();return rows[0];}
+async function batchReceipt(tx:Tx,a:Actor,row:Row){
+ const batch=batchStored.parse(JSON.parse(String(row.data.batch)));
+ if(batch.actorId!==a.userId)throw missing();
+ const entries=[];
+ for(const entry of batch.entries){const stored=await find(tx,a.tenantId,entry.requestId);if(!stored)throw stale();
+  const result=await receipt(tx,a.tenantId,stored);
+  if(result.actorId!==a.userId||result.priorId!==entry.priorId||result.digest!==entry.reviewDigest)throw stale();
+  entries.push(result);
+ }
+ return {id:row.id,requestId:batch.requestId,batchDigest:batch.batchDigest,entries};
+}
 export function registerChurchQualificationRenewalRoutes(app:FastifyInstance,hasManagerAccess:(r:unknown)=>boolean){
  const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
  function manager(req:unknown):Actor{const {tenantContext,user,authTokenFingerprint}=req as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string|null;status:string};user:{id:string};authTokenFingerprint?:string};if(!authTokenFingerprint||!hasManagerAccess(req)||tenantContext.viaPlatformRole||tenantContext.status!=='active'||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();return {tenantId:tenantContext.tenantId,userId:user.id};}
@@ -85,13 +116,42 @@ export function registerChurchQualificationRenewalRoutes(app:FastifyInstance,has
  app.post(base+'/confirm',opts,async(req,r)=>{try{const a=manager(req),p=confirm.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);
   const d=draft.parse({priorId:p.priorId,priorVersion:p.priorVersion,volunteerId:p.volunteerId,volunteerVersion:p.volunteerVersion,from:p.from,through:p.through,proofRef:p.proofRef}),commandHash=hash(d),previous=await find(tx,a.tenantId,p.requestId);
   if(previous){const v=await receipt(tx,a.tenantId,previous);if(v.actorId!==a.userId||v.digest!==p.digest||v.commandHash!==commandHash)throw stale();return {receipt:v};}
+  if(await findBatch(tx,a.tenantId,p.requestId))throw stale();
   const checked=await review(tx,a,d);if(checked.digest!==p.digest)throw stale();
-  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:volunteer_qualification',title:'Verified operational role qualification renewal',status:'verified',createdByUserId:a.userId,data:checked.data}).returning();
-  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church_qualification_renewed',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,priorId:p.priorId}});
-  const f=checked.facts,v=stored.parse({requestId:p.requestId,actorId:a.userId,digest:p.digest,commandHash,priorId:p.priorId,priorVersion:p.priorVersion,volunteerId:p.volunteerId,volunteerVersion:p.volunteerVersion,newProofId:saved.id,newProofVersion:saved.version,name:f.name,code:f.code,oldFrom:f.oldFrom,oldThrough:f.oldThrough,from:f.from,through:f.through,gap:f.gap,impacted:f.impacted,recordedAt:new Date().toISOString()});
-  const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+kind,title:'Reviewed operational qualification renewal',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,receipt:JSON.stringify(v)}}).returning();
-  return {receipt:await receipt(tx,a.tenantId,r)};
+  return {receipt:await recordRenewal(tx,a,p,checked,commandHash)};
+
  });}catch(e){return fail(r,e);}});
+
+ app.post(base+'/batch/review',{...opts,bodyLimit:16384},async(req,r)=>{try{
+  const a=manager(req),d=batchDraft.parse(req.body);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);const v=await batchReview(tx,a,d);return {batchDigest:v.batchDigest,reviews:v.rows.map(row=>({...row.facts,digest:row.digest}))};});
+ }catch(e){return fail(r,e);}});
+ app.post(base+'/batch/confirm',{...opts,bodyLimit:16384},async(req,r)=>{try{
+  const a=manager(req),p=batchConfirm.parse(req.body);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);
+   const choices=[...p.choices].sort((x,y)=>x.priorId.localeCompare(y.priorId)),drafts=[...p.drafts].sort((x,y)=>x.priorId.localeCompare(y.priorId));
+   if(choices.length!==drafts.length||choices.some((c,i)=>c.priorId!==drafts[i].priorId||c.requestId===p.requestId))throw stale();
+   const commandDigest=hash({drafts,choices,batchDigest:p.batchDigest}),prior=await findBatch(tx,a.tenantId,p.requestId);
+   if(prior){const d=batchStored.parse(JSON.parse(String(prior.data.batch)));if(d.actorId!==a.userId||d.commandDigest!==commandDigest)throw stale();return {batch:await batchReceipt(tx,a,prior)};}
+   if(await find(tx,a.tenantId,p.requestId))throw stale();
+   for(const c of choices)if(await find(tx,a.tenantId,c.requestId)||await findBatch(tx,a.tenantId,c.requestId))throw stale();
+   const v=await batchReview(tx,a,{drafts});if(v.batchDigest!==p.batchDigest||v.rows.some((review,i)=>review.digest!==choices[i].reviewDigest))throw stale();
+   // All drafts are reviewed under the same advisory lock, then written in one transaction.
+   // A conflicting reference/native proof validation rolls the whole cohort back.
+   for(let i=0;i<v.rows.length;i++){
+    const checked=v.rows[i],d=drafts[i],c=choices[i];
+    await recordRenewal(tx,a,{...d,requestId:c.requestId,digest:c.reviewDigest,reviewedAdult:true,confirmed:true},checked,hash(d));
+   }
+   const batch=batchStored.parse({requestId:p.requestId,actorId:a.userId,batchDigest:p.batchDigest,commandDigest,
+    entries:choices.map(c=>({priorId:c.priorId,reviewDigest:c.reviewDigest,requestId:c.requestId}))});
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,
+    title:'Reviewed adult qualification renewal batch',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,batch:JSON.stringify(batch)}}).returning();
+   return {batch:await batchReceipt(tx,a,saved)};
+  });
+ }catch(e){return fail(r,e);}});
+ app.get(base+'/batch/receipt/:requestId',opts,async(req,r)=>{try{const a=manager(req),{requestId}=z.object({requestId:id}).parse(req.params);
+  return await db.transaction(async tx=>{const found=await findBatch(tx,a.tenantId,requestId);if(!found)throw missing();return {batch:await batchReceipt(tx,a,found)};});
+ }catch(e){return fail(r,e);}});
  app.get(base+'/receipt/:requestId',opts,async(req,r)=>{try{const a=manager(req),p=z.object({requestId:id}).parse(req.params);return await db.transaction(async tx=>{const found=await find(tx,a.tenantId,p.requestId);if(!found)throw missing();return {receipt:await receipt(tx,a.tenantId,found)};});}catch(e){return fail(r,e);}});
  app.get(base+'/history',opts,async(req,r)=>{try{const a=manager(req);return await db.transaction(async tx=>{const rows=await tx.select().from(items).where(and(...churchScope(a.tenantId,kind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(r=>receipt(tx,a.tenantId,r))),truncated:rows.length>20};});}catch(e){return fail(r,e);}});
 }

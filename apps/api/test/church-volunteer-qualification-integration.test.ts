@@ -113,6 +113,27 @@ test('Exact manager role proof covers the whole service, expires or revokes with
     check(await call('confirm',{...cmd,requestId:randomUUID()}),409);assert.equal(check(await call('queue',queue),200).queue.entries.length,0);
     check(await patch(current.find((r:any)=>r.id===receipt.newProofId),'revoked'),200);
     const recovered=check(await app.inject({method:'GET',url:base+'/qualification-renewal/receipt/'+cmd.requestId,headers:headers(owner)}),200).receipt;assert.equal(recovered.currentStatus,'revoked');assert.equal(recovered.id,receipt.id);
+    // A reviewed cohort requires separate exact verified references and writes all or none.
+    const otherAdult=check(await post('volunteer','Second renewal adult',{team:'Audio',roleNotes:'PRIVATE-SECOND-RENEWAL'}),201);
+    const otherProof=check(await grant({...proof,volunteerId:otherAdult.id,from:when(-10),through:when(-1),proofRef:'QF-SECONDOLD'}),201);
+    const cohort=[{...d,proofRef:'QF-FIRSTEXT'},{...d,priorId:otherProof.id,priorVersion:otherProof.version,volunteerId:otherAdult.id,volunteerVersion:otherAdult.version,proofRef:'QF-SECONDEXT'}];
+    check(await call('batch/review',{drafts:cohort},staff),404);
+    check(await call('batch/review',{drafts:[cohort[0],{...cohort[1],proofRef:cohort[0].proofRef}]}),400);
+    const batch=check(await call('batch/review',{drafts:cohort}),200);
+    assert.doesNotMatch(JSON.stringify(batch),/PRIVATE-SECOND-RENEWAL|PRIVATE-RENEWAL-NOTE/);
+    const batchCmd={drafts:cohort,requestId:randomUUID(),batchDigest:batch.batchDigest,choices:batch.reviews.map((r:any)=>({priorId:r.priorId,reviewDigest:r.digest,requestId:randomUUID(),reviewedAdult:true,confirmed:true}))};
+    check(await call('batch/confirm',{...batchCmd,choices:batchCmd.choices.slice(0,1)}),400);
+    check(await call('batch/confirm',{...batchCmd,choices:batchCmd.choices.map((c:any,i:number)=>i?{...c,reviewDigest:'a'.repeat(64)}:c)}),409);
+    const beforeBatch=check(await list(),200).records;
+    assert.equal(beforeBatch.filter((r:any)=>cohort.some(d=>r.data.proofRef===d.proofRef)).length,0);
+    const pair=await Promise.all([call('batch/confirm',batchCmd),call('batch/confirm',batchCmd)]);
+    const good=check(pair[0],200).batch;assert.deepEqual(check(pair[1],200).batch,good);
+    assert.equal(good.entries.length,2);
+    const afterBatch=check(await list(),200).records;
+    assert.equal(afterBatch.filter((r:any)=>cohort.some(d=>r.data.proofRef===d.proofRef)).length,2);
+    assert.equal(afterBatch.find((r:any)=>r.id===assignedDuty.id).version,assignedDuty.version);
+    assert.deepEqual(check(await app.inject({method:'GET',url:base+'/qualification-renewal/batch/receipt/'+batchCmd.requestId,headers:headers(owner)}),200).batch,good);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
