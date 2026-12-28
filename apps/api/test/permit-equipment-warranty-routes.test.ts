@@ -260,7 +260,17 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     const event=installIndex.source.events.find((x:{kind:string})=>x.kind==='installation');assert.equal(event.date,installDate);assert.equal(event.reference,'INSTALL-REF');
     const installChoice={...choice,termId:installTerm.id,expectedTermVersion:installTerm.version,packetId:installPacket.id,packetDigest:installPacket.digest,eventId:event.id,note:'Verified actual completed installation proof and written dates'};
     const installReview=expectStatus(await call(owner,'POST',installClock+'/review',installChoice),200).review;assert.equal(installReview.startsOn,installDate);assert.equal(installReview.event.kind,'installation');
-    assert.equal(expectStatus(await call(owner,'POST',installClock,{choice:installChoice,requestId:randomUUID(),expectedSha256:installReview.sha256,confirmedInternalClock:true}),201).receipt.review.endsOn,end);
+    const secondTerm=expectStatus(await add('warranty_term','Electrical installation',{projectId:installJob.id,starts:installDate,expires:end,provider:'Synthetic contractor',reference:'INSTALL-WARRANTY-2',terms:'Second actual documented term'}),201);
+    const secondChoice={...installChoice,termId:secondTerm.id,expectedTermVersion:secondTerm.version,note:'Actual retained written term and recorded installation'};
+    const secondReview=expectStatus(await call(owner,'POST',installClock+'/review',secondChoice),200).review;
+    const batch={confirmedInternalClock:true,items:[{choice:installChoice,requestId:randomUUID(),expectedSha256:installReview.sha256},{choice:secondChoice,requestId:randomUUID(),expectedSha256:secondReview.sha256}]};
+    expectStatus(await call(staff,'POST',installClock+'/batch',batch),404);
+    expectStatus(await call(owner,'POST',installClock+'/batch',{...batch,items:[batch.items[0],{...batch.items[1],expectedSha256:'0'.repeat(64)}]}),409);
+    assert.equal(expectStatus(await call(owner,'GET',installClock),200).activations.length,0);
+    const group=expectStatus(await call(owner,'POST',installClock+'/batch',batch),201);
+    assert.deepEqual(group.receipts.map((r:{review:{endsOn:string}})=>r.review.endsOn),[end,end]);
+    assert.deepEqual(expectStatus(await call(owner,'POST',installClock+'/batch',batch),200).receipts,group.receipts);
+    assert.equal(expectStatus(await call(owner,'GET',installClock),200).activations.length,2);
 
   }finally{
     await app.close();

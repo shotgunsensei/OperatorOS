@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {activateWarrantyClock,listWarrantyClock,previewWarrantyClock,previewClockCallback,createClockCallback,readClockCallback,WarrantyClockError} from '../lib/industry/construction-warranty-clock.js';
+import {activateWarrantyClock,activateWarrantyClockBatch,listWarrantyClock,previewWarrantyClock,previewClockCallback,createClockCallback,readClockCallback,WarrantyClockError} from '../lib/industry/construction-warranty-clock.js';
 const base='/v1/modules/permit-warranty/projects/:projectId/warranty-clock';
 const uuid=z.string().uuid().transform(v=>v.toLowerCase()),sha=z.string().regex(/^[a-f0-9]{64}$/);
 const path=z.object({projectId:uuid}).strict(),query=z.object({}).strict();
@@ -20,5 +20,9 @@ export function registerConstructionWarrantyClockRoutes(app:FastifyInstance,mana
  app.get(base+'/callback-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readClockCallback(scope(r,p.data.projectId),p.data.requestId);}catch(e){return fail(reply,e);}});
  app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await listWarrantyClock(scope(r,p.data.projectId));}catch(e){return fail(reply,e);}});
  app.post(base+'/review',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=choice.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{return await previewWarrantyClock(scope(r,p.data.projectId),b.data);}catch(e){return fail(reply,e);}});
+ app.post(base+'/batch',{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{
+  if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=z.object({confirmedInternalClock:z.literal(true),items:z.array(confirm.omit({confirmedInternalClock:true})).min(2).max(10)}).strict().safeParse(r.body);
+  if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const saved=await activateWarrantyClockBatch(scope(r,p.data.projectId),b.data.items);return reply.code(saved.replayed?200:201).send(saved);}catch(e){return fail(reply,e);}
+ });
  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=confirm.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const saved=await activateWarrantyClock(scope(r,p.data.projectId),b.data.choice,b.data.requestId,b.data.expectedSha256);return reply.code(saved.replayed?200:201).send(saved);}catch(e){return fail(reply,e);}});
 }
