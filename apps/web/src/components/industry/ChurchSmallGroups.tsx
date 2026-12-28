@@ -15,8 +15,9 @@ type Meeting=Group&{date:string;time:string;status:string;version:number};
 type Member={id:string;name:string};
 type Evidence={id:string;memberId:string;state:'present'|'absent';previousId:string|null;reason:string;sequence:number};
 type View={meeting:Meeting;members:Member[];history:Evidence[];releasedHistory?:Array<Omit<Evidence,'reason'>>};
+type RollCallEntry={memberId:string;previousId:string|null;state:'present'|'absent'|'unmarked'};
 type Command={groupId:string;meetingId:string;meetingVersion:number;requestId:string}&(
-  {action:'close'}|{action:'mark';memberId:string;state:'present'|'absent'}|
+  {action:'close'}|{action:'roll-call';entries:RollCallEntry[];confirmed:true}|{action:'mark';memberId:string;state:'present'|'absent'}|
   {action:'correct';memberId:string;state:'present'|'absent';previousId:string;reason:string}
 );
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -183,11 +184,12 @@ export default function ChurchSmallGroupLeader() {
   const [releasing,setReleasing]=useState(false);
   const [rosterQuery,setRosterQuery]=useState(''),[attendanceFilter,setAttendanceFilter]=useState('all');
   const attendanceSearch=useRef<HTMLInputElement>(null);
+  const [rollChoices,setRollChoices]=useState<Record<string,RollCallEntry['state']>>({});
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setTenant('');setGroups(null);setSelected(null);setMeetings([]);setView(null);setPending(null);setReceipt('');
-      setRosterQuery('');setAttendanceFilter('all');
+      setRosterQuery('');setAttendanceFilter('all');setRollChoices({});
       setError('Organization changed. Load your groups again.');
     };
     window.addEventListener('storage',changed);
@@ -213,6 +215,7 @@ export default function ChurchSmallGroupLeader() {
     setSelected(result.group);setMeetings(result.meetings);
   }
   async function openMeeting(groupId:string,meetingId:string) {
+    setRollChoices({});
     if(view?.meeting.id!==meetingId){setRosterQuery('');setAttendanceFilter('all');}
     setView(null);
     setView(await api<View>(tenant,'/'+groupId+'/'+meetingId));
@@ -236,11 +239,16 @@ export default function ChurchSmallGroupLeader() {
   }
   async function send() {
     if(!pending)return;
-    const result=await api<{receiptId:string}>(tenant,'/record',pending).catch(e=>{
+    const {action,...body}=pending;
+    const result=await api<{receiptId:string;groupId?:string;meetingId?:string;requestId?:string;meetingVersion?:number;resultVersion?:number;present?:number;absent?:number;unmarked?:number}>(
+      tenant,action==='roll-call'?'/close-roll-call':'/record',action==='roll-call'?body:pending).catch(e=>{
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);throw e;}
       throw new Error('Could not verify the result. Retry this exact action before taking another.');
     });
-    if(!result.receiptId)throw new Error('Receipt not verified. Retry this exact action.');
+    if(!result.receiptId||pending.action==='roll-call'&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||
+      result.requestId!==pending.requestId||result.meetingVersion!==pending.meetingVersion||result.resultVersion!==pending.meetingVersion+1||
+      (['present','absent','unmarked'] as const).some(state=>result[state]!==pending.entries.filter(entry=>entry.state===state).length)))
+      throw new Error('Receipt not verified. Retry this exact action.');
     setPending(null);setReceipt('Recorded. Receipt '+result.receiptId);
     await openMeeting(pending.groupId,pending.meetingId);
   }
@@ -253,6 +261,9 @@ export default function ChurchSmallGroupLeader() {
   const roster=(view?.members??[]).map(member=>{
     const history=(byMember.get(member.id)??[]).sort((a,b)=>b.sequence-a.sequence);
     return {member,history,last:history[0]};
+  });
+  const rollEntries:RollCallEntry[]=roster.flatMap(({member,last})=>{
+    const state=last?.state??rollChoices[member.id];return state?[{memberId:member.id,previousId:last?.id??null,state}]:[];
   });
   const unmarked=roster.filter(row=>!row.last).length;
   const rosterTerms=rosterQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -277,6 +288,22 @@ export default function ChurchSmallGroupLeader() {
       <ChurchGroupScheduleChangeLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending} onRefresh={()=>void run(async()=>{await openGroup(selected!);await openMeeting(selected!.id,view.meeting.id);})}/>
       {view.meeting.status==='planned'&&<ChurchGroupAvailabilityLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending}/>}
       <ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>
+      {view.meeting.status==='planned'&&<details>
+        <summary>Finish meeting roll call</summary>
+        <p>Finish the actual attendance sheet in one operation. Choose each unmarked adult's observed outcome, or explicitly leave it unmarked. Existing entries are retained; correct them individually below first.</p>
+        <div style={{display:'grid',gap:8}}>
+          {roster.map(({member,last})=><label key={member.id} style={{display:'grid',gap:4,overflowWrap:'anywhere'}}>
+            {member.name} {last?<span>Recorded: {last.state}</span>:<select aria-label={'Roll call for '+member.name} style={{width:'100%',minHeight:44}} value={rollChoices[member.id]??''}
+              disabled={working||releasing||!!pending} onChange={e=>setRollChoices(old=>({...old,[member.id]:e.target.value as RollCallEntry['state']}))}>
+              <option value="" disabled>Choose observed outcome</option><option value="present">Observed present</option>
+              <option value="absent">Confirmed absent</option><option value="unmarked">Leave unmarked (not confirmed)</option>
+            </select>}
+          </label>)}
+          <p>{rollEntries.length} of {roster.length} adult entries reviewed.</p>
+          <button type="button" style={{minHeight:44}} disabled={working||releasing||!!pending||rollEntries.length!==roster.length}
+            onClick={()=>issue({...keys,requestId:crypto.randomUUID(),action:'roll-call',entries:rollEntries,confirmed:true})}>Review final roll call and close</button>
+        </div>
+      </details>}
       <div style={{display:'grid',gap:8}}>
         <label>Find adult on this meeting roster <input type="search" value={rosterQuery} ref={attendanceSearch} maxLength={80}
           onChange={event=>setRosterQuery(event.target.value)}/></label>
@@ -315,6 +342,7 @@ export default function ChurchSmallGroupLeader() {
     </section>}
     {pending&&<section aria-label="Review small group action">
       <p>{pending.action==='close'?'Unmarked attendance stays unmarked. Closing locks new marks.':pending.action==='correct'?'The original entry will remain in the correction history.':'Record attendance for the selected adult roster entry.'}</p>
+      {pending.action==='roll-call'&&<p>{pending.entries.filter(e=>e.state==='present').length} present, {pending.entries.filter(e=>e.state==='absent').length} absent, {pending.entries.filter(e=>e.state==='unmarked').length} deliberately unmarked. Confirm to save new attendance and close this exact meeting together.</p>}
       {pending.action==='close'&&view&&<p>{unmarked} of {roster.length} roster {roster.length===1?'entry':'entries'} {unmarked===1?'is':'are'} still unmarked.</p>}
       <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry exact action':'Confirm '+pending.action}</button>
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
