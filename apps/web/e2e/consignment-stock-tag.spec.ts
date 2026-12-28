@@ -296,7 +296,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{}),...(path==='location-phone'?{consignmentLocationCount:true}:{}),...(path==='pos-reconciliation-phone'?{consignmentPosReconciliation:true}:{})},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{}),...(path==='location-phone'?{consignmentLocationCount:true}:{}),...(path==='pos-reconciliation-phone'?{consignmentPosReconciliation:true}:{}),...(path==='payout-approval-phone'?{consignmentPayoutApproval:true}:{})},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
     if(d.kind==='owned_intake'){
@@ -539,9 +539,15 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
           receiptLines:JSON.stringify([{...lines[0],id:'wrong-stock'},lines[1]])}}});
       return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='payout_approval_request'){
+      expect(d.data).toMatchObject({worksheetId:'reviewed-payout-sheet',fingerprint:'a'.repeat(64),expectedCents:1808,minimumCents:1000,policyReference:'SHOP-MIN-10',reference:'APPROVAL-REQUEST',reviewed:true});const saved=row('approval-request','payout_approval_request','Reviewed payout approval request','recorded',{...d.data,statementId:'payout-close',consignorId:'payout-party',eligible:true,recordedByMe:true});rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
+    if(d.kind==='payout_approval_decision'){
+      expect(d.data).toMatchObject({requestId:'approval-request',worksheetId:'reviewed-payout-sheet',decision:'approved',reference:'APPROVAL-DECISION',reviewed:true});const saved=row('approval-decision','payout_approval_decision','Independent payout worksheet decision','recorded',{...d.data,requestedBy:'requesting-manager',reviewedBy:'independent-bookkeeper',reviewedOn:new Date().toISOString().slice(0,10),recordedByMe:true});rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='payout_worksheet'){
       expect(d.data.statementId).toBe('payout-close');
-      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,totalCents:1808,month:'2020-01',periodThrough:'2020-01-31',itemCount:2,
+      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,fingerprint:'a'.repeat(64),totalCents:1808,month:'2020-01',periodThrough:'2020-01-31',itemCount:2,
         consignorTitle:'Snapshot party',consignorReference:'REF-SNAPSHOT',worksheetLines:JSON.stringify([
           {id:'payout-a',sku:'A-01',title:'Lamp',version:1,consignorCents:603},
           {id:'payout-b',sku:'B-01',title:'Table',version:1,consignorCents:1205},
@@ -3175,4 +3181,16 @@ test('manager associates existing negative POS row and retains file reconciliati
  await page.getByText(/Saved refund POS file.*2\/2 matched/).click();
  const desk=page.getByRole('region',{name:'Native POS import reconciliation'});await desk.getByRole('button',{name:'Compare saved source with native records'}).click();await expect(desk.getByText('1 linked · 1 unmatched · 0 excluded')).toBeVisible();await desk.getByLabel('Reconciliation receipt reference').fill('POS-RECON-01');await desk.getByRole('checkbox',{name:/reviewed the linked/}).check();await desk.getByRole('button',{name:'Save reviewed import reconciliation'}).click();
  await page.getByText(/Saved refund POS file.*2\/2 matched/).click();await expect(desk.getByText(/POS-RECON-01 ·/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager prepares minimum payout review and an independent bookkeeper unlocks exact external recording on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});const rows=[row('payout-party','consignor','Worksheet party','active',{reference:'P-1'}),row('payout-close','period_statement','Archived balance','closed',{consignorId:'payout-party',month:'2020-01',periodStart:'2020-01-01',periodThrough:'2020-01-31',openingCents:0,salePayableCents:1808,recordedPaidCents:0,recordedReturnCents:0,closingCents:1808})];
+ await start(page,'payout-approval-phone',rows);const open=async()=>{await page.getByRole('button',{name:'Settlements',exact:true}).click();await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('payout-party');};await open();const panel=page.getByRole('region',{name:'External payout worksheets'});await panel.getByRole('button',{name:'Prepare exact payout worksheet'}).click();
+ const approval=panel.getByRole('region',{name:'Payout threshold and independent approval'});await expect(panel.getByRole('button',{name:'Record completed payout'})).toHaveCount(0);await approval.getByLabel('Shop minimum payout threshold (USD)').fill('10');await approval.getByLabel('Approved shop policy reference').fill('SHOP-MIN-10');await approval.getByLabel('Unique approval evidence reference').fill('APPROVAL-REQUEST');await approval.getByLabel('Review reason').fill('Reviewed exact shop policy and worksheet');await approval.getByRole('checkbox').check();await approval.getByRole('button',{name:'Request independent payout review'}).click();
+ await panel.getByText(/Draft · no payout recorded · 2020-01/).click();await expect(approval.getByText('A different authorized manager or bookkeeper must review this worksheet.')).toBeVisible();
+ rows.find(r=>r.kind==='payout_approval_request')!.data.recordedByMe=false;await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});await open();await panel.getByText(/Draft · no payout recorded · 2020-01/).click();
+ await approval.getByLabel('Independent decision').selectOption('approved');await approval.getByLabel('Unique approval evidence reference').fill('APPROVAL-DECISION');await approval.getByLabel('Review reason').fill('Independent bookkeeper verified exact worksheet');await approval.getByRole('checkbox').check();await approval.getByRole('button',{name:'Record independent payout decision'}).click();
+ await panel.getByText(/Draft · no payout recorded · 2020-01/).click();await expect(approval.getByText(/Approved independently/)).toBeVisible();await expect(panel.getByRole('button',{name:'Record completed payout'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
