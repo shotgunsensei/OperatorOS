@@ -29,6 +29,17 @@ export const repairProgressUpdates={
   clarification_needed:'The reviewer needs further clarification before progressing the report.',
 } as const;
 export type RepairProgressStage=keyof typeof repairProgressUpdates;
+export const closureRequestNotes={
+  resolved:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',
+  no_longer_needed:'Resident requests reviewer closure: I no longer need action on this report. Please review before closing; this is not repair acceptance or a waiver.',
+  duplicate:'Resident requests reviewer closure: I believe this duplicates another report. Please review before closing; this is not repair acceptance or a waiver.',
+} as const;
+export type ClosureRequestReason=keyof typeof closureRequestNotes;
+export function closureRequestKey(actor:PropertyActor,id:string,reason:ClosureRequestReason){
+  const hash=createHash('sha256').update(JSON.stringify(['hoa-resident-closure-request-v1',actor.tenantId,id,actor.userId,reason])).digest('hex');
+  return hash.slice(0,8)+'-'+hash.slice(8,12)+'-5'+hash.slice(13,16)+'-a'+hash.slice(17,20)+'-'+hash.slice(20,32);
+}
+
 type Event = 'resident_granted' | 'resident_revoked' | 'submitted' | 'reviewer_assigned' | 'reviewer_removed' | 'review_updated';
 
 export class PropertyCaseError extends Error {
@@ -306,7 +317,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async addFollowup(actor:PropertyActor, caseId:string, followupId:string, note:string) {
+    async addFollowup(actor:PropertyActor, caseId:string, followupId:string, note:string, expectedVersion?:number) {
       return transaction(actor,async client=>{
         const row=await find(client,actor.tenantId,caseId,true);
         if(row.reporter_id!==actor.userId || !(await resident(client,actor.tenantId,row.unit_id,actor.userId))) throw absent();
@@ -318,7 +329,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
           if(same.rows[0].note!==note) throw conflict();
           return {created:false,followup:followupReceipt(same.rows[0])};
         }
-        if(row.status==='closed') throw conflict();
+        if(row.status==='closed'||(expectedVersion!==undefined&&row.version!==expectedVersion)) throw conflict();
         const count=await client.query<{at_limit:boolean}>(`
           SELECT count(*)>=50 AS at_limit FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2
         `,[actor.tenantId,caseId]);

@@ -38,6 +38,14 @@ type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
 const progressStages={assessing:'The reviewer is assessing the work required.',visit_planning:'The reviewer is working on a suitable visit window.',parts_pending:'The reviewer is checking materials or parts needed for the repair.',work_in_progress:'The reported repair work is in progress.',verification_pending:'The repair is awaiting follow-up verification.',clarification_needed:'The reviewer needs further clarification before progressing the report.'} as const;
 type ProgressStage=keyof typeof progressStages;
 const startReviewUpdate='A reviewer has begun reviewing your report.';
+const closureRequestNotes={
+  resolved:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',
+  no_longer_needed:'Resident requests reviewer closure: I no longer need action on this report. Please review before closing; this is not repair acceptance or a waiver.',
+  duplicate:'Resident requests reviewer closure: I believe this duplicates another report. Please review before closing; this is not repair acceptance or a waiver.',
+} as const;
+type ClosureRequestReason=keyof typeof closureRequestNotes;
+const closureReasonLabels={resolved:'I believe the concern has been resolved',no_longer_needed:'I no longer need action on this report',duplicate:'I believe this duplicates another report'} as const;
+
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
@@ -103,6 +111,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [reviewStatus,setReviewStatus]=useState<'under_review'|'closed'>('under_review');
   const [threadConfirmed,setThreadConfirmed]=useState(false);
   const [retryFollowup,setRetryFollowup]=useState(false);
+  const [closureReason,setClosureReason]=useState<ClosureRequestReason|''>('');
+  const [closureConfirmed,setClosureConfirmed]=useState(false);
+  const [closureBasis,setClosureBasis]=useState<Receipt|null>(null);
   const followupForm=useRef<HTMLFormElement|null>(null);
   const pendingFollowup=useRef<{caseId:string;id:string;note:string}|null>(null);
   const [error,setError]=useState('');
@@ -160,7 +171,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
 
   function refresh() {
     setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);setReviewStartRetry(null);
-    setSelected(null);setThread(null);setAnnouncement('');
+    setSelected(null);setThread(null);setAnnouncement('');setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
     void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
   function submitReport(event?:FormEvent<HTMLFormElement>) {
@@ -334,8 +345,41 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis});
   }
   function openFollowups(id:string) {
-    setThread(null);
+    setThread(null);setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
     void run(signal=>readThread(id,signal));
+  }
+  function prepareClosure(row:Receipt){
+    if(mode!=='resident'||thread?.caseId!==row.id||busy||retryFollowup)return;
+    setClosureBasis(null);setClosureReason('');setClosureConfirmed(false);
+    void run(async signal=>{
+      const current=await request<Receipt>(tenantId,reference(row.id),signal);
+      if(!exactPrivateReport(current,row.id)||current.status==='closed')throw new CaseError(409,'The report is no longer open. Refresh its receipt.');
+      await readThread(row.id,signal);
+      if(!signal.aborted){setClosureBasis(current);setOverview(prior=>({...prior,reports:prior?.reports?.map(item=>item.id===row.id?current:item)}));}
+    });
+  }
+  function requestClosure(event:FormEvent<HTMLFormElement>,row:Receipt){
+    event.preventDefault();
+    if(mode!=='resident'||!closureReason||!closureConfirmed||retryFollowup||busy||row.status==='closed'||thread?.caseId!==row.id||closureBasis?.id!==row.id||closureBasis.version!==row.version)return;
+    const reason=closureReason,note=closureRequestNotes[reason];
+    if(thread.notes.some(item=>item.note===note))return;
+    void run(async signal=>{
+      try{
+        const current=await request<{caseId:string;followup:Followup}>(tenantId,reference(row.id)+'/request-closure',signal,'PUT',{expectedVersion:row.version,reason,confirmed:true});
+        if(current.caseId!==row.id||!exactPrivateFollowup(current.followup,current.followup?.id,note))throw new Error('The request could not be verified.');
+        const [receipt,notes]=await Promise.all([
+          request<Receipt>(tenantId,reference(row.id),signal),request<{followups:Followup[]}>(tenantId,threadPath(row.id),signal),
+        ]);
+        if(!exactPrivateReport(receipt,row.id)||!Array.isArray(notes.followups)||!notes.followups.some(item=>exactPrivateFollowup(item,current.followup.id,note)))throw new Error('The exact request readback could not be verified.');
+        if(signal.aborted)return;
+        setOverview(prior=>({...prior,reports:prior?.reports?.map(item=>item.id===row.id?receipt:item)}));
+        setThread({caseId:row.id,notes:notes.followups});setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
+        setAnnouncement('Closure request recorded privately. Only the assigned reviewer can decide whether to close the report.');
+      }catch(problem){
+        if(!signal.aborted){setThread(null);setClosureConfirmed(false);setClosureReason('');setClosureBasis(null);}
+        throw problem instanceof CaseError?problem:new CaseError(409,'The request could not be confirmed. Reopen follow-ups and check whether it is already recorded before trying again.');
+      }
+    });
   }
   function sendFollowup(caseId:string,event?:FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -352,6 +396,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         pendingFollowup.current=null;setRetryFollowup(false);followupForm.current?.reset();
         setThread(current=>current?.caseId===caseId?{caseId,notes:[...current.notes.filter(row=>row.id!==saved.id),saved]}:current);
         setAnnouncement('Follow-up received.');
+        setClosureBasis(null);setClosureReason('');setClosureConfirmed(false);
       }catch(problem){
         if(!signal.aborted){
           if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
@@ -494,7 +539,19 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
                   onClick={()=>sendFollowup(row.id)}>Retry the same follow-up</button>:
                   <button style={buttonStyles.primary} disabled={busy}>Send follow-up</button>}
               </form>}
-            </section>}</li>)}
+            {row.status!=='closed'&&<form style={label} aria-label="Request reviewer closure" onSubmit={event=>requestClosure(event,row)}>
+                  <h3 style={{margin:0}}>No further action needed?</h3>
+                  <p style={{margin:0}}>You can request closure privately. The original report and follow-ups stay on record; a reviewer still decides whether the report should close.</p>
+                  {thread.notes.some(note=>Object.values(closureRequestNotes).some(value=>value===note.note))&&<p role="status">A closure request is already recorded in this thread. If circumstances change, add a follow-up.</p>}
+                  {closureBasis?.id!==row.id?<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup} onClick={()=>prepareClosure(row)}>Check current report for closure request</button>:<>
+                  <p>Current status: {statuses[closureBasis.status]} · version {closureBasis.version}</p>
+                  <label style={label}>Reason for requesting closure<select required value={closureReason} disabled={busy||retryFollowup} onChange={event=>{setClosureReason(event.target.value as ClosureRequestReason|'');setClosureConfirmed(false);}}>
+                    <option value="">Choose the current reason</option>{Object.entries(closureReasonLabels).map(([key,value])=><option key={key} value={key} disabled={thread.notes.some(note=>note.note===closureRequestNotes[key as ClosureRequestReason])}>{value}</option>)}
+                  </select></label>
+                  <label><input type="checkbox" required checked={closureConfirmed} disabled={busy||retryFollowup||!closureReason} onChange={event=>setClosureConfirmed(event.target.checked)}/> I am requesting reviewer closure, not certifying repairs or waiving rights.</label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={busy||retryFollowup||!closureReason||!closureConfirmed}>Request reviewer closure</button></>}
+                </form>}
+              </section>}</li>)}
         </ul>}
       </section>
     </div>}
