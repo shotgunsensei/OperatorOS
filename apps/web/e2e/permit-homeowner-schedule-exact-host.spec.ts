@@ -155,6 +155,16 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   await neighbor.goto(app+ownerPath);await neighbor.getByRole('button',{name:'Load my schedules'}).click();
   await expect(neighbor.getByText('No current homeowner schedules are available for this account.')).toBeVisible();
 
+  // A separate explicit viewed-only receipt is bound to the current released display.
+  const receiptPath=schedules+'/viewed-receipt',viewedGrant=actual.body.grants[0].grantId;
+  await customer.getByLabel('I viewed this exact schedule edition only.').check();
+  await customer.getByRole('button',{name:'Record that I viewed this schedule'}).click();
+  await expect(customer.getByText('Exact viewed-only receipt verified. No schedule, selection or contract was approved.',{exact:true})).toBeVisible();
+  const ownerViewed=await sameOrigin(customer,tenant,receiptPath+'?grantId='+viewedGrant);
+  expect(ownerViewed.status).toBe(200);expect(ownerViewed.body.receipt.id).toMatch(/^[a-f0-9-]{36}$/);expect(ownerViewed.cache).toBe('private, no-store');
+  expect((await sameOrigin(neighbor,tenant,receiptPath+'?grantId='+viewedGrant)).status).toBe(404);
+  expect((await sameOrigin(page,tenant,release+'/viewed-receipt?grantId='+viewedGrant+'&recipientId='+homeowner.id)).body).toEqual(ownerViewed.body);
+
   // Phone submits one proposal against the exact reviewed line. Lose the
   // first committed POST response; the authenticated GET recovers the original.
   const changePath=schedules+'/change-requests',reviewPath=release+'/change-requests';
