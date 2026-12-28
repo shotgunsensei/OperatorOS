@@ -152,3 +152,11 @@ export function findAudienceLane(slug: string): AudienceLane | undefined {
 export function selectedCoreProduct(value: string | string[] | undefined): CoreProductKey {
   return AUDIENCE_LANES.find(lane => lane.productKey === value)?.productKey ?? 'tradeflowkit';
 }
+
+/** A visitor-controlled email draft, never a submitted lead or entitlement. */
+export function publicInquiry(value?: string | string[]) {
+  const lane = typeof value === 'string' ? AUDIENCE_LANES.find(item => item.productKey === value) : undefined;
+  const product = lane?.product ?? 'OperatorOS';
+  const subject = lane ? `OperatorOS ${product} inquiry` : 'OperatorOS product inquiry';
+  return { product, href: `mailto:john@shotgunninjas.com?subject=${encodeURIComponent(subject)}` };
+}
