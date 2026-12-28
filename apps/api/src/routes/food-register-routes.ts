@@ -18,6 +18,7 @@ import { reconcileOfflineCash,readOfflineCashRecovery } from '../lib/industry/fo
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
+import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
 import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -302,6 +303,7 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   const refundRefusals = {
     REGISTER_REFUND_NOT_FOUND: [404,'The receipt is not available on this drawer.'],
     REGISTER_REFUND_MANAGER_REQUIRED: [403,'Only an authorized manager can record a cash refund.'],
+    REGISTER_REFUND_REQUEST_PENDING:[409,'An assigned cashier requested a refund. A different manager must review that request before recording returned cash.'],
     REGISTER_REFUND_CONFLICT: [409,'This refund reference already has different details.'],
     REGISTER_REFUND_EXCEEDS_RECEIPT: [409,'This exceeds the remaining refundable amount on the receipt.'],
     REGISTER_REFUND_EXCEEDS_DRAWER_CASH: [409,'This drawer does not have enough cash for this refund.'],
@@ -373,6 +375,21 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       return refundSplitEnabled&&s.manager?{...list,splitEvidenceAvailable:true}:list;
     }
     catch(error){return refundFailure(request,reply,error);}
+  });
+  const refundRequestPath=refundPath.replace(/cash-refunds$/,'cash-refund-request');
+  app.get(refundRequestPath,read,async(request,reply)=>{
+    const p=receiptPath.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{return await readCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId);}catch(e){return refundFailure(request,reply,e);}
+  });
+  app.put(refundRequestPath+'/:commandId',{...write,bodyLimit:2048},async(request,reply)=>{
+    const p=receiptPath.extend({commandId:id}).safeParse(request.params),b=cashRefundRequestInput.safeParse(request.body);
+    if(!p.success||!b.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{const out=await createCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return refundFailure(request,reply,e);}
+  });
+  app.put(refundRequestPath+'/:commandId/decision',{...write,bodyLimit:2048},async(request,reply)=>{
+    const p=receiptPath.extend({commandId:id}).safeParse(request.params),b=cashRefundDecisionInput.safeParse(request.body);
+    if(!p.success||!b.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{const out=await decideCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return refundFailure(request,reply,e);}
   });
   const refundIdPath=receiptPath.extend({refundId:id});
   app.put(refundPath+'/:refundId',{...write,bodyLimit:2048},async(request,reply)=>{
