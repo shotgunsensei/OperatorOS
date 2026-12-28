@@ -377,6 +377,7 @@ try {
       'e2e/church-blocker-handoff.spec.ts',
       'e2e/church-resource-turnover.spec.ts',
       'e2e/church-resource-series.spec.ts',
+      'e2e/church-room-reconciliation.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
       'e2e/church-cue-batch.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
