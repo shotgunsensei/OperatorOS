@@ -32,6 +32,9 @@ type Review=Receipt & {description:string;internalNote:string|null;canReturnToRo
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
 type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
+type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
+type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
+const startReviewUpdate='A reviewer has begun reviewing your report.';
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
@@ -110,6 +113,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [batchReviewer,setBatchReviewer]=useState('');
   const [batchConfirmed,setBatchConfirmed]=useState(false);
   const [batchRetry,setBatchRetry]=useState<RoutingBatch|null>(null);
+  const [reviewStartRetry,setReviewStartRetry]=useState<ReviewStartBatch|null>(null);
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
   const returnActive=useRef(false);
@@ -152,7 +156,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   },[load,run]);
 
   function refresh() {
-    setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);
+    setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);setReviewStartRetry(null);
     setSelected(null);setThread(null);setAnnouncement('');
     void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
@@ -289,6 +293,36 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       }
       const next=await load(signal);
       if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
+    });
+  }
+  function startReviewBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(selected||reviewStartRetry||!batchConfirmed||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.assigned??[]).filter(row=>batchSelection.includes(row.id)&&row.status==='received'&&row.update===null);
+    if(rows.length!==batchSelection.length){setError('The selected reports changed. Refresh cases.');return;}
+    commitReviewStart({requestId:crypto.randomUUID(),entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitReviewStart(draft:ReviewStartBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<ReviewStartReceipt>(tenantId,'/review-start-batch'+reference(draft.requestId),signal,'PUT',
+          {entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||!Array.isArray(saved.reviews)||saved.reviews.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.reviews.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1&&
+            row.status==='under_review'&&row.update===startReviewUpdate).length===1))throw new Error('Unconfirmed review batch');
+        setReviewStartRetry(null);setBatchSelection([]);setBatchConfirmed(false);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>saved.reviews.find(changed=>changed.id===row.id)??row)}));
+        setAnnouncement('Review started for '+draft.entries.length+' reports. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setReviewStartRetry(null);setBatchConfirmed(false);setBatchSelection([]);setOverview(null);throw problem;
+        }
+        setReviewStartRetry(draft);
+        throw new CaseError(503,'Could not confirm the start-review batch. Recheck the exact same selected reviews.');
+      }
     });
   }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
@@ -531,8 +565,22 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     {overview&&mode==='reviewer'&&<div style={split}>
       <section style={card} aria-label="Assigned reports">
         {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
-        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)}
-          aria-pressed={selected?.id===row.id} onClick={()=>openReview(row.id)}>{statuses[row.status]} · {row.id}</button>)}
+        {!selected&&!returnRetry&&((overview.assigned?.filter(row=>row.status==='received'&&row.update===null).length??0)>=2||reviewStartRetry)&&
+          <form style={card} aria-label="Begin selected private reviews" onSubmit={startReviewBatch}>
+            <h3 style={{margin:0}}>Start reviewing several new reports</h3>
+            <small>Choose 2–20 reports already assigned to you. Each moves to Under review and shows only this fixed resident update: "{startReviewUpdate}" This does not close any report or notify anyone.</small>
+            {overview.assigned?.filter(row=>row.status==='received'&&row.update===null).map(row=><label key={row.id} style={wrap}>
+              <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||Boolean(reviewStartRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+                onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+              {' '+row.id}
+            </label>)}
+            <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||Boolean(reviewStartRetry)}
+              onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm starting these exact reviews.</label>
+            <button style={buttonStyles.primary} disabled={busy||Boolean(reviewStartRetry)||!batchConfirmed||batchSelection.length<2}>Begin {batchSelection.length} selected reviews</button>
+            {reviewStartRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitReviewStart(reviewStartRetry)}>Recheck same review batch</button>}
+          </form>}
+        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)||Boolean(reviewStartRetry)}
+          aria-pressed={selected?.id===row.id} onClick={()=>{setBatchSelection([]);setBatchConfirmed(false);openReview(row.id);}}>{statuses[row.status]} · {row.id}</button>)}
       </section>
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
