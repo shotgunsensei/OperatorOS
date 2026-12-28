@@ -21,9 +21,9 @@ type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';req
 type RecallReceipt={schemaVersion:1;state:'internal-preparation-recalled';requestId:string;requestVersion:number;documentId:string;
   documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string;recallEventId:string;recalledAt:string};
 type RecallCommand={expectedVersion:number;documentDigest:string;closedEventId:string;reason:string;recallConfirmed:true};
-type TransferCommand={expectedVersion:number;documentDigest:string;officerId:string;reason:string;transferConfirmed:true};
+type TransferCommand={expectedVersion:number;documentDigest:string;officerId:string;reason:string;closedEventId?:string;transferConfirmed:true};
 type TransferReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;revision:number;digest:string;
- officerId:string;reason:string;purpose:string;transferredAt:string};
+ officerId:string;reason:string;purpose:string;transferredAt:string;closedEventId?:string};
 type SourceReplacementCommand={expectedVersion:number;documentDigest:string;latestRevision:number;latestDigest:string;reason:string;replacementConfirmed:true};
 type SourceReplacementReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;previousRevision:number;previousDigest:string;revision:number;digest:string;purpose:string;reason:string;replacedAt:string};
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
@@ -177,7 +177,7 @@ function Desk({tenantId}:{tenantId:string}){
     const successor=`${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
     return receipt?.oldRequestId===source.id&&receipt.oldVersion===body.expectedVersion+1&&receipt.eventId===eventId&&receipt.newRequestId===successor&&
       receipt.documentId===source.documentId&&receipt.revision===source.requestedRevision&&receipt.digest===source.requestedDigest&&
-      receipt.officerId===body.officerId&&receipt.reason===body.reason&&receipt.purpose===source.purpose&&
+      receipt.officerId===body.officerId&&receipt.reason===body.reason&&receipt.purpose===source.purpose&&receipt.closedEventId===body.closedEventId&&
       typeof receipt.transferredAt==='string'&&Number.isFinite(Date.parse(receipt.transferredAt));
   }
   function transferRequest(event:FormEvent<HTMLFormElement>){
@@ -188,9 +188,16 @@ function Desk({tenantId}:{tenantId:string}){
     save({id:source.id,path:'/requests'+ref(source.id)+'/transfers'+ref(eventId),type:'transfer',target:'request',source,eventId,
       body:{expectedVersion:source.version,documentDigest:source.requestedDigest,officerId,reason:String(form.get('reason')??'').trim(),transferConfirmed:true}});
   }
+  function reprepare(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!detail?.canRecallPrepared||detail.request.state!=='closed'||detail.transferCurrentOfficerId===undefined||pending.current||active.current||!globalThis.crypto?.subtle)return;
+    const closed=detail.events.filter(row=>row.state==='closed'),form=new FormData(event.currentTarget),officerId=String(form.get('officer')??'');
+    if(closed.length!==1||form.get('confirm')!=='on'||!officerId||officerId===detail.transferCurrentOfficerId)return;
+    const source=detail.request,eventId=crypto.randomUUID();save({id:source.id,path:'/requests'+ref(source.id)+'/transfers'+ref(eventId),type:'transfer',target:'request',source,eventId,
+      body:{expectedVersion:source.version,documentDigest:source.requestedDigest,closedEventId:closed[0].id,officerId,reason:String(form.get('reason')??'').trim(),transferConfirmed:true}});
+  }
   async function showTransfer(receipt:TransferReceipt,signal:AbortSignal){
     pending.current=null;setRetry(null);setDetail(null);setDoc(null);
-    setNote('Preparation transferred. The old request is withdrawn and the new officer has the same frozen document version. No document was released.');
+    setNote(receipt.closedEventId?'Prior preparation recalled and fresh preparation assigned to another eligible officer. No document was released.':'Preparation transferred. The old request is withdrawn and the new officer has the same frozen document version. No document was released.');
     await load(signal);if(!signal.aborted)await readRequest(receipt.newRequestId,signal);
   }
   function checkTransfer(draft:Extract<Draft,{type:'transfer'}>){
@@ -488,6 +495,12 @@ function Desk({tenantId}:{tenantId:string}){
         <label style={field}>Recall reason<textarea name="reason" minLength={8} maxLength={600} rows={3} required disabled={locked}/></label>
         <label><input type="checkbox" name="confirm" required disabled={locked}/> I authorize recall of this exact internally prepared request, not an external document.</label>
         <button style={buttonStyles.primary} disabled={locked}>Recall prepared request</button>
+      </form>}
+      {detail.canRecallPrepared&&detail.request.state==='closed'&&detail.transferCurrentOfficerId!==undefined&&<form style={field} onSubmit={reprepare} aria-label="Recall and request fresh internal preparation">
+        <h3>Recall and request fresh preparation</h3><p>Recall this internally closed preparation and atomically open a new request for the same exact document and purpose. The original receipt/history stays retained; another current officer must independently prepare the replacement. No external copies or delivery are affected.</p>
+        <label style={field}>Fresh preparation officer<select name="officer" required defaultValue="" disabled={locked}><option value="">Select another eligible officer</option>{overview?.officers.filter(o=>o.id!==detail.transferCurrentOfficerId).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+        <label style={field}>Reason for fresh internal preparation<textarea name="reason" minLength={8} maxLength={600} rows={3} required disabled={locked}/></label><label><input type="checkbox" name="confirm" required disabled={locked}/> I authorize recall and a fresh internal preparation only, not release of a document.</label>
+        <button style={buttonStyles.primary} disabled={locked||!overview?.officers.some(o=>o.id!==detail.transferCurrentOfficerId)}>Recall and assign fresh preparation</button>
       </form>}
       {detail.canDownloadRecallReceipt&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={downloadRecallReceipt}>Download redacted recall receipt</button>}
       {detail.request.state==='closed'&&detail.events.filter(event=>event.state==='closed').length===1&&
