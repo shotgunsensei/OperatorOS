@@ -326,6 +326,7 @@ try {
       'e2e/permit-missing-reference-work-mobile.spec.ts',
       'e2e/pet-renewal-schedule-replacement.spec.ts',
       'e2e/consignor-self-withdrawal.spec.ts',
+      'e2e/consignment-independent-payout-desk.spec.ts',
       'e2e/permit-intake-disposition.spec.ts',
       'e2e/property-ownership-desk.spec.ts',
       'e2e/property-asset-register.spec.ts',
