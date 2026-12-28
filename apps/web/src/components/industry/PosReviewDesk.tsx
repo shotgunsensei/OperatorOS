@@ -26,6 +26,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   return <div style={box}>
     <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit}/>
     <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit}/>
+    <PosSaleBatch key={source.id+':refund:'+source.version} source={source} ops={ops} canEdit={canEdit} refund/>
     <p>Reviewed mapping: {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?
       (data.sourceProfile==='item_detail'?'Item detail, transaction + SKU':'Item detail, exact line references'):'Normalized POS CSV v1'} (USD).
       Match the source SHA-256 before locating these row numbers in the export. Raw keys, SKUs and the source file are not stored.</p>
