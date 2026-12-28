@@ -11,6 +11,7 @@ import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
+import { ConstructionWarrantyResolutionWork } from './ConstructionWarrantyResolutionWork';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
@@ -68,6 +69,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
   const [showCallbackDaily,setShowCallbackDaily]=useState(false);
+  const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
@@ -231,6 +233,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
           onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
         {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
@@ -247,6 +250,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
     {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showPreinspectionDaily&&canManage&&<ConstructionPreinspectionDailyReview key={'prep-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite}

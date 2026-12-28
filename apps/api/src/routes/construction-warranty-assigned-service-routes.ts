@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -47,6 +47,24 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
     return {...p,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r)};
   };
+  const daily='/v1/modules/'+slug+'/warranty-resolution-work';
+  const dailyInput=z.object({requestId:uuid,items:z.array(claim.extend({visitId:uuid,requestId:uuid,expectedClaimVersion:version,expectedVisitVersion:version}).strict()).min(2).max(20)}).strict();
+  const dailyScope=(r:FastifyRequest)=>r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Callback resolution work unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listDailyWarrantyResolution(a.tenantContext.tenantId,a.user.id,true);}catch(e){return failure(reply,e);}
+  });
+  app.post(daily+'/review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+   const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Callback resolution work unavailable.'});
+   const b=dailyInput.safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await reviewDailyWarrantyResolution(a.tenantContext.tenantId,a.user.id,true,b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(daily+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+   const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Callback resolution work unavailable.'});
+   const b=z.object({input:dailyInput,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyDailyWarrantyResolution(a.tenantContext.tenantId,a.user.id,true,b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=claim.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
     try{return reply.send({visits:await listWarrantyService(scope(r,p.data))});}catch(e){return failure(reply,e);}

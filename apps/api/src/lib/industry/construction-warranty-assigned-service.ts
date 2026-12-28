@@ -259,8 +259,9 @@ function storedResolution(row:Row){
 /** Record an internal callback closure from already accepted repair evidence, never coverage. */
 export async function resolveWarrantyFromVisit(s:Scope,id:string,c:Resolve){
   if(!s.manager)throw new WarrantyServiceError(403,'A manager must resolve this callback from reviewed service.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return resolveWarrantyFromVisitLocked(tx,s,id,c);});
+}
+async function resolveWarrantyFromVisitLocked(tx:Tx,s:Scope,id:string,c:Resolve){
     const source=await claim(tx,s),v=await visit(tx,s,id);
     const commandDigest=resolutionFingerprint(JSON.stringify(c));
     const [prior]=await tx.select().from(items).where(and(resolutionScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
@@ -293,7 +294,94 @@ export async function resolveWarrantyFromVisit(s:Scope,id:string,c:Resolve){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:resolutionType,entityId:receipt.id,
       action:'permit_warranty_callback_resolved_from_service',metadata:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,version:updated.version}});
     return {receipt:storedResolution(receipt),replayed:false};
-  });
+}
+
+type DailyResolutionItem={projectId:string;claimId:string;visitId:string;expectedClaimVersion:number;expectedVisitVersion:number;requestId:string};
+type DailyResolution={requestId:string;items:DailyResolutionItem[]};
+const dailyResolutionType='construction_warranty_daily_resolution_batch_v1';
+async function verifyDailyResolutionManager(s:Scope){
+ if(!s.manager)throw new WarrantyServiceError(403,'An independent manager resolves current accepted callbacks.');
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return access.accessLevel;
+}
+async function checkDailyManager(tx:Tx,s:Scope,level:string){
+ const [m]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+  .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+ if(!m||m.role==='viewer'||!(level==='manager'||['owner','admin'].includes(m.role)))throw missing();
+}
+async function dailyResolutionSource(tx:Tx,s:Scope,visitId:string){
+ const source=await claim(tx,s),v=await visit(tx,s,visitId),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
+  .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+ if(!['reported','scheduled'].includes(source.status)||latest?.id!==v.id||v.status!=='accepted'||typeof v.data.proofReference!=='string'||!v.data.proofReference||
+  typeof v.data.ackReference!=='string'||!v.data.ackReference||v.data.acceptedBy===v.data.assigneeId||v.data.assigneeId===s.actorId||!v.data.acceptedAt||!v.data.acceptedBy)throw blocked('Use the current latest independently accepted visit and exact open callback.');
+ const [used]=await tx.select({id:items.id}).from(items).where(and(resolutionScope(s),sql`${items.data}->>'visitId'=${v.id}`)).limit(1);
+ if(used)throw blocked('This accepted visit already resolved a prior callback edition.');
+ return {claimId:s.claimId,projectId:s.projectId,claimTitle:source.title,claimVersion:source.version,due:source.data.due,visitId:v.id,visitVersion:v.version,
+  proofReference:v.data.proofReference,ackReference:v.data.ackReference,ackDate:v.data.ackDate,acceptedAt:v.data.acceptedAt,
+  proofSha256:resolutionFingerprint(JSON.stringify([v.id,v.version,v.data.proofReference,v.data.proofSubmittedAt,v.data.ackReference,v.data.ackDate,v.data.acceptedBy,v.data.acceptedAt]))};
+}
+export async function listDailyWarrantyResolution(tenantId:string,actorId:string,manager:boolean){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const candidate=await tx.execute<{projectId:string;projectTitle:string;claimId:string;visitId:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",v.id AS "visitId" FROM module_workflow_items c
+   JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   JOIN LATERAL(SELECT x.id,x.status,x.data FROM module_workflow_items x WHERE x.tenant_id=c.tenant_id AND x.module_slug=c.module_slug
+    AND x.item_type=${type} AND x.deleted_at IS NULL AND x.data->>'projectId'=p.id::text AND x.data->>'claimId'=c.id::text ORDER BY x.created_at DESC,x.id DESC LIMIT 1)v ON v.status='accepted'
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.deleted_at IS NULL AND c.status IN ('reported','scheduled')
+    AND v.data->>'assigneeId'<>${actorId}
+   ORDER BY c.data->>'due',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const x of candidate.rows.slice(0,100)){try{work.push({...await dailyResolutionSource(tx,{...s,projectId:x.projectId,claimId:x.claimId},x.visitId),projectTitle:x.projectTitle});}
+   catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}}
+  return {work,truncated:candidate.rows.length>100,unverified};
+ });
+}
+async function dailyResolutionReview(tx:Tx,s:Scope,input:DailyResolution){
+ if(input.items.length<2||input.items.length>20||new Set(input.items.map(r=>r.claimId)).size!==input.items.length||new Set(input.items.map(r=>r.requestId)).size!==input.items.length)
+  throw blocked('Select two to twenty distinct open callbacks and original request identities.');
+ const facts=[];
+ for(const r of input.items){
+  const q=await dailyResolutionSource(tx,{...s,projectId:r.projectId,claimId:r.claimId},r.visitId);
+  if(q.claimVersion!==r.expectedClaimVersion||q.visitVersion!==r.expectedVisitVersion)throw blocked('An exact current callback or accepted visit changed.');
+  facts.push(q);
+ }
+ return {facts,sha256:resolutionFingerprint(JSON.stringify({input,facts}))};
+}
+export async function reviewDailyWarrantyResolution(tenantId:string,actorId:string,manager:boolean,input:DailyResolution){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);return dailyResolutionReview(tx,s,input);});
+}
+export async function applyDailyWarrantyResolution(tenantId:string,actorId:string,manager:boolean,input:DailyResolution,expectedSha256:string){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const inputSha256=resolutionFingerprint(JSON.stringify({input,expectedSha256}));
+  const prior=await tx.select().from(items).where(and(rootScope(s),eq(items.itemType,dailyResolutionType),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||resolutionFingerprint(payload)!==r.data.sha256)throw blocked('The exact original callback resolution batch could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.requestId!==input.requestId||receipt.expectedSha256!==expectedSha256||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.items.length)throw blocked('The exact original callback resolution batch could not be verified.');
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const current=await dailyResolutionReview(tx,s,input);
+  if(current.sha256!==expectedSha256)throw blocked('The exact reviewed accepted service evidence changed.');
+  const resolved=[];
+  for(const r of input.items){
+   const scope={...s,projectId:r.projectId,claimId:r.claimId};
+   const result=await resolveWarrantyFromVisitLocked(tx,scope,r.visitId,{requestId:r.requestId,expectedClaimVersion:r.expectedClaimVersion,expectedVisitVersion:r.expectedVisitVersion});
+   if(result.replayed||result.receipt.visitId!==r.visitId||result.receipt.claimVersion!==r.expectedClaimVersion+1)throw blocked('The exact native resolution receipt could not be verified.');
+   resolved.push({projectId:r.projectId,claimId:r.claimId,requestId:r.requestId,...result.receipt});
+  }
+  const receipt={requestId:input.requestId,inputSha256,expectedSha256,items:resolved},payload=JSON.stringify(receipt);
+  const [saved]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:dailyResolutionType,title:'Daily independently accepted callback resolution',status:'recorded',createdByUserId:actorId,
+   data:{requestId:input.requestId,inputSha256,payload,sha256:resolutionFingerprint(payload)}}).returning();
+  if(!saved)throw blocked('Exact callback resolution batch receipt not confirmed.');
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
 }
 
 const holdType='construction_warranty_service_handback_hold_v1';
