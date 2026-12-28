@@ -5,7 +5,7 @@ import {
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
-import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
+import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
@@ -293,6 +293,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review,canWriteQuickPick(request));
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root+'/:stationId/availability-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=registerAvailabilityBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    if(tenantContext.viaPlatformRole)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Native manager access is required.'});
+    try{const out=await setRegisterAvailabilityBatch(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data,tenantModuleAccessLevel==='manager');return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root+'/:stationId/availability/:itemId',write,async(request,reply)=>{
     if (!manager(request)) return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});
