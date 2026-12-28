@@ -73,12 +73,16 @@ export async function readNativePosCaps(s:Scope){
   return {...current,stopId:s.stop,stationId:s.station,activationEnabled:nativePosCapsEnabled(),caps};
  });
 }
-export async function activateNativePosCap(s:Scope,commandId:string,input:Input){
+async function lockNativePosScope(tx:Tx,s:Scope){
  if(!s.manager)throw refuse('NATIVE_POS_CAP_SCOPE');
- return db.transaction(async tx=>{
-  await readLockedPickupCapacity(tx,s,true);
-  await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenant}
+ await readLockedPickupCapacity(tx,s,true);
+ await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenant}
    AND id=${s.station} FOR NO KEY UPDATE`);
+}
+export async function activateNativePosCap(s:Scope,commandId:string,input:Input){
+ return db.transaction(async tx=>{await lockNativePosScope(tx,s);return activateNativePosCapInTransaction(tx,s,commandId,input);});
+}
+async function activateNativePosCapInTransaction(tx:Tx,s:Scope,commandId:string,input:Input,replayOnly=false){
   const prior=(await tx.execute<Stored>(sql`SELECT ${capFields} FROM food_native_pos_stock_caps WHERE tenant_id=${s.tenant} AND id=${commandId}::uuid`)).rows[0];
   if(prior){
    const value=capWire(prior);
@@ -86,6 +90,7 @@ export async function activateNativePosCap(s:Scope,commandId:string,input:Input)
     value.planRevision!==input.planRevision||value.quantity!==input.quantity||value.windowStart!==input.windowStart||value.windowEnd!==input.windowEnd)throw refuse('NATIVE_POS_CAP_CONFLICT');
    return {created:false,value};
   }
+  if(replayOnly)throw refuse('NATIVE_POS_CAP_CONFLICT');
   if(!nativePosCapsEnabled())throw refuse('NATIVE_POS_CAP_DISABLED');
   const current=await basis(tx,s);
   if(current.menuId!==input.menuId||current.planRevision!==input.planRevision||current.windowStart!==input.windowStart||current.windowEnd!==input.windowEnd||
@@ -110,7 +115,6 @@ export async function activateNativePosCap(s:Scope,commandId:string,input:Input)
    ON CONFLICT DO NOTHING RETURNING ${capFields}`)).rows[0];
   if(!saved)throw refuse('NATIVE_POS_CAP_CONFLICT');
   return {created:true,value:capWire(saved)};
- });
 }
 const adjustmentKind='private_food_native_pos_cap_adjustment_v1';
 const uid=z.string().uuid(),quantity=z.number().int().min(0).max(10000),hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -172,14 +176,14 @@ export async function readNativePosCapAdjustment(s:Scope,capId:string){
  return db.transaction(async tx=>{await readLockedPickupCapacity(tx,s,false);return adjustmentBasis(tx,s,await exactCap(tx,s,capId));});
 }
 export async function adjustNativePosCap(s:Scope,capId:string,commandId:string,input:AdjustmentInput){
- if(!s.manager)throw refuse('NATIVE_POS_CAP_SCOPE');
- return db.transaction(async tx=>{
-  await readLockedPickupCapacity(tx,s,true);
-  await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenant} AND id=${s.station} FOR NO KEY UPDATE`);
+ return db.transaction(async tx=>{await lockNativePosScope(tx,s);return adjustNativePosCapInTransaction(tx,s,capId,commandId,input);});
+}
+async function adjustNativePosCapInTransaction(tx:Tx,s:Scope,capId:string,commandId:string,input:AdjustmentInput,replayOnly=false){
   const c=await exactCap(tx,s,capId);
   const prior=(await tx.execute<AdjustmentRow>(sql`SELECT ${adjustmentFields} FROM module_workflow_items WHERE ${adjustmentScope(s.tenant)} AND id=${commandId}`)).rows[0];
   if(prior){const a=wireAdjustment(prior);if(a.capId!==capId||a.stationId!==s.station||a.stopId!==s.stop||a.actorId!==s.actor||a.basis!==input.basis||
     a.direction!==input.direction||a.units!==input.units||a.reason!==input.reason)throw refuse('NATIVE_POS_CAP_CONFLICT');return {created:false,value:a};}
+  if(replayOnly)throw refuse('NATIVE_POS_CAP_CONFLICT');
   if(!nativePosCapsEnabled())throw refuse('NATIVE_POS_CAP_DISABLED');
   const before=await adjustmentBasis(tx,s,c);
   if(!before.adjustmentEnabled||before.basis!==input.basis)throw refuse('NATIVE_POS_CAP_ADJUSTMENT_CHANGED');
@@ -194,6 +198,70 @@ export async function adjustNativePosCap(s:Scope,capId:string,commandId:string,i
     VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${adjustmentKind},'Private native stock limit adjustment','recorded',${JSON.stringify(data)}::jsonb,1)
     ON CONFLICT DO NOTHING RETURNING ${adjustmentFields}`)).rows[0];
   if(!saved)throw refuse('NATIVE_POS_CAP_CONFLICT');return {created:true,value:wireAdjustment(saved)};
+}
+
+/** Bulk actions keep the original native per-item rows and admission lock.
+ * A private immutable batch reference ties all child IDs to one reviewed command. */
+const batchKind='private_food_native_pos_cap_batch_v1';
+export const nativePosCapBatchInput=nativePosCapInput.omit({itemId:true,quantity:true}).extend({
+  items:z.array(z.object({itemId:item,quantity}).strict()).min(2).max(20)
+    .refine(v=>new Set(v.map(i=>i.itemId)).size===v.length).transform(v=>[...v].sort((a,b)=>a.itemId.localeCompare(b.itemId)))
+}).strict();
+export const nativePosAdjustmentBatchInput=z.object({confirmed:z.literal(true),reason:nativePosCapAdjustmentInput.shape.reason,
+  items:z.array(nativePosCapAdjustmentInput.pick({basis:true,direction:true,units:true}).extend({capId:uid}).strict()).min(2).max(20)
+    .refine(v=>new Set(v.map(i=>i.capId)).size===v.length).transform(v=>[...v].sort((a,b)=>a.capId.localeCompare(b.capId)))
+}).strict();
+const batchDoc=z.object({stationId:uid,stopId:uid,actorId:uid,operation:z.enum(['activate','adjust']),inputHash:hash,
+  childIds:z.array(uid).min(2).max(20),recordedAt:instant}).strict();
+const childId=(s:Scope,batchId:string,operation:'activate'|'adjust',key:string)=>{
+ const bytes=createHash('sha256').update(JSON.stringify(['food-native-pos-cap-batch-v1',s.tenant,s.station,s.stop,s.actor,batchId,operation,key])).digest().subarray(0,16);
+ bytes[6]=(bytes[6]&15)|80;bytes[8]=(bytes[8]&63)|128;
+ const h=bytes.toString('hex');return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
+};
+async function readBatch(tx:Tx,s:Scope,id:string,operation:'activate'|'adjust',input:unknown,children:string[]){
+ const inputHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+ const row=(await tx.execute<AdjustmentRow>(sql`SELECT ${adjustmentFields} FROM module_workflow_items
+   WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL AND id=${id}`)).rows[0];
+ if(row){
+  const parsed=batchDoc.safeParse(row.data);
+  if(!parsed.success||row.status!=='recorded'||row.version!==1||row.actorId!==s.actor||parsed.data.actorId!==s.actor||
+    parsed.data.stopId!==s.stop||parsed.data.stationId!==s.station||parsed.data.operation!==operation||parsed.data.inputHash!==inputHash||
+    JSON.stringify(parsed.data.childIds)!==JSON.stringify(children))throw refuse('NATIVE_POS_CAP_CONFLICT');
+  return {replay:true,data:parsed.data};
+ }
+ return {replay:false,data:{stationId:s.station,stopId:s.stop,actorId:s.actor,operation,inputHash,childIds:children,recordedAt:new Date().toISOString()}};
+}
+async function persistBatch(tx:Tx,s:Scope,id:string,data:z.infer<typeof batchDoc>){
+ const saved=(await tx.execute<AdjustmentRow>(sql`INSERT INTO module_workflow_items
+   (id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+   VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private native stock allowance batch','recorded',${JSON.stringify(data)}::jsonb,1)
+   ON CONFLICT DO NOTHING RETURNING ${adjustmentFields}`)).rows[0];
+ if(!saved)throw refuse('NATIVE_POS_CAP_CONFLICT');
+}
+export async function activateNativePosCapBatch(s:Scope,id:string,input:z.infer<typeof nativePosCapBatchInput>){
+ return db.transaction(async tx=>{
+  await lockNativePosScope(tx,s);
+  const children=input.items.map(row=>childId(s,id,'activate',row.itemId)),batch=await readBatch(tx,s,id,'activate',input,children);
+  const {items,...common}=input,caps=[];
+  for(const [index,row] of items.entries()){
+   const result=await activateNativePosCapInTransaction(tx,s,children[index],{...common,...row},batch.replay);
+   if(result.created===batch.replay)throw refuse('NATIVE_POS_CAP_CONFLICT');caps.push(result.value);
+  }
+  if(!batch.replay)await persistBatch(tx,s,id,batch.data);
+  return {created:!batch.replay,value:{batchId:id,stopId:s.stop,stationId:s.station,recordedAt:batch.data.recordedAt,caps}};
+ });
+}
+export async function adjustNativePosCapBatch(s:Scope,id:string,input:z.infer<typeof nativePosAdjustmentBatchInput>){
+ return db.transaction(async tx=>{
+  await lockNativePosScope(tx,s);
+  const children=input.items.map(row=>childId(s,id,'adjust',row.capId)),batch=await readBatch(tx,s,id,'adjust',input,children),adjustments=[];
+  for(const [index,row] of input.items.entries()){
+   const {capId,...change}=row;
+   const result=await adjustNativePosCapInTransaction(tx,s,capId,children[index],{...change,reason:input.reason,confirmed:true},batch.replay);
+   if(result.created===batch.replay)throw refuse('NATIVE_POS_CAP_CONFLICT');adjustments.push(result.value);
+  }
+  if(!batch.replay)await persistBatch(tx,s,id,batch.data);
+  return {created:!batch.replay,value:{batchId:id,stopId:s.stop,stationId:s.station,recordedAt:batch.data.recordedAt,adjustments}};
  });
 }
 
