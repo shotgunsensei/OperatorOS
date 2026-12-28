@@ -1,3 +1,4 @@
+import { withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import {exactManagedInventoryNumber} from '../lib/callcommand-managed-reconciliation.js';
 import {setupOrderView,setupLookupKey} from '../lib/callcommand-setup-order-view.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -1859,15 +1860,16 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         throw new CallCommandCommercialError('connectionType is invalid', 'CALLCOMMAND_NUMBER_CONNECTION_TYPE_INVALID');
       }
       const profileId = optionalId(value.profileId, 'profileId');
+      const created=await withCallCommandRoutingLock(tenant(request),async tx=>{
       if (profileId) {
-        const profile = await db.execute(sql`
+        const profile = await tx.execute(sql`
           SELECT id FROM callcommand_profiles
           WHERE tenant_id=${tenant(request)} AND id=${profileId} AND product_mode='general'
             AND status='active' AND deleted_at IS NULL LIMIT 1
         `);
         if (!profile.rows[0]) throw new CallCommandCommercialError('The selected receptionist was not found', 'CALLCOMMAND_PROFILE_NOT_FOUND', 404);
       }
-      const created = await db.execute(sql`
+      return tx.execute(sql`
         INSERT INTO callcommand_channels(
           tenant_id,created_by_user_id,name,phone_e164,timezone,consent_script,
           recording_enabled,status,business_hours,live_behavior,after_hours_behavior,
@@ -1882,6 +1884,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           'byon',${connectionType},'pending','general','pending','unknown',${`BYON_${connectionType.toUpperCase()}_SETUP_REQUIRED`}
         ) RETURNING *
       `);
+      });
       const channel = created.rows[0] as Row;
       await activity(request, 'callcommand.number.connection_plan.created', 'channel', String(channel.id), 'Created an existing-number connection plan without claiming provider activation', { connectionType });
       return reply.code(201).send({
@@ -2548,6 +2551,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       `);
       const current = loaded.rows[0] as Row | undefined;
       if (!current) throw new CallCommandCommercialError('Receptionist was not found', 'CALLCOMMAND_PROFILE_NOT_FOUND', 404);
+      if (String(current.product_mode)==='general' && (current.status==='archived'||value.status!==undefined&&value.status!==current.status)) {
+        throw new CallCommandCommercialError('Use the saved receptionist archive control to retire an unused configuration.', 'CALLCOMMAND_PROFILE_LIFECYCLE_CONTROL', 409);
+      }
 
       const intakeFields = value.intakeSchema === undefined && value.intakeFields === undefined
         ? current.intake_fields
@@ -2596,7 +2602,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           409,
         );
       }
-      const updated = await db.transaction(async tx => {
+      const updated = await withCallCommandRoutingLock(tenant(request), async tx => {
+        const fresh = await tx.execute(sql`SELECT status,version FROM callcommand_profiles WHERE tenant_id=${tenant(request)} AND id=${profileId} AND deleted_at IS NULL FOR UPDATE`);
+        if (!fresh.rows[0]||fresh.rows[0].status==='archived'||Number(fresh.rows[0].version)!==Number(current.version)) throw new CallCommandCommercialError('The receptionist changed. Refresh and review again.', 'CALLCOMMAND_PROFILE_VERSION_CONFLICT', 409);
         if (value.isDefault === true) {
           await tx.execute(sql`UPDATE callcommand_profiles SET is_default=FALSE,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id<>${profileId}`);
         }

@@ -1,7 +1,8 @@
 'use client';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
+import {assignableLine,lineLabel} from './CallCommandRoutingControls';
 const root='/api/modules/callcommand-ai/product/ticket-routing';
 const options=[['none','Choose manually / no preferred destination'],['techdeck','TechDeck support ticket'],['tradeflowkit','TradeFlowKit service job'],['pulsedesk','PulseDesk operations request'],['email','External ticket intake by email'],['webhook','External ticket intake by signed HTTPS API']] as const;
 export type TicketDestination=typeof options[number][0];
@@ -17,23 +18,51 @@ type CallerIdentity={outcome:string;name:string|null;email:string|null;company:s
 const external=(v:unknown)=>v==='email'||v==='webhook';
 async function request(tenant:string,path:string,method='GET',body?:object,signal?:AbortSignal){if(getActiveTenantId()!==tenant)throw new Error('Select this organization again.');const r=await fetch(root+path,{method,credentials:'same-origin',cache:'no-store',signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});const value=await r.json();if(!r.ok)throw Object.assign(new Error(typeof value.error==='string'?value.error:'Ticket route unavailable.'),{status:r.status});return value;}
 function configValid(c:Config){return !!c&&Number.isSafeInteger(c.revision)&&c.revision>=0&&validDestination(c.destination);}
-export function TicketRoutingSettings({flows,canAdmin}:{flows:Flow[];canAdmin:boolean}){
- const tenant=getActiveTenantId()??'',published=flows.filter(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion));
- const [selection,setSelection]=useState(''),chosen=published.find(f=>f.id===selection),key=chosen?chosen.id+'/'+chosen.activeVersion:'';
- return <section aria-label="Preferred ticket destination" style={panel}><h3 style={{margin:0}}>Preferred ticket destination</h3><p style={{margin:0}}>Choose where reviewed calls should become work. Saves a preference for the exact published workflow revision; nothing is created or sent automatically.</p>{!canAdmin?<p>An organization administrator can set this preference.</p>:<><label>Published workflow<select value={selection} style={field} onChange={e=>setSelection(e.target.value)}><option value="">Choose published workflow</option>{published.map(f=><option key={f.id} value={f.id}>{f.name??'Workflow'} · revision {f.activeVersion}</option>)}</select></label>{key&&tenant&&<TicketRouteEditor key={tenant+':'+key} tenant={tenant} flowId={chosen!.id} flowVersion={chosen!.activeVersion!}/>}</>}</section>;
+export function TicketRoutingSettings({flows,lines,canAdmin}:{flows:Flow[];lines:Record<string,any>[];canAdmin:boolean}){
+ const tenant=getActiveTenantId()??'',published=flows.filter(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&Number(f.activeVersion)>0);
+ const eligible=lines.filter(assignableLine);
+ const [selection,setSelection]=useState(''),line=eligible.find(f=>f.id===selection)??(eligible.length===1?eligible[0]:undefined);
+ const chosen=published.find(f=>f.id===line?.activeFlowId),key=chosen?chosen.id+'/'+chosen.activeVersion:'';
+ return <section aria-label="Preferred ticket destination" style={panel}>
+  <h3 style={{margin:0}}>Preferred ticket destination</h3>
+  <p style={{margin:0}}>Choose the phone line first. The preference belongs to its exact published workflow revision and applies to all lines using that same revision. A technician still reviews the call before creating or sending work.</p>
+  {!canAdmin?<p>An organization administrator can set this preference.</p>:<>
+   <label>Phone line for ticket routing<select value={line?.id??''} style={field} onChange={e=>setSelection(e.target.value)}><option value="">Choose phone line</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)} — {published.find(f=>f.id===l.activeFlowId)?.name??'No published assignment'}</option>)}</select></label>
+   {line&&!chosen&&<p role="status">This phone line has no assigned published workflow. Save a workflow assignment first.</p>}
+   {chosen&&key&&tenant&&<><p style={{margin:0}}><strong>Current workflow:</strong> {chosen.name??'Workflow'} · published revision {chosen.activeVersion}</p><TicketRouteEditor key={tenant+':'+key} tenant={tenant} flowId={chosen.id} flowVersion={chosen.activeVersion!}/></>}
+  </>}
+ </section>;
 }
 function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flowId:string;flowVersion:number}){
- const [config,setConfig]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [config,setConfig]=useState<Config|null>(null),[saved,setSaved]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const ctl=useRef<AbortController|null>(null),path='/flows/'+encodeURIComponent(flowId)+'/'+flowVersion;
- useEffect(()=>()=>ctl.current?.abort(),[]);
- async function run(save=false){if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
-  try{const data=await request(tenant,path,save?'PUT':'GET',save&&config?{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null}:undefined,c.signal);
-   if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration))throw new Error('Could not verify this workflow revision.');setConfig(data.configuration);if(!save)setEndpoints(Array.isArray(data.endpoints)?data.endpoints:[]);if(save)setNote('Preferred destination saved. No ticket or message was created.');
-  }catch(e){if(!c.signal.aborted){setConfig(null);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
- return <div style={{display:'grid',gap:8}}><button type="button" style={button} disabled={busy} onClick={()=>void run()}>Load destination settings</button>{config&&<><label>Where should reviewed ticket requests go?<select style={field} value={config.destination} disabled={busy} onChange={e=>{const d=e.target.value;if(validDestination(d))setConfig({...config,destination:d,email:null,endpointId:null,endpointVersion:null});}}>{options.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-  {config.destination==='email'&&<label>External ticket intake email<input type="email" style={field} value={config.email??''} onChange={e=>setConfig({...config,email:e.target.value})}/></label>}
-  {config.destination==='webhook'&&<><label>Approved signed API endpoint<select style={field} value={config.endpointId??''} onChange={e=>{const ep=endpoints.find(x=>x.id===e.target.value);setConfig({...config,endpointId:ep?.id??null,endpointVersion:ep?.version??null});}}><option value="">Choose endpoint</option>{endpoints.map(e=><option key={e.id} value={e.id}>{e.label} ({e.host})</option>)}</select></label><small>Configure a tenant CallCommand signed HTTPS endpoint for event <code>callcommand.ticket.requested.v1</code> in the shared integration settings first. No arbitrary URL, API key or credentials here.</small></>}
-  <button type="button" style={primary} disabled={busy||(config.destination==='email'&&!config.email?.includes('@'))||(config.destination==='webhook'&&!config.endpointId)} onClick={()=>void run(true)}>Save preferred ticket destination</button></>}{note&&<p role="status">{note}</p>}</div>;
+ const load=useCallback(async()=>{
+  if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setConfig(null);setSaved(null);setNote('');
+  try{const data=await request(tenant,path,'GET',undefined,c.signal);
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration))throw new Error('Could not verify this workflow revision.');
+   setConfig(data.configuration);setSaved(data.configuration);setEndpoints(Array.isArray(data.endpoints)?data.endpoints:[]);
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Could not verify ticket route.');}
+  finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}
+ },[tenant,path,flowId,flowVersion]);
+ useEffect(()=>{void load();return()=>{ctl.current?.abort();ctl.current=null;};},[load]);
+ async function save(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
+  try{const data=await request(tenant,path,'PUT',{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null},c.signal);
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||data.configuration.destination!==config.destination)throw new Error('Could not verify this saved ticket destination.');
+   setConfig(data.configuration);setSaved(data.configuration);setNote('Preferred destination saved. No ticket or message was created.');
+  }catch(e){if(!c.signal.aborted){setConfig(null);setSaved(null);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
+ const label=(d:TicketDestination)=>options.find(x=>x[0]===d)?.[1];
+ const changed=!!config&&!!saved&&JSON.stringify(config)!==JSON.stringify(saved);
+ const select=(d:TicketDestination)=>{if(config)setConfig({...config,destination:d,email:d===saved?.destination?saved.email:null,endpointId:d===saved?.destination?saved.endpointId:null,endpointVersion:d===saved?.destination?saved.endpointVersion:null});};
+ return <div style={{display:'grid',gap:8,minWidth:0}}>
+  {saved?<div style={{...cardStyle,padding:10,overflowWrap:'anywhere'}}><strong>Current saved destination: {label(saved.destination)}</strong>{saved.destination==='email'&&<div>{saved.email}</div>}{saved.destination==='webhook'&&<div>{endpoints.find(e=>e.id===saved.endpointId&&e.version===saved.endpointVersion)?.label??'Saved endpoint is unavailable or changed'}</div>}</div>:busy?<p role="status">Loading current ticket destination…</p>:<button type="button" style={button} onClick={()=>void load()}>Reload destination settings</button>}
+  {config&&<><label>Where should reviewed ticket requests go?<select style={field} value={config.destination} disabled={busy} onChange={e=>{if(validDestination(e.target.value))select(e.target.value);}}>{options.map(([id,text])=><option key={id} value={id}>{text}</option>)}</select></label>
+   <small>{config.destination==='none'?'Choose a destination when reviewing a call.':external(config.destination)?'External delivery requires a separate review and confirmation.':'A native OperatorOS app; its existing access and review requirements still apply.'}</small>
+   {config.destination==='email'&&<label>External ticket intake email<input type="email" style={field} disabled={busy} value={config.email??''} onChange={e=>setConfig({...config,email:e.target.value})}/></label>}
+   {config.destination==='webhook'&&<><label>Approved signed API endpoint<select style={field} disabled={busy} value={endpoints.some(e=>e.id===config.endpointId&&e.version===config.endpointVersion)?config.endpointId??'':''} onChange={e=>{const ep=endpoints.find(x=>x.id===e.target.value);setConfig({...config,endpointId:ep?.id??null,endpointVersion:ep?.version??null});}}><option value="">Choose endpoint</option>{endpoints.map(e=><option key={e.id} value={e.id}>{e.label} ({e.host})</option>)}</select></label><small>Configure a tenant CallCommand signed HTTPS endpoint for event <code>callcommand.ticket.requested.v1</code> in the shared integration settings first. No arbitrary URL, API key or credentials here.</small></>}
+   <button type="button" style={primary} disabled={busy||!changed||(config.destination==='email'&&!config.email?.includes('@'))||(config.destination==='webhook'&&!endpoints.some(ep=>ep.id===config.endpointId&&ep.version===config.endpointVersion))} onClick={()=>void save()}>Save preferred ticket destination</button></>}
+  {note&&<p role="status">{note}</p>}
+ </div>;
 }
 export function TicketRouteChoice({callId,canWrite,summary,onChoice}:{callId:string;canWrite:boolean;summary:string;onChoice:(value:TicketDestination|'lead'|'all')=>void}){
  const tenant=getActiveTenantId()??'',[preference,setPreference]=useState<{sourceVersion:string;destination:TicketDestination;canExternalReview:boolean;callerIdentity?:CallerIdentity|null}|null>(null),[choice,setChoice]=useState<TicketDestination|'lead'|'all'>('all'),[message,setMessage]=useState('');
