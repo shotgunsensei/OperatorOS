@@ -1,0 +1,155 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
+import {Refusal,verifyCurrentManager} from './pet-owner-report-routes.js';
+import {activePetWorker} from '../lib/industry/pet-workers.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import {hitsTrainingTarget} from '../lib/industry/pet-training-progress.js';
+import {canonicalPetHomeworkVideo} from '../lib/industry/pet-homework-policy.js';
+import type {TenantContext} from '../lib/tenant-auth.js';
+
+const slug='pet-service-manager',kind='industry_v1:private_training_followup_plan',ackKind='industry_v1:private_training_followup_ack';
+const id=z.string().uuid(),v=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/);
+const visitKey=z.object({visitId:id,visitVersion:v}).strict(),query=visitKey.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
+const selection=visitKey.extend({goalId:id,goalVersion:v,action:z.enum(['repeat_goal','refine_practice','prepare_achievement_review']),homeworkId:id.nullable(),homeworkVersion:v.nullable()}).strict();
+const commit=selection.extend({requestId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const ack=visitKey.extend({planId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Selection=z.infer<typeof selection>;type Actor={tenantId:string;userId:string;manager:boolean};
+const date=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+const instant=(s:unknown):s is string=>typeof s==='string'&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
+const str=(s:unknown,n:number):s is string=>typeof s==='string'&&!!s.trim()&&s.length<=n;
+const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const scope=(tenant:string,kind:string)=>and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,kind),isNull(items.deletedAt));
+const missing=()=>new Refusal(404,'Exact training follow-up or authorization not found.');
+const changed=()=>new Refusal(409,'Training visit, goal, reviewed measurement, practice, staff or prior plan changed. Review the current plan again.');
+async function native(tx:Tx,tenant:string,kind:string,rowId:string){
+ const [row]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:'+kind),eq(items.id,rowId))).limit(1).for('share');
+ if(!row)throw missing();return row;
+}
+async function assigned(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
+ const visit=await native(tx,a.tenantId,'service_booking',p.visitId);
+ if(visit.version!==p.visitVersion||visit.status!=='booked'||visit.data.serviceType!=='training'||!date(visit.data.date)||!id.safeParse(visit.data.petId).success||!id.safeParse(visit.data.workerQualificationId).success)throw missing();
+ const pet=await native(tx,a.tenantId,'pet_profile',String(visit.data.petId));
+ if(pet.status!=='active'||!id.safeParse(pet.data.householdId).success)throw missing();
+ const house=await native(tx,a.tenantId,'household',String(pet.data.householdId));
+ const qualification=await native(tx,a.tenantId,'worker_qualification',String(visit.data.workerQualificationId));
+ const worker=qualification.data.workerId;
+ const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`);
+ const today=clock.rows[0]?.today;
+ if(house.status!=='active'||!date(today)||visit.data.date<today||qualification.status!=='qualified'||!id.safeParse(worker).success||
+  !date(qualification.data.effectiveFrom)||!date(qualification.data.validThrough)||qualification.data.effectiveFrom>today||qualification.data.validThrough<visit.data.date||
+  !await activePetWorker(tx,a.tenantId,{id:String(worker)}))throw missing();
+ await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${a.tenantId} and a.user_id=${String(worker)} and mod.slug=${slug} for share of a`);
+ const access=await resolveTenantModuleAccess(String(worker),a.tenantId,slug);
+ // Lock the exact direct membership/access, excluding platform bypass and viewers.
+ const proof=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${a.tenantId} and m.user_id=${String(worker)} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
+ if(proof.rows.length!==1||access.viaPlatformRole||!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw missing();
+ if(a.manager)await verifyCurrentManager(tx,a.tenantId,a.userId);else if(a.userId!==worker)throw missing();
+ return {visit,pet,house,qualification,worker:String(worker),membershipId:proof.rows[0].id};
+}
+async function latest(tx:Tx,tenant:string,visitId:string){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visitId}`)).limit(51).for('share');
+ if(rows.length>50||rows.some(r=>r.deletedAt||r.status!=='recorded'||r.version!==1||!v.safeParse(r.data.revision).success)||new Set(rows.map(r=>r.data.revision)).size!==rows.length)throw changed();
+ rows.sort((a,b)=>Number(b.data.revision)-Number(a.data.revision));return rows[0]??null;
+}
+async function build(tx:Tx,a:Actor,p:Selection,context:Awaited<ReturnType<typeof assigned>>){
+ const {visit,pet,house,qualification,worker,membershipId}=context,goal=await native(tx,a.tenantId,'training_goal',p.goalId);
+ if(goal.data.petId!==pet.id||goal.status!=='working'||goal.version!==p.goalVersion||!str(goal.data.goalLabel,100)||
+  !Number.isInteger(goal.data.targetPercent)||Number(goal.data.targetPercent)<1||Number(goal.data.targetPercent)>100||
+  !Number.isInteger(goal.data.minimumTrials)||Number(goal.data.minimumTrials)<1||Number(goal.data.minimumTrials)>100)throw changed();
+ const target=Number(goal.data.targetPercent),minimum=Number(goal.data.minimumTrials);
+ const measurements=await tx.select().from(items).where(and(scope(a.tenantId,'industry_v1:service_booking'),eq(items.status,'completed'),
+  sql`${items.data}->>'trainingGoalId'=${goal.id}`)).limit(101).for('share');
+ if(measurements.length>100)throw changed();
+ const reviewed=measurements.filter(m=>m.data.petId===pet.id&&m.data.serviceType==='training'&&date(m.data.date)&&(m.data.date<String(visit.data.date)||m.data.date===visit.data.date&&String(m.data.startTime)<String(visit.data.startTime))&&
+  instant(m.data.actualCompletedAt)&&m.data.goalLabelSnapshot===goal.data.goalLabel&&m.data.targetPercentSnapshot===target&&m.data.minimumTrialsSnapshot===minimum&&
+  Number.isInteger(m.data.observedAttempts)&&Number(m.data.observedAttempts)>=1&&Number(m.data.observedAttempts)<=100&&
+  Number.isInteger(m.data.observedSuccesses)&&Number(m.data.observedSuccesses)>=0&&Number(m.data.observedSuccesses)<=Number(m.data.observedAttempts))
+  .map(m=>({id:m.id,version:m.version,date:String(m.data.date),successes:Number(m.data.observedSuccesses),attempts:Number(m.data.observedAttempts)}))
+  .sort((x,y)=>x.date.localeCompare(y.date)||x.id.localeCompare(y.id));
+ if(!reviewed.length||p.action==='prepare_achievement_review'&&!reviewed.some(m=>hitsTrainingTarget(m.successes,m.attempts,target,minimum)))throw changed();
+ if((p.homeworkId===null)!==(p.homeworkVersion===null)||p.action==='refine_practice'&&!p.homeworkId)throw changed();
+ let homework:{id:string;version:number;edition:number;label:string;instructions:string;video:string}|null=null;
+ if(p.homeworkId){
+  const material=await native(tx,a.tenantId,'homework_edition',p.homeworkId);
+  const d=material.data;
+  const current=await tx.select().from(items).where(and(scope(a.tenantId,'industry_v1:homework_edition'),sql`${items.data}->>'topic'=${d.topic}`))
+   .orderBy(sql`(${items.data}->>'revision')::int desc`).limit(2).for('share');
+  if(material.version!==p.homeworkVersion||material.status!=='approved'||current[0]?.id!==material.id||current[1]?.data.revision===d.revision||
+   !v.safeParse(d.revision).success||!str(d.label,100)||!str(d.instructions,2000)||typeof d.video!=='string'||canonicalPetHomeworkVideo(d.video)!==d.video)throw changed();
+  homework={id:material.id,version:material.version,edition:Number(d.revision),label:d.label,instructions:d.instructions,video:d.video};
+ }
+ const content={visitId:visit.id,visitVersion:visit.version,visitDate:visit.data.date,petId:pet.id,petVersion:pet.version,petName:pet.title,
+  householdId:house.id,householdVersion:house.version,goalId:goal.id,goalVersion:goal.version,goalLabel:goal.data.goalLabel,target,minimum,
+  action:p.action,homework,measurements:reviewed,excluded:measurements.length-reviewed.length,
+  successes:reviewed.reduce((n,m)=>n+m.successes,0),attempts:reviewed.reduce((n,m)=>n+m.attempts,0)};
+ const sourceDigest=hash(['training-followup-v1',a.tenantId,worker,membershipId,qualification.id,qualification.version,content]);
+ return {content,sourceDigest};
+}
+function saved(row:Item){
+ const d=row.data;
+ if(typeof d.contentJson!=='string'||typeof d.selectionJson!=='string'||!digest.safeParse(d.sourceDigest).success||!digest.safeParse(d.reviewDigest).success||
+  !id.safeParse(d.requestId).success||!id.safeParse(d.worker).success||!id.safeParse(d.membershipId).success||!instant(d.recordedAt)||!id.safeParse(d.qualificationId).success||!v.safeParse(d.qualificationVersion).success||
+  !id.safeParse(row.createdByUserId).success||row.status!=='recorded'||row.version!==1||row.deletedAt)throw changed();
+ const parsed=selection.parse(JSON.parse(d.selectionJson)),content=JSON.parse(d.contentJson) as Awaited<ReturnType<typeof build>>['content'];
+ if(d.sourceDigest!==hash(['training-followup-v1',row.tenantId,d.worker,d.membershipId,d.qualificationId,d.qualificationVersion,content])||content.visitId!==parsed.visitId||content.visitVersion!==parsed.visitVersion||content.goalId!==parsed.goalId||content.goalVersion!==parsed.goalVersion||
+   content.action!==parsed.action||(content.homework?.id??null)!==parsed.homeworkId||(content.homework?.version??null)!==parsed.homeworkVersion)throw changed();
+ return {parsed,content,sourceDigest:String(d.sourceDigest),reviewDigest:String(d.reviewDigest),requestId:String(d.requestId),recordedAt:String(d.recordedAt),revision:Number(d.revision)};
+}
+export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
+ const options={preHandler:guards,bodyLimit:8192,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ function actor(request:FastifyRequest):Actor{
+  const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+  const c=r.tenantContext;if(!c||c.viaPlatformRole||c.status!=='active'||!['owner','admin','member'].includes(String(c.membershipRole))||
+   !r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
+  return {tenantId:c.tenantId,userId:r.user.id,manager:canManage(request)};
+ }
+ function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Check the exact booked training visit, goal, approved practice and confirmation.'}):reply.code(503).send({error:'Training follow-up unavailable; read back before retrying.'});}
+ async function preview(tx:Tx,a:Actor,p:Selection){
+  if(!a.manager)throw missing();const context=await assigned(tx,a,p),plan=await build(tx,a,p,context),prior=await latest(tx,a.tenantId,p.visitId);
+  const reviewDigest=hash(['training-review-v1',a.userId,plan.sourceDigest,prior?.id??null,prior?.data.revision??0]);
+  return {...plan,reviewDigest,revision:Number(prior?.data.revision??0)+1,context};
+ }
+ async function view(tx:Tx,a:Actor,row:Item,context:Awaited<ReturnType<typeof assigned>>){
+  const s=saved(row),fresh=await build(tx,a,s.parsed,context);
+  if(fresh.sourceDigest!==s.sourceDigest||row.data.worker!==context.worker||row.data.membershipId!==context.membershipId||row.data.qualificationId!==context.qualification.id||row.data.qualificationVersion!==context.qualification.version)throw changed();
+  const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ackKind),sql`${items.data}->>'planId'=${row.id}`)).limit(2);
+  const ar=all[0];if(all.length>1||ar&&(ar.deletedAt||ar.version!==1||ar.status!=='acknowledged'||ar.createdByUserId!==context.worker||ar.data.reviewDigest!==s.reviewDigest||ar.data.membershipId!==context.membershipId||!instant(ar.data.acknowledgedAt)))throw changed();
+  return {tenantId:a.tenantId,planId:row.id,requestId:s.requestId,reviewDigest:s.reviewDigest,revision:s.revision,recordedAt:s.recordedAt,
+   content:s.content,acknowledgedAt:ar?String(ar.data.acknowledgedAt):null,canAcknowledge:!ar&&a.userId===context.worker};
+ }
+ app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=selection.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const {context:_context,...r}=await preview(tx,a,p);void _context;return {tenantId:a.tenantId,...r};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/record',options,async(req,reply)=>{try{const a=actor(req),p=commit.parse(req.body);if(!a.manager)throw missing();
+  const result=await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   const {requestId,reviewDigest,confirmed,...source}=p;void confirmed;
+   const prior=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+   if(prior.length){const s=saved(prior[0]);if(prior.length!==1||prior[0].createdByUserId!==a.userId||s.reviewDigest!==reviewDigest||hash(s.parsed)!==hash(source))throw changed();return {state:'recorded',planId:prior[0].id,requestId,reviewDigest,replayed:true};}
+   const exact=await preview(tx,a,source);if(exact.reviewDigest!==reviewDigest)throw changed();
+   const {context,content,sourceDigest,revision}=exact,clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);
+   const [row]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:kind,title:'Private reviewed next training visit plan',status:'recorded',
+    data:{visitId:source.visitId,revision,requestId,reviewDigest,sourceDigest,recordedAt:clock.rows[0].at,worker:context.worker,membershipId:context.membershipId,qualificationId:context.qualification.id,qualificationVersion:context.qualification.version,selectionJson:JSON.stringify(source),contentJson:JSON.stringify(content)}}).returning({id:items.id});
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_training_followup_recorded',entityType:kind,entityId:row.id,metadata:{moduleSlug:slug,visitId:source.visitId,revision}});
+   return {state:'recorded',planId:row.id,requestId,reviewDigest,replayed:false};
+  });return reply.code(result.replayed?200:201).send({tenantId:a.tenantId,...result});
+ }catch(e){return fail(reply,e);}});
+ app.get(path,options,async(req,reply)=>{try{const a=actor(req),p=query.parse(req.query);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);const ctx=await assigned(tx,a,p),row=await latest(tx,a.tenantId,p.visitId);if(!row)return {tenantId:a.tenantId,state:'none'};return view(tx,a,row,ctx);});
+ }catch(e){return fail(reply,e);}});
+ app.get(path+'/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({requestId:id}).strict().parse(req.query);if(!a.manager)throw missing();
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   const rows=await tx.select().from(items).where(and(scope(a.tenantId,kind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(2);
+   if(rows.length!==1||rows[0].createdByUserId!==a.userId)throw missing();const s=saved(rows[0]);return {tenantId:a.tenantId,state:'recorded',planId:rows[0].id,requestId:s.requestId,reviewDigest:s.reviewDigest,revision:s.revision,recordedAt:s.recordedAt,content:s.content};});
+ }catch(e){return fail(reply,e);}});
+ app.post(path+'/acknowledge',options,async(req,reply)=>{try{const a=actor(req),p=ack.parse(req.body);
+  const result=await db.transaction(async tx=>{await lock(tx,a.tenantId);const context=await assigned(tx,a,p),row=await latest(tx,a.tenantId,p.visitId);
+   if(!row||row.id!==p.planId||a.userId!==context.worker)throw missing();const current=await view(tx,a,row,context);
+   if(p.reviewDigest!==current.reviewDigest)throw changed();if(current.acknowledgedAt)return {status:200,body:current};if(!current.canAcknowledge)throw missing();
+   const clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);
+   await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:ackKind,title:'Assigned worker acknowledged exact next training plan',status:'acknowledged',data:{planId:row.id,reviewDigest:p.reviewDigest,membershipId:context.membershipId,acknowledgedAt:clock.rows[0].at}});
+   return {status:201,body:await view(tx,a,row,context)};
+  });return reply.code(result.status).send(result.body);
+ }catch(e){return fail(reply,e);}});
+}
