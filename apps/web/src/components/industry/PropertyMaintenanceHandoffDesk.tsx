@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import PropertyResidentRepairUpdate from './PropertyResidentRepairUpdate';
 const root='/api/modules/hoa-property-management/maintenance-handoffs';
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -14,6 +15,7 @@ type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replac
   state:Status;yourRole?:'author'|'assigned';timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
   evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
 type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean;
+  residentUpdateAvailable?:true;
   canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
   returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
@@ -275,6 +277,8 @@ function Desk({tenantId}:{tenantId:string}){
       </div>}
       {detail.canSupersede&&outcomeForm('superseded','Supersede handoff')}
       {current.outcomeHash&&<p style={wrap}>Outcome receipt: {current.outcomeHash} · {current.outcomeNote}</p>}
+      {detail.residentUpdateAvailable&&current.snapshotDigest&&current.state==='accepted'&&<PropertyResidentRepairUpdate key={current.id+':'+current.snapshotDigest}
+        tenantId={tenantId} source={{handoffId:current.id,caseId:current.caseId,sourceVersion:current.sourceVersion,snapshotDigest:current.snapshotDigest}} disabled={locked}/>}
       {detail.canReplace&&<button type="button" style={buttonStyles.secondary} disabled={locked||
         !overview?.sources.some(item=>item.id===current.caseId)} onClick={()=>{setReplacing(current.id);setSourceId(current.caseId);}}>Prepare explicit replacement</button>}
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload exact handoff</button>
