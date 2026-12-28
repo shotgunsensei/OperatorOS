@@ -346,8 +346,10 @@ export async function saveJurisdictionTemplate(s:Scope,c:TemplateInput){if(new S
  const template={id:c.templateId??randomUUID(),version:c.expectedVersion+1,title:c.title,authority,labels:c.labels};
  const digest=checksum(JSON.stringify(template));const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:templateType,title:c.title,status:'recorded',createdByUserId:s.actorId,data:{templateId:template.id,serial:template.version,authority,labels:JSON.stringify(c.labels),digest,requestId:c.requestId,commandHash}}).returning();
  await audit(tx,s,saved,'template_saved');return {template:templateView(saved),replayed:false};});}
-export async function applyJurisdictionTemplate(s:Scope,c:{requestId:string;templateId:string;templateVersion:number;templateDigest:string;expectedDraftVersion:number}){return db.transaction(async tx=>{
- await lock(tx,s);const p=await permit(tx,s),{draft,last}=await latest(tx,s),commandHash=checksum(JSON.stringify(c));
+type Application={requestId:string;templateId:string;templateVersion:number;templateDigest:string;expectedDraftVersion:number};
+export async function applyJurisdictionTemplate(s:Scope,c:Application){return db.transaction(async tx=>{await lock(tx,s);return applyTemplateLocked(tx,s,c);});}
+async function applyTemplateLocked(tx:Tx,s:Scope,c:Application){
+ const p=await permit(tx,s),{draft,last}=await latest(tx,s),commandHash=checksum(JSON.stringify(c));
  const [prior]=await tx.select().from(items).where(and(scoped(s,applicationType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
  if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('This template application request was already used.');return {applicationId:prior.id,appliedDraftVersion:prior.data.appliedDraftVersion,replayed:true};}
  const template=await findTemplate(tx,s,c.templateId,c.templateVersion);if(template.digest!==c.templateDigest||normalized(template.authority)!==normalized(String(p.data.authority)))throw blocked('Choose a reviewed checklist edition for this permit jurisdiction.');
@@ -360,7 +362,7 @@ export async function applyJurisdictionTemplate(s:Scope,c:{requestId:string;temp
  const [saved]=draft?await tx.update(items).set({data,version:draft.version+1,updatedAt:new Date()}).where(and(scoped(s,draftType),eq(items.id,draft.id),eq(items.version,draft.version))).returning():await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:draftType,createdByUserId:s.actorId,title:'Internal jurisdiction checklist',status:'draft',data}).returning();
  if(!saved)throw blocked('The checklist changed.');
  const [application]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:applicationType,title:'Applied exact jurisdiction checklist template',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),requestId:c.requestId,commandHash,templateId:template.id,templateVersion:template.version,templateDigest:template.digest,priorDraftVersion:c.expectedDraftVersion,appliedDraftVersion:saved.version,requirements:JSON.stringify(merged)}}).returning();
- await audit(tx,s,application,'template_applied');return {applicationId:application.id,appliedDraftVersion:saved.version,replayed:false,review:review(s,p,saved,last)};});}
+ await audit(tx,s,application,'template_applied');return {applicationId:application.id,appliedDraftVersion:saved.version,replayed:false,review:review(s,p,saved,last)};}
 async function verifyChecks(tx:Tx,s:Scope,p:Row,draft:Row,last:Row|undefined,checks:SourceCheck[]){
  const template=await boundTemplate(tx,s,draft,p),current=review(s,p,draft,last);if(!current.readyForReview||checks.length!==current.requirements.length||new Set(checks.map(x=>normalized(x.label))).size!==checks.length)throw blocked('Check every exact nonempty checklist requirement.');
  if(template.labels.some(label=>!current.requirements.some(d=>normalized(d.label)===normalized(label))))throw blocked('A required template row is missing.');
@@ -384,3 +386,76 @@ export async function recordSubmissionSourceReview(s:Scope,c:{requestId:string;r
  const facts={...strand(s),draftVersion:draft.version,permitVersion:p.version,templateDigest:draft.data.templateDigest,reviewToken:c.reviewToken,checks:c.checks,statement:'Recorded references and internal manager checks only. No original bytes or external acceptance verified.'};
  const digest=checksum(JSON.stringify(facts));const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:sourceReviewType,title:'Reviewed checklist document references',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),requestId:c.requestId,commandHash,reviewToken:c.reviewToken,facts:JSON.stringify(facts),digest}}).returning();
  await audit(tx,s,row,'source_reviewed');return {sourceReview:sourceReceipt(row),replayed:false};});}
+
+// Manager's actual pre-filing setup across projects sharing a recorded jurisdiction.
+const batchType='construction_jurisdiction_checklist_batch_v1';
+type TemplateBasis={templateId:string;templateVersion:number;templateDigest:string};
+type BatchSelection={projectId:string;permitId:string;permitVersion:number;draftVersion:number};
+type TemplateBatch=TemplateBasis&{permits:BatchSelection[]};
+const bulkScope=(s:Scope)=>and(base(s),eq(items.itemType,batchType));
+const stable=(c:TemplateBatch)=>({...c,permits:[...c.permits].sort((a,b)=>a.permitId.localeCompare(b.permitId))});
+async function exactTemplate(tx:Tx,s:Scope,c:TemplateBasis){
+ const anchor=await permit(tx,s),template=await findTemplate(tx,s,c.templateId,c.templateVersion);
+ if(template.digest!==c.templateDigest||normalized(template.authority)!==normalized(String(anchor.data.authority)))throw blocked('The selected template does not match the anchor jurisdiction.');
+ return template;
+}
+export async function listTemplateBatchCandidates(s:Scope,c:TemplateBasis){return db.transaction(async tx=>{
+ await lock(tx,s);const template=await exactTemplate(tx,s,c);
+ const result=await tx.execute<{projectId:string;projectTitle:string;permitId:string;permitTitle:string;permitVersion:number;status:string;authority:string}>(sql`
+  SELECT project.id AS "projectId",project.title AS "projectTitle",p.id AS "permitId",p.title AS "permitTitle",p.version AS "permitVersion",p.status,p.data->>'authority' AS authority
+  FROM module_workflow_items p JOIN module_workflow_items project ON project.id::text=p.data->>'projectId'
+  WHERE p.tenant_id=${s.tenantId} AND p.module_slug=${slug} AND p.item_type='industry_v1:permit' AND p.deleted_at IS NULL AND p.status IN ('pending','denied')
+  AND project.tenant_id=p.tenant_id AND project.module_slug=p.module_slug AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+  ORDER BY project.title,p.title,p.id LIMIT 501`);
+ const candidates=[];
+ for(const p of result.rows.slice(0,500)){
+  if(typeof p.authority!=='string'||normalized(p.authority)!==normalized(template.authority))continue;
+  const target={...s,projectId:p.projectId,permitId:p.permitId},{draft}=await latest(tx,target);
+  if(draft?.data.templateDigest===template.digest)continue;
+  const existing=requirements(draft),labels=new Set(template.labels.map(normalized));
+  const additions=template.labels.filter(label=>!existing.some(d=>normalized(d.label)===normalized(label))).length;
+  if(template.labels.length+existing.filter(d=>!labels.has(normalized(d.label))).length>14)continue;
+  candidates.push({...p,draftVersion:draft?.version??0,existingReferenceCount:existing.filter(d=>!!d.reference).length,additions});
+ }
+ return {template,candidates,truncated:result.rows.length>500};
+});}
+async function batchPreview(tx:Tx,s:Scope,raw:TemplateBatch){
+ const c=stable(raw),template=await exactTemplate(tx,s,c);
+ if(c.permits.length<2||c.permits.length>20||new Set(c.permits.map(p=>p.permitId)).size!==c.permits.length)throw blocked('Choose two to twenty distinct pre-filing permits.');
+ const selected=[];
+ for(const selection of c.permits){
+  const target={...s,projectId:selection.projectId,permitId:selection.permitId},p=await permit(tx,target),{draft,last}=await latest(tx,target);
+  if(!['pending','denied'].includes(p.status)||p.version!==selection.permitVersion||(draft?.version??0)!==selection.draftVersion||draft?.data.templateDigest===template.digest||normalized(String(p.data.authority))!==normalized(template.authority))throw blocked('A permit or its draft changed or no longer belongs to the selected jurisdiction. Review the whole batch.');
+  const existing=requirements(draft),keys=new Set(template.labels.map(normalized));
+  const merged=[...template.labels.map(label=>({label,reference:existing.find(d=>normalized(d.label)===normalized(label))?.reference??''})),...existing.filter(d=>!keys.has(normalized(d.label)))];
+  if(merged.length>14)throw blocked('A merged checklist exceeds fourteen requirements. No references were removed.');
+  selected.push({...selection,title:p.title,authority:String(p.data.authority),previousDigest:last?.data.digest??null,priorTemplateDigest:draft?.data.templateDigest??null,existing,merged,missing:merged.filter(d=>!d.reference).map(d=>d.label)});
+ }
+ const facts={anchorProjectId:s.projectId,anchorPermitId:s.permitId,template,selected};
+ return {...facts,sha256:checksum(JSON.stringify(facts))};
+}
+export async function previewTemplateBatch(s:Scope,c:TemplateBatch){return db.transaction(async tx=>{await lock(tx,s);return {review:await batchPreview(tx,s,c)};});}
+function bulkReceipt(row:Row,s:Scope){
+ if(row.createdByUserId!==s.actorId||row.data.anchorProjectId!==s.projectId||row.data.anchorPermitId!==s.permitId)throw missing();
+ let applied;try{applied=JSON.parse(String(row.data.applied));}catch{throw blocked('Stored template batch receipt could not be verified.');}
+ if(!Array.isArray(applied)||checksum(JSON.stringify(applied))!==row.data.receiptDigest)throw blocked('Stored template batch receipt could not be verified.');
+ return {id:row.id,requestId:String(row.data.requestId),templateDigest:String(row.data.templateDigest),applied};
+}
+export async function applyTemplateBatch(s:Scope,input:TemplateBatch,requestId:string,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,s);await permit(tx,s);const c=stable(input),commandHash=checksum(JSON.stringify({c,expectedSha256}));
+ const [prior]=await tx.select().from(items).where(and(bulkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(prior){if(prior.data.commandHash!==commandHash)throw blocked('That checklist batch request was already used.');return {receipt:bulkReceipt(prior,s),replayed:true};}
+ const review=await batchPreview(tx,s,c);if(review.sha256!==expectedSha256)throw blocked('A selected permit or checklist changed. Review all requirements again.');
+ const applied=[];
+ for(const selection of c.permits){
+  const target={...s,projectId:selection.projectId,permitId:selection.permitId};
+  const result=await applyTemplateLocked(tx,target,{requestId:randomUUID(),templateId:c.templateId,templateVersion:c.templateVersion,templateDigest:c.templateDigest,expectedDraftVersion:selection.draftVersion});
+  applied.push({projectId:selection.projectId,permitId:selection.permitId,applicationId:result.applicationId,draftVersion:result.appliedDraftVersion});
+ }
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:batchType,title:'Reviewed jurisdiction checklist batch',status:'recorded',createdByUserId:s.actorId,
+ data:{anchorProjectId:s.projectId,anchorPermitId:s.permitId,requestId,commandHash,templateDigest:c.templateDigest,applied:JSON.stringify(applied),receiptDigest:checksum(JSON.stringify(applied))}}).returning();
+ return {receipt:bulkReceipt(saved,s),replayed:false};
+});}
+export async function readTemplateBatch(s:Scope,requestId:string){return db.transaction(async tx=>{
+ await permit(tx,s);const [row]=await tx.select().from(items).where(and(bulkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:bulkReceipt(row,s)};
+});}

@@ -219,6 +219,36 @@ test('signed permit submission packet freezes checklist versions and records sep
     expectStatus(await call(owner,'POST',neighborPath+'/source-review',{...sourceRequest,requestId:randomUUID(),reviewToken:frozenReview.reviewToken}),409);
     assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===neighborPermit.id).status,'pending');
 
+    const bulkOne=expectStatus(await add('permit','Batch setup first permit',{projectId:job.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-06',note:''}),201);
+    const bulkTwo=expectStatus(await add('permit','Batch setup second permit',{projectId:neighbor.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-07',note:''}),201);
+    const p1='/projects/'+job.id+'/permits/'+bulkOne.id+'/submission-packets',p2='/projects/'+neighbor.id+'/permits/'+bulkTwo.id+'/submission-packets';
+    const basis={templateId:successor.id,templateVersion:successor.version,templateDigest:successor.digest};
+    const savedOne=expectStatus(await app.inject({method:'PUT',url:base+p1+'/draft',headers:auth(owner),payload:{expectedVersion:0,requirements:[{label:'Site diagram',reference:'EXISTING-ONE'},{label:'Local extra',reference:'EXTRA-ONE'}]}}),200).review;
+    const candidatePath=library+'/batch-candidates',reviewBatch=library+'/batch-review',applyBatch=library+'/batch-apply';
+    expectStatus(await call(staff,'POST',candidatePath,basis),404);
+    const candidates=expectStatus(await call(owner,'POST',candidatePath,basis),200).candidates;
+    assert.ok(candidates.some((r:{permitId:string})=>r.permitId===bulkOne.id));assert.ok(candidates.some((r:{permitId:string})=>r.permitId===bulkTwo.id));
+    assert.ok(!candidates.some((r:{permitId:string})=>r.permitId===foreignPermit.id));
+    const selected=[{projectId:job.id,permitId:bulkOne.id,permitVersion:bulkOne.version,draftVersion:savedOne.draftVersion},{projectId:neighbor.id,permitId:bulkTwo.id,permitVersion:bulkTwo.version,draftVersion:0}];
+    const batchInput={...basis,permits:selected};
+    const previewBatch=expectStatus(await call(owner,'POST',reviewBatch,batchInput),200).review;
+    const firstMerge=previewBatch.selected.find((r:{permitId:string})=>r.permitId===bulkOne.id);
+    assert.ok(firstMerge.merged.some((r:{reference:string})=>r.reference==='EXISTING-ONE'));assert.ok(firstMerge.merged.some((r:{reference:string})=>r.reference==='EXTRA-ONE'));
+    const changed=expectStatus(await app.inject({method:'PUT',url:base+p2+'/draft',headers:auth(owner),payload:{expectedVersion:0,requirements:[{label:'Required plans',reference:'SECOND-PLAN'}]}}),200).review;
+    const staleBatch={input:batchInput,requestId:randomUUID(),expectedSha256:previewBatch.sha256,confirmedInternalDrafts:true};
+    expectStatus(await call(owner,'POST',applyBatch,staleBatch),409);
+    assert.equal(expectStatus(await call(owner,'GET',p1),200).review.draftVersion,savedOne.draftVersion);
+    const exact={...batchInput,permits:[selected[0],{...selected[1],draftVersion:changed.draftVersion}]};
+    const updatedReview=expectStatus(await call(owner,'POST',reviewBatch,exact),200).review;
+    const requestBatch={...staleBatch,input:exact,requestId:randomUUID(),expectedSha256:updatedReview.sha256};
+    const races=await Promise.all([call(owner,'POST',applyBatch,requestBatch),call(owner,'POST',applyBatch,requestBatch)]);
+    assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,201]);
+    const batchReceipt=races[0].json().receipt;assert.deepEqual(races[1].json().receipt,batchReceipt);
+    assert.equal(batchReceipt.applied.length,2);
+    assert.deepEqual(expectStatus(await call(owner,'GET',library+'/batch-receipts/'+requestBatch.requestId),200).receipt,batchReceipt);
+    expectStatus(await call(verifier,'GET',library+'/batch-receipts/'+requestBatch.requestId),404);
+    for(const [path,ref] of [[p1,'EXTRA-ONE'],[p2,'SECOND-PLAN']]){const desk=expectStatus(await call(owner,'GET',path),200);assert.equal(desk.review.template.digest,successor.digest);assert.ok(desk.review.requirements.some((d:{reference:string})=>d.reference===ref));assert.equal(desk.review.readyForReview,false);assert.deepEqual(desk.packets,[]);}
+
   }finally{
     await app.close();
     if(verifierMembership){
