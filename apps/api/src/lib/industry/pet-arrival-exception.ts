@@ -15,7 +15,7 @@ const reviewData=key.extend({issueId:id,decision:arrivalReviewDecision,recordedA
 const resolutionData=key.extend({issueId:id,reviewId:id,recordedAt:iso}).strict();
 export async function readPetArrivalException(tx:Tx,t:string,visit:Row){
  const fetch=async(kind:string)=>(await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visit.id} and ${items.data}->>'visitVersion'=${String(visit.version)}`)).limit(2).for('share'));
- const [issues,reviews,resolutions]=await Promise.all([fetch(arrivalIssueKind),fetch(arrivalReviewKind),fetch(arrivalResolutionKind)]);
+ const issues=await fetch(arrivalIssueKind),reviews=await fetch(arrivalReviewKind),resolutions=await fetch(arrivalResolutionKind);
  const fail=()=>{throw Error('Current pre-service exception evidence is not verified.');};
  if(!issues.length){if(reviews.length||resolutions.length)fail();return null;}
  if(issues.length!==1||reviews.length>1||resolutions.length>1)fail();
