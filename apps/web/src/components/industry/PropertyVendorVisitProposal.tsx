@@ -93,6 +93,6 @@ function DeskBody({tenantId,jobId}:Props){
   {desk&&desk.history.length>0&&<details><summary>Proposal history</summary><ul>
    {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone}){desk.acknowledgmentHistory?.some(receipt=>receipt.proposalHash===item.proposalHash)&&' · Vendor acknowledgment retained'}</li>)}
   </ul></details>}
- <PropertyResidentAvailabilityManager tenantId={tenantId} jobId={jobId}/>
+ <PropertyResidentAvailabilityManager tenantId={tenantId} jobId={jobId} onApplied={()=>void refresh()}/>
  </section>;
 }

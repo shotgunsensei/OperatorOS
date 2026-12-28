@@ -381,7 +381,33 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    await releaseDesk.getByRole('button',{name:'Record availability review'}).click();await expect(releaseDesk.getByRole('status')).toHaveText('Exact availability response reviewed. No visit was booked.');
    expect((await api(rpage,tenant,availability+'/mine')).body.requests[0].disposition).toBe('seek_new_window');
    expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
-   const revised=await propose(plan.body.proposalHash,proposedDay+'T11:00',proposedDay+'T12:00');expect(revised.status).toBe(201);
+   const reviewedPreference=(await aReview()).body;
+   expect(reviewedPreference.canApplyPreference).toBe(true);
+   const sampleApply={jobId:job,recipientId:resident.id,proposalId:randomUUID(),grantId:reviewedPreference.grant.id,
+    expectedVersion:reviewedPreference.grant.version,responseId:reviewedPreference.grant.response.id,reviewId:reviewedPreference.grant.review.id,
+    sourceDigest:reviewedPreference.source.sourceDigest,confirmed:true};
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',{...sampleApply,sourceDigest:'0'.repeat(64)})).status).toBe(409);
+   expect([403,404]).toContain((await api(npage,tenant,availability+'/admin/apply-preference','POST',sampleApply)).status);
+   await releaseDesk.getByRole('checkbox',{name:'I independently confirm the exact suggested time as a new internal proposal, not a booking.'}).check();
+   let preferenceWrites=0,appliedCommand:any;
+   managerTraffic.arm('POST',app+availability+'/admin/apply-preference',async (rt,headers)=>{
+    preferenceWrites++;appliedCommand=rt.request().postDataJSON();
+    const response=await rt.fetch({url:webUrl+availability+'/admin/apply-preference',maxRedirects:0,headers:{...headers,
+      host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
+    expect(response.status()).toBe(201);await rt.abort('failed');
+   });
+   await releaseDesk.getByRole('button',{name:'Record resident preference as next proposal'}).click();
+   await expect(releaseDesk.getByRole('status')).toContainText('Exact resident preference recorded as internal proposal version 2.');expect(preferenceWrites).toBe(1);
+   const revisedDesk=await api(page,tenant,visit);expect(revisedDesk.status).toBe(200);
+   expect(revisedDesk.body.current).toMatchObject({id:appliedCommand.proposalId,revision:2,...preferredWindow});
+   expect(revisedDesk.body.acknowledgment).toBeNull();
+   const revised={body:revisedDesk.body.current};
+   const receiptQuery='?'+new URLSearchParams({jobId:job,recipientId:resident.id,proposalId:appliedCommand.proposalId});
+   const preferenceReceipt=await api(page,tenant,availability+'/admin/preference-receipt'+receiptQuery);
+   expect(preferenceReceipt.body).toMatchObject({proposalId:appliedCommand.proposalId,revision:2,...preferredWindow,internalProposalOnly:true});
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',appliedCommand)).body).toEqual(preferenceReceipt.body);
+   expect((await api(page,tenant,availability+'/admin/apply-preference','POST',{...appliedCommand,reviewId:randomUUID()})).status).toBe(409);
+   expect([403,404]).toContain((await api(npage,tenant,availability+'/admin/preference-receipt'+receiptQuery)).status);
    expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
    expect((await api(vpage,tenant,visit+'/vendor-window/'+randomUUID(),'PUT',{proposalHash:revised.body.proposalHash,internalOnlyConfirmed:true})).status).toBe(201);
    const stale=(await aReview()).body;expect(stale.grant.state).toBe('stale');expect(stale.canRelease).toBe(false);
