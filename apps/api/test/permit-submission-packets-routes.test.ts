@@ -214,6 +214,9 @@ test('signed permit submission packet freezes checklist versions and records sep
     assert.equal(frozen.manifest.sourceDocumentReview.id,sourceReview.id);
     assert.deepEqual(frozen.manifest.sourceDocumentReview.facts.checks,checks);
     assert.equal(expectStatus(await call(owner,'GET',neighborPath),200).packets[0].receipt,null);
+    const frozenReview=expectStatus(await call(owner,'GET',neighborPath),200).review;
+    assert.equal(frozenReview.alreadyReady,true);
+    expectStatus(await call(owner,'POST',neighborPath+'/source-review',{...sourceRequest,requestId:randomUUID(),reviewToken:frozenReview.reviewToken}),409);
     assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===neighborPermit.id).status,'pending');
 
   }finally{
