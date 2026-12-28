@@ -259,6 +259,7 @@ try {
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
+      'e2e/church-cue-batch.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
       'e2e/permit-crew-daily-agenda.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
@@ -305,6 +306,7 @@ try {
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-owner-homework-v134.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
+      'e2e/pet-dispatch-reconciliation.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-register-availability-find.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
@@ -349,6 +351,7 @@ try {
       'e2e/food-offline-journal.spec.ts',
       'e2e/food-offline-shell.spec.ts',
       'e2e/food-pickup-display-component.spec.ts',
+      'e2e/food-pickup-disposition-recovery.spec.ts',
     ];
     // The exact release gate requires first-attempt evidence. A diagnostic
     // retry belongs in a focused follow-up, not the already-red full run.

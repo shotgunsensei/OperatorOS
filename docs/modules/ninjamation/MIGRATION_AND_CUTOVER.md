@@ -63,22 +63,15 @@ validates it, and switches traffic; it never performs an in-place destructive
 down migration. The quarantined snapshot and legacy `module_automations` rows
 remain evidence and are not activated.
 
-## Platform-reviewed library and previous runbook receipt
+## Release-owned reviewed catalog edition (separate from historical migration pin)
 
-The separate first-party adoption lane does not activate the source snapshot or
-ordinary catalog-sync drafts. `apps/api/src/lib/ninjamation-reviewed-catalog.ts`
-currently exports an intentionally empty immutable release manifest. To populate
-it, the repository owner must identify an exact selected first-party script at
-the pinned AutomationPacks catalog commit and provide a recorded human review
-reference, reviewer and time, redistribution approval, and verified Apache-2.0
-license for those exact bytes. The release entry must match its path, Git blob,
-SHA-256, low-risk read-only intent and zero deterministic findings. A static
-analysis pass alone is not human approval. No Xodus/customer script, secret,
-unauthorized export or inferred license is eligible. Existing workspace
-adoption is tenant-admin initiated; ordinary synced drafts are never silently
-promoted. The empty manifest means there are currently no such ready first-party
-editions to adopt, not that all scripts have been approved or that the source
-repository is empty.
+The historical application/catalog snapshot and dry-run import descriptor above remain pinned to the original evidence. The operational Phase 36 catalog pin now references canonical personal `shotgunsensei/AutomationPacks` `main` commit `9abc598855ef8e018ac1b1513f76fa29fb4f267c`, which adds only the exact reviewed read-only inventory edition and review note. The original scripts and Apache-2.0 license are unchanged.
+
+The sole reviewed entry is `packs/reviewed/read-only/pack5_inventory_health.ps1`, raw Git blob `678d3012ec862b5845e2a0e8599b5d6e4ae1f91e`, raw SHA-256 `0469cc20a14f2390b8ab550905067517ad2c48d38c7dfbdb61e8d8e2846033c0`, normalized catalog SHA-256 `74886f8880804b17113a4098efd62e9f475796b6f78f4f635fc2687d30c8cf5d`. Named human review: John T. Williams Jr., December 27, 2026, 19:05 Eastern (minute precision), `SNAP-20261227-INV-01`; first-party Apache-2.0 redistribution approved, limited to this exact low-risk read-only edition. The source repository carries the review note at `docs/reviews/pack5-inventory-health.md`.
+
+The native catalog lists review metadata without content. An organization administrator must deliberately adopt the exact manifest digest; normal user-submitted or ordinary sync drafts remain subject to the existing review workflow. Existing conflicting drafts are not silently upgraded. Member access/download stays within the existing tenant role and edition checks. Source approval is not endpoint execution authority. No actual endpoint measurements, tenant activation, deployment or external commercial acceptance are asserted.
+
+## Previous runbook receipt recovery
 
 For an already approved, active immutable tenant script, the Script Ops detail
 now offers a separate read-only **Find existing TechDeck package** action. It

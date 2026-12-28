@@ -3678,11 +3678,14 @@ export const foodRegisterApi = {
   pickupStatus:(tenant:string,station:string,code:string,signal?:AbortSignal)=>
     foodRegisterFetch<{state:'collected'|'dismissed'|'ready'|'preparing'}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'GET',undefined,signal),
+  pickupDisposition:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string;expectedActorId?:string})=>
+    foodRegisterFetch<{tenantId:string;stationId:string;actorId:string;code:string;action:'collected'|'dismissed';commandId:string;state:'recorded'|'not_recorded';retryAllowed:boolean}>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command),'GET'),
   admitPickup:(tenant:string,station:string,receipt:string)=>
     foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt),'PUT',{}),
   admitCurrentPickup:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
     foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
-  endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string})=>
+  endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string;expectedActorId?:string})=>
     foodRegisterFetch<{code:string;action:'collected'|'dismissed'}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'PUT',command),
   stations: (tenant: string, after?: string, signal?: AbortSignal) =>

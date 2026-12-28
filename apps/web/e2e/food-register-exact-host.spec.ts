@@ -259,14 +259,23 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
     await assertBoard([]);
     const finish=desk.getByRole('form',{name:'Remove pickup code'});
+    const dispositionWrites:string[]=[];
+    counterPage.on('request',request=>{
+      if(request.method()==='PUT'&&new URL(request.url()).pathname===pickup+'/entries/'+code)dispositionWrites.push(request.url());
+    });
     await finish.getByLabel('Pickup code').fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
     await expect(desk.getByRole('alert')).toContainText('Pickup is not ready for handoff');
+    expect(dispositionWrites).toHaveLength(0);
+    expect(await counterPage.evaluate(tenant=>sessionStorage.getItem('operatoros-food-pickup-disposition-v1:'+tenant),tenant)).toBeNull();
     await ready('cold');await assertBoard([code]);
-    // A refused attempt clears the command and remounts the required field.
+    // A refused preflight never posts a command; a fresh eligible attempt
+    // still requires the exact original recorded disposition to confirm.
     await finish.getByLabel('Pickup code').fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
-    await expect(notice).toHaveText('Pickup '+code+' collected.');
+    await expect(notice).toHaveText('Pickup '+code+' collected. Original disposition verified.');
+    expect(dispositionWrites).toHaveLength(1);
+    expect(await counterPage.evaluate(tenant=>sessionStorage.getItem('operatoros-food-pickup-disposition-v1:'+tenant),tenant)).toBeNull();
     await assertBoard([]);
     await paidPickup.getByRole('button',{name:/^(Check pickup code again|Add this paid pickup)$/}).click();
     await expect(paidPickup.getByRole('alert')).toContainText('no longer available');
