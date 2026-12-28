@@ -1,3 +1,4 @@
+import {parsePosRefundAssociation,parsePosReconciliationReceipt} from './consignment-pos-reconciliation.js';
 import {parseLocationCount,parseLocationReview} from './consignment-location-count.js';
 import {parseOwnedMovement} from './consignment-owned-movement.js';
 import {parseConsignmentOwnedIntake} from './consignment-owned-intake.js';
@@ -341,6 +342,8 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  pos_refund_association:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosRefundAssociation},
+  pos_reconciliation_receipt:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosReconciliationReceipt},
   location_cycle_count:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseLocationCount},
   location_count_review:{initial:'reviewed',managerOnly:true,transitions:{reviewed:[]},parse:parseLocationReview},
   owned_stock_movement:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseOwnedMovement},

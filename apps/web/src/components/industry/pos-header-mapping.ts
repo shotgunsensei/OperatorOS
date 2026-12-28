@@ -1,7 +1,7 @@
 import {HEADER,MAX_BYTES,MAX_ROWS} from './pos-reconciliation';
 export type PosHeaderMap={profile:'item_detail'|'item_lines';transaction:number|null;line:number|null;sku:number|null;
   date:number|null;amount:number|null;tax:number|null;quantity:number|null;event:number|null;
-  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol';amountBasis:'gross'|'net';saleEvent:string};
+  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
 type Source={headers:string[];records:string[][]};
 const maxColumns=100;
 const key=/^[A-Za-z0-9._-]{1,64}$/;
@@ -72,8 +72,10 @@ function amount(value:string,format:PosHeaderMap['moneyFormat']){
 }
 const dollars=(n:number)=>String(Math.floor(n/100))+'.'+String(n%100).padStart(2,'0');
 export function normalizeMappedPos(source:Source,map:PosHeaderMap){
+  const refunds=map.profile==='item_lines'&&!!map.refundEvent;
+  if(map.refundEvent&&(!refunds||map.refundEvent===map.saleEvent||! /^[A-Za-z0-9 _-]{1,32}$/.test(map.refundEvent)))throw Error('Choose a distinct exact refund event and explicit original line references.');
   const indices=[map.transaction,map.sku,map.date,map.amount,map.tax,map.quantity,map.event,
-    ...(map.profile==='item_lines'?[map.line]:[])];
+    ...(map.profile==='item_lines'?[map.line]:[]),...(refunds?[map.originalTransaction,map.originalLine]:[])];
   if(indices.some(i=>typeof i!=='number'||!Number.isSafeInteger(i)||!eligiblePosHeader(source.headers[i]??''))||
     new Set(indices).size!==indices.length||!map.saleEvent.trim()||map.saleEvent.length>32||
     !/^[A-Za-z0-9 _-]+$/.test(map.saleEvent))throw Error('Select distinct non-contact columns for all required fields and an exact sales event.');
@@ -87,7 +89,7 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
   const picked=source.records.map(row=>{
     const get=(i:number|null)=>i===null?'':row[i]??'';
     const tx=get(map.transaction),sku=get(map.sku),line=map.profile==='item_detail'?sku:get(map.line);
-    const selected=[tx,line,sku,get(map.date),get(map.amount),get(map.tax),get(map.quantity),get(map.event),row[tzIndex]??'',row[currencyIndex]??''];
+    const selected=[tx,line,sku,get(map.date),get(map.amount),get(map.tax),get(map.quantity),get(map.event),row[tzIndex]??'',row[currencyIndex]??'',...(refunds?[get(map.originalTransaction??null),get(map.originalLine??null)]:[])];
     const shape=row.length===source.headers.length;
     if(key.test(tx)&&key.test(line)){
       const g=tx+'/'+line,prior=repeats.get(g)??{count:0,signatures:new Set<string>()};
@@ -97,7 +99,8 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
   });
   const rowRefusals:Array<string|null>=[];
   const normalized=picked.map(({selected,shape})=>{
-    const [tx,line,sku,soldOn,g,t,qty,event,tz,currency]=selected;
+    const [tx,line,sku,soldOn,g,t,qty,event,tz,currency,originalTx,originalLine]=selected;
+    const isRefund=refunds&&event===map.refundEvent;
     const day=utc(soldOn,map.dateFormat),amountCents=amount(g,map.moneyFormat),taxCents=amount(t,map.moneyFormat);
     const gross=amountCents!==null&&taxCents!==null?(map.amountBasis==='net'?amountCents+taxCents:amountCents):null;
     const group=repeats.get(tx+'/'+line);
@@ -109,7 +112,9 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
       currency&&currency!=='USD'?'Source currency is not USD. Use a USD item-detail export.':
       map.dateFormat!=='offset'&&tz&&!['UTC','GMT','+00:00','Z'].includes(tz)?'Calendar date is not declared UTC. Use a timestamp with its UTC offset.':
       qty!=='1'?'Quantity is not exactly one. Keep this row excluded.':
-      event!==map.saleEvent?'Event does not match the selected sale value. Refund and other events stay excluded.':
+      event!==map.saleEvent&&!isRefund?'Event does not match a selected sale or supported refund value. Other events stay excluded.':
+      isRefund&&(!key.test(originalTx??'')||!key.test(originalLine??''))?'Refund needs exact original transaction and line references.':
+      !isRefund&&refunds&&(originalTx||originalLine)?'A sale must not have an original refund reference.':
       day===null?'Date does not match the selected UTC format. Check the original date column.':
       amountCents===null?'Item amount is not in the selected unsigned USD format. Check the source amount column.':
       taxCents===null?'Tax is not in the selected unsigned USD format. Check the source tax column.':
@@ -117,8 +122,8 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
       !key.test(tx)||!key.test(line)||!key.test(sku)?'Transaction, line or SKU is missing or not an exact supported reference.':null;
     rowRefusals.push(refusal);
     const valid=refusal===null;
-    return [key.test(tx)?tx:'',key.test(line)?line:'',valid?'sale':'unsupported',day??'',key.test(sku)?sku:'',
-      valid?dollars(gross!):'',valid?dollars(taxCents!):'','USD','',''].join(',');
+    return [key.test(tx)?tx:'',key.test(line)?line:'',valid?(isRefund?'refund':'sale'):'unsupported',day??'',key.test(sku)?sku:'',
+      valid?dollars(gross!):'',valid?dollars(taxCents!):'','USD',valid&&isRefund?originalTx:'',valid&&isRefund?originalLine:''].join(',');
   });
   const bytes=new TextEncoder().encode([HEADER,...normalized].join('\n'));
   return {bytes,normalized,picked,rowRefusals};

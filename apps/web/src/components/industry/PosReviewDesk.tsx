@@ -3,6 +3,7 @@ import {useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
+import PosImportReconciliation,{PosRefundAssociation} from './PosImportReconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
 import PosExceptionDisposition from './PosExceptionDisposition';
 import PosUnknownResolution from './PosUnknownResolution';
@@ -22,6 +23,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   try {parsed=decodeConsignmentPosEvidence(data);}catch{return <p role="alert">Saved row evidence cannot be read. Keep the original export for review.</p>;}
   const rows=parsed.lines.filter(row=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(row.flag):row.flag===filter));
   return <div style={box}>
+    <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit}/>
     <p>Reviewed mapping: {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?
       (data.sourceProfile==='item_detail'?'Item detail, transaction + SKU':'Item detail, exact line references'):'Normalized POS CSV v1'} (USD).
       Match the source SHA-256 before locating these row numbers in the export. Raw keys, SKUs and the source file are not stored.</p>
@@ -39,6 +41,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
         {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit}/>}
         {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
+        {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
         {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
       </li>)}
     </ol>
