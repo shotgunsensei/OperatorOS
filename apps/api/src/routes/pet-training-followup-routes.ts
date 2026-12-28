@@ -17,6 +17,8 @@ const visitKey=z.object({visitId:id,visitVersion:v}).strict(),query=visitKey.ext
 const selection=visitKey.extend({goalId:id,goalVersion:v,action:z.enum(['repeat_goal','refine_practice','prepare_achievement_review']),homeworkId:id.nullable(),homeworkVersion:v.nullable()}).strict();
 const commit=selection.extend({requestId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
 const ack=visitKey.extend({planId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const returnReason=z.enum(['practice_material_unavailable','goal_needs_clarification','assignment_needs_review']);
+const returnInput=ack.extend({reason:returnReason}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Selection=z.infer<typeof selection>;type Actor={tenantId:string;userId:string;manager:boolean};
 const date=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const instant=(s:unknown):s is string=>typeof s==='string'&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
@@ -110,16 +112,19 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
  function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Check the exact booked training visit, goal, approved practice and confirmation.'}):reply.code(503).send({error:'Training follow-up unavailable; read back before retrying.'});}
  async function preview(tx:Tx,a:Actor,p:Selection){
   if(!a.manager)throw missing();const context=await assigned(tx,a,p),plan=await build(tx,a,p,context),prior=await latest(tx,a.tenantId,p.visitId);
-  const reviewDigest=hash(['training-review-v1',a.userId,plan.sourceDigest,prior?.id??null,prior?.data.revision??0]);
-  return {...plan,reviewDigest,revision:Number(prior?.data.revision??0)+1,context};
+  const responses=prior?await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ackKind),sql`${items.data}->>'planId'=${prior.id}`)).limit(2).for('share'):[];
+  if(responses.length>1||responses.some(r=>r.deletedAt||r.version!==1||!['acknowledged','returned'].includes(r.status)))throw changed();
+  const priorResponse=responses[0]?.status==='returned'?returnReason.parse(responses[0].data.reason):null;
+  const reviewDigest=hash(['training-review-v2',a.userId,plan.sourceDigest,prior?.id??null,prior?.data.revision??0,responses[0]?.id??null,priorResponse]);
+  return {...plan,reviewDigest,revision:Number(prior?.data.revision??0)+1,priorResponse,context};
  }
  async function view(tx:Tx,a:Actor,row:Item,context:Awaited<ReturnType<typeof assigned>>){
   const s=saved(row),fresh=await build(tx,a,s.parsed,context);
   if(fresh.sourceDigest!==s.sourceDigest||row.data.worker!==context.worker||row.data.membershipId!==context.membershipId||row.data.qualificationId!==context.qualification.id||row.data.qualificationVersion!==context.qualification.version)throw changed();
   const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ackKind),sql`${items.data}->>'planId'=${row.id}`)).limit(2);
-  const ar=all[0];if(all.length>1||ar&&(ar.deletedAt||ar.version!==1||ar.status!=='acknowledged'||ar.createdByUserId!==context.worker||ar.data.reviewDigest!==s.reviewDigest||ar.data.membershipId!==context.membershipId||!instant(ar.data.acknowledgedAt)))throw changed();
+  const ar=all[0];if(all.length>1||ar&&(ar.deletedAt||ar.version!==1||!['acknowledged','returned'].includes(ar.status)||ar.createdByUserId!==context.worker||ar.data.reviewDigest!==s.reviewDigest||ar.data.membershipId!==context.membershipId||(ar.status==='acknowledged'?!instant(ar.data.acknowledgedAt):!instant(ar.data.returnedAt)||!returnReason.safeParse(ar.data.reason).success)))throw changed();
   return {tenantId:a.tenantId,planId:row.id,requestId:s.requestId,reviewDigest:s.reviewDigest,revision:s.revision,recordedAt:s.recordedAt,
-   content:s.content,acknowledgedAt:ar?String(ar.data.acknowledgedAt):null,canAcknowledge:!ar&&a.userId===context.worker};
+   content:s.content,acknowledgedAt:ar?.status==='acknowledged'?String(ar.data.acknowledgedAt):null,returned:ar?.status==='returned'?{at:String(ar.data.returnedAt),reason:returnReason.parse(ar.data.reason)}:null,canAcknowledge:!ar&&a.userId===context.worker};
  }
 
  const resultKind='industry_v1:private_training_followup_result',reviewKind='industry_v1:private_training_followup_result_review';
@@ -255,6 +260,17 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
   return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
    const rows=await tx.select().from(items).where(and(scope(a.tenantId,kind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(2);
    if(rows.length!==1||rows[0].createdByUserId!==a.userId)throw missing();const s=saved(rows[0]);return {tenantId:a.tenantId,state:'recorded',planId:rows[0].id,requestId:s.requestId,reviewDigest:s.reviewDigest,revision:s.revision,recordedAt:s.recordedAt,content:s.content};});
+ }catch(e){return fail(reply,e);}});
+ app.post(path+'/return',options,async(req,reply)=>{try{const a=actor(req),p=returnInput.parse(req.body);
+  const result=await db.transaction(async tx=>{await lock(tx,a.tenantId);const context=await assigned(tx,a,p),row=await latest(tx,a.tenantId,p.visitId);
+   if(!row||row.id!==p.planId||a.userId!==context.worker)throw missing();const current=await view(tx,a,row,context);
+   if(current.reviewDigest!==p.reviewDigest)throw changed();
+   if(current.returned){if(current.returned.reason!==p.reason)throw changed();return {status:200,body:current};}
+   if(!current.canAcknowledge||current.acknowledgedAt)throw changed();
+   const clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);
+   await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:ackKind,title:'Assigned worker returned exact next training plan',status:'returned',data:{planId:row.id,reviewDigest:p.reviewDigest,membershipId:context.membershipId,returnedAt:clock.rows[0].at,reason:p.reason}});
+   return {status:201,body:await view(tx,a,row,context)};
+  });return reply.code(result.status).send(result.body);
  }catch(e){return fail(reply,e);}});
  app.post(path+'/acknowledge',options,async(req,reply)=>{try{const a=actor(req),p=ack.parse(req.body);
   const result=await db.transaction(async tx=>{await lock(tx,a.tenantId);const context=await assigned(tx,a,p),row=await latest(tx,a.tenantId,p.visitId);
