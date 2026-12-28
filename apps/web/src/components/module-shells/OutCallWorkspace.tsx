@@ -9,6 +9,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
+import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
 import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
 import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
@@ -83,16 +84,17 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       const next = await moduleShellApi.outcall.workspace() as Workspace;
       if(!requestedTenant||getActiveTenantId()!==requestedTenant||(next.settings&&next.settings.tenantId!==requestedTenant))
         throw new Error('Organization changed. Reopen OutCall in the correct workspace.');
-      if (recordId && !next.calls.some(call => call.id === recordId)) {
-        const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
-        setOlderCalls([record.call]);
-      }
       latestSettings.current=next.settings;
       const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
       if(ownerKey!==pendingOwnerKey.current){
         pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;
+        setOlderCalls([]);setOlderHasMore(null);setUncheckedCancellation(null);confirmedCancellations.current.clear();
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
+      }
+      if (recordId && !next.calls.some(call => call.id === recordId)) {
+        const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
+        setOlderCalls([record.call]);
       }
       if(ownerKey){
         const saved=readPendingOutCall(outCallTabStorage(),ownerKey);
@@ -300,6 +302,9 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
       {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
 
+      {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load}/>}
+      {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Verified mobile</h2>

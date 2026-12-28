@@ -651,6 +651,28 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     return {call,replayed:true};
   });
 
+  // Owner-only current delivery evidence. This is a read of retained platform state, never a provider probe.
+  app.get('/v1/modules/outcall/calls/:id/outcome', {preHandler:readGuards}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)
+      return reply.code(400).send({code:'OUTCALL_OUTCOME_INVALID',error:'Choose an exact saved call request.'});
+    const result=await db.execute(sql`
+      SELECT id,status,provider,scheduled_at,started_at,completed_at,canceled_at,updated_at,failure_code
+      FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} LIMIT 1
+    `);
+    if(!result.rows[0])return reply.code(404).send({code:'OUTCALL_CALL_NOT_FOUND',error:'Call not found'});
+    const r=camel(result.rows[0] as Row);
+    const category=r.failureCode==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':
+      r.status==='scheduled'?'scheduled':r.status==='processing'?'processing':r.status==='canceled'&&r.canceledAt?'canceled':
+      r.status==='completed'&&r.completedAt&&r.provider==='test'?'test_completed':r.status==='completed'&&r.completedAt&&r.provider==='twilio'?'service_completed':
+      r.status==='failed'&&['OUTCALL_ACCESS_REVOKED','OUTCALL_CALL_CONFIGURATION_INVALID','OUTCALL_PROVIDER_NOT_READY','OUTCALL_DESTINATION_INTEGRITY_FAILED'].includes(r.failureCode)?'setup_failed':
+      r.status==='failed'?'failed':'unconfirmed';
+    // Include the exact owner for asynchronous UI scope validation. No destination, SID, key, profile or raw error code.
+    return {tenantId,userId,call:{id:r.id,status:r.status,category,scheduledAt:r.scheduledAt,startedAt:r.startedAt??null,
+      completedAt:r.completedAt??null,canceledAt:r.canceledAt??null,updatedAt:r.updatedAt},checkedAt:new Date().toISOString(),providerContacted:false};
+  });
+
   app.get('/v1/modules/outcall/calls/:id', { preHandler: readGuards }, async (request, reply) => {
     const { tenantId, userId } = context(request);
     const id = String((request.params as { id: string }).id);
