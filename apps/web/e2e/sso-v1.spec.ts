@@ -1179,7 +1179,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await work.getByLabel('I verified this component and approve this public record.').check();
     await work.getByRole('button',{name:'Add observed component'}).click();
     await expect(work.getByText('Exact component record confirmed.')).toBeVisible();
-    const statusForm=work.locator('form').filter({has:work.getByLabel('Observed status for Synthetic help desk')});
+    const statusForm=work.locator('form').filter({has:page.getByLabel('Observed status for Synthetic help desk')});
     await statusForm.getByLabel('Observed status for Synthetic help desk').selectOption('degraded');
     await statusForm.getByLabel('I verified the actual status and approve this public change.').check();
     await statusForm.getByRole('button',{name:'Save observed status'}).click();
