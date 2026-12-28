@@ -18,6 +18,7 @@ import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDea
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionMilestonePreview } from './ConstructionMilestonePreview';
+import { ConstructionCrewReviewWork } from './ConstructionCrewReviewWork';
 import { ConstructionPersonalCrewWork } from './ConstructionPersonalCrewWork';
 import { ConstructionCrewAgenda } from './ConstructionCrewAgenda';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
@@ -65,6 +66,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showExceptions,setShowExceptions]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
+  const [showCrewReview,setShowCrewReview]=useState(false);
   const [showPunchAgenda,setShowPunchAgenda]=useState(false);
   const [showPreinspectionDaily,setShowPreinspectionDaily]=useState(false);
   const [showEquipmentWorkbench,setShowEquipmentWorkbench]=useState(false);
@@ -213,6 +215,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
           onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
@@ -238,6 +241,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showPunchAgenda&&<ConstructionPunchAgenda key={'punch-agenda:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowPunchAgenda(false);setJump({id});}}/>}
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
+    {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
