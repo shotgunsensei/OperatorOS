@@ -1,10 +1,11 @@
 import type {FastifyInstance} from 'fastify';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
+import {ownedIntakeBasisMatches,type OwnedIntakeLine} from './consignment-owned-intake.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 
-const moduleSlug='consignment',stockType='industry_v1:stock_item';
+const moduleSlug='consignment',stockType='industry_v1:stock_item',ownedType='industry_v1:owned_stock_item';
 type Input={id:string;version:number;sku:string;markdownApplicationId?:string};
 type Stock={id:string;version:number;title:string;status:string;data:Record<string,unknown>};
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -45,8 +46,9 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     const key=input.sku.trim().toUpperCase(),scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
     const resolve=async(store:Pick<typeof db,'select'>)=>{
       const rows=await store.select({id:items.id,version:items.version,title:items.title,status:items.status,
-        data:items.data}).from(items).where(and(...scope,eq(items.itemType,stockType),
+        data:items.data,itemType:items.itemType}).from(items).where(and(...scope,inArray(items.itemType,[stockType,ownedType]),
           sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${key}`)).limit(2);
+      if(rows.length!==1||rows[0].itemType!==stockType)return null;
       if(!input.markdownApplicationId)return validateStockTagSnapshot(input,rows);
       const [receipt]=await store.select({data:items.data}).from(items).where(and(...scope,
         eq(items.id,input.markdownApplicationId),eq(items.itemType,'industry_v1:markdown_application'),eq(items.status,'applied'))).limit(1);
@@ -54,5 +56,39 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     };
     const tag=input.markdownApplicationId?await db.transaction(resolve,{isolationLevel:'repeatable read',accessMode:'read only'}):await resolve(db);
     return tag??reply.code(409).send({code:'CONSIGNMENT_TAG_NOT_CURRENT',error:'No unique current printable tag. Refresh inventory and verify the item and barcode.'});
+  });
+  app.post('/v1/modules/consignment/industry-operations/owned-tag-reprint',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:1024,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'Shop-owned custody tags require manager access.'});
+    const input=parseStockTagSnapshot(request.body);
+    if(!input||input.markdownApplicationId)return reply.code(400).send({error:'Use an exact shop-owned tag and current item version.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+    const key=input.sku.trim().toUpperCase(),scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
+    const result=await db.transaction(async tx=>{
+      const rows=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stockType,ownedType]),
+        sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${key}`)).limit(2);
+      const item=rows[0];
+      if(rows.length!==1||!item||item.itemType!==ownedType||item.status!=='received'||item.id!==input.id||item.version!==input.version||item.data.sku!==input.sku||
+        typeof item.data.ownedIntakeId!=='string'||!idPattern.test(item.data.ownedIntakeId))return null;
+      const [receipt]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_intake'),eq(items.id,item.data.ownedIntakeId),eq(items.status,'recorded'))).limit(1);
+      if(!receipt||receipt.version!==1||receipt.createdByUserId!==item.createdByUserId)return null;
+      let original:OwnedIntakeLine|undefined;
+      try{
+        const lines=JSON.parse(String(receipt.data.receiptRows)),requested=JSON.parse(String(receipt.data.requestedRows));
+        if(Array.isArray(lines)&&Array.isArray(requested)&&lines.length===requested.length&&lines.length===receipt.data.itemCount&&new Set(lines.map(l=>l.id)).size===lines.length&&
+          lines.every((l,i)=>Object.entries(requested[i]).every(([k,v])=>l[k]===v)))original=lines.find(l=>l.id===item.id);
+      }catch{return null;}
+      if(!original||!ownedIntakeBasisMatches(item,receipt.id,receipt.data,original))return null;
+      if(item.version>1){
+        const last=item.data.lastOwnedMovementId;if(typeof last!=='string'||!idPattern.test(last))return null;
+        const [movement]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_stock_movement'),eq(items.id,last),eq(items.status,'recorded'))).limit(1);
+        if(!movement||movement.version!==1||movement.data.stockId!==item.id||movement.data.intakeId!==receipt.id||movement.data.newVersion!==item.version||movement.data.newStatus!==item.status||movement.data.destination!==item.data.binCode||movement.data.condition!==item.data.condition)return null;
+      }
+      // No price, acquisition cost, consignor or checkout authorization is exposed on a custody tag.
+      return {id:item.id,version:item.version,sku:input.sku,title:item.title,ownership:'shop_owned',bin:item.data.binCode,condition:item.data.condition,checkoutAllowed:false};
+    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    return result??reply.code(409).send({error:'No unique current owned custody tag. Refresh and verify acquisition and location.'});
   });
 }

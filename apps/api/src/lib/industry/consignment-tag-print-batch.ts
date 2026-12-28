@@ -54,10 +54,10 @@ export function registerConsignmentTagPrintBatch(app:FastifyInstance,hasManagerA
     const key=sql<string>`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))`;
     // A single SELECT produces one tenant-scoped snapshot. Include retained
     // sold/held/received rows so indistinguishable historical tags block it.
-    const rows=await db.select({id:items.id,version:items.version,title:items.title,status:items.status,data:items.data})
-      .from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),isNull(items.deletedAt),
+    const rows=await db.select({id:items.id,version:items.version,title:items.title,status:items.status,data:items.data,itemType:items.itemType})
+      .from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),inArray(items.itemType,[type,'industry_v1:owned_stock_item']),isNull(items.deletedAt),
         inArray(key,selected.map(line=>normalized(line.sku))))).limit(selected.length+1);
-    const lines=floorPrintBatch(selected,rows);
+    const lines=rows.every(r=>r.itemType===type)?floorPrintBatch(selected,rows):null;
     if(!lines)return reply.code(409).send({error:'At least one original floor tag or reviewed price is stale, ambiguous, missing, or no longer on the floor. Nothing was printed.'});
     return {lines};
   });
