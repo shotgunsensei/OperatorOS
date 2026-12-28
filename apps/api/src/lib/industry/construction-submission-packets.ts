@@ -421,7 +421,7 @@ async function missingReferenceFacts(tx:Tx,s:Scope,input:MissingReferenceInput){
   const current=review(scope,p,draft,last);
   if(current.alreadyReady||!x.bindings.length||x.bindings.length>14||new Set(x.bindings.map(b=>b.label)).size!==x.bindings.length||
    new Set(x.bindings.map(b=>b.evidenceId)).size!==x.bindings.length)throw blocked('Choose distinct actual same-permit sources for currently missing checklist rows.');
-  const evidence=await jobEvidence(tx,scope),bindings=[];
+  const evidence=await jobEvidence(tx,scope),bindings:(MissingReferenceInput['permits'][number]['bindings'][number]&{reference:string})[]=[];
   for(const b of x.bindings){
    const target=current.requirements.find(d=>d.label===b.label&&!d.reference);
    const source=evidence.find(e=>e.id===b.evidenceId&&e.version===b.evidenceVersion);

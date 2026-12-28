@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,asc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
