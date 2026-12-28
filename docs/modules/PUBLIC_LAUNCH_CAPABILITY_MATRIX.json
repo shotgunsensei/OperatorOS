@@ -8275,7 +8275,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 220,
+      "line": 221,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9437,7 +9437,7 @@
       "type": "apiRoute",
       "key": "GET base+'/manage/:coverageId'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 242,
+      "line": 243,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9752,7 +9752,7 @@
       "type": "apiRoute",
       "key": "GET base+'/requests'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 150,
+      "line": 151,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9780,7 +9780,7 @@
       "type": "apiRoute",
       "key": "GET base+'/requests/manage'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 130,
+      "line": 131,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17606,7 +17606,7 @@
       "type": "apiRoute",
       "key": "POST base+'/manage'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 343,
+      "line": 344,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17753,7 +17753,7 @@
       "type": "apiRoute",
       "key": "POST base+'/offer'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 304,
+      "line": 305,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17816,14 +17816,14 @@
       "type": "apiRoute",
       "key": "POST base+'/qualification-gap/offer'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 291,
+      "line": 292,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "POST base+'/qualification-gap/review'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 276,
+      "line": 277,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17865,7 +17865,7 @@
       "type": "apiRoute",
       "key": "POST base+'/request'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 170,
+      "line": 171,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17893,7 +17893,7 @@
       "type": "apiRoute",
       "key": "POST base+'/respond'",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 326,
+      "line": 327,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -18047,7 +18047,7 @@
       "type": "apiRoute",
       "key": "POST base+(manager?'/request/dismiss':'/request/withdraw')",
       "source": "apps/api/src/routes/church-volunteer-substitution-offer-routes.ts",
-      "line": 200,
+      "line": 201,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -65152,7 +65152,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 23,
+      "line": 36,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -65160,15 +65160,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 38,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 45,
+      "line": 68,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -65176,7 +65168,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 57,
+      "line": 76,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
+      "line": 82,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -65184,7 +65184,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 58,
+      "line": 83,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98352,7 +98352,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3440,
+      "line": 3441,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98360,7 +98360,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3487,
+      "line": 3488,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98368,7 +98368,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3573,
+      "line": 3574,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
