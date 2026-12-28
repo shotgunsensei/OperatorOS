@@ -175,10 +175,11 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
   });
 }
 export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision){
+ return db.transaction(async tx=>{await lock(tx,s);return acknowledgeOrderLocked(tx,s,id,c);});
+}
+async function acknowledgeOrderLocked(tx:Tx,s:Scope,id:string,c:Decision){
   if(c.decision==='clarification_requested'&&!c.note)throw blocked('Explain what needs clarification.');
   if(c.decision==='unable_to_accept'&&!c.note)throw blocked('Explain why you are unable to accept these directions.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
     const row=await rowFor(tx,s,id);
     if(row.status==='withdrawn')throw missing();
     const [assignment]=await eligible(tx,s,String(row.data.dispatchId),s.actorId);
@@ -203,7 +204,73 @@ export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision
     if(!saved)throw blocked('This edition changed. Reload before responding.');
     await audit(tx,s,saved,c.decision);
     return {workOrder:view(saved,s,new Set([assignment.id])),replayed:false};
-  });
+}
+
+export async function listMySubcontractorWork(tenantId:string,actorId:string){
+ const root={tenantId,actorId,projectId:'',manager:false};
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const rows=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT o.id,p.id AS "projectId",p.title AS "projectTitle" FROM module_workflow_items o
+   JOIN module_workflow_items p ON p.id::text=o.data->>'projectId' AND p.tenant_id=o.tenant_id AND p.module_slug=o.module_slug
+     AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE o.tenant_id=${tenantId} AND o.module_slug=${slug} AND o.item_type=${workOrder} AND o.deleted_at IS NULL
+     AND o.status IN ('issued','acknowledged','clarification_requested','unable_to_accept') AND o.data->>'assigneeId'=${actorId}
+   ORDER BY (o.status='issued') DESC,o.data->>'due',o.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const r of rows.rows.slice(0,100)){
+   const s={...root,projectId:r.projectId};
+   try{
+    const row=await rowFor(tx,s,r.id);
+    const [assignment]=await eligible(tx,s,String(row.data.dispatchId),actorId);
+    if(!assignment||row.data.assigneeId!==actorId||!active(row.status)){unverified++;continue;}
+    const exact=view(row,s,new Set([assignment.id]));
+    work.push({id:row.id,projectId:s.projectId,projectTitle:r.projectTitle,title:row.title,status:row.status,version:row.version,canRespond:exact.canRespond,
+     edition:row.data.edition,editionSha256:row.data.editionSha256,trade:row.data.trade,workRole:row.data.workRole,workArea:row.data.workArea,
+     scope:row.data.scope,due:row.data.due,clarificationAnswer:row.data.clarificationAnswer??null,responseNote:row.data.responseNote??null});
+   }catch(e){if(!(e instanceof WorkOrderError))throw e;unverified++;}
+  }
+  return {work,truncated:rows.rows.length>100,unverified};
+ });
+}
+const workerResponseBatch='construction_work_order_worker_response_batch_v1';
+type WorkResponseBatch={requestId:string;items:{projectId:string;id:string;editionSha256:string;command:Decision}[]};
+export async function respondToWorkOrderBatch(tenantId:string,actorId:string,input:WorkResponseBatch){
+ const root={tenantId,actorId,projectId:'',manager:false};
+ if(input.items.length<2||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
+  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose two to ten distinct current issued directions.');
+ const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);const inputSha256=digest(input);
+  const prior=await tx.select().from(items).where(and(scoped(root),eq(items.itemType,workerResponseBatch),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  // Recover only while all original directions remain in the actual worker's current authorized scope.
+  for(const r of input.items){
+   const s={...root,projectId:r.projectId},row=await rowFor(tx,s,r.id);
+   const [assignment]=await eligible(tx,s,String(row.data.dispatchId),actorId);
+   if(!assignment||row.data.assigneeId!==actorId||!active(row.status)||row.data.editionSha256!==r.editionSha256||row.data.editionSha256!==editionBinding(row.title,row.data))throw missing();
+  }
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256)throw blocked('The exact original response batch could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.requestId!==input.requestId||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.items.length)throw blocked('The exact original response batch could not be verified.');
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const saved=[];
+  for(const r of input.items){
+   const s={...root,projectId:r.projectId};
+   const result=await acknowledgeOrderLocked(tx,s,r.id,r.command),w=result.workOrder;
+   if(result.replayed||w.status!==r.command.decision||w.version!==r.command.expectedVersion+1||w.data.editionSha256!==r.editionSha256||
+    w.data.respondedBy!==actorId||w.data.responseNote!==r.command.note||typeof w.data.receiptId!=='string')throw blocked('One original direction changed or already has a recorded response.');
+   saved.push({projectId:r.projectId,id:r.id,editionSha256:r.editionSha256,requestId:r.command.requestId,version:w.version,status:w.status,note:r.command.note,responseReceiptId:w.data.receiptId});
+  }
+  const receipt={requestId:input.requestId,inputSha256,items:saved},payload=JSON.stringify(receipt);
+  const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:workerResponseBatch,title:'Internal worker response batch',status:'recorded',createdByUserId:actorId,
+   data:{requestId:input.requestId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  if(!row)throw blocked('The exact worker response batch receipt was not recorded.');
+  return {receipt:{...receipt,id:row.id},replayed:false};
+ });
 }
 
 const withdrawalType='construction_work_order_withdrawal_v1';
