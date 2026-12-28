@@ -54,6 +54,7 @@ import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-doo
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
+import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
 import {registerChurchGroupMeetingIntent} from './church-group-meeting-intent-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
@@ -329,6 +330,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentRollForward(app,hasManagerAccess);
   registerConsignmentClosePreview(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
+  registerChurchGroupAvailability(app);
   registerChurchGroupMeetingIntent(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);

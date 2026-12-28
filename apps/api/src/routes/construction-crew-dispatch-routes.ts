@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -137,6 +137,26 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     try{const result=await completeReviewedCrewMilestone(scope(r,p.data.projectId),p.data.id,c.data);
       return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
+  });
+  const normalManager=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  app.get(base+'/:id/completion-finalize',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=path.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    if(!normalManager(r))return reply.code(404).send({error:'Exact native completion is unavailable.'});
+    try{return reply.send(await readCrewFinalization(scope(r,p.data.projectId),p.data.id));}
+    catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.get(base+'/:id/completion-finalize/receipt/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=path.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    if(!normalManager(r))return reply.code(404).send({error:'Exact native completion is unavailable.'});
+    try{return reply.send(await readCrewFinalization(scope(r,p.data.projectId),p.data.id,p.data.requestId));}
+    catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/:id/completion-finalize',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=crewFinalizeCommand.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    if(!normalManager(r))return reply.code(404).send({error:'Exact native completion is unavailable.'});
+    try{const result=await finalizeCrewHandoff(scope(r,p.data.projectId),p.data.id,c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return dependencyFailure(r,reply,e);}
   });
   app.post(base+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=path.safeParse(r.params),c=replacement.safeParse(r.body);

@@ -2,6 +2,7 @@
 
 import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import { ChurchGroupAvailabilityMember } from './ChurchGroupAvailability';
 import {ChurchGroupMeetingMember} from './ChurchGroupMeetingIntent';
 
 const base='/api/modules/church-ops/industry-operations/small-group-joins';
@@ -126,6 +127,7 @@ export default function ChurchSmallGroupJoin() {
       <h2>My group requests</h2>
       {view.requests.map(row=><article key={row.id} aria-label={row.title+' request'}>
         <p>{row.title} · Request history: {row.status}</p>
+        {row.status==='approved'&&<ChurchGroupAvailabilityMember key={tenant+':'+row.id+':'+row.version} tenant={tenant} approvalId={row.id} groupId={row.groupId} disabled={working||!!selected||!!leave}/>}
         {row.status==='approved'&&<button type="button" disabled={working||!!selected||!!leave} onClick={()=>void run(async()=>{
           const result=await api<{basis?:LeaveBasis;receipt?:{id:string}}>(tenant,'/'+row.id,undefined,releaseBase);
           if(result.receipt?.id){setMessage('Membership released. Receipt '+result.receipt.id+'.');return;}
