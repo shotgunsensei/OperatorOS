@@ -107,7 +107,7 @@ import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-ta
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
-import {registerConsignmentPickupBatch} from '../lib/industry/consignment-pickup-batch.js';
+import {registerConsignmentPickupBatch,consignmentDonationBatchEnabled} from '../lib/industry/consignment-pickup-batch.js';
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
@@ -764,7 +764,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
       reply.header('Cache-Control', 'no-store');
-      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled(),consignmentLocationCount:manager&&consignmentLocationCountEnabled(),consignmentPosReconciliation:manager&&consignmentPosReconciliationEnabled(),consignmentPayoutApproval:manager&&consignmentPayoutApprovalEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
+      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled(),consignmentLocationCount:manager&&consignmentLocationCountEnabled(),consignmentPosReconciliation:manager&&consignmentPosReconciliationEnabled(),consignmentPayoutApproval:manager&&consignmentPayoutApprovalEnabled(),consignmentDonationBatch:manager&&consignmentDonationBatchEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
     });
     app.post(path, { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
       try {
