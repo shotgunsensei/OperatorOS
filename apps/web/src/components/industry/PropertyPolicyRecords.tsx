@@ -12,17 +12,21 @@ type Doc={id:string;title:string;revision:number;sourceRef:string;note:string;di
 type State='open'|'working'|'closed'|'withdrawn';
 type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number;canWithdraw?:boolean};
 type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean};
-type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;
+type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;canRecallPrepared?:true;canDownloadRecallReceipt?:true;
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
 type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>;
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
 type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';requestId:string;requestVersion:number;
   documentId:string;documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string};
+type RecallReceipt={schemaVersion:1;state:'internal-preparation-recalled';requestId:string;requestVersion:number;documentId:string;
+  documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string;recallEventId:string;recalledAt:string};
+type RecallCommand={expectedVersion:number;documentDigest:string;closedEventId:string;reason:string;recallConfirmed:true};
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
 type Draft={path:string;body:PolicyVersionInput;type:'save';id:string;versionId:string;target:'document'}|
  {path:string;body:PolicyRequestInput;type:'request';id:string;target:'request'}|
  {path:string;body:PolicyBatchInput;type:'batch';id:string;target:'batch'}|
  {path:string;body:PreparationCommand;type:'status';id:string;target:'request';source:Entry;eventId:string}|
+ {path:string;body:RecallCommand;type:'recall';id:string;target:'request';source:Entry;eventId:string;closedAt:string}|
  {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
@@ -144,6 +148,36 @@ function Desk({tenantId}:{tenantId:string}){
       setNote('Internal receipt downloaded. No document was released or sent.');
     });
   }
+  function exactRecall(receipt:RecallReceipt,selected:Entry,closed:{id:string;occurredAt:string},eventId:string,expectedVersion:number){
+    return receipt?.schemaVersion===1&&receipt.state==='internal-preparation-recalled'&&receipt.requestId===selected.id&&
+      receipt.requestVersion===expectedVersion&&receipt.documentId===selected.documentId&&receipt.documentRevision===selected.requestedRevision&&
+      receipt.documentDigest===selected.requestedDigest&&receipt.closedEventId===closed.id&&receipt.closedAt===closed.occurredAt&&
+      receipt.recallEventId===eventId&&typeof receipt.recalledAt==='string'&&Number.isFinite(Date.parse(receipt.recalledAt));
+  }
+  function recallPrepared(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!detail?.canRecallPrepared||detail.request.state!=='closed'||pending.current||active.current)return;
+    const closed=detail.events.filter(row=>row.state==='closed');
+    if(closed.length!==1)return;
+    const form=new FormData(event.currentTarget);if(form.get('confirm')!=='on')return;
+    const source=detail.request,eventId=crypto.randomUUID();
+    save({id:source.id,path:'/requests'+ref(source.id)+'/recalls'+ref(eventId),type:'recall',target:'request',source,eventId,closedAt:closed[0].occurredAt,
+      body:{expectedVersion:source.version,documentDigest:source.requestedDigest,closedEventId:closed[0].id,reason:String(form.get('reason')??'').trim(),recallConfirmed:true}});
+  }
+  function downloadRecallReceipt(){
+    if(active.current||pending.current||!detail?.canDownloadRecallReceipt||detail.request.state!=='withdrawn')return;
+    const selected=detail.request,closed=detail.events.filter(row=>row.state==='closed'),withdrawn=detail.events.filter(row=>row.state==='withdrawn');
+    if(closed.length!==1||withdrawn.length!==1)return;
+    void run(async signal=>{
+      const receipt=await request<RecallReceipt>(tenantId,'/requests'+ref(selected.id)+'/recall-receipt?expectedVersion='+selected.version,signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(!exactRecall(receipt,selected,closed[0],withdrawn[0].id,selected.version)||receipt.recalledAt!==withdrawn[0].occurredAt)throw new RecordError(409);
+      // Build an allowlisted redacted artifact rather than copying the response wholesale.
+      const {schemaVersion,state,requestId,requestVersion,documentId,documentRevision,documentDigest,closedEventId,closedAt,recallEventId,recalledAt}=receipt;
+      const blob=new Blob([JSON.stringify({schemaVersion,state,requestId,requestVersion,documentId,documentRevision,documentDigest,closedEventId,closedAt,recallEventId,recalledAt},null,2)+'\n'],{type:'application/json'});
+      const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download='hoa-internal-preparation-recall.json';anchor.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);setNote('Redacted recall receipt downloaded. No external copies were recalled.');
+    });
+  }
   function save(draft:Draft){
     pending.current=draft;
     void run(async signal=>{
@@ -163,6 +197,9 @@ function Desk({tenantId}:{tenantId:string}){
             throw new Error('Could not confirm the exact preparation receipt.');
           }
         }
+        if(draft.type==='recall'&&!exactRecall(result as unknown as RecallReceipt,draft.source,
+          {id:draft.body.closedEventId,occurredAt:draft.closedAt},draft.eventId,draft.body.expectedVersion+1))
+          throw new Error('Could not confirm the exact prepared request recall.');
         if(draft.type==='withdrawal'&&(!result?.request||result.request.id!==draft.id||
           result.request.state!=='withdrawn'||result.request.version!==draft.expectedVersion+1)){
           throw new Error('Could not confirm the exact withdrawal receipt.');
@@ -182,6 +219,10 @@ function Desk({tenantId}:{tenantId:string}){
         setBatchSelection([]);setBatchFormKey(key=>key+1);
         setNote(`${draft.body.documents.length} private preparation requests recorded. This is not a release or proof of delivery.`);
         await load(signal);return;
+      }
+      if(draft.type==='recall'){
+        setNote('Prepared request recalled. The assigned officer can no longer open this request or download its preparation receipt.');
+        await load(signal);await readRequest(draft.id,signal);return;
       }
       if(draft.type==='withdrawal'){
         setNote('Request withdrawn. The assigned officer can no longer open this request.');
@@ -346,6 +387,14 @@ function Desk({tenantId}:{tenantId:string}){
       {detail.canStart&&stateForm('working','Start preparation')}
       {detail.canClose&&stateForm('closed','Record internal closure')}
       {detail.canWithdraw&&stateForm('withdrawn','Withdraw my request')}
+      {detail.canRecallPrepared&&detail.request.state==='closed'&&<form style={field} onSubmit={recallPrepared}>
+        <h3>Recall prepared request access</h3>
+        <p>The original closure stays in your history. The assigned officer loses this request and its preparation receipt. This cannot recall copies already downloaded, or change the shared manager policy index.</p>
+        <label style={field}>Recall reason<textarea name="reason" minLength={8} maxLength={600} rows={3} required disabled={locked}/></label>
+        <label><input type="checkbox" name="confirm" required disabled={locked}/> I authorize recall of this exact internally prepared request, not an external document.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Recall prepared request</button>
+      </form>}
+      {detail.canDownloadRecallReceipt&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={downloadRecallReceipt}>Download redacted recall receipt</button>}
       {detail.request.state==='closed'&&detail.events.filter(event=>event.state==='closed').length===1&&
         <div><button type="button" style={buttonStyles.secondary} disabled={locked}
           onClick={downloadPreparationReceipt}>Download redacted preparation receipt</button></div>}

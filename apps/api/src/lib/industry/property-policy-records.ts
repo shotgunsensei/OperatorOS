@@ -171,6 +171,25 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
   function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){
     return r.requester_id===actor.userId||(r.state!=='withdrawn'&&r.officer_id===actor.userId&&isOfficer);
   }
+  async function retainedClosed(db:Query,tenant:string,r:Req,closedVersion:number){
+    const rows=await db.query<Pick<Event,'event_id'|'actor_id'|'occurred_at'>>(`SELECT event_id,actor_id,occurred_at
+      FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND expected_version=$3
+      AND to_state='closed' AND response_ref IS NOT NULL`,[tenant,r.request_id,closedVersion-1]);
+    if(rows.rows.length!==1||rows.rows[0].actor_id!==r.officer_id)throw conflict();
+    return rows.rows[0];
+  }
+  async function recallReceipt(db:Query,tenant:string,r:Req){
+    if(r.state!=='withdrawn'||r.version<4)throw conflict();
+    const prior=await retainedClosed(db,tenant,r,r.version-1);
+    const rows=await db.query<Pick<Event,'event_id'|'actor_id'|'occurred_at'>>(`SELECT event_id,actor_id,occurred_at
+      FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND expected_version=$3 AND to_state='withdrawn'`,
+      [tenant,r.request_id,r.version-1]);
+    if(rows.rows.length!==1||rows.rows[0].actor_id!==r.requester_id)throw conflict();
+    const revoked=rows.rows[0];
+    return {schemaVersion:1,state:'internal-preparation-recalled' as const,requestId:r.request_id,requestVersion:r.version,
+      documentId:r.document_id,documentRevision:r.requested_revision,documentDigest:r.requested_digest,
+      closedEventId:prior.event_id,closedAt:prior.occurred_at,recallEventId:revoked.event_id,recalledAt:revoked.occurred_at};
+  }
   return{
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -320,7 +339,9 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         return {request:requestView(r),document:documentView(d,original),events:events.rows.map(eventView),
           requestedVersionSuperseded:Boolean(latest&&latest.revision>original.revision),
           canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
-          canWithdraw:canWithdraw(r,actor)};
+          canWithdraw:canWithdraw(r,actor),
+          ...(r.requester_id===actor.userId&&r.state==='closed'?{canRecallPrepared:true as const}:{}),
+          ...(r.requester_id===actor.userId&&r.state==='withdrawn'&&events.rows.some(e=>e.to_state==='closed')?{canDownloadRecallReceipt:true as const}:{})};
       });
     },
     preparationReceipt(actor:PropertyActor,id:string,expectedVersion:number){
@@ -340,6 +361,39 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         return {schemaVersion:1,state:'internal-preparation-closed' as const,requestId:r.request_id,requestVersion:r.version,
           documentId:r.document_id,documentRevision:original.revision,documentDigest:r.requested_digest,
           closedEventId:closed.event_id,closedAt:closed.occurred_at};
+      });
+    },
+    recallPrepared(actor:PropertyActor,id:string,key:string,input:{expectedVersion:number;documentDigest:string;closedEventId:string;reason:string}){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id,'write');
+        if(!r||r.requester_id!==actor.userId)throw missing();
+        // Recalling reduces access. Never require the underlying policy bytes,
+        // rendering or external document to be available before revocation.
+        if(r.requested_digest!==input.documentDigest)throw conflict();
+        const prior=await retainedClosed(db,actor.tenantId,r,input.expectedVersion);
+        if(prior.event_id!==input.closedEventId)throw conflict();
+        const events=await db.query<Event>(`SELECT ${eventFields} FROM hoa_internal_record_events
+          WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3`,[actor.tenantId,id,key]);
+        if(events.rows[0]){
+          const e=events.rows[0];
+          if(e.actor_id!==actor.userId||e.expected_version!==input.expectedVersion||e.to_state!=='withdrawn'||
+             e.note!==input.reason||e.response_ref!==null||r.state!=='withdrawn'||r.version!==input.expectedVersion+1)throw conflict();
+          return {created:false,receipt:await recallReceipt(db,actor.tenantId,r)};
+        }
+        if(r.state!=='closed'||r.version!==input.expectedVersion)throw conflict();
+        await db.query(`INSERT INTO hoa_internal_record_events(tenant_id,request_id,event_id,expected_version,to_state,actor_id,note,response_ref)
+          VALUES($1,$2,$3,$4,'withdrawn',$5,$6,NULL)`,[actor.tenantId,id,key,input.expectedVersion,actor.userId,input.reason]);
+        const updated=await db.query<Req>(`UPDATE hoa_internal_record_requests SET state='withdrawn',version=version+1
+          WHERE tenant_id=$1 AND request_id=$2 RETURNING ${reqFields}`,[actor.tenantId,id]);
+        return {created:true,receipt:await recallReceipt(db,actor.tenantId,updated.rows[0])};
+      });
+    },
+    preparedRecallReceipt(actor:PropertyActor,id:string,expectedVersion:number){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id);
+        if(!r||r.requester_id!==actor.userId)throw missing();
+        if(r.version!==expectedVersion)throw conflict();
+        return recallReceipt(db,actor.tenantId,r);
       });
     },
     move(actor:PropertyActor,id:string,key:string,input:{expectedVersion:number;state:Move;note:string;responseRef:string|null}){
