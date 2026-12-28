@@ -1,3 +1,4 @@
+import {registerPetProactiveRenewal} from './pet-proactive-renewal-routes.js';
 import {registerConsignmentIntakeResolutionCohort} from '../lib/industry/consignment-intake-resolution-cohort.js';
 import {registerPetProspectIntake} from './pet-prospect-intake-routes.js';
 import {registerConsignmentLineReturnBatch} from '../lib/industry/consignment-checkout-return-batch.js';
@@ -489,6 +490,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         catch{request.log.error('Pet worker coverage review unavailable');
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
+      registerPetProactiveRenewal(app,path+'/proactive-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetEligibilityRenewal(app,path+'/eligibility-renewal',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetClassStaffing(app,path+'/class-staffing',writeGuards,hasManagerAccess,
