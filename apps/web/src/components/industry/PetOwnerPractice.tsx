@@ -1,5 +1,6 @@
 'use client';
 
+import {PetOwnerPracticeFeedback} from './PetOwnerPracticeFeedback';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
@@ -103,6 +104,7 @@ export function PetOwnerPractice({tenantId,releaseId,reportDigest,manager,purpos
     {action==='release'?' I explicitly approve this exact '+name+' for this household recipient.':action==='revoke'?' I confirm withdrawing this exact '+name+' access.':' I read this exact '+name+' handoff.'}</label>
    <button type="button" disabled={!confirmed||busy} style={buttonStyles.primary} onClick={()=>void run(true)}>
     {action==='release'?'Release exact '+name:action==='revoke'?'Revoke exact '+name:'Acknowledge '+name}</button></>}
+  {purpose==='homework'&&v?.state==='released'&&v.receipt&&<PetOwnerPracticeFeedback key={v.grantId+v.sourceDigest} tenantId={tenantId} manager={manager} pin={{releaseId,reportDigest,purpose:'homework',grantId:v.grantId,sourceDigest:v.sourceDigest}}/>}
   {message&&<p role="status" style={{margin:0}}>{message}</p>}
  </section>;
 }
