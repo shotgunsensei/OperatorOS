@@ -50,6 +50,7 @@ import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
 import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import ConsignmentPrivateIntakePhoto from './ConsignmentPrivateIntakePhoto';
+import ConsignmentManualFloorRelease,{canReviewManualFloor} from './ConsignmentManualFloorRelease';
 import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
@@ -618,7 +619,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {record.status==='sale_returned'&&<small>{record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>}
             {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
             {!ambiguousScan && canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
-              {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
+              {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{if(ops.canManage&&canReviewManualFloor(record)){setSelected(record.id);setFormError('');}else void move(record,'on_floor');}}>{ops.canManage&&canReviewManualFloor(record)?'Review floor release':'Put on floor'}</button>}
               {(record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record)))&&<button type="button"
                 style={buttonStyles.secondary} disabled={!canEdit||checkoutBlocked||basketIds.length>=8||basketIds.includes(record.id)}
                 onClick={()=>{if(restoreBasket){setTab('Checkout');return;}void addToCheckout(record);}}>{basketIds.includes(record.id)?'In checkout':record.status==='held'?'Add held item to checkout':'Hold and add to checkout'}</button>}
@@ -641,6 +642,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           {ops.canManage&&<ConsignmentPrivateIntakePhoto key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit}/>}
           {ops.canManage&&canCorrectReceivedCatalog(selectedItem)&&<ConsignmentReceivedCatalogCorrection key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit} onSaved={ops.reload}/>}
           {ops.canManage&&canReceiveIntoBin(selectedItem)&&<ConsignmentReceivingLocation key={tenantId+":"+selectedItem.id+":"+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
+          {ops.canManage&&canReviewManualFloor(selectedItem)&&<ConsignmentManualFloorRelease key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>

@@ -1,3 +1,4 @@
+import {registerConsignmentManualFloorRelease} from '../lib/industry/consignment-manual-floor-release.js';
 import {registerConsignmentPrivateIntakePhoto} from '../lib/industry/consignment-private-intake-photo.js';
 import {registerConsignmentReceivedCatalogCorrection} from '../lib/industry/consignment-received-catalog-correction.js';
 import {registerConsignmentPosSourceReplacement} from '../lib/industry/consignment-pos-source-replacement.js';
@@ -386,6 +387,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPrivateIntakePhoto(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentManualFloorRelease(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
   registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
