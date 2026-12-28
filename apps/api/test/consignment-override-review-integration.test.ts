@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {and,eq} from 'drizzle-orm';
+import {db,databasePool} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+test('signed existing owner, delegated manager and clerk respect independent override review boundaries',async()=>{
+ await ensureSchemaReady();const people:Awaited<ReturnType<typeof createTestUser>>[]=[];let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;
+ const flags=['OPERATOROS_CONSIGNMENT_OVERRIDE_REVIEW','OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW'],old=flags.map(k=>process.env[k]);
+ try{
+  for(let i=0;i<4;i++)people.push(await createTestUser());const [owner,reviewer,clerk,foreign]=people,tenant=owner.currentTenantId;moduleId=(await createTestModule('consignment')).id;
+  await db.insert(tenantModules).values([owner,foreign].map(u=>({tenantId:u.currentTenantId,moduleId:moduleId!,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
+  await db.insert(tenantUsers).values([reviewer,clerk].map(u=>({tenantId:tenant,userId:u.id,role:'member' as const})));
+  await db.insert(tenantUserModuleAccess).values([{tenantId:tenant,userId:reviewer.id,moduleId,accessLevel:'manager'},{tenantId:tenant,userId:clerk.id,moduleId,accessLevel:'user'}]);
+  const Fastify=(await import('fastify')).default,cookie=(await import('@fastify/cookie')).default,{signToken}=await import('../src/lib/auth.js'),{registerModuleShellRoutes}=await import('../src/routes/module-shell-routes.js');app=Fastify();await app.register(cookie);await registerModuleShellRoutes(app);await app.ready();
+  const base='/v1/modules/consignment/industry-operations',call=async(method:'GET'|'POST'|'PATCH',expected:number,path='',payload?:object,user=owner,scope=tenant)=>{const r=await app!.inject({method,url:base+path,payload,headers:{'x-tenant-id':scope,authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'})}});assert.equal(r.statusCode,expected,r.body);return r.json();};
+  const create=(kind:string,data:object,user=owner)=>call('POST',201,'',{kind,title:'Synthetic '+kind,data},user),today=new Date().toISOString().slice(0,10),party=await create('consignor',{reference:'SYN-REVIEW'});
+  const agreement=await create('consignor_agreement',{consignorId:party.id,effectiveOn:today,consignorShareBps:6000});
+  const exception=(tag:string,user=owner)=>create('intake_split_exception',{consignorId:party.id,agreementId:agreement.id,agreementVersion:agreement.version,baseShareBps:6000,exceptionShareBps:5500,sku:tag,itemTitle:'Synthetic item',askingCents:2000,reference:'REF-'+tag,reason:'Reviewed exact original written exception.',verified:true},user);
+  const split=await exception('AUDIT-A'),managerSplit=await exception('AUDIT-B',reviewer);
+  const stock=await create('stock_item',{consignorId:party.id,sku:'AUDIT-C',askingPriceCents:2000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
+  const floor=await call('PATCH',200,'/'+stock.id,{expectedVersion:stock.version,status:'on_floor'}),held=await call('PATCH',200,'/'+stock.id,{expectedVersion:floor.version,status:'held'});
+  process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW='1';
+  const sale=await create('recorded_cart',{tenderReference:'SYN-AUDIT-SALE',tenderMethod:'external_card',recordedOn:today,itemRefs:JSON.stringify([{id:stock.id,version:held.version,askingCents:2000}]),pricingReview:JSON.stringify({taxRateBps:0,reason:'agreed_discount',discounts:[{id:stock.id,cents:500}]}),externalTaxCents:0,recordedTenderCents:1500});
+  const path=(id:string)=>'/override-review/'+id;
+  const rows=()=>db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.moduleSlug,'consignment'))).orderBy(moduleWorkflowItems.id);
+  const before=await rows();
+  delete process.env.OPERATOROS_CONSIGNMENT_OVERRIDE_REVIEW;
+  const inactive=await call('GET',200,path(split.id),undefined,reviewer);assert.equal(inactive.canReview,false);
+  const cmd=(p:{sourceVersion:number;sourceDigest:string},reference:string,outcome='verified')=>({sourceVersion:p.sourceVersion,sourceDigest:p.sourceDigest,outcome,reference,reason:'Reviewed exact original supporting evidence.',reviewed:true});
+  await call('POST',409,path(split.id),cmd(inactive,'AUDIT-REF-A'),reviewer);
+  process.env.OPERATOROS_CONSIGNMENT_OVERRIDE_REVIEW='1';
+  await call('GET',403,path(split.id),undefined,clerk);await call('GET',404,path(split.id),undefined,foreign,foreign.currentTenantId);
+  const own=await call('GET',200,path(split.id));assert.equal(own.role,'owner_admin');assert.equal(own.sourceRecordedByMe,true);assert.equal(own.canReview,false);await call('POST',409,path(split.id),cmd(own,'AUDIT-REF-A'));
+  const review=await call('GET',200,path(split.id),undefined,reviewer);assert.equal(review.role,'delegated_manager');assert.equal(review.canReview,true);assert.equal(review.evidence.exceptionShareBps,5500);
+  await call('POST',403,path(split.id),cmd(review,'AUDIT-REF-A'),clerk);await call('POST',409,path(split.id),{...cmd(review,'AUDIT-REF-A'),sourceDigest:'0'.repeat(64)},reviewer);
+  const saved=await call('POST',201,path(split.id),cmd(review,'AUDIT-REF-A'),reviewer);assert.equal(saved.review.reviewerRole,'delegated_manager');assert.equal(saved.review.outcome,'verified');
+  const second=await call('GET',200,path(managerSplit.id));assert.equal(second.canReview,true);assert.equal((await call('POST',201,path(managerSplit.id),cmd(second,'AUDIT-REF-B','needs_followup'))).review.reviewerRole,'owner_admin');
+  const pricing=await call('GET',200,path(sale.id),undefined,reviewer);assert.equal(pricing.evidence.discountCents,500);assert.equal(pricing.evidence.proceedsCents,1500);
+  await db.update(moduleWorkflowItems).set({data:{...sale.data,receiptLines:String(sale.data.receiptLines).replace('1500','1501')}}).where(eq(moduleWorkflowItems.id,sale.id));await call('GET',404,path(sale.id),undefined,reviewer);
+  await db.update(moduleWorkflowItems).set({data:sale.data}).where(eq(moduleWorkflowItems.id,sale.id));assert.equal((await call('POST',201,path(sale.id),cmd(pricing,'AUDIT-REF-C'),reviewer)).review.outcome,'verified');
+  assert.deepEqual(await rows(),before);
+  delete process.env.OPERATOROS_CONSIGNMENT_OVERRIDE_REVIEW;
+  assert.deepEqual(await call('POST',200,path(split.id),cmd(review,'AUDIT-REF-A'),reviewer),saved);
+  assert.equal((await call('GET',200,path(split.id),undefined,reviewer)).review.reference,'AUDIT-REF-A');
+ }finally{flags.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});await app?.close();for(const u of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,u.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,u.currentTenantId));await cleanupUser(u.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
+});
