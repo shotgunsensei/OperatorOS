@@ -8,6 +8,7 @@ type Desk={id:string;version:number;capacity:number;status:'open'|'closed';captu
 type Linked={accountId:string;rosterId:string;name:string};
 type Inside={id:string;version:number;rosterId:string;title:string};
 type Receipt={id:string;action:string;resultVersion:number;rosterId:string|null;presenceId:string|null;at:string};
+type LabelReview={deskId:string;serviceVersion:number;presenceId:string;presenceVersion:number;rosterId:string;receiptId:string};
 type View={service:{id:string;date:string;time:string;version:number;status:string};desk:Desk|null;linked:Linked[];inside:Inside[];receipts:Receipt[]};
 type Action=({action:'open';serviceVersion:number;capacity:number}|
   {action:'admit';deskId:string;deskVersion:number;accountId:string;rosterId:string;adultPresentVerified:true}|
@@ -32,6 +33,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   const [view,setView]=useState<View|null>(null),[query,setQuery]=useState(''),[candidate,setCandidate]=useState('');
   const [pending,setPending]=useState<{body:Action;label:string;departureRosterId?:string}|null>(null),[adult,setAdult]=useState(false);
   const [departureSearch,setDepartureSearch]=useState('');
+  const [labelReview,setLabelReview]=useState<LabelReview|null>(null);
   const [batchMode,setBatchMode]=useState<'admit'|'depart'|null>(null),[batchIds,setBatchIds]=useState<string[]>([]),[batchExpanded,setBatchExpanded]=useState(false);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const busy=useRef(false),arrivalInput=useRef<HTMLInputElement>(null),arrivalSelect=useRef<HTMLSelectElement>(null);
@@ -45,7 +47,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
     finally{busy.current=false;setWorking(false);}
   }
   async function load(){
-    setView(null);
+    setView(null);setLabelReview(null);
     const value=await api<View>(tenantId,serviceId);
     if(value?.service?.id!==serviceId)throw new Error('This door record is not for this scheduled service. Reload before recording attendance.');
     setView(value);setBatchIds([]);
@@ -58,6 +60,40 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   const cutoff=desk?{deskId:desk.id,deskVersion:desk.version}:null;
   const terms=departureSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleInside=view?.inside.filter(person=>terms.every(term=>person.title.toLowerCase().includes(term)))??[];
+  function labelEvidence(person:Inside){
+    if(!view||!desk||stale||!view.linked.some(row=>row.rosterId===person.rosterId))return null;
+    const matches=view.receipts.filter(row=>row.action==='admit'&&row.presenceId===person.id&&row.rosterId===person.rosterId);
+    return matches.length===1?{deskId:desk.id,serviceVersion:view.service.version,presenceId:person.id,presenceVersion:person.version,rosterId:person.rosterId,receiptId:matches[0].id}:null;
+  }
+  async function downloadLabel(){
+    const review=labelReview;
+    if(!review||pending||batchMode||disabled||!desk||stale)return;
+    setLabelReview(null);
+    const current=await api<View>(tenantId,serviceId);
+    if(current?.service?.id!==serviceId||current.service.version!==review.serviceVersion||current.service.status!=='planned'||
+      current.desk?.id!==review.deskId||current.desk.status!=='open'||current.desk.capturedServiceVersion!==review.serviceVersion||
+      !current.linked.some(row=>row.rosterId===review.rosterId)||
+      !current.inside.some(row=>row.id===review.presenceId&&row.version===review.presenceVersion&&row.rosterId===review.rosterId)||
+      current.receipts.filter(row=>row.id===review.receiptId&&row.action==='admit'&&row.presenceId===review.presenceId&&row.rosterId===review.rosterId).length!==1||
+      !/^\d{4}-\d{2}-\d{2}$/.test(current.service.date)||!/^\d{2}:\d{2}$/.test(current.service.time)){
+      setView(null);throw Error('The exact adult arrival is no longer current. Reload the staffed door before preparing another label.');
+    }
+    // Deliberately anonymous visual label. It contains no ID, name, QR code or
+    // authorization token; it cannot be used to check anybody in or release a child.
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="2in" viewBox="0 0 384 192">'+
+      '<rect x="1" y="1" width="382" height="190" rx="8" fill="white" stroke="black" stroke-width="2"/>'+
+      '<g fill="black" font-family="Arial,sans-serif" text-anchor="middle">'+
+      '<text x="192" y="39" font-size="22" font-weight="bold">ADULT CHECK-IN</text>'+
+      '<text x="192" y="68" font-size="16">Observed entry recorded</text>'+
+      '<text x="192" y="93" font-size="17">'+current.service.date+' - '+current.service.time+' local</text>'+
+      '<path d="M20 109 H364" stroke="black"/><text x="192" y="133" font-size="13">Anonymous snapshot - not proof of presence</text>'+
+      '<text x="192" y="153" font-size="13" font-weight="bold">NOT AN ACCESS OR PICKUP PASS</text>'+
+      '<text x="192" y="176" font-size="12">Staff must independently verify all actions.</text></g></svg>';
+    const objectUrl=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
+    try{const anchor=document.createElement('a');anchor.href=objectUrl;anchor.download='adult-check-in-label.svg';anchor.click();}
+    finally{setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}
+    setView(current);setNotice('Anonymous 4 x 2 inch printable label downloaded. Print at actual size; printer output is not verified.');
+  }
   function reviewArrival(row:Linked){
     if(disabled||working||pending||!view||!desk||!cutoff||stale||
       view.inside.length>=desk.capacity||view.inside.some(inside=>inside.rosterId===row.rosterId))return;
@@ -139,6 +175,14 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
           {!visibleInside.length&&<p>No adult inside matches this search.</p>}
           <ul aria-label="Adults recorded inside">{visibleInside.map(person=><li key={person.id}>
             <strong>{person.title}</strong>
+            {labelEvidence(person)&&<button type="button" style={{minHeight:44,whiteSpace:'normal'}} disabled={disabled||working||!!pending||!!batchMode}
+              onClick={()=>setLabelReview(labelEvidence(person))}>Prepare anonymous adult check-in label</button>}
+            {labelReview?.presenceId===person.id&&!pending&&!batchMode&&<section aria-label="Review anonymous adult entry label">
+              <p>Only the scheduled service date and local time and a generic observed-entry marker will be printed. No name, identifier, code, access or pickup permission. This is an administrative snapshot, not attendance proof.</p>
+              <button type="button" disabled={disabled||working} onClick={()=>void run(downloadLabel)}>Download reviewed 4 x 2 inch label</button>
+              <button type="button" disabled={working} onClick={()=>setLabelReview(null)}>Cancel label review</button>
+            </section>}
+
             <button type="button" style={{minHeight:44,whiteSpace:'normal'}} disabled={disabled||working||!!pending||!!batchMode}
               onClick={()=>setPending({label:'Record the observed departure of '+person.title+'.',
                 departureRosterId:person.rosterId,body:{...cutoff,action:'depart',presenceId:person.id,presenceVersion:person.version,requestId:crypto.randomUUID()}})}>Review departure of {person.title}</button>
