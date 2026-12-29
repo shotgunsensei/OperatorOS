@@ -22,7 +22,13 @@ const key=(callId:string)=>callId+':manual-native-failure-followup:v1';
 const iso=(v:unknown)=>new Date(v instanceof Date?v:String(v)).toISOString();
 async function recorded(tx:Tx,a:Actor,callId:string){
  const r=await tx.execute(sql`SELECT c.id,c.updated_at,c.realtime_status,c.realtime_connected_at,c.provider_outcome,c.terminal_reconciled_at,
-   EXISTS(SELECT 1 FROM callcommand_transfer_logs t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.provider='twilio' AND t.status='failed' AND t.completed_at IS NOT NULL) AS transfer_failed
+   EXISTS(SELECT 1 FROM callcommand_transfer_logs t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.status='failed' AND t.completed_at IS NOT NULL
+    AND (t.provider='twilio' OR (t.provider='openai' AND EXISTS(
+      SELECT 1 FROM callcommand_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id
+      AND e.event_type IN ('provider.twilio.transfer_result','provider.twilio.transfer_schedule_closed')
+      AND e.safe_payload->>'carrierConnectionConfirmed'='false' AND e.safe_payload->>'humanConnectionConfirmed'='false'
+      AND e.safe_payload->>'outcome' IN ('busy','no-answer','failed','canceled','outside_schedule')
+    )))) AS transfer_failed
    FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
    WHERE c.tenant_id=${a.tenantId} AND c.id=${callId} AND c.provider='twilio' AND c.direction='inbound'
    AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'

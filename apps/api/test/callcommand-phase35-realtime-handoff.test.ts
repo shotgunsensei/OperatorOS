@@ -15,6 +15,9 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {signToken} from '../src/lib/auth.js';
+import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { modules, tenantModules } from '../src/schema.js';
@@ -222,6 +225,8 @@ before(async () => {
 
   clearTelephonyCache();
   app = Fastify();
+  await app.register(cookie);
+  registerCallCommandFailureFollowupRoutes(app);
   const { registerCallCommandPhase35Routes } = await import('../src/routes/callcommand-phase35-routes.js');
   await registerCallCommandPhase35Routes(app);
   await app.ready();
@@ -381,6 +386,21 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(saved.status,'completed');assert.equal(saved.disposition,'follow_up_required');assert.equal(saved.transfer_status,'failed');assert.equal(saved.lease_status,'released');
   const fact=(await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND event_type='provider.twilio.transfer_result'`)).rows[0];
   assert.deepEqual(fact.safe_payload,{carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'no-answer'});
+  // Actual OpenAI REFER logs retain provider='openai', even though the failed
+  // carrier leg is signed by Twilio. Operators must be able to investigate it.
+  const followupPath='/v1/modules/callcommand-ai/product/failure-followup/'+call.id;
+  const headers={authorization:'Bearer '+signToken({userId:owner.id,email:owner.email,role:owner.role,tokenVersion:owner.tokenVersion,sessionType:'platform'}),'x-tenant-id':owner.currentTenantId};
+  const read=await app.inject({method:'GET',url:followupPath,headers});
+  assert.equal(read.statusCode,200,read.body);const source=read.json();
+  assert.equal(source.failureKind,'transfer-failure');assert.equal(source.task,null);
+  const payloadForTask={sourceVersion:source.sourceVersion,failureKind:'transfer-failure',confirmed:true};
+  const created=await app.inject({method:'POST',url:followupPath,headers,payload:payloadForTask});
+  assert.equal(created.statusCode,201,created.body);const task=created.json().task;assert.equal(task.status,'open');assert.equal(task.assignedToMe,true);
+  const repeated=await app.inject({method:'POST',url:followupPath,headers,payload:payloadForTask});
+  assert.equal(repeated.statusCode,200,repeated.body);assert.equal(repeated.json().task.id,task.id);
+  const queue=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/workday',headers});
+  assert.equal(queue.statusCode,200,queue.body);assert.ok(queue.json().work.some((r:Row)=>r.callId===call.id&&r.taskId===task.id&&r.failureKind==='transfer-failure'));
+
 });
 
 test('signed general REFER outside a verified destination schedule does not dial and releases its lane',async()=>{
