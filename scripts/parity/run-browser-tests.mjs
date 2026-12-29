@@ -692,6 +692,9 @@ try {
         'mobile assigned worker records actual arrival directly in workday through the native visit transition',
         'mobile worker finishes observed activity then opens actual completion without submitting or discarding report',
         'mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',
+        'mobile manager repeats exact completed service without copying private notes, resources or old package',
+        'phone register removes a held item only after the exact release receipt (wrong item)',
+        'phone register removes a held item only after the exact release receipt (matching)',
       ];
       const receiptReportPath = join(BUILD_ROOT, 'receipt-component-results.json');
       rmSync(receiptReportPath, { force: true });
