@@ -6,7 +6,7 @@ import {findHandoffTag} from './consignment-handoff-tag';
 
 export type PickupStageLine={id:string;version:number;sku:string};
 type Line=PickupStageLine;
-export type PickupStageHandle={stage:(consignorId:string,bin:string,lines:PickupStageLine[])=>boolean};
+export type PickupStageHandle={stage:(consignorId:string,bin:string|Record<string,string>,lines:PickupStageLine[])=>boolean};
 type Command={requestId:string;consignorId:string;bin?:string;bins?:Record<string,string>;handoffOn:string;handoffReference:string;handoffRecipient:string;selection:Line[];donationAuthorization?:string};
 type Evidence=Line&{bin?:string;noticeOn:string;due:string;termsId:string;binTransferId:string;title:string;resultingVersion?:number;expiresOn?:string;noticeReference?:string;termsReference?:string};
 type Result={tenantId:string;requestId:string;consignorId:string;bin:string|null;bins?:Record<string,string>;previewDigest:string;lines:Evidence[];receiptId?:string;handoffOn?:string;disposition?:'donated';donationAuthorization?:string};
@@ -31,11 +31,12 @@ export default function ConsignmentPickupBatch({tenantId,stock,disabled,onReload
  const ready=!disabled&&!busy&&getActiveTenantId()===tenantId,locked=!ready||!!pending;
  const desk=useRef<HTMLDetailsElement>(null);
  useImperativeHandle(stageRef,()=>({stage:(consignorId,sourceBin,lines)=>{
-  if(locked||ctl.current||uncertain||selection.length||donationMode||multi||authorization||reference.trim()||recipient.trim()||tag.trim()||
-    lines.length<1||lines.length>8||new Set(lines.map(l=>l.id)).size!==lines.length||!uuid.test(consignorId)||!bin(sourceBin))return false;
+  const multiple=typeof sourceBin!=='string';
+  if(locked||ctl.current||uncertain||selection.length||donationMode||authorization||reference.trim()||recipient.trim()||tag.trim()||
+    lines.length<1||lines.length>8||new Set(lines.map(l=>l.id)).size!==lines.length||!uuid.test(consignorId)||(multiple?(lines.length<2||Object.keys(sourceBin).length!==lines.length||new Set(Object.values(sourceBin)).size<2||!lines.every(l=>!!bin(sourceBin[l.id]))):!bin(sourceBin)))return false;
   const tags=stock.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)&&typeof r.data.sku==='string').map(r=>({id:r.id,sku:String(r.data.sku)}));
-  if(!lines.every(l=>{const matched=findHandoffTag(tags,l.sku),row=rows.find(r=>r.id===l.id&&r.version===l.version&&r.data.sku===l.sku);return matched.status==='unique'&&matched.id===l.id&&!!row&&eligible(row)&&row.data.consignorId===consignorId&&row.data.binCode===sourceBin;}))return false;
-  setSelection(lines.map(l=>({...l})));setChecked(false);setReceipt(null);setMessage('Retrieved tags staged for separate pickup review. Confirm the actual recipient, reference and physical handback before recording.');
+  if(!lines.every(l=>{const matched=findHandoffTag(tags,l.sku),row=rows.find(r=>r.id===l.id&&r.version===l.version&&r.data.sku===l.sku);return matched.status==='unique'&&matched.id===l.id&&!!row&&eligible(row)&&row.data.consignorId===consignorId&&row.data.binCode===(typeof sourceBin==='string'?sourceBin:sourceBin[l.id]);}))return false;
+  setMulti(multiple);setSelection(lines.map(l=>({...l})));setChecked(false);setReceipt(null);setMessage('Retrieved tags staged for separate pickup review'+(multiple?' across original recorded bins':'')+'. Confirm the actual recipient, reference and physical handback before recording.');
   if(desk.current){desk.current.open=true;desk.current.scrollIntoView({block:'nearest'});}
   return true;
  }}));
