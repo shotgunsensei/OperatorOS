@@ -13,9 +13,9 @@ test('390px manager uses actual menu choices in a reviewed catering quote and fr
     const fixture=await new Promise<{url:string;tenant:string;station:string;managerSession:string;cookieName:string}>((ready,reject)=>{let errors='';server.stderr?.on('data',d=>errors+=String(d));server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code+': '+errors.slice(-2000))));createInterface({input:server.stdout!}).on('line',l=>{if(l.startsWith('register-fixture-ready '))ready(JSON.parse(l.slice('register-fixture-ready '.length)));});});
     expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
     await context.addCookies([{name:fixture.cookieName,value:fixture.managerSession,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
-    const writes:string[]=[];
+    const writes:string[]=[];let dropApproval=true;
     await page.route('**/*',async route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${fixture.tenant}"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:10px"><div id="root"></div></body></html>`});
-      if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();if(req.method()!=='GET')writes.push(url.pathname);return route.fulfill({response:await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0})});});
+      if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();if(req.method()!=='GET')writes.push(url.pathname);const response=await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0});if(dropApproval&&req.method()==='PUT'&&url.pathname.endsWith('/approval')){expect(response.status()).toBe(201);dropApproval=false;return route.abort('failed');}return route.fulfill({response});});
     await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
     const inquiry=page.getByRole('form',{name:'Record catering inquiry'});
     await inquiry.getByLabel('Internal reference').fill('SYN-MENU-QUOTE');await inquiry.getByLabel('Service date and time (UTC)').fill('2090-01-12T15:00');await inquiry.getByLabel('Headcount').fill('12');await inquiry.getByRole('button',{name:'Save catering inquiry'}).click();
@@ -29,7 +29,14 @@ test('390px manager uses actual menu choices in a reviewed catering quote and fr
     const line1=quote.getByRole('group',{name:'Quote line 1'}),line2=quote.getByRole('group',{name:'Quote line 2'});
     await expect(line1.getByLabel('Prep item')).toHaveValue('Taco combo / Regular / Choose a side: Beans');await expect(line1.getByLabel('Price each (cents)')).toHaveValue('525');await expect(line2.getByLabel('Price each (cents)')).toHaveValue('200');
     await quote.getByLabel('Prep deadline (UTC)').fill('2090-01-12T11:00');await quote.getByRole('checkbox',{name:/Confirm internal approval/}).check();await line2.getByLabel('Price each (cents)').fill('210');await expect(quote.getByRole('checkbox',{name:/Confirm internal approval/})).not.toBeChecked();await quote.getByRole('checkbox',{name:/Confirm internal approval/}).check();
+    const review=quote.getByRole('region',{name:'Review planned catering portions and amounts'});await expect(review.getByText('$88.20 subtotal before tax or fees')).toBeVisible();await expect(review.getByText('Hot prep: 12 planned portions')).toBeVisible();
     await quote.getByRole('button',{name:'Approve quote and freeze prep brief'}).click();
+    await expect(page.getByRole('region',{name:'Recover original catering quote approval'})).toBeVisible();
+    await expect(page.getByRole('region',{name:'Private catering desk'}).getByRole('alert')).toBeVisible();
+    await page.reload();await page.addScriptTag({content:bundle.outputFiles[0].text});
+    const recovery=page.getByRole('region',{name:'Recover original catering quote approval'});
+    await expect(recovery.getByRole('button',{name:'Retry exact saved quote approval'})).toBeDisabled();
+    await recovery.getByRole('button',{name:'Recover recorded original quote'}).click();
     await expect(page.getByText(/Quote subtotal \$88\.20 before tax or fees/)).toBeVisible();const prep=page.getByRole('region',{name:'Catering prep brief'});await expect(prep.getByText('Hot prep: 12 × Taco combo / Regular / Choose a side: Beans')).toBeVisible();await expect(prep.getByText('Cold prep: 12 × Synthetic tea / Regular')).toBeVisible();expect(writes).toHaveLength(2);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}}
