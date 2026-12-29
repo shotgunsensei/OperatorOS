@@ -2114,9 +2114,22 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
-    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
-    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
-    await expect(assigning.getByRole('alert')).toContainText('This slot is at its planned limit');
+    // The live admission read now disables a known-full choice before a native
+    // form submission. Verify the UI guard and the authoritative stale-writer
+    // rejection independently against the same signed-in disposable fixture.
+    await expect(assigning.getByRole('region',{name:'Current native pickup slot admission'})).toContainText('1/1 reserved');
+    await expect(assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).locator('option[value="17:15"]')).toBeDisabled();
+    const rejectedCommand=planPath+'/allocations/'+staffDrawer+'/'+staffOrderB+'/'+randomUUID();
+    const rejected=await page.evaluate(async({path,tenant,actorId})=>{
+      const headers={'X-Tenant-Id':tenant,'Content-Type':'application/json'};
+      const response=await fetch(path,{method:'PUT',credentials:'same-origin',headers,
+        body:JSON.stringify({action:'allocate',planRevision:1,slotStart:'17:15',revision:0,orderVersion:1,expectedActorId:actorId})});
+      const body=await response.json();
+      const evidence=await fetch(path,{credentials:'same-origin',headers});
+      return {status:response.status,body,evidenceStatus:evidence.status,evidence:await evidence.json()};
+    },{path:rejectedCommand,tenant:actor.tenant_id,actorId:actor.id});
+    expect(rejected).toMatchObject({status:409,body:{code:'PICKUP_ALLOCATION_FULL',error:'This slot is at its planned limit. Choose another window.'},
+      evidenceStatus:200,evidence:{state:'not_recorded',input:null,value:null}});
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
     await assigning.getByRole('button',{name:'Release pickup slot',exact:true}).click();
     await expect(assigning.getByText('Internal slot released.',{exact:true})).toBeVisible();

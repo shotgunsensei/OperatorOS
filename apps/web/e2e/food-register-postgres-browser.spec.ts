@@ -145,7 +145,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await third.getByLabel('Marker icon').selectOption('meal');
   await third.getByLabel('Item name').fill('Plain biscuit');
   await editor.getByRole('button',{name:'Move Sweet tea earlier'}).click();
-  const draftItem=(name:string)=>editor.locator('details').filter({has:page.locator('summary').filter({hasText:name})});
+  const draftItem=(name:string)=>editor.locator('summary').and(editor.getByText(name,{exact:true})).locator('..');
   await editor.getByText('Program quick-pick layout',{exact:true}).first().click();
   const layout=editor.getByRole('region',{name:'Program quick-pick layout'});
   await layout.getByLabel('Menu item to program').selectOption({label:'Taco combo - T'});
@@ -252,7 +252,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   // Multi-item details reopen collapsed; let the browser expose the saved controls.
   for(const [item,label,value] of [['Taco combo','Marker letter','T'],['Sweet tea','Marker number','7'],['Plain biscuit','Marker icon','meal']]){
     const box=draftItem(item);
-    await box.locator('summary').click();
+    await box.locator(':scope > summary').click();
     await expect(box.getByLabel(label)).toHaveValue(value);
   }
   await page.getByRole('button',{name:/Resume.*5.67/}).click();
