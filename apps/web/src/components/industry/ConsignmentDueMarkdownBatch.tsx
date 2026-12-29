@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {consignmentLabelBatchDocument,matchConsignmentTag,stockTagBarcode,canPrintThermalStockTag,type BatchLabelFormat} from './consignment-label';
+import {consignmentLabelBatchDocument,consignmentWideCode128BatchDocument,matchConsignmentTag,stockTagCode128,stockTagBarcode,canPrintThermalStockTag,type BatchLabelFormat} from './consignment-label';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -72,28 +72,28 @@ function campaignTags(records:IndustryRecord[],b:Basis,applied:IndustryRecord):R
  const result:ReplacementTag[]=[];
  for(const [i,line] of b.lines.entries()){
   const plan=child(records,b,i);if(!plan||typeof plan.data.sku!=='string'||plan.data.stockId!==line.stockId||plan.data.oldCents!==line.oldCents||plan.data.newCents!==line.newCents||plan.data.expectedVersion!==line.expectedVersion||plan.data.reference!==String(b.batch.data.reference)+'/'+(i+1))return null;
-  const matches=matchConsignmentTag(stock,plan.data.sku),r=matches[0];if(matches.length!==1||r.kind!=='stock_item'||r.id!==line.stockId||r.status!=='on_floor'||r.version!==line.expectedVersion+1||r.data.askingPriceCents!==line.newCents||r.data.sku!==plan.data.sku||!stockTagBarcode(plan.data.sku))return null;
+  const matches=matchConsignmentTag(stock,plan.data.sku),r=matches[0];if(matches.length!==1||r.kind!=='stock_item'||r.id!==line.stockId||r.status!=='on_floor'||r.version!==line.expectedVersion+1||r.data.askingPriceCents!==line.newCents||r.data.sku!==plan.data.sku||(!stockTagBarcode(plan.data.sku)&&!stockTagCode128(plan.data.sku)))return null;
   result.push({id:r.id,version:r.version,sku:plan.data.sku,title:r.title,askingCents:line.newCents,applicationId:events[i]});
  }
  return result;
 }
 function CampaignReplacementLabels({b,receipt,ops,canEdit}:{b:Basis;receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}){
- const [format,setFormat]=useState<BatchLabelFormat>('thermal'),[reviewed,setReviewed]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[info,setInfo]=useState('');
+ const [format,setFormat]=useState<BatchLabelFormat|'wide128'>('thermal'),[reviewed,setReviewed]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[info,setInfo]=useState('');
  const running=useRef<AbortController|null>(null),latest=useRef(ops.records);latest.current=ops.records;useEffect(()=>()=>running.current?.abort(),[]);
- const tenant=b.batch.tenantId,tags=campaignTags(ops.records,b,receipt),basis=JSON.stringify([b.batch.id,receipt.id,format,tags]),fits=!!tags&&tags.every(t=>format==='standard'?!!stockTagBarcode(t.sku):canPrintThermalStockTag(t.sku));
+ const tenant=b.batch.tenantId,tags=campaignTags(ops.records,b,receipt),basis=JSON.stringify([b.batch.id,receipt.id,format,tags]),fits=!!tags&&tags.every(t=>format==='wide128'?!!stockTagCode128(t.sku):format==='standard'?!!stockTagBarcode(t.sku):canPrintThermalStockTag(t.sku));
  const ready=canEdit&&!busy&&getActiveTenantId()===tenant&&!!tags&&fits&&reviewed===basis;
  async function download(){if(!ready||!tags||running.current)return;const ctl=new AbortController();running.current=ctl;setBusy(true);setError('');setInfo('');
   try{const response=await fetch('/api/modules/consignment/industry-operations/markdown-replacement-labels',{method:'POST',credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'Content-Type':'application/json','X-Tenant-Id':tenant},body:JSON.stringify({batchId:b.batch.id,applicationId:receipt.id,applicationVersion:receipt.version,reviewed:true,format})}),r=await response.json();
    if(ctl.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!response.ok||r.batchId!==b.batch.id||r.applicationId!==receipt.id||r.applicationVersion!==receipt.version||r.format!==format||!Array.isArray(r.lines)||r.lines.length!==tags.length||!tags.every((p,i)=>{const l=r.lines[i];return l&&l.id===p.id&&l.version===p.version&&l.sku===p.sku&&l.title===p.title&&l.askingCents===p.askingCents&&l.applicationId===p.applicationId;})||JSON.stringify(campaignTags(latest.current,b,receipt))!==JSON.stringify(tags))throw Error('The original campaign or at least one current replacement tag changed. Nothing was downloaded.');
-   const html=consignmentLabelBatchDocument(tags.map(t=>({title:t.title.replace(/\s+/g,' ').trim().slice(0,42),sku:t.sku,price:money(t.askingCents)})),format);if(!html)throw Error('At least one tag does not fit the selected format.');
+   const lines=tags.map(t=>({title:t.title.replace(/\s+/g,' ').trim().slice(0,42),sku:t.sku,price:money(t.askingCents)})),html=format==='wide128'?consignmentWideCode128BatchDocument(lines):consignmentLabelBatchDocument(lines,format);if(!html)throw Error('At least one tag does not fit the selected format.');
    const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='consignment-applied-campaign-tags-'+receipt.id+'.html';document.body.append(a);try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}setInfo('Prepared '+tags.length+' exact replacement floor labels. Physically replace old shelf tags and verify scanner readability. No further price or stock change occurred.');
   }catch(e){if(!ctl.signal.aborted&&getActiveTenantId()===tenant)setError(e instanceof Error?e.message:'Original campaign replacement labels unavailable.');}finally{if(running.current===ctl)running.current=null;if(!ctl.signal.aborted)setBusy(false);}
  }
  return <section style={panel} aria-label="Replace original campaign shelf labels"><strong>Replace shelf tags for this applied campaign</strong><p>Download the actual verified replacement prices in the original campaign order. All tags must still be unique and on the floor at the exact applied revision; a later hold, move, sale or new price blocks this whole campaign. Use individual current label review for exceptions.</p>
  {!tags?<small>At least one original tag is no longer exact. No batch labels are available.</small>:<ul>{tags.map(t=><li key={t.id}>{t.sku} · {money(t.askingCents)}</li>)}</ul>}
- <label>Replacement label format<select value={format} disabled={busy||!canEdit} onChange={e=>{setFormat(e.target.value as BatchLabelFormat);setReviewed('');}}><option value="thermal">4 × 2-inch thermal</option><option value="letter">US Letter cut sheet</option><option value="standard">Standard sheet</option></select></label>
- {tags&&!fits&&<small>At least one tag exceeds the selected format; use Standard sheet.</small>}
+ <label>Replacement label format<select value={format} disabled={busy||!canEdit} onChange={e=>{setFormat(e.target.value as BatchLabelFormat|'wide128');setReviewed('');}}><option value="thermal">4 × 2-inch thermal</option><option value="letter">US Letter cut sheet</option><option value="standard">Standard sheet</option><option value="wide128">Full-width Code 128 sheet (long/imported tags)</option></select></label>
+ {tags&&!fits&&<small>At least one exact tag does not fit the selected format. Try the full-width Code 128 sheet for printable long or imported tags, or individually review unsupported tags.</small>}
  <label><input type="checkbox" checked={reviewed===basis} disabled={!canEdit||busy||!tags||!fits} onChange={e=>setReviewed(e.target.checked?basis:'')}/> I reviewed all current exact applied prices and will replace the original physical shelf labels.</label>
  <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!ready} onClick={()=>void download()}>Download reviewed campaign replacement labels</button>{error&&<p role="alert">{error}</p>}{info&&<p role="status">{info}</p>}</section>;
 }
