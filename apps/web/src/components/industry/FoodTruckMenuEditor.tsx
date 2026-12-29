@@ -9,6 +9,7 @@ import {copyFoodMenuItem} from './food-menu-copy';
 import FoodTruckComboBuilder from './FoodTruckComboBuilder';
 import FoodTruckQuickPickLayout from './FoodTruckQuickPickLayout';
 import FoodTruckMenuBatch,{applyFoodMenuBatch} from './FoodTruckMenuBatch';
+import FoodTruckModifierWithdrawalDraft,{planModifierWithdrawal} from './FoodTruckModifierWithdrawalDraft';
 import FoodTruckStationMenuImport,{destinationMenuImportBasis} from './FoodTruckStationMenuImport';
 import {applyFoodQuickPick,applyFoodQuickPickBatch} from './food-quick-pick-layout';
 
@@ -232,6 +233,12 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
         if(locked.current||loading||busy||pending||inspected)return false;
         try{const next=applyFoodMenuBatch(items,command,id);if(!next)return false;setItems(next);setError('');setStatus('Reviewed batch applied to the draft only. Publish the exact menu revision when ready.');return true;}
         catch{setError('The batch could not be applied safely. Review the selected items again.');return false;}
+      }}/>
+      <FoodTruckModifierWithdrawalDraft key={'modifier-withdrawal:'+nonce} items={items} disabled={loading||busy||!!pending||!!inspected} onApply={command=>{
+        const current=importState.current;
+        if(locked.current||current.loading||current.busy||current.pending||current.inspected)return false;
+        const result=planModifierWithdrawal(current.items,command);if(!result)return false;
+        setItems(result.items);setError('');setStatus('Reviewed unavailable choices removed from the draft. Publish and review the new edition; existing ticket prices and stock remain unchanged.');return true;
       }}/>
       <FoodTruckComboBuilder items={items} disabled={loading||busy||!!pending||!!inspected||items.length>=60} add={(combo,pin)=>{
         if(locked.current||loading||busy||pending||inspected||items.length>=60)return;
