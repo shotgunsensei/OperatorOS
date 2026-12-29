@@ -1784,6 +1784,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
               <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity>=100}
                 aria-label={'Increase quantity for '+entry.label+' line '+(i+1)} onClick={()=>revise(quantity+1)}>+</button>
             </div>
+            <DraftQuantityPad key={i+':'+quantity+':'+itemId+':'+variantId+':'+modifierIds.join(',')} label={entry.label} index={i+1} quantity={quantity}
+              disabled={editLocked||stopMenuMismatch||unavailableInCart} apply={next=>{
+                if(editLocked||operation.current||stopMenuMismatch||unavailableInCart||!menu||!cart.includes(entry))return false;
+                const changed=changeFoodDraftQuantity(cart,entry,next);
+                if(changed===cart)return false;
+                try{quoteRegisterMenuSelection(menu.definition,{lines:changed.map(x=>x.line),tipCents:draftTip??0});}
+                catch{setFault('That quantity exceeds the native ticket price or quantity limits. Nothing changed.');return false;}
+                setCart(current=>current===cart?changed:current);
+                setQuickPickStatus('Updated '+entry.label+' to '+next+' with its existing reviewed choices.');
+                return true;
+              }}/>
             {item&&(item.variants.length>1||item.modifierGroups.length>0||!!item.allergyNotes)&&<button type="button" style={button}
               disabled={editLocked||stopMenuMismatch} aria-label={'Edit choices for '+entry.label+' line '+(i+1)}
               onClick={()=>{if(!menu||!composing||operation.current||editLocked)return;setChoice({item,menuId:menu.id,edit:entry});}}>Edit choices</button>}
@@ -1917,6 +1928,22 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   </div>;
 }
 
+function DraftQuantityPad({label,index,quantity,disabled,apply}:{label:string;index:number;quantity:number;disabled:boolean;apply:(next:number)=>boolean}){
+  const [raw,setRaw]=useState(String(quantity));
+  const next=Number(raw),valid=/^\d{1,3}$/.test(raw)&&next>=1&&next<=100&&next!==quantity;
+  return <details style={{flex:'1 1 100%',minWidth:0}}>
+    <summary>Set exact quantity for {label} line {index}</summary>
+    <form aria-label={'Set exact quantity for '+label+' line '+index} onSubmit={event=>{event.preventDefault();if(valid&&!disabled)apply(next);}} style={{display:'grid',gap:6,minWidth:0}}>
+      <p style={{margin:0}}>Apply the same reviewed variant and modifier choices to all units on this draft line.</p>
+      <label>New exact quantity<input style={input} inputMode="numeric" value={raw} maxLength={3} disabled={disabled} onChange={event=>setRaw(event.target.value)}/></label>
+      <div style={counterGrid} role="group" aria-label="Set draft quantity shortcuts">
+        {[1,2,3,5,10,20,50,100].map(n=><button type="button" key={n} style={next===n?counterPrimary:counterKey} disabled={disabled}
+          aria-label={'Quantity '+n} aria-pressed={next===n} onClick={()=>setRaw(String(n))}>{n}</button>)}
+      </div>
+      <button type="submit" style={primary} disabled={disabled||!valid}>Apply exact quantity</button>
+    </form>
+  </details>;
+}
 function ItemChoice({item,cancel,add,focusHeading,blocked,initial,initialQuantity,oneOnly}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean;initial?:FoodRegisterSelection;initialQuantity?:number;oneOnly?:boolean}) {
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
