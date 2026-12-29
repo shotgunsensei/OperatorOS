@@ -125,6 +125,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(evidence.ticketDestination,'webhook');assert.equal(evidence.ticketDestinationState,'configuration-incomplete');
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
+  assert.deepEqual(evidence.recentInbound[0],evidence.lastInbound);
+  assert.equal(evidence.recentInbound.length,3);assert.ok(evidence.recentInbound.every((r:{callId:string})=>[live,webhookCall,unchangedWebhookCall].includes(String(r.callId))));
+  assert.ok(!evidence.recentInbound.some((r:{callId:string})=>r.callId===sim));
+
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const policy=route+'/lines/'+channel+'/answering-policy';
   await call('GET',policy,403,undefined,staff);await call('GET',policy,404,undefined,foreign,foreign.currentTenantId);
@@ -290,7 +294,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(reassignedEvidence.profileId,replacement);assert.equal(reassignedEvidence.flowId,another);
   assert.equal(reassignedEvidence.lastInbound.profileMatch,'different-id');assert.equal(reassignedEvidence.lastInbound.workflowTrace,'different-revision');
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
-  assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
+  const emptyEvidence=await call('GET',route+'/lines/'+emptyLine+'/evidence',200);assert.equal(emptyEvidence.lastInbound,null);assert.deepEqual(emptyEvidence.recentInbound,[]);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
   const oldRoute=route+'/flows/'+another+'/1',newRoute=route+'/flows/'+another+'/2';
   await call('PUT',oldRoute,200,config(0,'techdeck'));

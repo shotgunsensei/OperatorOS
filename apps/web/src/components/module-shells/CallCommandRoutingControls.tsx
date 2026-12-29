@@ -80,10 +80,12 @@ const destinationStates:Record<string,string>={'manual':'No preferred follow-up 
 const confirmationStates:Record<string,string>={'not-configured':'Not configured; callers use the normal workflow.',disabled:'Disabled by saved policy; callers use the normal workflow.',enabled:'Enabled for the current published workflow; matching codes or guest continuation.',
  'enabled-no-active-codes':'Enabled for the current revision, but no active caller codes exist. Guests can continue. Add codes or explicitly review the policy.',
  'workflow-changed':'Caller reception is blocked: an enabled identity policy refers to a different workflow revision. Review the current policy before calling.',ambiguous:'Multiple saved identity policies; current readiness is not verified.'};
+type InboundEvidence=Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string};
 type Evidence={callerConfirmationState?:string;lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
  ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
- lastInbound:(Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string})|null};
-export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void}){
+ lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[]};
+const inboundEvidenceValid=(c:InboundEvidence)=>!!c&&/^[a-f0-9-]{36}$/.test(c.callId)&&['matches-id','different-id','unconfirmed'].includes(c.profileMatch)&&['matches-revision','different-revision','unconfirmed'].includes(c.workflowTrace);
+export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity,onReviewAssignment,onReviewDestination,onReviewAnswering}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void;onReviewAssignment?:()=>void;onReviewDestination?:()=>void;onReviewAnswering?:()=>void}){
  const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setBusy(false);setValue(null);setMessage('');};
@@ -100,8 +102,9 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
      data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
      data.callerConfirmationState!==undefined&&!Object.hasOwn(confirmationStates,data.callerConfirmationState)||!Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
-     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&(!/^[a-f0-9-]{36}$/.test(data.lastInbound.callId)||
-       !['matches-id','different-id','unconfirmed'].includes(data.lastInbound.profileMatch)||!['matches-revision','different-revision','unconfirmed'].includes(data.lastInbound.workflowTrace)))
+     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&!inboundEvidenceValid(data.lastInbound)||
+     data.recentInbound!==undefined&&(!Array.isArray(data.recentInbound)||data.recentInbound.length>5||!data.recentInbound.every(inboundEvidenceValid)||
+      new Set(data.recentInbound.map(c=>c.callId)).size!==data.recentInbound.length||data.recentInbound[0]?.callId!==(data.lastInbound?.callId??undefined)))
     throw Error('The phone line assignment changed or the response could not be verified. Refresh phone numbers before relying on this review.');
    setValue(data);
   }catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Could not verify exact phone line history.');}
@@ -109,10 +112,28 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
  }
  if(!canAdmin)return null;
  const call=value?.lastInbound,reference=safeRealtimeFailureReference(call?.realtimeErrorCode);
+ const earlier=(value?.recentInbound??[]).slice(1);
+ const next=value?(!value.profileReady||!value.flowReady?'assignment':
+   ['workflow-changed','ambiguous','enabled-no-active-codes'].includes(value.callerConfirmationState??'')?'security':
+   ['configuration-incomplete','native-write-access-unavailable'].includes(value.ticketDestinationState)?'destination':
+   call?.realtimeStatus==='failed'||call?.status==='blocked'?'health':
+   call?.providerOutcome==='failed'||call?.providerOutcome==='busy'||call?.providerOutcome==='no_answer'?'answering':
+   !call?'handset':'history'):null;
+
  return <details style={{minWidth:0,overflowWrap:'anywhere',marginTop:10}}><summary>Verify this number's route and last inbound call</summary><section aria-label="Exact phone line acceptance evidence" style={{display:'grid',gap:8,padding:10,border:'1px solid #315579',borderRadius:8,minWidth:0}}>
   <p style={{margin:0}}>Review the saved route, preferred ticket app, and last actual inbound call for this exact number. No call or provider check is started.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>{busy?'Checking saved evidence...':'Check saved route and inbound history'}</button>
   {message&&<p role="alert">{message}</p>}{value&&<>
+   <div aria-label="Next action from saved evidence" style={{...cardStyle,display:'grid',gap:7,padding:10,border:'1px solid #39716d'}}>
+    <strong>Recommended next step from these saved records</strong>
+    {next==='assignment'?<><span>One answering default is missing or no longer available.</span>{onReviewAssignment?<button type="button" style={button} onClick={onReviewAssignment}>Open this number's answering defaults</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=assignment')}>Open this number's answering defaults</a>}</>:
+      next==='security'?<><span>Review the saved caller matching policy before another acceptance call.</span>{onReviewSecurity?<button type="button" style={button} onClick={onReviewSecurity}>Open this number's caller confirmation</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=security')}>Open this number's caller confirmation</a>}</>:
+      next==='destination'?<><span>The ticket destination cannot currently be used as saved.</span>{onReviewDestination?<button type="button" style={button} onClick={onReviewDestination}>Open this number's ticket destination</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=destination')}>Open this number's ticket destination</a>}</>:
+      next==='health'?<><span>The last actual call recorded an AI or admission problem. Review diagnostic evidence before retrying yourself.</span><a href={hrefFor('/health')}>Open Realtime and call connection health</a></>:
+      next==='answering'?<><span>The last carrier outcome was not a completed call. Review how this number handles unanswered calls or transfers.</span>{onReviewAnswering?<button type="button" style={button} onClick={onReviewAnswering}>Review this number's answering and fallback policy</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=answering')}>Review this number's answering and fallback policy</a>}</>:
+      next==='handset'?<span>No recorded inbound call. After you verify live activation, place your own short acceptance call and refresh this evidence.</span>:
+      <span>Open the actual call record; do not infer a current successful AI call from a historical result.</span>}
+   </div>
    <strong>Current saved assignment</strong><p style={{margin:0}}>Receptionist {value.profileReady?'available and assigned':'unassigned or unavailable'}{value.profileVersion?' (current revision '+value.profileVersion+')':''}<br/>Workflow {value.flowReady?'published revision '+value.flowVersion:'unassigned or unavailable'}</p>
    <p style={{margin:0}}><strong>Preferred ticket destination:</strong> {value.ticketDestination?destinationLabels[value.ticketDestination]:'Unavailable'}<br/>{destinationStates[value.ticketDestinationState]}</p>
    <a href={hrefFor('/workflows')}>Review assigned workflow and preferred ticket destination</a>
@@ -126,6 +147,14 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
       Workflow evidence: {call.workflowTrace==='matches-revision'?'Stored workflow trace matches the current published revision; this is post-call evidence, not proof of the AI conversation.':call.workflowTrace==='different-revision'?'Stored workflow trace references a different revision.':'No matching stored workflow trace verified.'}</p>
      <a href={hrefFor('/calls/'+encodeURIComponent(call.callId))}>Open this exact inbound call in history</a>
    </>:<p>No real inbound provider call has been recorded for this exact number. If you already enabled it, make a short call yourself and refresh this history.</p>}
+   {earlier.length>0&&<details><summary>Compare {earlier.length} preceding actual inbound {earlier.length===1?'call':'calls'} on this number</summary><div style={{display:'grid',gap:8}}>
+     {earlier.map((item,i)=><article key={item.callId} style={{...cardStyle,padding:8,display:'grid',gap:4}}>
+      <strong>{item.createdAt?new Date(item.createdAt).toLocaleString():'Call time unavailable'}</strong>
+      <span>{carrierHistoryOutcome(item)}</span><span>{aiHistoryOutcome(item)}</span>
+      <small>{item.profileMatch==='matches-id'?'Current receptionist ID':item.profileMatch==='different-id'?'Different receptionist ID':'Receptionist not confirmed'}; {item.workflowTrace==='matches-revision'?'Current published workflow trace':item.workflowTrace==='different-revision'?'Different workflow revision':'Workflow not confirmed'}</small>
+      <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Open preceding call {i+1}</a>
+     </article>)}
+    </div></details>}
    <small>Checked saved records {new Date(value.checkedAt).toLocaleString()}. A historical outcome is never a live connection guarantee.</small>
   </>}
  </section></details>;

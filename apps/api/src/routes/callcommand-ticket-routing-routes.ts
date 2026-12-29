@@ -91,8 +91,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
     FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
     AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
-    ORDER BY c.created_at DESC,c.id DESC LIMIT 1`);
-  const c=callResult.rows[0];
+    ORDER BY c.created_at DESC,c.id DESC LIMIT 5`);
   const safe=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v)?v:null;
   const ts=(v:unknown)=>{if(!v)return null;const t=new Date(String(v));return Number.isFinite(t.getTime())?t.toISOString():null;};
   const knownErrors=['CALLCOMMAND_REALTIME_ACCEPT_DECLINED','CALLCOMMAND_REALTIME_ACCEPT_FAILED','CALLCOMMAND_REALTIME_ACCEPT_OUTCOME_UNKNOWN','CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE',
@@ -112,16 +111,17 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   if(latestRoute?.id!==route?.id||latestRoute?.version!==route?.version)return reply.code(409).send({error:'The preferred destination changed; reload and check again.'});
   const latestConfirmation=await securityLineReadiness(tenant,String(params.id),flowReady?flowId:null,flowReady?flowVersion:null);
   if(latestConfirmation.state!==callerConfirmation.state||latestConfirmation.revision!==callerConfirmation.revision)return reply.code(409).send({error:'Caller confirmation changed; reload and check again.'});
-  return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
-    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
-    checkedAt:new Date().toISOString(),lastInbound:c&&uuid(c.id)?{callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
+  const recentInbound=callResult.rows.filter(c=>uuid(c.id)).map(c=>({callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
       status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
       realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
       realtimeErrorCode:safe(c.realtime_error_code,knownErrors),setupBlockReason:c.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED'?'security-confirmation-review-required':null,terminalReconciledAt:ts(c.terminal_reconciled_at),
       providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
       profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
       workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'
-    }:null};
+    }));
+  return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
+    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
+    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound};
  });
  // Finish missing native saved defaults without buying, activating or changing
  // provider routing. A valid existing assigned component is never replaced.
