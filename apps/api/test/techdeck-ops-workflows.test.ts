@@ -317,3 +317,38 @@ test('native TechDeck assigned waiting follow-up creates current due work and im
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
  }
 });
+
+test('native TechDeck assigned technician attaches an exact approved runbook without executing it',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const t=check(await call('POST','/tickets',ownerA,{title:'Synthetic runbook association',priority:'high',assignedToUserId:member.id}),201);
+ const draft=check(await call('POST','/documents',member,{title:'Synthetic operator reference',pageType:'runbook',content:'Read only: verify current approved instructions.'}),201);
+ const path='/tickets/'+t.id+'/runbook-references',command=randomUUID(),write=path+'/'+command;
+ const input={ticketVersion:t.version,runbookId:draft.id,runbookVersion:draft.version,reviewed:true};
+ try{
+  const before=check(await call('GET',path,member),200);assert.ok(!before.candidates.some((d:any)=>d.id===draft.id));
+  check(await call('PUT',write,member,input),409);
+  const review=check(await call('POST','/documents/'+draft.id+'/review',member,{expectedVersion:draft.version}),200);
+  const approved=check(await call('POST','/documents/'+draft.id+'/approve',ownerA,{expectedVersion:review.version}),200);
+  input.runbookVersion=approved.version;
+  const current=check(await call('GET',path,member),200);assert.ok(current.candidates.some((d:any)=>d.id===draft.id&&d.version===approved.version));
+  check(await call('PUT',write,viewer,input),403);check(await call('PUT',write,ownerB,input),404);check(await call('PUT',write,ownerA,input),409);
+  const saved=check(await call('PUT',write,member,input),201);
+  assert.equal(saved.ticketId,t.id);assert.equal(saved.input.runbookVersion,approved.version);
+  const link=check(await call('GET',path,member),200).references.find((r:any)=>r.evidenceId===saved.evidenceId);
+  assert.equal(link.current,true);assert.equal(link.runbookId,draft.id);
+  check(await call('PUT',path+'/'+randomUUID(),member,input),409);
+  assert.deepEqual(check(await call('PUT',write,member,input),200),saved);
+  const published=check(await call('POST','/documents/'+draft.id+'/publish',ownerA,{expectedVersion:approved.version}),200);
+  const historical=check(await call('GET',path,member),200).references.find((r:any)=>r.evidenceId===saved.evidenceId);
+  assert.equal(historical.current,false);assert.equal(historical.version,approved.version);
+  assert.equal(check(await call('GET','/tickets/'+t.id,member),200).version,t.version);
+  assert.equal(published.status,'published');
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_runbook_reference_v1' AND data->>'ticketId'=${t.id}`);
+  await db.execute(sql`DELETE FROM techdeck_evidence WHERE tenant_id=${tenant} AND ticket_id=${t.id}`);
+  await db.execute(sql`DELETE FROM techdeck_documents WHERE tenant_id=${tenant} AND id=${draft.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${t.id}`);
+ }
+});

@@ -406,6 +406,9 @@ export interface TechDeckTicket {
   updatedAt: string;
 }
 
+export type TechDeckTicketRunbookInput={ticketVersion:number;runbookId:string;runbookVersion:number;reviewed:true};
+export type TechDeckTicketRunbookReceipt={ticketId:string;actorId:string;commandId:string;evidenceId:string;input:TechDeckTicketRunbookInput;recordedAt:string};
+export type TechDeckTicketRunbookPage={tenantId:string;ticketId:string;ticketVersion:number;candidates:Array<{id:string;title:string;version:number;status:string}>;nextCursor:string|null;references:Array<{evidenceId:string;runbookId:string;version:number;title:string;recordedAt:string;current:boolean}>;moreReferences:boolean};
 export type TechDeckFollowupInput={expectedVersion:number;expectedStatus:'open'|'in_progress'|'waiting_on_client';dueAt:string;reason:string;reviewed:true};
 export type TechDeckFollowupReceipt={ticketId:string;actorId:string;commandId:string;commentId:string;version:number;input:TechDeckFollowupInput;recordedAt:string};
 export type TechDeckWorkLogInput={expectedVersion:number;workedAt:string;minutes:number;note:string;reviewed:true};
@@ -2275,6 +2278,8 @@ export const moduleShellApi = {
   },
   techdeck: {
     dispatchAssignees:(tenant:string,after?:string):Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>=>apiFetch('/modules/techdeck/dispatch/assignees'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>,
+    ticketRunbooks:(tenant:string,ticket:string,after?:string):Promise<TechDeckTicketRunbookPage>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/runbook-references'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<TechDeckTicketRunbookPage>,
+    attachTicketRunbook:(tenant:string,ticket:string,command:string,input:TechDeckTicketRunbookInput):Promise<TechDeckTicketRunbookReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/runbook-references/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckTicketRunbookReceipt>,
     followups:(tenant:string):Promise<{tenantId:string;actorId:string;entries:Array<TechDeckFollowupReceipt&{number:number;title:string;needsReview:boolean}>;more:boolean}>=>apiFetch('/modules/techdeck/followups',{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;actorId:string;entries:Array<TechDeckFollowupReceipt&{number:number;title:string;needsReview:boolean}>;more:boolean}>,
     recordFollowup:(tenant:string,ticket:string,command:string,input:TechDeckFollowupInput):Promise<TechDeckFollowupReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/followup/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckFollowupReceipt>,
     recordWorkLog:(tenant:string,ticket:string,command:string,input:TechDeckWorkLogInput):Promise<TechDeckWorkLogReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/work-log/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckWorkLogReceipt>,
