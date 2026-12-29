@@ -662,6 +662,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
   type GuideReviewTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+  const evidenceReviewLimit=500;
   async function guideReadiness(tx:GuideReviewTx,t:string,jobId:string,moduleId:string){
     const parent=await tx.execute(sql`SELECT * FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`),j=parent.rows[0] as Row|undefined;
     if(!j)throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
@@ -670,8 +671,8 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     if(!valid)throw new InputError('This job has no exact reviewable attached capture guide.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
     const read=await tx.execute(sql`SELECT e.id,e.version,e.status,e.attachment_sha256,e.privacy_metadata,a.id AS attachment_id,a.version AS attachment_version,a.sha256,a.scan_status,a.deleted_at AS attachment_deleted_at,a.blob_purged_at,a.module_id,a.object_type,a.object_id
       FROM snapproof_evidence_items e JOIN shared_attachments a ON a.tenant_id=e.tenant_id AND a.id=e.attachment_id
-      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.deleted_at IS NULL ORDER BY e.id LIMIT 501 FOR SHARE OF e,a`);
-    if(read.rows.length>500)throw new InputError('Too many captured files for this bounded review. Inspect the job evidence individually.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
+      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.deleted_at IS NULL ORDER BY e.id LIMIT ${evidenceReviewLimit+1} FOR SHARE OF e,a`);
+    if(read.rows.length>evidenceReviewLimit)throw new InputError('Too many captured files for this bounded review. Inspect the job evidence individually.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
     const rows=read.rows as Row[];
     const steps=raw.map((step:Row)=>{
       const digest=sha256Json([step.key,step.label,step.guidance]),linked=rows.filter(f=>{const p=f.privacy_metadata?.captureGuide;return p?.templateId===j.template_id&&p.templateVersion===templateVersion&&p.stepKey===step.key&&p.stepDigest===digest;});
