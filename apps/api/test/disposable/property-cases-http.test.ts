@@ -302,6 +302,16 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET',clarificationPath,resident)).json().version,6);
     assert.equal((await call('GET',duplicatePath+'/review',reviewer)).json().internalNote,'Private duplicate review detail');
     assert.doesNotMatch((await call('GET',duplicatePath,resident)).body,new RegExp(clarificationId));
+    const recoveryPath=duplicatePath+'/duplicate-closure';
+    for(const denied of [resident,manager,vendor])assert.equal((await call('GET',recoveryPath,denied)).statusCode,404);
+    const recovered=await call('GET',recoveryPath,reviewer);assert.equal(recovered.statusCode,200,recovered.body);
+    assert.deepEqual(recovered.json(),{closedReport:closedDuplicate.json(),relatedAtClosureVersion:6,relatedNow:{id:clarificationId,status:'under_review',version:6}});
+    assert.doesNotMatch(recovered.body,/Private original detail|Private duplicate review detail/);
+    assert.equal((await call('PATCH',clarificationPath+'/review',reviewer,{expectedVersion:6,status:'under_review',residentUpdate:'Synthetic progress after duplicate closure.',internalNote:'Private original detail'})).statusCode,200);
+    assert.deepEqual((await call('GET',recoveryPath,reviewer)).json(),{closedReport:closedDuplicate.json(),relatedAtClosureVersion:6,relatedNow:{id:clarificationId,status:'under_review',version:7}});
+    assert.equal((await call('GET',duplicatePath,resident)).json().version,7);
+    assert.equal((await call('PUT',clarificationPath+'/reviewer',manager,{expectedVersion:7,reviewerId:null})).statusCode,200);
+    assert.equal((await call('GET',recoveryPath,reviewer)).statusCode,404);
     await databasePool.query("DELETE FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_case_duplicate_closure_v1'",[tenant]);
 
     await databasePool.query("DELETE FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_case_duplicate_link_v1'",[tenant]);

@@ -61,3 +61,31 @@ export default function PropertyCaseDuplicateReview({tenantId,caseId,caseVersion
   {pending&&<button type="button" disabled={busy||disabled} onClick={()=>{setPending(null);setDesk(null);onChanged();}}>Reopen current review without repeating the write</button>}
  </section>;
 }
+
+
+type ClosureEvidence={closedReport:CloseResult;relatedAtClosureVersion:number;relatedNow:{id:string;version:number;status:'received'|'under_review'|'closed'}};
+export function PropertyCaseClosedDuplicate({tenantId,caseId,caseVersion,disabled,onOpen}:{tenantId:string;caseId:string;caseVersion:number;disabled:boolean;onOpen:(relatedId:string)=>void}){
+ const [evidence,setEvidence]=useState<ClosureEvidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ async function check(){
+  if(active.current||disabled)return;const c=new AbortController();active.current=c;setBusy(true);setEvidence(null);setMessage('');
+  try{
+   if(getActiveTenantId()!==tenantId)throw Error();
+   const r=await fetch('/api/modules/hoa-property-management/private-cases/'+encodeURIComponent(caseId)+'/duplicate-closure',{signal:c.signal,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||getActiveTenantId()!==tenantId)throw Error();
+   const d=await r.json() as ClosureEvidence;if(c.signal.aborted)return;
+   if(d.closedReport.id!==caseId||d.closedReport.version!==caseVersion||d.closedReport.status!=='closed'||d.relatedNow.id===caseId||
+      typeof d.relatedNow.id!=='string'||!Number.isSafeInteger(d.relatedAtClosureVersion)||!Number.isSafeInteger(d.relatedNow.version)||
+      d.relatedNow.version<d.relatedAtClosureVersion||!['received','under_review','closed'].includes(d.relatedNow.status))throw Error();
+   setEvidence(d);
+  }catch{if(!c.signal.aborted)setMessage('The exact historical closure and current related assignment could not be confirmed. No report was changed.');}
+  finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ return <section style={card} aria-label="Follow the closed duplicate’s related report">
+  <h3>Follow the related concern</h3><p>The closed report stays on record. Verify the saved duplicate closure and check its related report as it stands now; only your current private assignments are available.</p>
+  <button type="button" disabled={busy||disabled} onClick={()=>void check()}>Check exact related report</button>
+  {message&&<p role="status">{message}</p>}
+  {evidence&&<><p role="status">Closure revision {evidence.closedReport.version} verified. Related report at closure: revision {evidence.relatedAtClosureVersion}. Current related status: {evidence.relatedNow.status==='under_review'?'Under review':evidence.relatedNow.status==='received'?'Received':'Closed'}, revision {evidence.relatedNow.version}.</p>
+   <button type="button" disabled={busy||disabled} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(evidence.relatedNow.id);}}>Open current assigned related report</button></>}
+ </section>;
+}

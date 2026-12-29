@@ -536,6 +536,43 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    /** Recover a previously closed duplicate and follow its actual current related report, without changing either. */
+    async readDuplicateClosure(actor:PropertyActor,id:string,reviewerAllowed:boolean){
+      if(!reviewerAllowed)throw absent();
+      return transaction(actor,async client=>{
+        const historical=(await client.query<{data:Record<string,unknown>;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_closure_v1' AND status='recorded' AND deleted_at IS NULL
+          AND data->>'sourceId'=$3 LIMIT 2`,[actor.tenantId,propertyModuleSlug,id])).rows;
+        const h=historical[0]?.data;
+        if(historical.length!==1||!h||historical[0].created_by_user_id!==actor.userId||typeof h.targetId!=='string'||h.targetId===id||
+          typeof h.sourceVersion!=='number'||typeof h.targetVersion!=='number'||!Number.isSafeInteger(h.sourceVersion)||!Number.isSafeInteger(h.targetVersion)||
+          typeof h.requestId!=='string')throw absent();
+        const pinned=new Map<string,Row>();
+        for(const key of [id,h.targetId].sort())pinned.set(key,await find(client,actor.tenantId,key));
+        const row=pinned.get(id)!,target=pinned.get(h.targetId)!;
+        if(!await canReview(client,actor,row)||!await canReview(client,actor,target)||!await clarificationReviewer(client,actor,row)||
+          row.status!=='closed'||row.version!==h.sourceVersion||row.public_note!=='Duplicate report reviewed and closed. The related concern remains under review.'||
+          !row.reporter_id||target.reporter_id!==row.reporter_id||!row.unit_id||target.unit_id!==row.unit_id||target.version<h.targetVersion||
+          !await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw absent();
+        await member(client,actor.tenantId,row.reporter_id);
+        const notes=await caseFollowups(client,actor.tenantId,id);
+        if(notes.length>50||!currentClosureRequests(actor,row,notes).some(r=>r.reason==='duplicate'))throw conflict();
+        const priorVersion=row.version-1;
+        const threadDigest=closureDigest(actor,{...row,version:priorVersion},notes);
+        const commandDigest=createHash('sha256').update(JSON.stringify(['hoa-case-duplicate-close-v1',actor.tenantId,actor.userId,id,priorVersion,h.targetId,h.targetVersion,threadDigest,h.requestId])).digest('hex');
+        if(commandDigest!==h.commandDigest)throw conflict();
+        const relations=(await client.query<{data:Record<string,unknown>;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_link_v1' AND status='recorded' AND deleted_at IS NULL
+          AND data->>'sourceId'=$3 AND data->>'sourceVersion'=$4 LIMIT 2 FOR SHARE`,[actor.tenantId,propertyModuleSlug,id,String(priorVersion)])).rows;
+        const link=relations[0]?.data;
+        if(relations.length!==1||!link||relations[0].created_by_user_id!==actor.userId||link.actorId!==actor.userId||link.targetId!==target.case_id||
+          link.targetVersion!==h.targetVersion||link.sourceVersion!==priorVersion||typeof link.requestId!=='string')throw conflict();
+        const linkDigest=createHash('sha256').update(JSON.stringify(['hoa-case-duplicate-link-v1',actor.tenantId,actor.userId,id,priorVersion-1,target.case_id,h.targetVersion,link.requestId])).digest('hex');
+        if(link.digest!==linkDigest||h.linkDigest!==linkDigest)throw conflict();
+        return {closedReport:receipt(row),relatedAtClosureVersion:h.targetVersion,relatedNow:{id:target.case_id,status:target.status,version:target.version}};
+      });
+    },
+
     async decideClosureRequest(actor:PropertyActor,id:string,expectedVersion:number,digest:string,requestId:string,decision:'close'|'continue',reason:string){
       return transaction(actor,async client=>{
         const row=await find(client,actor.tenantId,id,true);
