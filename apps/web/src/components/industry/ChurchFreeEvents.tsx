@@ -195,6 +195,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
         <button type="submit" disabled={disabled||queueWorking||capacityReview.version!==row.version}>Confirm registration limit increase</button>
         <button type="button" disabled={queueWorking} onClick={()=>setCapacityReview(null)}>Keep current limit</button>
       </form>}
+      {row.status==='open'&&<ChurchQueueReconciliation key={'fifo:'+tenantId+':'+row.id+':'+row.version} tenantId={tenantId} event={row} disabled={disabled||queueWorking} onChanged={()=>{setQueue(null);reload();}}/>}
       {row.status!=='draft'&&<ChurchEventCapacityReduction key={'reduce:'+tenantId+':'+row.id} tenantId={tenantId} event={row} disabled={disabled||queueWorking} reload={reload}/>}
       {(row.status==='draft'||row.status==='open')&&row.tenantId===tenantId&&!reviewing&&
         <button type="button" disabled={disabled||queueWorking||!!draftReview} onClick={()=>{
@@ -339,4 +340,26 @@ export default function ChurchFreeEventMember() {
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
     </section>}
   </main>;
+}
+
+type QueueReview={eventId:string;eventVersion:number;capacity:number;reservedSeats:number;availableSeats:number;partySizes:number[];promotedSeats:number;digest:string};
+function ChurchQueueReconciliation({tenantId,event,disabled,onChanged}:{tenantId:string;event:IndustryRecord;disabled:boolean;onChanged:()=>void}){
+ const [review,setReview]=useState<QueueReview|null>(null),[pending,setPending]=useState<{eventVersion:number;requestId:string;digest:string;confirmed:true}|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const gate=useRef(false),path='/'+event.id+'/coordinator/reconcile-queue';
+ async function run(fn:()=>Promise<void>){if(gate.current||disabled)return;gate.current=true;setBusy(true);setNote('');try{await fn();}catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setReview(null);}setNote(e instanceof Error?e.message:'Queue action unconfirmed.');}finally{gate.current=false;setBusy(false);}}
+ async function preview(){setReview(null);const r=await request<QueueReview>(tenantId,path+'/review',{eventVersion:event.version});
+   if(r.eventId!==event.id||r.eventVersion!==event.version||r.capacity!==Number(event.data.capacity)||!Number.isInteger(r.reservedSeats)||r.reservedSeats<0||r.availableSeats!==r.capacity-r.reservedSeats||
+      !Array.isArray(r.partySizes)||r.partySizes.some(n=>!Number.isInteger(n)||n<1||n>6)||r.promotedSeats!==r.partySizes.reduce((n,s)=>n+s,0)||r.promotedSeats>r.availableSeats||!/^[0-9a-f]{64}$/.test(r.digest))throw Error('Exact queue review unavailable.');setReview(r);}
+ async function confirm(command:NonNullable<typeof pending>){
+   const result=await request<Omit<QueueReview,'digest'>&{requestId:string;promotedParties:number}>(tenantId,path+'/confirm',command);
+   if(!review||result.requestId!==command.requestId||result.eventId!==event.id||result.eventVersion!==event.version||result.capacity!==review.capacity||result.reservedSeats!==review.reservedSeats||
+    result.promotedParties!==review.partySizes.length||result.promotedSeats!==review.promotedSeats||JSON.stringify(result.partySizes)!==JSON.stringify(review.partySizes))throw Error('Original queue result unconfirmed. Retry only this same request.');
+   setPending(null);setReview(null);setNote('Confirmed '+result.promotedParties+' eligible parties ('+result.promotedSeats+' seats). No message sent.');onChanged();
+ }
+ return <details><summary>Fill available places from the current waitlist</summary><p>Recheck eligibility after staffing or membership changes. The existing FIFO rule picks whole eligible parties; you cannot choose people, split a household, or increase the seat limit.</p>
+ <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(preview)}>Review current eligible FIFO places</button>
+ {review&&<section aria-label="Reviewed FIFO promotion"><p>{review.availableSeats} available places. {review.partySizes.length?review.partySizes.length+' eligible parties fit ('+review.promotedSeats+' seats).':'No eligible whole party currently fits.'}</p>
+ {review.partySizes.length>0&&!pending&&<button type="button" disabled={disabled||busy} onClick={()=>{const command={eventVersion:event.version,requestId:crypto.randomUUID(),digest:review.digest,confirmed:true as const};setPending(command);void run(()=>confirm(command));}}>Confirm reviewed FIFO promotion</button>}</section>}
+ {pending&&<><button type="button" disabled={disabled||busy} onClick={()=>void run(()=>confirm(pending))}>Retry same FIFO reconciliation</button><button type="button" disabled={disabled||busy} onClick={()=>{setPending(null);setReview(null);onChanged();}}>Close uncertain action and reload</button></>}
+ {note&&<p role="status">{note}</p>}</details>;
 }
