@@ -5,6 +5,7 @@ import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
 import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
+import {ScriptOpsReviewWorksheet} from './ScriptOpsReviewWorksheet';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -445,11 +446,11 @@ export default function NinjamationShell({
       setBusy(null);
     }
   }
-  async function lifecycle(action: 'review' | 'approve' | 'reject' | 'retire') {
+  async function lifecycle(action: 'review' | 'approve' | 'reject' | 'retire',guidedNote?:string) {
     const permitted = action === 'review' ? canWrite : canManage;
     if (!permitted || !detail || busy || lifecycleLock.current || !user) return;
     const source=detail.script,tenant=getActiveTenantId(),identity=captureIdentity(user),selection=detailSequence.current;
-    const id=String(source.id),version=Number(source.version),edition=source.scriptVersionId,sha=source.contentSha256,note=lifecycleNote.trim();
+    const id=String(source.id),version=Number(source.version),edition=source.scriptVersionId,sha=source.contentSha256,note=(guidedNote??lifecycleNote).trim();
     if(!tenant||!id||!Number.isSafeInteger(version)||version<1||typeof edition!=='string'||!edition||typeof sha!=='string'||!(/^[a-f0-9]{64}$/.test(sha))) {setError('Reload the exact source edition before changing its review state.');return;}
     const same=(r:Row|undefined,status:string)=>!!r&&r.id===id&&r.version===version+1&&r.scriptVersionId===edition&&r.contentSha256===sha&&r.status===status;
     const status={review:'review',approve:'approved',reject:'draft',retire:'retired'}[action];
@@ -1273,6 +1274,7 @@ export default function NinjamationShell({
                             </button>
                           )}
                         </div>
+                        {canManage&&detail.script.status==='review'&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&<ScriptOpsReviewWorksheet key={detail.script.id+':'+detail.script.version+':'+detail.script.contentSha256} sourceVersion={detail.script.currentVersionNumber} sha256={detail.script.contentSha256} findings={selectedFindings.length} busy={Boolean(busy)} onDecision={(decision,note)=>void lifecycle(decision,note)}/>}
                         {detail.reviews.length>0&&<section aria-label="Recorded review history" style={{marginTop:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}><h3>Recorded review history</h3><p style={{color:colors.muted,margin:0}}>Existing decisions and notes are retained with the source edition they reviewed. A previous approval does not approve a new draft.</p>{detail.reviews.slice(0,100).map(r=><article key={r.id} style={{borderTop:'1px solid #334155',paddingTop:8}}><strong>{String(r.decision).replaceAll('_',' ')} — {detail.versions.find(v=>v.id===r.scriptVersionId)?'Source version '+detail.versions.find(v=>v.id===r.scriptVersionId)?.versionNumber:'Historical source edition'}{r.scriptVersionId===detail.script.scriptVersionId?' (current edition)':''}</strong><p style={{color:colors.muted,margin:'4px 0'}}>{date(r.createdAt)}</p><p style={{whiteSpace:'pre-wrap',margin:'4px 0'}}>{r.note||'No note recorded.'}</p></article>)}</section>}
                         {reviewedScriptIdentity(detail.script) && (
                           <div style={{ marginTop: 16 }}>
