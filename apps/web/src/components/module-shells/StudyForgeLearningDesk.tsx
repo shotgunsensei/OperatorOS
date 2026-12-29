@@ -9,7 +9,7 @@ const action:CSSProperties={display:'inline-flex',alignItems:'center',justifyCon
 export default function StudyForgeLearningDesk({sets,countdowns,canWrite,hrefFor}:Props){
  const active=sets.filter(set=>validId(set.id)&&set.status==='active'&&typeof set.title==='string');
  const [selection,setSelection]=useState('');const selected=active.find(set=>set.id===selection)??active[0];
- const upcoming=countdowns.filter(row=>typeof row.daysRemaining==='number'&&Number.isFinite(row.daysRemaining)&&row.daysRemaining>=0&&typeof row.title==='string').sort((a,b)=>a.daysRemaining-b.daysRemaining)[0];
+ const upcoming=countdowns.filter(row=>typeof row.daysRemaining==='number'&&Number.isFinite(row.daysRemaining)&&row.daysRemaining>=0&&row.examDayState!=='past'&&typeof row.title==='string').sort((a,b)=>a.daysRemaining-b.daysRemaining)[0];
  return <article data-testid="studyforge-next-completed-outcome" aria-label="StudyForge learning mission desk" style={{border:'1px solid #7d6cb3',borderRadius:15,overflow:'hidden',minWidth:0,overflowWrap:'anywhere',color:'#f6f4ff',background:'#11162a',marginBottom:16}}>
    <header style={{padding:'clamp(18px,4vw,32px)',background:'linear-gradient(100deg,#101328fa,#101328b3 66%,#1013286b),url("/app-brand/studyforge-ai-hero.webp") center/cover #101328',borderBottom:'1px solid #7d6cb3'}}>
      <div style={{display:'flex',alignItems:'center',gap:10}}><AppLogo slug="studyforge-ai" name="StudyForge AI" size={44}/><span style={{color:'#c4b5fd',fontSize:12,fontWeight:900,letterSpacing:'.15em'}}>STUDYFORGE AI / LEARNING MISSION</span></div>
