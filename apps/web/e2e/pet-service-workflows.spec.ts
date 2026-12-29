@@ -4273,3 +4273,33 @@ test('mobile assigned worker records actual arrival directly in workday through 
  expect(writes).toBe(1);expect(records.find(r=>r.id===other.id)).toEqual(other);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('mobile worker finishes observed activity then opens actual completion without submitting or discarding report',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',worker='worker-a',id='care-current',startId='00000000-0000-4000-8000-000000000001',startCommand='00000000-0000-4000-8000-000000000002',finishId='00000000-0000-4000-8000-000000000003';
+ const q=row('qual','worker_qualification','Assigned worker','qualified',{workerId:worker,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=row(id,'service_booking','Current care visit','arrived',{petId:'pet-a',date,startTime:'11:00',duration:90,staff:'Morgan',workerQualificationId:q.id,serviceType:'walking',location:'Studio',actualArrivalWorkerId:worker,actualArrivedAt:'2027-12-10T11:00:00.000Z'});
+ const records=[q,row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),visit];
+ await openFixture(page,'pet',records,{userId:worker,manager:false,secure:true});
+ let events=[{id:startId,commandId:startCommand,milestone:'activity_started',recordedAt:'2027-12-10T11:01:00.000Z'}],posts=0,patches=0;
+ page.on('request',r=>{if(r.method()==='PATCH'&&r.url().includes('/industry-operations'))patches++;});
+ await page.route('**/active-care-timeline**',r=>{
+  if(r.request().method()==='POST'){posts++;const p=r.request().postDataJSON();expect(p).toEqual({visitId:id,visitVersion:1,commandId:p.commandId,previousId:startId,milestone:'activity_finished',confirmed:true});events.push({id:finishId,commandId:p.commandId,milestone:'activity_finished',recordedAt:'2027-12-10T12:00:00.000Z'});return r.abort('failed');}
+  const params=new URL(r.request().url()).searchParams;expect(params.get('visitId')).toBe(id);expect(params.get('visitVersion')).toBe('1');
+  return r.fulfill({json:{tenantId:'tenant-sample',visitId:id,visitVersion:1,visitStatus:'arrived',activityState:posts?'finished':'in_progress',events,available:posts?['water_offered','rest_break_provided']:['activity_finished','activity_paused','water_offered']},headers:{'Cache-Control':'private, no-store'}});
+ });
+ const article=page.getByRole('region',{name:'Visit agenda'}).getByRole('article',{name:visit.title});
+ const timeline=article.locator('details[aria-label="In-service care timeline"]');
+ await timeline.locator('summary').click();await timeline.getByRole('button',{name:'Review current care timeline'}).click();
+ await timeline.getByLabel('Actual care milestone').selectOption('activity_finished');
+ const combined=timeline.getByRole('button',{name:'Record activity finish and open completion'});
+ await expect(combined).toBeDisabled();await timeline.getByRole('checkbox').check();await combined.click();
+ const form=article.getByRole('form',{name:'Complete visit'});await expect(form.getByLabel('Follow-up for staff')).toBeFocused();
+ expect(posts).toBe(1);expect(patches).toBe(0);
+ await form.getByLabel('Follow-up for staff').fill('Pending actual review');
+ await form.getByRole('button',{name:'Review recorded care activity without discarding this draft'}).click();
+ await expect(timeline.locator('summary')).toBeFocused();await expect(form.getByLabel('Follow-up for staff')).toHaveValue('Pending actual review');
+ expect(posts).toBe(1);expect(patches).toBe(0);expect(records.find(r=>r.id===id)).toEqual(visit);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
