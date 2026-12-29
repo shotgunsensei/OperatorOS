@@ -521,7 +521,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   }catch(e){return failure(reply,e);}});
   // Publish shared fixed checklist to individually selected, currently accepted
   // adult roles. No group disclosure, new access, guide attachments or notices.
-  const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version,materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);
+  const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version,steps:materialSteps.optional(),materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);
   const batchConfirm=z.object({plan:batchBrief,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
   type BriefPlan=z.infer<typeof batchBrief>;
   async function batchBriefReview(tx:Tx,actor:Actor,plan:BriefPlan){
@@ -533,9 +533,9 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       if(prior&&applies(prior,coverage.version,service.version))throw badState('One selected role already has a current brief. Keep it and choose other roles.');
       const material=role.materialPackId?churchRoleMaterialPack(role.materialPackId):null;
       if(role.materialPackId&&!material)throw notFound();
-      checked.push({coverage,prior,binding,material});
+      checked.push({coverage,prior,binding,material,steps:role.steps??plan.steps,overrideSteps:role.steps});
     }
-    const facts=checked.map(({coverage,prior,material})=>({coverageId:coverage.id,coverageVersion:coverage.version,title:coverage.title,basis:prior?.id??null,...(material?{materialPackId:material.id,materialPack:material}:{})}));
+    const facts=checked.map(({coverage,prior,material,overrideSteps})=>({coverageId:coverage.id,coverageVersion:coverage.version,title:coverage.title,basis:prior?.id??null,...(overrideSteps?{steps:overrideSteps}:{}),...(material?{materialPackId:material.id,materialPack:material}:{})}));
     const digest=createHash('sha256').update(JSON.stringify([actor.tenantId,actor.userId,plan,facts,checked.map(row=>row.binding)])).digest('hex');
     return {checked,facts,digest};
   }
@@ -556,12 +556,12 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     return await db.transaction(async tx=>{
       await lock(tx,actor.tenantId);const v=await batchBriefReview(tx,actor,plan);
       if(v.digest!==digest)throw badState('The exact accepted roles or brief history changed. Review again.');
-      const rows=await tx.insert(items).values(v.checked.map(({coverage,prior,binding,material})=>({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+      const rows=await tx.insert(items).values(v.checked.map(({coverage,prior,binding,material,steps})=>({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
         itemType:'industry_v1:'+materialKind,title:'Adult role brief',status:'recorded',version:(prior?.version??0)+1,
-        data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:plan.serviceVersion,steps:plan.steps.join(','),adultRoleAttested:true,
+        data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:plan.serviceVersion,steps:steps.join(','),adultRoleAttested:true,
           ...(material?{materialPackId:material.id,materialPackSnapshot:JSON.stringify(material),...binding}:{})}}))).returning();
       if(rows.length!==v.checked.length)throw badState('No exact publication was confirmed.');
-      return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:rows.map(row=>({coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion,briefId:row.id,...(row.data.materialPackId?{materialPackId:row.data.materialPackId}:{})})),steps:plan.steps};
+      return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:rows.map(row=>({coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion,briefId:row.id,...(plan.roles.find(r=>r.coverageId===row.data.coverageId)?.steps?{steps:materialSteps.parse(String(row.data.steps).split(','))}:{}),...(row.data.materialPackId?{materialPackId:row.data.materialPackId}:{})})),steps:plan.steps};
     });
   }catch(e){return failure(reply,e);}});
   app.get(base+'/brief-admin/:coverageId',manager,async(request,reply)=>{
