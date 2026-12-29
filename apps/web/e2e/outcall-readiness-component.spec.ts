@@ -14,7 +14,7 @@ test.beforeAll(async () => {
   const palette = readFileSync(resolve(root, 'src/components/SaasLayout.tsx'), 'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
   if (!palette) throw new Error('The canonical palette could not be read');
   const result = await build({
-    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Workspace from './src/components/module-shells/OutCallWorkspace'; createRoot(document.getElementById('root')).render(React.createElement(Workspace,{view:window.fixtureView,canWrite:true}));`, resolveDir: root, loader: 'tsx' },
+    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Workspace from './src/components/module-shells/OutCallWorkspace'; createRoot(document.getElementById('root')).render(React.createElement(Workspace,{view:window.fixtureView,recordId:window.fixtureRecord,canWrite:true}));`, resolveDir: root, loader: 'tsx' },
     bundle: true, write: false, outdir: 'synthetic-outcall-component', platform: 'browser', format: 'iife', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },
     alias: { '@': resolve(root, 'src'), 'react': dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
@@ -33,7 +33,7 @@ test.beforeAll(async () => {
   stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean } = {}) {
+async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean; recordId?:string } = {}) {
   // Loopback is a secure context for the real Web Crypto request identity.
   // Fulfill locally so no server, external hostname or account is contacted.
   await page.unroute('http://localhost:55499/**');
@@ -41,7 +41,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
   await page.goto('http://localhost:55499/');
   await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
-    fixture.fixtureView = view; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.scheduleRunTimes = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
+    fixture.fixtureView = view; fixture.fixtureRecord=overrides.recordId; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.scheduleRunTimes = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
     fixture.failSchedule = false; fixture.failLoad = initialFailure; fixture.scheduleProfiles=[];fixture.scheduleReviews=[];fixture.verificationRequests=[];fixture.badReceipt=false; fixture.badScheduleReceipt=false;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
@@ -87,6 +87,16 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         const c=fixture.workspace.calls.find((r:any)=>r.id===id);
         return {tenantId:fixture.fixtureTenant,userId:fixture.wrongOutcomeOwner?'foreign-user':fixture.workspace.settings.userId,
           call:{id:c.id,status:'processing',category:'unconfirmed',scheduledAt:c.scheduledAt,startedAt:c.scheduledAt,completedAt:null,canceledAt:null,updatedAt:c.scheduledAt},checkedAt:new Date().toISOString(),providerContacted:false};
+      },
+      cancellationReview:async(id:string)=>{
+        fixture.cancelReviewReads??=[];fixture.cancelReviewReads.push(id);const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        return {tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,providerContacted:false,reviewToken:'a'.repeat(64),
+          canCancel:c.status==='scheduled',call:{...c,profileId:'profile-1',updatedAt:c.scheduledAt,canceledAt:c.canceledAt??null}};
+      },
+      cancelReviewed:async(id:string,token:string)=>{
+        fixture.reviewedCancelWrites??=[];fixture.reviewedCancelWrites.push({id,token});const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        c.status='canceled';c.canceledAt=new Date().toISOString();
+        throw Error('Synthetic response lost');
       },
       callRecord: async (id: string) => {
         fixture.callReads.push(id);
@@ -418,5 +428,18 @@ test('390px outstanding callback queue finds older requests without contacting a
  await expect(queue.getByRole('alert')).toContainText('exact owner-bound queue could not be verified');
  await expect(queue.getByRole('button',{name:'Open exact outstanding request'})).toHaveCount(0);
  expect(await page.evaluate(()=>({reads:(window as any).queueReads,calls:(window as any).scheduleKeys,sms:(window as any).verificationRequests,cancels:(window as any).cancelWrites}))).toEqual({reads:2,calls:[],sms:[],cancels:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px exact callback cancellation reviews one request and checks lost reply without another write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'calls',true,true,false,{recordId:'call-1'});
+ const desk=page.getByRole('region',{name:'Manage this exact callback'});
+ await desk.getByRole('button',{name:'Review exact callback cancellation'}).click();
+ await desk.getByRole('button',{name:'Confirm cancellation of this exact callback'}).click();
+ await expect(desk.getByRole('alert')).toContainText('Cancellation not confirmed');
+ await expect(desk.getByRole('button',{name:'Confirm cancellation of this exact callback'})).toHaveCount(0);
+ await desk.getByRole('button',{name:'Check uncertain cancellation'}).click();
+ await expect(desk.getByRole('status')).toContainText('Cancellation recorded. No replacement call');
+ expect(await page.evaluate(()=>({reads:(window as any).cancelReviewReads,writes:(window as any).reviewedCancelWrites,schedules:(window as any).scheduleKeys}))).toEqual({reads:['call-1','call-1'],writes:[{id:'call-1',token:'a'.repeat(64)}],schedules:[]});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

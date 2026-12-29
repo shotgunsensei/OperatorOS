@@ -746,9 +746,26 @@ test('OutCall pages older pending calls and binds cursors, detail and cancellati
       assert.equal(otherQueue.statusCode,200,otherQueue.body);assert.ok(!otherQueue.json().rows.some((r:any)=>r.id===pending.id));
     }
     await db.execute(sql`UPDATE outcall_call_requests SET status='scheduled',failure_code=NULL WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId}`);
-    const canceled = await app.inject({ method: 'POST', url: `/v1/modules/outcall/calls/${pending.id}/cancel`, headers: headers(ownerA, ownerA.currentTenantId) });
-    assert.equal(canceled.statusCode, 200, canceled.body);
-    assert.equal(canceled.json().call.status, 'canceled');
+    const cancelReviewUrl='/v1/modules/outcall/calls/'+pending.id+'/cancel-review',cancelUrl='/v1/modules/outcall/calls/'+pending.id+'/cancel';
+    const cancelReview=await app.inject({method:'GET',url:cancelReviewUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+    assert.equal(cancelReview.statusCode,200,cancelReview.body);assert.equal(cancelReview.headers['cache-control'],'private, no-store');
+    assert.equal(cancelReview.json().canCancel,true);assert.equal(cancelReview.json().call.id,pending.id);assert.equal(cancelReview.json().providerContacted,false);
+    assert.doesNotMatch(cancelReview.body,/providerCallSid|idempotencyKey|destinationFingerprint|failureCode/);
+    for(const [u,t] of [[ownerB,ownerB.currentTenantId],[viewer,ownerA.currentTenantId]] as const)
+      assert.equal((await app.inject({method:'GET',url:cancelReviewUrl,headers:headers(u,t)})).statusCode,404);
+    const reviewPayload={reviewToken:cancelReview.json().reviewToken,confirmedCancellation:true};
+    const post=(u:typeof ownerA,t:string,payload:object)=>app.inject({method:'POST',url:cancelUrl,headers:headers(u,t),payload});
+    assert.equal((await post(ownerA,ownerA.currentTenantId,{...reviewPayload,confirmedCancellation:false})).statusCode,400);
+    assert.equal((await post(ownerB,ownerB.currentTenantId,reviewPayload)).statusCode,409);
+    assert.equal((await post(viewer,ownerA.currentTenantId,reviewPayload)).statusCode,403);
+    await db.execute(sql`UPDATE outcall_call_requests SET updated_at=updated_at+interval '1 second' WHERE id=${pending.id}`);
+    assert.equal((await post(ownerA,ownerA.currentTenantId,reviewPayload)).statusCode,409);
+    const freshCancel=(await app.inject({method:'GET',url:cancelReviewUrl,headers:headers(ownerA,ownerA.currentTenantId)})).json();
+    const canceled=await post(ownerA,ownerA.currentTenantId,{...reviewPayload,reviewToken:freshCancel.reviewToken});
+    assert.equal(canceled.statusCode,200,canceled.body);assert.equal(canceled.json().call.status,'canceled');assert.equal(canceled.json().canCancel,false);
+    assert.equal((await post(ownerA,ownerA.currentTenantId,{...reviewPayload,reviewToken:freshCancel.reviewToken})).statusCode,409);
+    const recovered=(await app.inject({method:'GET',url:cancelReviewUrl,headers:headers(ownerA,ownerA.currentTenantId)})).json();
+    assert.equal(recovered.call.status,'canceled');assert.equal(recovered.call.canceledAt,canceled.json().call.canceledAt);
   } finally {
     await db.execute(sql`DELETE FROM outcall_call_requests WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id} AND idempotency_key LIKE 'pagination-test-%'`);
   }

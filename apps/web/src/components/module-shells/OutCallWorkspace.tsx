@@ -8,6 +8,7 @@ import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
+import { OutCallExactCancellation } from './OutCallExactCancellation';
 import { OutCallWorkQueue } from './OutCallWorkQueue';
 import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
@@ -200,11 +201,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
   async function cancelOrCheck(row: Row, checkOnly: boolean) {
     if (!canWrite || busy || (checkOnly ? uncheckedCancellation !== row.id : uncheckedCancellation !== null)) return;
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current;
+    if(!tenant||!owner)return;
+    const current=()=>getActiveTenantId()===tenant&&pendingOwnerKey.current===owner;
     setBusy(`cancel-${row.id}`); setError(''); setNotice('');
     try {
       const result = (checkOnly
         ? await moduleShellApi.outcall.callRecord(row.id)
         : await moduleShellApi.outcall.cancel(row.id)) as { call?: Row } | null;
+      if(!current())return;
       const call = result?.call;
       if (!call || call.id !== row.id || !['scheduled', 'processing', 'completed', 'failed', 'canceled'].includes(call.status) || (call.status === 'canceled' && !Number.isFinite(Date.parse(call.canceledAt))) || (!checkOnly && call.status !== 'canceled')) {
         throw new Error('The exact call status could not be verified.');
@@ -215,6 +220,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         : call.status === 'scheduled' ? 'This call is still scheduled. You can choose Cancel call again.'
           : `This call was not canceled. Current status: ${callStatus(call)}.`);
     } catch {
+      if(!current())return;
       setUncheckedCancellation(row.id);
       setNotice(checkOnly ? 'The exact call status could not be verified.' : 'Cancellation not confirmed. Check the call before taking another action.');
     } finally {
@@ -517,14 +523,19 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {confirmed?'Callback request accepted':scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}
           {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small></article>}
-          {view!=='overview'&&<ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
+          {selectedCall&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+            <OutCallExactCancellation key={workspace.settings.userId+':'+selectedCall.id} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId}
+              id={String(selectedCall.id)} canWrite={canWrite} profileName={workspace.profiles.find(p=>p.id===selectedCall.profileId)?.name}
+              onConfirmed={call=>{reflectCallStatus(call);void load();}}/>}
+          {recordId&&<Link href={hrefFor('/calls')} style={{color:outCallLink}}>Back to all callback requests</Link>}
+          {view!=='overview'&&!recordId&&<ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}
             actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled' && row.id !== uncheckedCancellation}
             actionEnabled={canWrite && !busy && uncheckedCancellation === null}
             onAction={row => void cancelOrCheck(row, false)}
             extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />}
-          {view!=='overview'&&uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
-          {view!=='overview'&&(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
+          {view!=='overview'&&!recordId&&uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
+          {view!=='overview'&&!recordId&&(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
         </section>}
       </div>
 
