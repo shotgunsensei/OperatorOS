@@ -268,6 +268,22 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
   const cleared=await inject('PATCH',assignmentPath+'/deadline',ownerA,{expectedVersion:scheduled.json().assignment.version,dueAt:null});
   assert.equal(cleared.statusCode,200,cleared.body);
   assert.equal(cleared.json().assignment.dueAt,null);
+  const brief={expectedVersion:cleared.json().assignment.version,title:'Updated training project',instructions:'Review system logs and document the observed evidence.'};
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',viewer,brief)).statusCode,403);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerB,brief)).statusCode,404);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,{...brief,assigneeUserId:ownerB.id})).statusCode,422);
+  const changedBrief=await inject('PATCH',assignmentPath+'/brief',ownerA,brief);
+  assert.equal(changedBrief.statusCode,200,changedBrief.body);assert.match(String(changedBrief.headers['cache-control']),/no-store/);
+  const currentBrief=changedBrief.json().assignment;
+  assert.equal(currentBrief.version,brief.expectedVersion+1);assert.equal(currentBrief.title,brief.title);assert.equal(currentBrief.instructions,brief.instructions);
+  for(const key of ['assigneeUserId','challengeId','challengeVersionNumber','status','dueAt','completedSessionId','completedAt'])assert.deepEqual(currentBrief[key],cleared.json().assignment[key]);
+  const learnerBrief=await inject('GET',assignmentPath,viewer);
+  assert.equal(learnerBrief.json().assignment.instructions,brief.instructions);assert.equal(learnerBrief.json().assignment.version,currentBrief.version);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,brief)).statusCode,409);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,{...brief,expectedVersion:currentBrief.version})).statusCode,409);
+  const audits=await db.execute(sql`SELECT details FROM admin_audit_logs WHERE tenant_id=${ownerA.currentTenantId} AND action='faultlinelab_assignment_brief_changed'`);
+  assert.equal(audits.rows.length,1);assert.ok(!JSON.stringify(audits.rows[0]).includes(brief.instructions));
+
 
   const draftResponse = await inject(
     'POST',
