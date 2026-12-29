@@ -253,3 +253,50 @@ export async function saveCashInputPresets(tenant:string,actor:string,station:st
   if(saved.rows.length!==1)throw conflict();return {created:true,value:data};
  });
 }
+
+const openingPlanKind='private_food_register_opening_float_plan_v1';
+// v1 fixed denomination order, cents. This is a desired change reserve, not a counted float.
+const openingDenominations=[10000,5000,2000,1000,500,200,100,100,50,25,10,5,1] as const;
+const openingAmounts=z.array(z.number().int().min(0).max(9999)).length(openingDenominations.length)
+ .refine(v=>v.reduce((n,count,i)=>n+count*openingDenominations[i],0)<=999999999);
+
+export const openingFloatPlanInput=z.object({expectedActorId:uuid,expectedRevision:z.number().int().min(0).max(2147483646),counts:openingAmounts,reviewed:z.literal(true)}).strict();
+const openingPlanRecord=z.object({stationId:uuid,actorId:uuid,commandId:uuid,revision:z.number().int().positive(),input:openingFloatPlanInput,recordedAt:z.string().datetime()}).strict();
+type OpeningPlanRow={actorId:string;data:unknown;status:string;version:number};
+function openingPlanRecordFromRow(row:OpeningPlanRow,station:string){
+ const v=openingPlanRecord.safeParse(row.data);
+ if(!v.success||v.data.stationId!==station||v.data.actorId!==row.actorId||v.data.actorId!==v.data.input.expectedActorId||v.data.revision!==v.data.input.expectedRevision+1||row.status!=='recorded'||row.version!==1)throw new RegisterStationError('REGISTER_STATION_CONFLICT');
+ return v.data;
+}
+async function latestOpeningFloatPlan(tx:Tx,tenant:string,station:string){
+ const row=(await tx.execute<OpeningPlanRow>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items
+ WHERE tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type=${openingPlanKind} AND data->>'stationId'=${station} AND deleted_at IS NULL ORDER BY (data->>'revision')::int DESC LIMIT 1`)).rows[0];
+ return row?openingPlanRecordFromRow(row,station):null;
+}
+export async function reviewOpeningFloatPlan(tenant:string,actor:string,station:string,manager:boolean){
+ return db.transaction(async tx=>{
+  if(manager)await currentStationManager(tx,tenant,actor);
+  const row=(await tx.execute(sql`SELECT 1 FROM food_register_stations st JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${actor}
+   JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+   WHERE st.tenant_id=${tenant} AND st.id=${station} AND m.role IN ('owner','admin','member') AND (${manager} OR st.cashier_id=${actor}) FOR SHARE OF st,m,u`)).rows[0];
+  if(!row)throw new RegisterStationError('REGISTER_STATION_NOT_FOUND');
+  const previous=await latestOpeningFloatPlan(tx,tenant,station);
+  return {stationId:station,currentActorId:actor,revision:previous?.revision??0,counts:previous?.input.counts??null,configured:!!previous,canManage:manager};
+ });
+}
+export async function saveOpeningFloatPlan(tenant:string,actor:string,station:string,commandId:string,input:z.infer<typeof openingFloatPlanInput>){
+ const conflict=()=>new RegisterStationError('REGISTER_STATION_CONFLICT');
+ return db.transaction(async tx=>{
+  await currentStationManager(tx,tenant,actor);
+  if(input.expectedActorId!==actor||!(await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${tenant} AND id=${station} FOR UPDATE`)).rows.length)throw new RegisterStationError('REGISTER_STATION_NOT_FOUND');
+  const prior=(await tx.execute<OpeningPlanRow>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type=${openingPlanKind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
+  if(prior){const r=openingPlanRecordFromRow(prior,station);if(r.actorId!==actor||r.commandId!==commandId||JSON.stringify(r.input)!==JSON.stringify(input))throw conflict();return {created:false,value:r};}
+  const latest=await latestOpeningFloatPlan(tx,tenant,station);
+  if((latest?.revision??0)!==input.expectedRevision)throw conflict();
+  const data=openingPlanRecord.parse({stationId:station,actorId:actor,commandId,revision:input.expectedRevision+1,input,recordedAt:new Date().toISOString()});
+  const saved=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${tenant},${actor},'food-truck-ops',${openingPlanKind},'Reviewed station opening float plan','recorded',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING id`);
+  if(saved.rows.length!==1)throw conflict();return {created:true,value:data};
+ });
+}
