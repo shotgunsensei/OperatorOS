@@ -1,5 +1,6 @@
 'use client';
 
+import {OutCallPersonalObservation} from './OutCallPersonalObservation';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId,moduleShellApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
@@ -19,7 +20,7 @@ const guidance:Record<Category,{title:string;body:string}>={
 const time=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v));
 const field={width:'100%',minHeight:44,minWidth:0,boxSizing:'border-box' as const};
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
-export function OutCallDeliveryOutcome({tenantId,userId,calls,recordId,onRefresh}:{tenantId:string;userId:string;calls:Choice[];recordId?:string;onRefresh:()=>Promise<void>}){
+export function OutCallDeliveryOutcome({tenantId,userId,calls,recordId,onRefresh,canWrite=false}:{tenantId:string;userId:string;calls:Choice[];recordId?:string;onRefresh:()=>Promise<void>;canWrite?:boolean}){
  const [selected,setSelected]=useState(recordId??''),[busy,setBusy]=useState(false),[outcome,setOutcome]=useState<{call:Outcome;checkedAt:string}>(),[error,setError]=useState('');
  const scope=JSON.stringify([tenantId,userId,recordId]),latest=useRef(scope);latest.current=scope;
  const sequence=useRef(0);
@@ -60,6 +61,7 @@ export function OutCallDeliveryOutcome({tenantId,userId,calls,recordId,onRefresh
    {shown.call.completedAt&&<><dt>Terminal outcome recorded</dt><dd style={{margin:0}}>{new Date(shown.call.completedAt).toLocaleString()}</dd></>}
    {shown.call.canceledAt&&<><dt>Cancellation recorded</dt><dd style={{margin:0}}>{new Date(shown.call.canceledAt).toLocaleString()}</dd></>}
    <dt>Last record update</dt><dd style={{margin:0}}>{new Date(shown.call.updatedAt).toLocaleString()}</dd><dt>Checked at</dt><dd style={{margin:0}}>{new Date(shown.checkedAt).toLocaleString()}</dd></dl>
+   <OutCallPersonalObservation key={shown.call.id+':'+shown.call.updatedAt} tenantId={tenantId} userId={userId} call={shown.call} canWrite={canWrite}/>
    <small>Private support reference: {shown.call.id}. Retained platform evidence only; the provider was not contacted.</small>
   </section>}
  </section>;

@@ -354,7 +354,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
         <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
       {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
-        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load}/>}
+        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load} canWrite={canWrite}/>}
       {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
