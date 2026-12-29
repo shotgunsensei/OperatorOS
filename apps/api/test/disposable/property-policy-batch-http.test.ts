@@ -67,7 +67,17 @@ test('Signed native policy batch opens all current private preparation requests 
   const retainedSecond=receipt.requests[1],additional=ok(await call(manager,'PUT',base+'/requests/'+randomUUID(),{...source(c),officerId:officer.id,purpose:'Prepare another different internal reference.'}),201);
   const extra=additional.request??additional;
   const chosen=[{requestId:retainedSecond.requestId,digest:retainedSecond.digest},{requestId:extra.id,digest:extra.requestedDigest}];
-  for(const x of chosen)ok(await call(officer,'PUT',base+'/requests/'+x.requestId+'/events/'+randomUUID(),{expectedVersion:1,state:'working',note:'Started separate preparation.',responseRef:null}),201);
+  const startEntries=chosen.map((x,i)=>({requestId:x.requestId,eventId:randomUUID(),expectedVersion:1,documentDigest:x.digest,note:'Started reviewed private preparation '+i}));
+  const startGroup={entries:startEntries,eachSourceReviewed:true},startPath=base+'/preparation-start-cohort';
+  ok(await call(manager,'PUT',startPath,startGroup),404);ok(await call(other,'PUT',startPath,startGroup),404);
+  ok(await call(officer,'POST',startPath+'/recover',startGroup),409);
+  ok(await call(officer,'PUT',startPath,{...startGroup,entries:[startEntries[0],{...startEntries[1],documentDigest:'0'.repeat(64)}]}),409);
+  for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'open');
+  const started=await Promise.all([call(officer,'PUT',startPath,startGroup),call(officer,'PUT',startPath,startGroup)]);
+  assert.deepEqual(started.map(r=>r.statusCode).sort(),[200,201],started.map(r=>r.body).join('\n'));assert.deepEqual(started[0].json(),started[1].json());
+  assert.deepEqual(ok(await call(officer,'POST',startPath+'/recover',startGroup),200),started[0].json());
+  assert.doesNotMatch(JSON.stringify(started[0].json()),/Started reviewed/);
+  for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'working');
   const entries=chosen.map((x,i)=>({requestId:x.requestId,eventId:randomUUID(),expectedVersion:2,documentDigest:x.digest,note:'Separately prepared and checked '+i,responseRef:'PREP-00'+i}));
   const close={entries,eachPreparationConfirmed:true},closePath=base+'/preparation-closure-cohort';
   ok(await call(manager,'PUT',closePath,close),404);ok(await call(other,'PUT',closePath,close),404);
@@ -78,6 +88,7 @@ test('Signed native policy batch opens all current private preparation requests 
   assert.deepEqual(closed.map(r=>r.statusCode).sort(),[200,201],closed.map(r=>r.body).join('\n'));assert.deepEqual(closed[0].json(),closed[1].json());
   assert.deepEqual(ok(await call(officer,'POST',closePath+'/recover',close),200),closed[0].json());
   assert.doesNotMatch(JSON.stringify(closed[0].json()),/PREP-|Separately prepared/);
+  ok(await call(officer,'POST',startPath+'/recover',startGroup),409);
   for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'closed');
  }finally{try{await app.close();for(const u of users.reverse())await cleanupUser(u.id);}finally{if(catalogStatus)await db.update(modules).set({status:catalogStatus.status}).where(eq(modules.id,catalogStatus.id));}}
 });
