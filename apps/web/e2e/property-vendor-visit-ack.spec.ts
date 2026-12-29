@@ -120,7 +120,7 @@ test('390px vendor declines only the exact proposed window and recovers saved re
    stored=input;return route.abort('failed');
   }
   if(req.method()==='POST'&&url.pathname===path+'/decline/recover'){
-   checks++;expect(req.postDataJSON()).toEqual(stored);return route.fulfill({json:{...stored,jobId,vendorDeclined:true}});
+   checks++;expect(req.postDataJSON()).toEqual(stored);return route.fulfill({json:{...stored,jobId:job,vendorDeclined:true}});
   }
   return route.fulfill({status:404});
  });

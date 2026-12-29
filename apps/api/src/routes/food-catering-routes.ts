@@ -114,7 +114,7 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{
       const record=await readFoodCatering(s,path.data.id);
-      return {...record,...(costPlanEnabled&&record.quote&&!record.withdrawal?{costPlanAvailable:true}:{}),
+      return {...record,currentManagerId:s.actor,...(costPlanEnabled&&record.quote&&!record.withdrawal?{costPlanAvailable:true}:{}),
         ...(depositPlanEnabled&&record.quote&&!record.withdrawal?{depositPlanAvailable:true}:{}),
         ...(witnessedAcceptanceEnabled&&record.quote&&!record.withdrawal?{witnessedAcceptanceAvailable:true}:{})};
     }catch(e){return fail(request,reply,e);}
@@ -285,9 +285,11 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
   });
   app.put(root+'/:id/approval',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
-    const path=inquiry.safeParse(request.params),body=cateringApproval.safeParse(request.body);
+    const path=inquiry.safeParse(request.params),body=cateringApproval.extend({expectedActorId:z.string().min(1).optional()}).safeParse(request.body);
     if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
-    try{const out=await approveFoodCatering(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
+    const {expectedActorId,...approval}=body.data;
+    if(expectedActorId!==undefined&&expectedActorId!==s.actor)return forbidden(reply);
+    try{const out=await approveFoodCatering(s,path.data.id,approval);return reply.code(out.created?201:200).send(out.value);}
     catch(e){return fail(request,reply,e);}
   });
 }

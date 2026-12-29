@@ -125,6 +125,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(evidence.ticketDestination,'webhook');assert.equal(evidence.ticketDestinationState,'configuration-incomplete');
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
+  assert.deepEqual(evidence.recentInbound[0],evidence.lastInbound);
+  assert.equal(evidence.recentInbound.length,3);assert.ok(evidence.recentInbound.every((r:{callId:string})=>[live,webhookCall,unchangedWebhookCall].includes(String(r.callId))));
+  assert.ok(!evidence.recentInbound.some((r:{callId:string})=>r.callId===sim));
+
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const policy=route+'/lines/'+channel+'/answering-policy';
   await call('GET',policy,403,undefined,staff);await call('GET',policy,404,undefined,foreign,foreign.currentTenantId);
@@ -270,6 +274,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   const archivedGroup=await call('POST','/route-cleanup',200,cleanupRequest);assert.deepEqual(archivedGroup.archived,[{id:cleanupProfile,kind:'profile',archived:true},{id:cleanupFlow,kind:'flow',archived:true}]);
   await call('POST','/route-cleanup',409,cleanupRequest);
   const afterCleanup=await call('GET','/route-cleanup',200);assert.equal(afterCleanup.configurations.find((r:any)=>r.id===cleanupProfile).status,'archived');assert.equal(afterCleanup.configurations.find((r:any)=>r.id===cleanupFlow).status,'archived');assert.equal(afterCleanup.configurations.find((r:any)=>r.id===profile).available,false);
+  const recoverPath=route+'/archived-workflows/'+cleanupFlow+'/copy-draft';
+  await call('GET',recoverPath,403,undefined,staff);await call('GET',recoverPath,404,undefined,foreign,foreign.currentTenantId);
+  await call('GET',route+'/archived-workflows/'+another+'/copy-draft',404);
+  const recoveredReview=await call('GET',recoverPath,200);assert.equal(recoveredReview.eligible,true);assert.equal(recoveredReview.taskTitle,'Follow up');
+  const restore={name:'Recovered follow-up draft',digest:recoveredReview.digest,requestId:randomUUID(),confirmed:true};
+  await call('POST',recoverPath,409,{...restore,digest:'0'.repeat(64)});
+  await call('POST',recoverPath,403,restore,staff);
+  const recovered=await call('POST',recoverPath,200,restore);assert.equal(recovered.flow.status,'draft');assert.equal(recovered.flow.version,1);assert.notEqual(recovered.flow.id,cleanupFlow);
+  assert.deepEqual(await call('POST',recoverPath,200,restore),recovered);
+  await call('POST',recoverPath,409,{...restore,name:'Changed recovered draft'});
+  const retained=await call('GET','/route-cleanup',200);
+  assert.equal(retained.configurations.find((r:any)=>r.id===cleanupFlow).status,'archived');assert.equal(retained.configurations.find((r:any)=>r.id===recovered.flow.id).status,'draft');
+  await call('GET',route+'/flows/'+recovered.flow.id+'/1',404);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='callcommand-ticket-routing-private' AND item_type='ticket_route_v1' AND data->>'flowId'=${recovered.flow.id}`)).rows[0].n,0);
   const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
   await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});
   await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
@@ -290,7 +309,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(reassignedEvidence.profileId,replacement);assert.equal(reassignedEvidence.flowId,another);
   assert.equal(reassignedEvidence.lastInbound.profileMatch,'different-id');assert.equal(reassignedEvidence.lastInbound.workflowTrace,'different-revision');
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
-  assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
+  const emptyEvidence=await call('GET',route+'/lines/'+emptyLine+'/evidence',200);assert.equal(emptyEvidence.lastInbound,null);assert.deepEqual(emptyEvidence.recentInbound,[]);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
   const oldRoute=route+'/flows/'+another+'/1',newRoute=route+'/flows/'+another+'/2';
   await call('PUT',oldRoute,200,config(0,'techdeck'));

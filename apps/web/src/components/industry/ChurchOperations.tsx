@@ -709,7 +709,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
             {canWrite && selected.status === 'planned' && !arrivalLocked && <div style={line}>
               {slot.status === 'open' ? <>
-                <label>Assign {slot.title} <select value={assignments[slot.id] ?? ''} onChange={e => setAssignments(previous => ({ ...previous, [slot.id]: e.target.value }))}>
+                <label>Assign {slot.title} <select aria-label={`Assign ${slot.title}`} value={assignments[slot.id] ?? ''} onChange={e => setAssignments(previous => ({ ...previous, [slot.id]: e.target.value }))}>
                   <option value="">Choose active volunteer</option>
                   {activeVolunteers.map(person=>renderVolunteer(person,slot.data.qualificationCode))}
                 </select></label>

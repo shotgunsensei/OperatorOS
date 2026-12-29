@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionWarrantyResponseGroup} from './ConstructionWarrantyResponseGroup';
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
 type Work={projectId:string;projectTitle:string;claimId:string;claimTitle:string;claimVersion:number;claimStatus:string;visitId:string;visitVersion:number;status:string;recordedAt:string;due:string};
 const stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -24,6 +25,7 @@ export function ConstructionWarrantyReviewWork({tenantId,canWrite,onPending}:{te
  }
  return <section aria-label="Independent warranty service review across jobs" style={{...cardStyle,...stack,padding:space.md}}>
   <h3>Independent warranty service review across jobs</h3><p>Review actual submitted repair references or technician handbacks in one workday. Use the native visit controls to record a response actually received or review the blocker. This does not determine coverage or send messages.</p>
+  {canWrite&&!selected&&<ConstructionWarrantyResponseGroup key={tenantId} tenantId={tenantId} onPending={setPending}/>}
   <button type="button" style={buttonStyles.primary} disabled={busy||pending} onClick={()=>void refresh()}>{selected?'Finish review and refresh queue':'Load warranty visits awaiting independent review'}</button>
   {rows&&<p role="status">{rows.length} current visits awaiting review.{truncated?' First 100 candidates checked.':''}{withheld?' '+withheld+' unverified candidates withheld.':''}</p>}{error&&<p role="alert">{error}</p>}
   {rows?.map(w=><article key={w.visitId} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>

@@ -28,7 +28,7 @@ test.beforeAll(async () => {
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
         '@/lib/launch': `export const isNativeLaunchRuntime=()=>false;export const navigateToModuleProgrammatically=async()=>{};`,
-        '@/lib/auth': `const pending=(group,kind)=>new Promise((resolve,reject)=>window.fixture[group].push({resolve,reject,kind,user:window.fixture.user}));export const modulesApi={list:()=>pending('requests','modules')};export const trialApi={status:()=>pending('trials','status'),start:()=>pending('actions','start')};export const authApi={requestEmailVerification:()=>pending('actions','verify')};export const tenantApi={};`,
+        '@/lib/auth': `export const getActiveTenantId=()=>window.fixture.tenantId;const pending=(group,kind)=>new Promise((resolve,reject)=>window.fixture[group].push({resolve,reject,kind,user:window.fixture.user}));export const modulesApi={list:()=>pending('requests','modules')};export const trialApi={status:()=>pending('trials','status'),start:()=>pending('actions','start')};export const authApi={requestEmailVerification:()=>pending('actions','verify')};export const tenantApi={};`,
       }[args.path]!, loader: 'js' }));
     } }],
   });
@@ -41,7 +41,7 @@ async function mount(page: Page, standard = true) {
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url());
     if (hostname !== 'localhost') return route.abort();
-    if (/^\/(?:app-logos|brand)\/[a-z0-9-]+\.(?:png|svg)$/.test(pathname)) {
+    if (/^\/(?:app-logos|brand|app-brand)\/[a-z0-9-]+\.(?:png|svg|webp)$/.test(pathname)) {
       return route.fulfill({ path: resolve(root, 'public', pathname.slice(1)) });
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root" style="height:100dvh"></div></body></html>' });

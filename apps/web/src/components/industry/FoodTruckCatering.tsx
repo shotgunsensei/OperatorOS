@@ -1,7 +1,7 @@
 'use client';
 
-import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput,type FoodCateringWithdrawalInput} from '@/lib/auth';
+import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
+import {getActiveTenantId,foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput,type FoodCateringWithdrawalInput} from '@/lib/auth';
 import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
 import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
@@ -33,6 +33,21 @@ const time=(value:string)=><time dateTime={value}>{value.slice(0,16).replace('T'
 type Save=()=>Promise<void>;
 type QuoteDraft={item:string;lane:FoodCateringLine['lane'];quantity:string;unitCents:string};
 const blankQuote=():QuoteDraft=>({item:'',lane:'hot',quantity:'',unitCents:''});
+type QuotePending={tenant:string;actorId:string;inquiryId:string;input:FoodCateringApproval};
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const validLines=(lines:FoodCateringLine[])=>Array.isArray(lines)&&lines.length>=1&&lines.length<=20&&lines.every(l=>l&&typeof l.item==='string'&&l.item.trim()===l.item&&l.item.length>0&&l.item.length<=60&&!/[\x00-\x1f\x7f@]/.test(l.item)&&['hot','cold','pack'].includes(l.lane)&&Number.isSafeInteger(l.quantity)&&l.quantity>=1&&l.quantity<=5000&&Number.isSafeInteger(l.unitCents)&&l.unitCents>=0&&l.unitCents<=999999);
+const subtotal=(lines:FoodCateringLine[])=>lines.reduce((sum,l)=>sum+l.quantity*l.unitCents,0);
+function readApproval(key:string,tenant:string):QuotePending|null{
+  const raw=sessionStorage.getItem(key);if(raw===null)return null;
+  const m=JSON.parse(raw) as QuotePending;
+  if(!m||m.tenant!==tenant||typeof m.actorId!=='string'||!m.actorId||!uuid.test(m.inquiryId)||!m.input||!uuid.test(m.input.requestId)||m.input.managerApproved!==true||
+    !validLines(m.input.lines)||subtotal(m.input.lines)<1||subtotal(m.input.lines)>100000000||typeof m.input.prepDueAt!=='string'||!/^20\d\d-\d\d-\d\dT\d\d:\d\d:00\.000Z$/.test(m.input.prepDueAt)||!Number.isFinite(Date.parse(m.input.prepDueAt)))throw Error('Saved quote approval could not be verified.');
+  return m;
+}
+function matchesApproval(quote:FoodCateringCase['quote'],m:QuotePending){
+  return !!quote&&quote.requestId===m.input.requestId&&quote.approvedBy===m.actorId&&quote.managerApproved===true&&quote.prepDueAt===m.input.prepDueAt&&quote.subtotalCents===subtotal(m.input.lines)&&
+    Number.isFinite(Date.parse(quote.approvedAt))&&quote.lines.length===m.input.lines.length&&m.input.lines.every((l,i)=>{const r=quote.lines[i];return r.item===l.item&&r.lane===l.lane&&r.quantity===l.quantity&&r.unitCents===l.unitCents;});
+}
 const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
@@ -46,7 +61,12 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [error,setError]=useState('');
   const [epoch,setEpoch]=useState(0);
   const lock=useRef(false);
-  const disabled=busy||!!pending;
+  const [quotePending,setQuotePending]=useState<QuotePending|null>(null),[quoteUnreadable,setQuoteUnreadable]=useState(false),[quoteChecked,setQuoteChecked]=useState(false),[quoteReview,setQuoteReview]=useState(false);
+  const approvalKey='operatoros:catering-approval:'+tenant;
+  useEffect(()=>{setQuoteReview(false);try{setQuotePending(readApproval(approvalKey,tenant));setQuoteUnreadable(false);}catch{setQuoteUnreadable(true);}setQuoteChecked(true);},[approvalKey,tenant]);
+  const disabled=busy||!!pending||!!quotePending||quoteUnreadable||!quoteChecked;
+  const draftLines=rows.map(r=>({item:r.item.trim(),lane:r.lane,quantity:/^\d{1,4}$/.test(r.quantity)?Number(r.quantity):NaN,unitCents:/^\d{1,6}$/.test(r.unitCents)?Number(r.unitCents):NaN}));
+  const draftTotal=validLines(draftLines)?subtotal(draftLines):null;
   const reload=async(after?:string)=>{
     const next=await api.cateringInquiries(tenant,after);
     setPage(old=>({...next,entries:after?[...(old?.entries??[]),...next.entries]:next.entries}));
@@ -111,25 +131,72 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       if(r.commandId!==command||r.inquiryId!==id||r.quoteId!==quote.requestId||r.expectedSubtotalCents!==quote.subtotalCents||r.expectedApprovedAt!==quote.approvedAt||r.reason!==reason)throw Error('Exact quote withdrawal could not be confirmed.');
     },async()=>{await open(id);await reload();});
   }
+  async function resolveApproval(marker:QuotePending,allowWrite:boolean){
+    if(getActiveTenantId()!==tenant)throw Error('Organization changed. Reopen the original catering desk.');
+    if(JSON.stringify(readApproval(approvalKey,tenant))!==JSON.stringify(marker))throw Error('The saved approval changed. No new quote was sent.');
+    let current=await api.cateringInquiry(tenant,marker.inquiryId);
+    if(current.currentManagerId!==marker.actorId||current.inquiry.id!==marker.inquiryId){setQuoteReview(false);throw Error('Sign in as the original manager to reconcile this approval.');}
+    setQuoteReview(true);
+    if(!current.quote&&!current.closure){
+      if(!allowWrite)throw Error('No approval is recorded yet. Retry the exact saved quote only after reviewing the original lines.');
+      try{
+        const r=await api.approveCateringQuote(tenant,marker.inquiryId,{...marker.input,expectedActorId:marker.actorId});
+        if(!matchesApproval(r,marker))throw Error('The original approval receipt could not be verified.');
+      }catch(e){
+        const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+        if(['CATERING_INVALID','CATERING_TOTAL','CATERING_TIMING'].includes(code)){
+          const again=await api.cateringInquiry(tenant,marker.inquiryId);
+          if(again.currentManagerId===marker.actorId&&!again.quote&&!again.closure&&JSON.stringify(readApproval(approvalKey,tenant))===JSON.stringify(marker)){
+            sessionStorage.removeItem(approvalKey);setQuotePending(null);
+          }
+        }
+        throw e;
+      }
+      current=await api.cateringInquiry(tenant,marker.inquiryId);
+    }
+    if(getActiveTenantId()!==tenant||current.currentManagerId!==marker.actorId||JSON.stringify(readApproval(approvalKey,tenant))!==JSON.stringify(marker))throw Error('Could not reconcile the exact original manager and saved reference.');
+    if(!matchesApproval(current.quote,marker)){
+      if((current.quote&&current.quote.requestId!==marker.input.requestId)||current.closure){
+        sessionStorage.removeItem(approvalKey);setQuotePending(null);setSelected(current);setRows([blankQuote()]);setApproved(false);
+        throw Error('Another disposition is recorded. The saved quote was not approved; review the current inquiry.');
+      }
+      throw Error('The recorded quote does not match the exact saved approval. No additional action was taken.');
+    }
+    sessionStorage.removeItem(approvalKey);setQuotePending(null);setSelected(current);setRows([blankQuote()]);setApproved(false);
+    await reload();
+  }
   function approve(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!selected||selected.closure||disabled)return;
     try{
-      const form=new FormData(event.currentTarget),id=selected.inquiry.id;
+      const form=new FormData(event.currentTarget),id=selected.inquiry.id,actorId=selected.currentManagerId;
+      if(!actorId)throw Error('Reload the inquiry to verify the current manager.');
       const lines=Array.from({length:rowCount},(_,i):FoodCateringLine=>{
         const item=val(form,'item'+i),lane=val(form,'lane'+i);
         if(!item||!['hot','cold','pack'].includes(lane))throw new Error('Enter each prep item and lane.');
         return {item,lane:lane as FoodCateringLine['lane'],quantity:whole(val(form,'quantity'+i),1,5000),
           unitCents:whole(val(form,'unitCents'+i),0,999999)};
       });
+      if(!validLines(lines)||subtotal(lines)<1||subtotal(lines)>100000000)throw Error('Review valid quote lines and a positive subtotal no greater than $1,000,000.');
       if(form.get('approve')!=='on')throw new Error('Confirm internal approval before saving.');
       const input:FoodCateringApproval={requestId:crypto.randomUUID(),prepDueAt:utc(val(form,'prepDueAt')),managerApproved:true,lines};
-      save(async()=>{await api.approveCateringQuote(tenant,id,input);},async()=>{await open(id);await reload();});
+      if(Date.parse(input.prepDueAt)>=Date.parse(selected.inquiry.serviceAt)||Date.parse(input.prepDueAt)<=Date.now())throw Error('Use a future prep deadline before service.');
+      const marker={tenant,actorId,inquiryId:id,input};
+      if(getActiveTenantId()!==tenant||readApproval(approvalKey,tenant))throw Error('Reconcile the original saved quote before approving another.');
+      sessionStorage.setItem(approvalKey,JSON.stringify(marker));
+      if(JSON.stringify(readApproval(approvalKey,tenant))!==JSON.stringify(marker))throw Error('The original approval could not be retained; no quote sent.');
+      setQuoteReview(false);setQuotePending(marker);void run(()=>resolveApproval(marker,true));
     }catch(e){setError(e instanceof Error?e.message:'Check the quote fields.');}
   }
   return <section aria-label="Private catering desk" style={panel}>
     <h2>Private catering desk</h2>
     <p>Plan with an internal reference, not a customer name. Approved quotes can be exported explicitly by a manager; prep briefs stay private in this workspace. A manager may separately record a witnessed acceptance where enabled; this does not book the job, contact anyone, invoice, or move money.</p>
     {error&&<p role="alert">{error}</p>}
+    {quoteUnreadable&&<p role="alert">The original approval reference cannot be verified. Do not approve a replacement before the manager reconciles the existing inquiry.</p>}
+    {quotePending&&<section aria-label="Recover original catering quote approval" style={panel}><strong>Original quote approval is unconfirmed</strong><p>No new quote, payment or preparation request should be created while this is unresolved. Recheck the original signed manager before displaying its retained lines.</p>
+      {quoteReview&&<><p>Retained {money(subtotal(quotePending.input.lines))} subtotal, prep due {time(quotePending.input.prepDueAt)}.</p><ul>{quotePending.input.lines.map((line,i)=><li key={i}>{line.quantity} × {line.item} · {money(line.unitCents)} each · {laneName[line.lane]}</li>)}</ul></>}
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>resolveApproval(quotePending,false))}>Recover recorded original quote</button>
+      <button type="button" style={button} disabled={busy||!quoteReview} onClick={()=>void run(()=>resolveApproval(quotePending,true))}>Retry exact saved quote approval</button>
+    </section>}
     {pending&&<div><p role="status">The result is unconfirmed. Retry the original action before starting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original catering action</button></div>}
     <form key={epoch} style={panel} aria-label="Record catering inquiry" onSubmit={newInquiry}>
@@ -180,8 +247,14 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         </fieldset>)}
         <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>{setRows(old=>[...old,blankQuote()]);setApproved(false);}}>Add quote line</button>
         {rowCount>1&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRows(old=>old.slice(0,-1));setApproved(false);}}>Remove last line</button>}
+        <section aria-label="Review planned catering portions and amounts" style={panel}>
+          <strong>Review planned portions and quote subtotal</strong>
+          {draftTotal===null?<p>Complete every line before reviewing the quote.</p>:<><strong>{money(draftTotal)} subtotal before tax or fees</strong>
+            {Object.entries(laneName).map(([lane,name])=>{const items=draftLines.filter(l=>l.lane===lane);return items.length>0&&<div key={lane}><strong>{name}: {items.reduce((sum,l)=>sum+l.quantity,0)} planned portions</strong><ul>{items.map((l,i)=><li key={i}>{l.quantity} × {l.item} · {money(l.quantity*l.unitCents)}</li>)}</ul></div>;})}
+            <p>Portions are production quantities, not guest counts, stock reservations or an amount due.</p></>}
+        </section>
         <label><input name="approve" type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
-        <button style={button} disabled={disabled}>Approve quote and freeze prep brief</button>
+        <button style={button} disabled={disabled||draftTotal===null||draftTotal<1||draftTotal>100000000}>Approve quote and freeze prep brief</button>
       </form>}
       {selected.quote&&selected.withdrawal&&<section aria-label="Withdrawn catering quote" style={panel}><h4>Quote withdrawn internally</h4>
         <p>Original quote {selected.quote.requestId} - {money(selected.quote.subtotalCents)} - approved {time(selected.quote.approvedAt)} remains retained. Withdrawal recorded {time(selected.withdrawal.recordedAt)}.</p>

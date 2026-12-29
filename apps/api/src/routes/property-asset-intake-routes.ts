@@ -95,6 +95,51 @@ export function registerPropertyAssetIntake(app:FastifyInstance,base:string,guar
   }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check the observed asset and work fields.'});return reply.code(503).send({error:'The exact inspection could not be confirmed.'});}
  });
 
+ const closeoutKind='private_hoa_asset_work_observation_v1';
+ const closeoutInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),assetId:id,assetVersion:z.number().int().positive(),
+   workId:id,workVersion:z.number().int().positive(),condition:z.enum(['good','attention','out_of_service','unknown']),observation:z.string().trim().min(8).max(1000),
+   observedAfterAcceptedWork:z.literal(true)}).strict();
+ const closeoutReceipt=z.object({requestId:id,unitId:id,assetId:id,beforeVersion:z.number().int().positive(),afterVersion:z.number().int().positive(),
+   workId:id,workVersion:z.number().int().positive(),condition:z.enum(['good','attention','out_of_service','unknown']),beforeCondition:z.string(),observationDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+ async function recordCloseout(request:unknown,reply:any,recover:boolean){
+  reply.header('Cache-Control','no-store');
+  try{
+   const r=request as {tenantContext?:{tenantId:string;viaPlatformRole:boolean;status:string};user?:{id:string};hoaPortalOnly?:boolean;body?:unknown};
+   if(!r.tenantContext||!r.user||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||r.hoaPortalOnly||!canManage(request))throw new Rejected(403,'Current manager access is required.');
+   const tenant=r.tenantContext.tenantId,actor=r.user.id,p=closeoutInput.parse(r.body),commandDigest=hash(p);
+   const result=await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenant+':'+slug},0))`);
+    const [membership]=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenant),eq(users.id,actor),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    const limited=await tx.execute(sql`select 1 from hoa_case_portal_principals where tenant_id=${tenant} and user_id=${actor} limit 1`),access=await resolveTenantModuleAccess(actor,tenant,slug,{requireTenantGrants:true});
+    if(!membership||limited.rows.length||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(membership.role)))throw new Rejected(403,'Current manager access is required.');
+    const key=hash([closeoutKind,tenant,p.workId]),receiptId=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+    const [prior]=await tx.select().from(items).where(and(...scope(tenant,closeoutKind),eq(items.id,receiptId))).limit(1);
+    if(prior){const receipt=closeoutReceipt.safeParse(typeof prior.data.receipt==='string'?JSON.parse(prior.data.receipt):null);
+      if(prior.createdByUserId!==actor||prior.data.membershipId!==membership.id||prior.status!=='recorded'||prior.data.commandDigest!==commandDigest||!receipt.success||hash(receipt.data)!==prior.data.receiptDigest)throw new Rejected(409,'This accepted work already has a different retained asset observation.');
+      return {created:false,receipt:receipt.data};}
+    if(recover)throw new Rejected(409,'No retained observation matches this exact command.');
+    const [unit]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:unit'),eq(items.id,p.unitId),eq(items.version,p.unitVersion),eq(items.status,'active'))).limit(1);
+    const [asset]=await tx.select().from(items).where(and(...scope(tenant,assetKind),eq(items.id,p.assetId),eq(items.version,p.assetVersion),eq(items.status,'active'),sql`${items.data}->>'unitId'=${p.unitId}`)).limit(1);
+    const [work]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:maintenance'),eq(items.id,p.workId),eq(items.version,p.workVersion),eq(items.status,'accepted'),sql`${items.data}->>'unitId'=${p.unitId}`,sql`${items.data}->>'assetId'=${p.assetId}`)).limit(1);
+    if(!unit||!asset||!work||work.data.assetVersion!==p.assetVersion||!work.data.resolution||!work.data.reviewNote)throw new Rejected(409,'Accepted work, active asset version or unit changed. Record a fresh ordinary observation instead.');
+    const audit=await tx.select({userId:activityFeed.userId,metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,work.id),eq(activityFeed.entityType,'industry_v1:maintenance'),eq(activityFeed.action,slug+'_industry_updated'),
+      sql`${activityFeed.metadata}->>'version' in (${String(work.version-1)},${String(work.version)})`)).limit(3);
+    const submitted=audit.filter(e=>e.metadata?.version===work.version-1&&e.metadata.status==='awaiting_acceptance'),accepted=audit.filter(e=>e.metadata?.version===work.version&&e.metadata.status==='accepted'&&e.metadata.from==='awaiting_acceptance');
+    if(audit.length!==2||submitted.length!==1||accepted.length!==1||!submitted[0].userId||!accepted[0].userId||submitted[0].userId===accepted[0].userId||submitted[0].userId===actor)throw new Rejected(409,'Independent accepted work evidence is unavailable.');
+    const data=propertyContract.property_asset.parse({...asset.data,condition:p.condition,conditionNote:p.observation});
+    propertyContract.property_asset.validateState({status:'active',data},{status:asset.status,data:asset.data});
+    const [saved]=await tx.update(items).set({data,version:asset.version+1,updatedAt:new Date()}).where(and(...scope(tenant,assetKind),eq(items.id,asset.id),eq(items.version,asset.version))).returning();
+    if(!saved)throw new Rejected(409,'Asset changed during actual observation.');
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:slug+'_industry_updated',entityType:assetKind,entityId:asset.id,metadata:{moduleSlug:slug,from:'active',status:'active',version:saved.version}});
+    const receipt=closeoutReceipt.parse({requestId:p.requestId,unitId:p.unitId,assetId:p.assetId,beforeVersion:asset.version,afterVersion:saved.version,workId:work.id,workVersion:work.version,condition:p.condition,beforeCondition:String(asset.data.condition),observationDigest:hash(p.observation)});
+    await tx.insert(items).values({id:receiptId,tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:closeoutKind,title:'Observed asset condition after accepted maintenance',status:'recorded',data:{membershipId:membership.id,commandDigest,receiptDigest:hash(receipt),receipt:JSON.stringify(receipt)}});
+    return {created:true,receipt};
+   });return reply.code(result.created?201:200).send(result.receipt);
+  }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError)return reply.code(400).send({error:'Check the actual observation fields.'});return reply.code(503).send({error:'The exact accepted work observation could not be confirmed.'});}
+ }
+ app.post(base+'/accepted-work-observation',{preHandler:guards,bodyLimit:8192},(request,reply)=>recordCloseout(request,reply,false));
+ app.post(base+'/accepted-work-observation/recover',{preHandler:guards,bodyLimit:8192},(request,reply)=>recordCloseout(request,reply,true));
+
  const replacementKind='private_hoa_asset_replacement_v1';
  const replaceInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),oldAssetId:id,oldVersion:z.number().int().positive(),reason:z.string().trim().min(8).max(500),replacementConfirmed:z.literal(true),
    replacement:z.object({title:text(160),assetTag:text(64),manufacturer:optional(100),model:optional(100),serialNumber:optional(120),installedOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),condition:z.enum(['good','attention','out_of_service','unknown']),conditionNote:optional(1000)}).strict()}).strict();

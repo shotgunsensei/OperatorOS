@@ -2683,7 +2683,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(modulePage.getByRole('button', { name: 'Approve case' })).toBeHidden({ timeout: 30_000 });
 
     await followModuleLink(modulePage, 'Reports');
-    const reportTitleInput = modulePage.getByLabel('Report title');
+    const reportTitleInput = modulePage.getByLabel('Report title',{exact:true});
     await reportTitleInput.fill(reportTitle);
     await expect(reportTitleInput).toHaveValue(reportTitle);
     await modulePage.getByRole('button', { name: 'Create report snapshot' }).click();
@@ -2896,7 +2896,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.reload();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
-    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted for organization-admin review.');
+    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted exact version for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Approved current immutable version.');
     const downloadPromise = modulePage.waitForEvent('download');

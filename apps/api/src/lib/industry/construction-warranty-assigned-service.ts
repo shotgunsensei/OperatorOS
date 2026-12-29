@@ -614,3 +614,40 @@ export async function reviewWarrantyHandbackHold(s:Scope,visitId:string,c:HoldCo
     return {review:holdView(saved),replayed:false};
   });
 }
+
+// Actual independently recorded repair responses across current callbacks. No closure or coverage decision.
+type DailyResponseSelection={projectId:string;claimId:string;visitId:string;expectedClaimVersion:number;expectedVisitVersion:number};
+type DailyResponseInput={requestId:string;selected:DailyResponseSelection[];responses:({visitId:string;action:'accept';ackReference:string;ackDate:string}|{visitId:string;action:'decline';ackReference:string;ackDate:string;declineReason:string})[]};
+const responseGroupType='construction_warranty_service_response_group_v1';
+const responseGroupRows=(s:Scope,requestId:string)=>and(rootScope(s),eq(items.itemType,responseGroupType),sql`${items.data}->>'requestId'=${requestId}`);
+async function dailyResponseFacts(tx:Tx,s:Scope,selected:DailyResponseSelection[]){
+ if(selected.length<2||selected.length>12||new Set(selected.map(x=>x.claimId)).size!==selected.length||new Set(selected.map(x=>x.visitId)).size!==selected.length)throw blocked('Choose two to twelve different current callbacks and visits.');
+ const facts=[];
+ for(const x of selected){const scope={...s,projectId:x.projectId,claimId:x.claimId},source=await claim(tx,scope),v=await visit(tx,scope,x.visitId),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(scope)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+  const d=v.data;
+  if(!['reported','scheduled'].includes(source.status)||source.version!==x.expectedClaimVersion||latest?.id!==v.id||v.status!=='proof_submitted'||v.version!==x.expectedVisitVersion||typeof d.assigneeId!=='string'||d.assigneeId===s.actorId||d.proofSubmittedBy!==d.assigneeId||d.arrivedBy!==d.assigneeId||!Number.isFinite(utcInstant(d.arrivedAt))||!Number.isFinite(utcInstant(d.proofSubmittedAt))||utcInstant(d.arrivedAt)>utcInstant(d.proofSubmittedAt)||typeof d.proofReference!=='string'||!d.proofReference||typeof d.repairSummary!=='string'||!d.repairSummary||d.acceptedBy!=null||d.acceptedAt!=null||d.ackReference!=null||d.ackDate!=null||d.declinedBy!=null)throw blocked('One current exact callback or technician repair proof changed. Review all selected work again.');
+  facts.push({...x,claimTitle:source.title,proofReference:d.proofReference,repairSummary:d.repairSummary,proofSubmittedAt:String(d.proofSubmittedAt),arrivedAt:String(d.arrivedAt),assigneeId:d.assigneeId,startsAt:String(d.startsAt),endsAt:String(d.endsAt)});
+ }
+ return {facts,sha256:resolutionFingerprint(JSON.stringify(facts))};
+}
+export async function reviewDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,selected:DailyResponseSelection[]){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);return dailyResponseFacts(tx,s,selected);});
+}
+function responseGroupReceipt(row:Row,s:Scope,requestId:string,binding?:string){const payload=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof payload!=='string'||resolutionFingerprint(payload)!==row.data.sha256)throw missing();let r;try{r=JSON.parse(payload);}catch{throw missing();}if(r.requestId!==requestId||r.binding!==row.data.binding||!Array.isArray(r.results))throw missing();return {...r,id:row.id};}
+export async function readDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,requestId:string){const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);const rows=await tx.select().from(items).where(responseGroupRows(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:responseGroupReceipt(rows[0],s,requestId)};});}
+export async function applyDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,input:DailyResponseInput,expectedSha256:string){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);const binding=resolutionFingerprint(JSON.stringify({input,expectedSha256})),prior=await tx.select().from(items).where(responseGroupRows(s,input.requestId)).limit(2);
+  if(prior.length){if(prior.length!==1)throw missing();return {receipt:responseGroupReceipt(prior[0],s,input.requestId,binding),replayed:true};}
+  if(input.responses.length!==input.selected.length||input.responses.some((r,i)=>r.visitId!==input.selected[i].visitId))throw blocked('Each actual independently reviewed repair must have its own recorded response.');
+  const review=await dailyResponseFacts(tx,s,input.selected);if(review.sha256!==expectedSha256)throw blocked('Exact actual technician evidence changed. No responses recorded.');
+  const results=[];for(const [i,f] of review.facts.entries()){
+   const response=input.responses[i],scope={...s,projectId:f.projectId,claimId:f.claimId};
+   const updated=await updateWarrantyServiceLocked(tx,scope,f.visitId,response.action==='accept'?{action:'accept',expectedVersion:f.expectedVisitVersion,ackReference:response.ackReference,ackDate:response.ackDate}:{action:'decline',expectedVersion:f.expectedVisitVersion,expectedClaimVersion:f.expectedClaimVersion,ackReference:response.ackReference,ackDate:response.ackDate,declineReason:response.declineReason});
+   const d=updated.data;if(updated.id!==f.visitId||updated.version!==f.expectedVisitVersion+1||updated.status!==(response.action==='accept'?'accepted':'declined')||d.proofReference!==f.proofReference||d.repairSummary!==f.repairSummary||d.proofSubmittedAt!==f.proofSubmittedAt||(response.action==='accept'?(d.acceptedBy!==actorId||d.ackReference!==response.ackReference||d.ackDate!==response.ackDate):(d.declinedBy!==actorId||d.declineReference!==response.ackReference||d.declineDate!==response.ackDate||d.declineReason!==response.declineReason)))throw blocked('Exact native response receipt could not be verified.');
+   results.push({projectId:f.projectId,claimId:f.claimId,visitId:f.visitId,previousVersion:f.expectedVisitVersion,version:updated.version,status:updated.status,claimVersion:f.expectedClaimVersion,proofReference:f.proofReference,proofSubmittedAt:f.proofSubmittedAt,response});
+  }
+  const receipt={requestId:input.requestId,binding,expectedSha256,results,coverageDecided:false,callbacksResolved:false},payload=JSON.stringify(receipt);
+  const [row]=await tx.insert(items).values({tenantId, moduleSlug:slug,itemType:responseGroupType,title:'Independent actual warranty repair responses',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding,payload,sha256:resolutionFingerprint(payload)}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
+ });
+}

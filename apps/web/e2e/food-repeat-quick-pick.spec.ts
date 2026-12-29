@@ -18,7 +18,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const cafe={id:'cafe',name:'Café frío',allergyNotes:'',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
     {id:'small',name:'Small plain',priceCents:200},{id:'large',name:'Large vanilla',priceCents:300}],modifierGroups:[]};
   const definition=registerMenuDefinition.parse({label:'Test menu',items:[tea,wrap,cookie,cafe,chips],favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null});
-  let menuId='menu-one',soldOut=false,held:unknown;
+  let menuId='03c72b97-ad3a-4a82-a01d-77659afdbe11',soldOut=false,held:unknown,heldId='';
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Register from './src/components/industry/FoodTruckRegister';
@@ -41,9 +41,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
       availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
-      const input=req.postDataJSON();held=input;
+      const input=req.postDataJSON();held=input;heldId=path.split('/').at(-1)!;
       const quote=quoteRegisterMenuSelection(definition,input);
-      return route.fulfill({status:201,json:{id:path.split('/').at(-1),stationId:station,drawerId:drawer,menuId,
+      return route.fulfill({status:201,json:{id:heldId,stationId:station,drawerId:drawer,menuId,
         channel:input.channel,note:input.note.trim(),voidedAt:null,remainingCents:quote.totalCents,version:1,quote}});
     }
     return route.abort();
@@ -225,7 +225,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
   await expect(repeat).toBeEnabled();
   await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00'})).toBeVisible();
+  await expect.poll(()=>heldId).toMatch(/^[0-9a-f-]{36}$/i);
+  await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00 · #'+heldId.slice(-6).toUpperCase(),exact:true})).toBeVisible();
   await expect(removeLast).toHaveCount(0);
   expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
     itemId,variantId:'regular',quantity:itemId==='wrap'?3:1,modifierIds:itemId==='wrap'?['beans']:[],
@@ -238,7 +239,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(marks).toHaveAttribute('aria-pressed','true');
   await wrapTile.tap();
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
-  menuId='menu-two';await page.clock.runFor(15_050);
+  menuId='03c72b97-ad3a-4a82-a01d-77659afdbe22';await page.clock.runFor(15_050);
   await expect(draft.getByText(/The menu changed/)).toBeVisible();
   const staleChoice=page.getByRole('group',{name:'Unavailable item choice'});
   await expect(staleChoice.getByRole('status')).toHaveText('Wrap changed or is no longer available. It was not added.');

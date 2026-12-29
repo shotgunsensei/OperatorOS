@@ -31,7 +31,7 @@ test.beforeAll(async () => {
     bundle: true, write: false, outdir: resolve(web, 'test-results/snapproof-component'), jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'offline-synthetic-fixture', setup(plugin) {
-      const transport = /^@\/lib\/auth$|^@\/components\/(AuthProvider|TenantProvider)$|^@\/lib\/snapproof-offline-queue$|^\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/;
+      const transport = /^@\/lib\/auth$|^(?:@\/components\/|\.\/)(AuthProvider|TenantProvider)$|^@\/lib\/snapproof-offline-queue$|^\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/;
       plugin.onResolve({ filter: transport }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
         if (args.path.endsWith('AuthProvider')) return { contents: 'const user={id:"fixture-user"},captureIdentity=()=>()=>true; export const useAuth=()=>({user,loading:false,captureIdentity})' };
@@ -46,6 +46,7 @@ test.beforeAll(async () => {
         return { resolveDir: web, contents: `
           import {snapProofStarterTemplates} from '../api/src/lib/snapproof-starter-templates.ts';
           export const getActiveTenantId=()=> 'fixture-tenant';
+          export const modulesApi={list:async()=>{throw Error('Unrelated workspace listing is unavailable in this isolated fixture')}};
           const templates=snapProofStarterTemplates.map(({default_job_type,is_system,...item})=>({...item,defaultJobType:default_job_type,isSystem:is_system}));
           if(location.hash==='#edit-guide')templates.push({id:'00000000-0000-4000-8000-000000000001',name:'Warehouse guide revision',description:'Reusable instructions',defaultJobType:'field_service',icon:'clipboard',isSystem:false,version:1,sections:[{key:'before',label:'Before',guidance:'Observe baseline'},{key:'after',label:'After',guidance:'Observe result'}]});
           let jobs=[

@@ -39,7 +39,7 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
     setReview(null);setIssue('');setTemplate('');setSource(mode==='copy'?row.title:'');
     setEditing(mode==='edit'?{id:row.id,version:row.version,tenantId:row.tenantId}:null);
     setFields({title:row.title,team:String(row.data.team),channel:String(row.data.channel),message:String(row.data.message)});
-    requestAnimationFrame(()=>editor.current?.querySelector<HTMLInputElement>('input[name="title"]')?.focus());
+    editor.current?.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
   }
   function resetDraft(){setFields(emptyDraft);setEditing(null);setSource('');setTemplate('');setIssue('');}
 
@@ -91,12 +91,12 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
         if(chosen)setFields(f=>({...f,title:chosen.title,message:chosen.message}));setIssue('');
       }}><option value="">Start from your own text</option>{templates.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>}
       {source&&<p>Based on "{source}". This is a new editable draft; no prior consent review or recipients are copied.</p>}
-      <label>Draft title <input name="title" required maxLength={160} value={fields.title} disabled={disabled} onChange={e=>setFields(f=>({...f,title:e.target.value}))}/></label>
+      <label>Draft title <input name="title" aria-label="Draft title" required maxLength={160} value={fields.title} disabled={disabled} onChange={e=>setFields(f=>({...f,title:e.target.value}))}/></label>
       <label>Volunteer team <select name="team" required value={fields.team} disabled={disabled} onChange={e=>setFields(f=>({...f,team:e.target.value}))}><option value="">Choose a roster team</option>
         {fields.team&&!teams.includes(fields.team)&&<option value={fields.team} disabled>Previous team unavailable - choose another</option>}
         {teams.map(name=><option key={name} value={name}>{name}</option>)}</select></label>
       <label>Draft channel <select name="channel" value={fields.channel} disabled={disabled} onChange={e=>setFields(f=>({...f,channel:e.target.value}))}><option value="email">Email</option><option value="sms">SMS</option></select></label>
-      <label>Draft text <textarea name="message" required maxLength={1200} value={fields.message} disabled={disabled} onChange={e=>setFields(f=>({...f,message:e.target.value}))}/></label>
+      <label>Draft text <textarea name="message" aria-label="Draft text" required maxLength={1200} value={fields.message} disabled={disabled} onChange={e=>setFields(f=>({...f,message:e.target.value}))}/></label>
       {unresolved(fields.message)&&<p role="status">Replace every bracketed template placeholder with the exact operational detail before saving.</p>}
       {fields.team&&<p>{eligibleIds.length} active opt-ins out of {teamMembers.length} active roster entries for this channel. The saved draft still requires fresh audience review.</p>}
       {issue&&<p role="alert">{issue}</p>}

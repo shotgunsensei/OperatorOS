@@ -14,6 +14,8 @@ import type {TenantContext} from '../lib/tenant-auth.js';
 const slug='pet-service-manager',prefix='industry_v1:',receiptKind=prefix+'private_class_waitlist_transfer';
 const id=z.string().uuid(),version=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/),position=z.number().int().positive().safe();
 const pin=z.object({entryId:id,entryVersion:version,sourceClassId:id,sourceClassVersion:version,targetClassId:id,targetClassVersion:version}).strict();
+const batchPin=pin.omit({entryId:true,entryVersion:true}).extend({entries:z.array(pin.pick({entryId:true,entryVersion:true})).min(2).max(6)}).strict();
+const batchLookup=batchPin.extend({reviewDigest:digest}).strict(),batchCommand=batchLookup.extend({confirmed:z.literal(true)}).strict();
 const command=pin.extend({reviewDigest:digest,confirmed:z.literal(true)}).strict();
 const receiptSchema=pin.extend({reviewDigest:digest,petId:id,newEntryId:id,sourcePosition:position,targetPosition:position,
  sourceDate:z.string(),targetDate:z.string(),sourceLabel:z.string(),targetLabel:z.string(),recordedAt:z.string().datetime(),receiptDigest:digest}).strict();
@@ -81,6 +83,45 @@ async function receipt(tx:Tx,a:Actor,entryId:string,expected?:Pin&{reviewDigest:
   next.version<1||next.data.classId!==d.targetClassId||next.data.petId!==d.petId||next.data.queuePosition!==d.targetPosition)throw changed();
  return {...d,receiptId:r.id,currentTargetStatus:next.status,currentTargetVersion:next.version};
 }
+type BatchPin=z.infer<typeof batchPin>;
+function pins(p:BatchPin){const {entries,...classes}=p;if(new Set(entries.map(e=>e.entryId)).size!==entries.length)throw changed('Select distinct ordinary entries.');return entries.map(e=>({...classes,...e}));}
+const batchEntryDigest=(reviewDigest:string,entryId:string,p:BatchPin)=>hash(['waitlist-batch-entry-v1',reviewDigest,entryId,p.sourceClassId,p.sourceClassVersion,p.targetClassId,p.targetClassVersion,p.entries.map(e=>[e.entryId,e.entryVersion]).sort((x,y)=>String(x[0]).localeCompare(String(y[0])))]);
+async function batchReview(tx:Tx,a:Actor,p:BatchPin,guard:Guard){
+ const entries:Awaited<ReturnType<typeof review>>[]=[];for(const exact of pins(p))entries.push(await review(tx,a,exact,guard));
+ entries.sort((x,y)=>x.view.sourcePosition-y.view.sourcePosition);
+ if(new Set(entries.map(x=>x.view.sourcePosition)).size!==entries.length||new Set(entries.map(x=>x.view.petId)).size!==entries.length||
+   entries.some(x=>x.view.targetPosition!==entries[0].view.targetPosition))throw changed('The source or target queue order is not uniquely verified.');
+ const tail=entries[0].view.targetPosition;
+ const reviewDigest=hash(['waitlist-batch-v1',a.userId,entries.map(x=>x.view.reviewDigest)]);
+ return {entries,view:{tenantId:a.tenantId,sourceClassId:p.sourceClassId,sourceClassVersion:p.sourceClassVersion,targetClassId:p.targetClassId,targetClassVersion:p.targetClassVersion,reviewDigest,
+  entries:entries.map((x,i)=>({...x.view,targetPosition:position.parse(tail+i),reviewDigest:batchEntryDigest(reviewDigest,x.view.entryId,p)}))}};
+}
+async function batchReceipts(tx:Tx,a:Actor,p:z.infer<typeof batchLookup>){
+ const {reviewDigest,...batch}=p,all=[];
+ for(const exact of pins(batch))all.push(await receipt(tx,a,exact.entryId,{...exact,reviewDigest:batchEntryDigest(reviewDigest,exact.entryId,batch)}));
+ if(all.every(x=>!x))return null;
+ if(all.some(x=>!x))throw changed('The selected entries do not have one exact complete batch of receipts.');
+ const rows=all.filter((r):r is NonNullable<typeof r>=>!!r).sort((x,y)=>x.sourcePosition-y.sourcePosition);
+ if(rows.some((r,i)=>i>0&&r.targetPosition!==rows[i-1].targetPosition+1))throw changed();
+ return rows;
+}
+async function applyReviewed(tx:Tx,a:Actor,exact:Awaited<ReturnType<typeof review>>,expected:Pin&{reviewDigest:string},targetPosition:number,guard:Guard){
+  const {entry,target,previous,view}=exact;
+  await guard(tx,a.tenantId,a.userId,{status:'withdrawn',data:previous},entry);
+  const [old]=await tx.update(items).set({status:'withdrawn',version:entry.version+1,updatedAt:new Date()}).where(and(scope(a.tenantId,'class_waitlist'),eq(items.id,entry.id),eq(items.status,'queued'),eq(items.version,entry.version))).returning();
+  if(!old)throw changed();
+  const newData=petContract.class_waitlist.parse({classId:target.id,petId:view.petId});await guard(tx,a.tenantId,a.userId,{status:'queued',data:newData});
+  if(newData.queuePosition!==targetPosition)throw changed();
+  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+'class_waitlist',status:'queued',title:'Transferred waitlist entry',createdByUserId:a.userId,data:newData}).returning();
+  const body={...expected,petId:view.petId,newEntryId:saved.id,sourcePosition:view.sourcePosition,targetPosition,sourceDate:view.sourceDate,targetDate:view.targetDate,
+   sourceLabel:view.sourceLabel,targetLabel:view.targetLabel,recordedAt:new Date().toISOString()};
+  const canonical=receiptSchema.omit({receiptDigest:true}).parse(body);
+  const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:receiptKind,status:'recorded',title:'Private native waitlist transfer receipt',createdByUserId:a.userId,data:{...canonical,receiptDigest:hash(canonical)}}).returning();
+  await tx.insert(activityFeed).values([{tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:old.itemType,entityId:old.id,metadata:{moduleSlug:slug,from:'queued',status:'withdrawn',version:old.version,source:'waitlist_transfer',transferId:r.id}},
+   {tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,status:'queued',source:'waitlist_transfer',transferId:r.id}}]);
+  const verified=await receipt(tx,a,expected.entryId,expected);if(!verified)throw changed();return verified;
+
+}
 export function registerPetWaitlistTransfer(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
  const options={preHandler:guards,bodyLimit:3072,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
  function actor(request:FastifyRequest):Actor{
@@ -90,25 +131,23 @@ export function registerPetWaitlistTransfer(app:FastifyInstance,path:string,guar
   return {tenantId:c.tenantId,userId:r.user.id};
  }
  function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose exact source entry, target class and confirmation.'}):reply.code(503).send({error:'Waitlist transfer unavailable. Reopen the exact receipt before another write.'});}
+ app.post(path+'/batch/preview',options,async(req,reply)=>{try{const a=actor(req),p=batchPin.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await batchReview(tx,a,p,guard)).view;});}catch(e){return fail(reply,e);}});
+ app.post(path+'/batch/receipts',options,async(req,reply)=>{try{const a=actor(req),p=batchLookup.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,reviewDigest:p.reviewDigest,receipts:await batchReceipts(tx,a,p)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/batch/commit',options,async(req,reply)=>{try{const a=actor(req),{confirmed:_confirmed,...p}=batchCommand.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+  const prior=await batchReceipts(tx,a,p);if(prior)return {tenantId:a.tenantId,reviewDigest:p.reviewDigest,receipts:prior};
+  const {reviewDigest,...batch}=p,plan=await batchReview(tx,a,batch,guard);if(plan.view.reviewDigest!==reviewDigest)throw changed();
+  for(let i=0;i<plan.entries.length;i++){const v=plan.view.entries[i],exact=plan.entries[i];
+   const {entryId,entryVersion,sourceClassId,sourceClassVersion,targetClassId,targetClassVersion,reviewDigest:entryDigest}=v;
+   await applyReviewed(tx,a,exact,{entryId,entryVersion,sourceClassId,sourceClassVersion,targetClassId,targetClassVersion,reviewDigest:entryDigest},v.targetPosition,guard);}
+  const receipts=await batchReceipts(tx,a,p);if(!receipts)throw changed();return {tenantId:a.tenantId,reviewDigest,receipts};
+ });}catch(e){return fail(reply,e);}});
  app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=pin.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await review(tx,a,p,guard)).view;});}catch(e){return fail(reply,e);}});
  app.get(path+'/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({entryId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,receipt:await receipt(tx,a,p.entryId)};});}catch(e){return fail(reply,e);}});
  app.post(path+'/commit',options,async(req,reply)=>{try{const a=actor(req),{confirmed:_confirmed,...expected}=command.parse(req.body);return await db.transaction(async tx=>{
   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
   const existing=await receipt(tx,a,expected.entryId,expected);if(existing)return {tenantId:a.tenantId,receipt:existing};
   const {reviewDigest,...p}=expected,exact=await review(tx,a,p,guard);if(exact.view.reviewDigest!==reviewDigest)throw changed();
-  const {entry,target,previous,view}=exact;
-  await guard(tx,a.tenantId,a.userId,{status:'withdrawn',data:previous},entry);
-  const [old]=await tx.update(items).set({status:'withdrawn',version:entry.version+1,updatedAt:new Date()}).where(and(scope(a.tenantId,'class_waitlist'),eq(items.id,entry.id),eq(items.status,'queued'),eq(items.version,entry.version))).returning();
-  if(!old)throw changed();
-  const newData=petContract.class_waitlist.parse({classId:target.id,petId:view.petId});await guard(tx,a.tenantId,a.userId,{status:'queued',data:newData});
-  if(newData.queuePosition!==view.targetPosition)throw changed();
-  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+'class_waitlist',status:'queued',title:'Transferred waitlist entry',createdByUserId:a.userId,data:newData}).returning();
-  const body={...expected,petId:view.petId,newEntryId:saved.id,sourcePosition:view.sourcePosition,targetPosition:view.targetPosition,sourceDate:view.sourceDate,targetDate:view.targetDate,
-   sourceLabel:view.sourceLabel,targetLabel:view.targetLabel,recordedAt:new Date().toISOString()};
-  const canonical=receiptSchema.omit({receiptDigest:true}).parse(body);
-  const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:receiptKind,status:'recorded',title:'Private native waitlist transfer receipt',createdByUserId:a.userId,data:{...canonical,receiptDigest:hash(canonical)}}).returning();
-  await tx.insert(activityFeed).values([{tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:old.itemType,entityId:old.id,metadata:{moduleSlug:slug,from:'queued',status:'withdrawn',version:old.version,source:'waitlist_transfer',transferId:r.id}},
-   {tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,status:'queued',source:'waitlist_transfer',transferId:r.id}}]);
-  const verified=await receipt(tx,a,p.entryId,expected);if(!verified)throw changed();return {tenantId:a.tenantId,receipt:verified};
+  return {tenantId:a.tenantId,receipt:await applyReviewed(tx,a,exact,expected,exact.view.targetPosition,guard)};
  });}catch(e){return fail(reply,e);}});
 }

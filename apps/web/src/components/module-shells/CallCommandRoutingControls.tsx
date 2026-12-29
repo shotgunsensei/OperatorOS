@@ -68,7 +68,50 @@ export function UnusedRouteCleanup({canAdmin,disabled,onRefresh}:{canAdmin:boole
  return <details style={panel}><summary>Clean up unused receptionists and workflows</summary><section aria-label="Unused configuration cleanup" style={{display:'grid',gap:9,minWidth:0}}><p style={{margin:0}}>Choose only verified unused settings. Archived entries are removed from answering choices, not deleted from past calls or tickets. Assigned lines, unfinished setup and unfinished calls remain protected.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void run()}>Review saved configurations for cleanup</button>
  {rows&&<>{!rows.some(r=>r.status!=='archived')&&<p>No remaining configurations.</p>}{rows.filter(r=>r.status!=='archived').map(row=><label key={key(row)} style={{border:'1px solid #315579',padding:9,borderRadius:8,minHeight:44,overflowWrap:'anywhere'}}><input type="checkbox" checked={selected.includes(key(row))} disabled={disabled||busy||!row.available||selected.length>=20&&!selected.includes(key(row))} onChange={e=>{setSelected(prev=>e.target.checked?[...prev,key(row)]:prev.filter(k=>k!==key(row)));setConfirmed(false);}}/> <strong>{row.name}</strong><br/>{row.kind==='profile'?'Receptionist':'Workflow'} / {row.status}{row.kind==='flow'&&row.activeVersion?' / revision '+row.activeVersion:''}<br/><small>{row.available?'Available to archive':cleanupReasons[row.blocker??'']??'Unavailable'}{row.legacyFallbackDefault?' / Legacy provisioning default will be cleared if archived.':''}</small></label>)}
  <label><input type="checkbox" checked={confirmed} disabled={disabled||busy||!chosen.length} onChange={e=>setConfirmed(e.target.checked)}/> Archive only the {chosen.length} selected unused configurations. Do not delete their history.</label><button type="button" style={button} disabled={disabled||busy||!confirmed||!chosen.length} onClick={()=>void run(true)}>Archive selected unused configurations</button>
- {rows.some(r=>r.status==='archived')&&<details><summary>Archived history ({rows.filter(r=>r.status==='archived').length})</summary><ul>{rows.filter(r=>r.status==='archived').map(row=><li key={key(row)}>{row.name} - {row.kind==='profile'?'Receptionist':'Workflow'} (retained)</li>)}</ul></details>}</>}{note&&<p role="status">{note}</p>}</section></details>;
+ {rows.some(r=>r.status==='archived')&&<details><summary>Archived history ({rows.filter(r=>r.status==='archived').length})</summary><ul>{rows.filter(r=>r.status==='archived').map(row=><li key={key(row)}>{row.name} - {row.kind==='profile'?'Receptionist':'Workflow'} (retained){row.kind==='flow'&&<ArchivedWorkflowDraftCopy key={tenant+':'+row.id} tenant={tenant} row={row} disabled={disabled||busy} onRefresh={onRefresh}/>}</li>)}</ul></details>}</>}{note&&<p role="status">{note}</p>}</section></details>;
+}
+
+type ArchivedDraftReview={sourceId:string;sourceName:string;sourceVersion:number;eligible:boolean;taskTitle:string|null;digest:string};
+type ArchivedDraftCommand={name:string;digest:string;requestId:string;confirmed:true};
+function ArchivedWorkflowDraftCopy({tenant,row,disabled,onRefresh}:{tenant:string;row:CleanupRow;disabled:boolean;onRefresh:()=>Promise<unknown>}){
+ const [review,setReview]=useState<ArchivedDraftReview|null>(null),[name,setName]=useState(''),[checked,setChecked]=useState(false);
+ const [pending,setPending]=useState<ArchivedDraftCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const controller=useRef<AbortController|null>(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/archived-workflows/'+encodeURIComponent(row.id)+'/copy-draft';
+ async function run(command?:ArchivedDraftCommand){
+   if(disabled||controller.current||getActiveTenantId()!==tenant)return;
+   const c=new AbortController();controller.current=c;setBusy(true);setNote('');
+   try{
+    const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+      headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+    const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(v.error??'Archived workflow review unavailable.');
+    if(command){
+      if(!review||v.sourceId!==row.id||v.sourceVersion!==review.sourceVersion||v.requestId!==command.requestId||
+         typeof v.flow?.id!=='string'||v.flow.id===row.id||v.flow.name!==command.name||v.flow.status!=='draft'||v.flow.version!==1)throw Error('Original draft copy unconfirmed.');
+      setPending(null);setReview(null);setChecked(false);setNote('Created separate draft '+v.flow.name+'. Open Workflows to review and publish it if appropriate; the archived original and its history are unchanged.');
+      try{await onRefresh();}catch{/* the exact draft creation is already verified */}
+    }else{
+      if(v.sourceId!==row.id||typeof v.sourceName!=='string'||!Number.isSafeInteger(v.sourceVersion)||typeof v.eligible!=='boolean'||!/^[a-f0-9]{64}$/.test(v.digest)||
+         v.eligible&&typeof v.taskTitle!=='string')throw Error('Exact archived workflow review unavailable.');
+      setReview(v);setName((v.sourceName+' - recovered draft').slice(0,160));setChecked(false);
+    }
+   }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Original draft copy unconfirmed.');}
+   finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <details style={{...cardStyle,padding:8,minWidth:0}}>
+  <summary>Recover as a separate draft</summary>
+  <p>Copy a basic retained internal follow-up workflow without reactivating the original or copying its ticket destination, number assignment, caller codes or automation.</p>
+  <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>void run()}>Review archived workflow for new draft</button>
+  {review&&<><p>{review.sourceName} - retained revision {review.sourceVersion}. {review.eligible?'Internal follow-up task: '+review.taskTitle:'Custom or unavailable workflow graph. Create and review a new workflow manually instead.'}</p>
+   {review.eligible&&!pending&&<><label>New workflow draft name<input style={field} value={name} maxLength={160} disabled={disabled||busy} onChange={e=>{setName(e.target.value);setChecked(false);}}/></label>
+    <label><input type="checkbox" checked={checked} disabled={disabled||busy} onChange={e=>setChecked(e.target.checked)}/> Create only a separate unpublished draft and retain the original history.</label>
+    <button type="button" style={button} disabled={disabled||busy||!checked||!name.trim()} onClick={()=>{const command={name:name.trim(),digest:review.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void run(command);}}>Create recovered workflow draft</button></>}
+  </>}
+  {pending&&<><p>Original copy awaits exact verification. No new request is needed.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void run(pending)}>Check or retry original draft copy</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setReview(null);setChecked(false);void onRefresh();}}>Clear uncertain copy and refresh workflows</button></>}
+  {note&&<p role="status">{note}</p>}
+ </details>;
 }
 
 const evidenceApi='/api/modules/callcommand-ai/product/ticket-routing/lines/';
@@ -80,10 +123,12 @@ const destinationStates:Record<string,string>={'manual':'No preferred follow-up 
 const confirmationStates:Record<string,string>={'not-configured':'Not configured; callers use the normal workflow.',disabled:'Disabled by saved policy; callers use the normal workflow.',enabled:'Enabled for the current published workflow; matching codes or guest continuation.',
  'enabled-no-active-codes':'Enabled for the current revision, but no active caller codes exist. Guests can continue. Add codes or explicitly review the policy.',
  'workflow-changed':'Caller reception is blocked: an enabled identity policy refers to a different workflow revision. Review the current policy before calling.',ambiguous:'Multiple saved identity policies; current readiness is not verified.'};
+type InboundEvidence=Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string};
 type Evidence={callerConfirmationState?:string;lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
  ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
- lastInbound:(Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string})|null};
-export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void}){
+ lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[]};
+const inboundEvidenceValid=(c:InboundEvidence)=>!!c&&/^[a-f0-9-]{36}$/.test(c.callId)&&['matches-id','different-id','unconfirmed'].includes(c.profileMatch)&&['matches-revision','different-revision','unconfirmed'].includes(c.workflowTrace);
+export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity,onReviewAssignment,onReviewDestination,onReviewAnswering}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void;onReviewAssignment?:()=>void;onReviewDestination?:()=>void;onReviewAnswering?:()=>void}){
  const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setBusy(false);setValue(null);setMessage('');};
@@ -100,8 +145,9 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
      data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
      data.callerConfirmationState!==undefined&&!Object.hasOwn(confirmationStates,data.callerConfirmationState)||!Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
-     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&(!/^[a-f0-9-]{36}$/.test(data.lastInbound.callId)||
-       !['matches-id','different-id','unconfirmed'].includes(data.lastInbound.profileMatch)||!['matches-revision','different-revision','unconfirmed'].includes(data.lastInbound.workflowTrace)))
+     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&!inboundEvidenceValid(data.lastInbound)||
+     data.recentInbound!==undefined&&(!Array.isArray(data.recentInbound)||data.recentInbound.length>5||!data.recentInbound.every(inboundEvidenceValid)||
+      new Set(data.recentInbound.map(c=>c.callId)).size!==data.recentInbound.length||data.recentInbound[0]?.callId!==(data.lastInbound?.callId??undefined)))
     throw Error('The phone line assignment changed or the response could not be verified. Refresh phone numbers before relying on this review.');
    setValue(data);
   }catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Could not verify exact phone line history.');}
@@ -109,10 +155,28 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
  }
  if(!canAdmin)return null;
  const call=value?.lastInbound,reference=safeRealtimeFailureReference(call?.realtimeErrorCode);
+ const earlier=(value?.recentInbound??[]).slice(1);
+ const next=value?(!value.profileReady||!value.flowReady?'assignment':
+   ['workflow-changed','ambiguous','enabled-no-active-codes'].includes(value.callerConfirmationState??'')?'security':
+   ['configuration-incomplete','native-write-access-unavailable'].includes(value.ticketDestinationState)?'destination':
+   call?.realtimeStatus==='failed'||call?.status==='blocked'?'health':
+   call?.providerOutcome==='failed'||call?.providerOutcome==='busy'||call?.providerOutcome==='no_answer'?'answering':
+   !call?'handset':'history'):null;
+
  return <details style={{minWidth:0,overflowWrap:'anywhere',marginTop:10}}><summary>Verify this number's route and last inbound call</summary><section aria-label="Exact phone line acceptance evidence" style={{display:'grid',gap:8,padding:10,border:'1px solid #315579',borderRadius:8,minWidth:0}}>
   <p style={{margin:0}}>Review the saved route, preferred ticket app, and last actual inbound call for this exact number. No call or provider check is started.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>{busy?'Checking saved evidence...':'Check saved route and inbound history'}</button>
   {message&&<p role="alert">{message}</p>}{value&&<>
+   <div aria-label="Next action from saved evidence" style={{...cardStyle,display:'grid',gap:7,padding:10,border:'1px solid #39716d'}}>
+    <strong>Recommended next step from these saved records</strong>
+    {next==='assignment'?<><span>One answering default is missing or no longer available.</span>{onReviewAssignment?<button type="button" style={button} onClick={onReviewAssignment}>Open this number's answering defaults</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=assignment')}>Open this number's answering defaults</a>}</>:
+      next==='security'?<><span>Review the saved caller matching policy before another acceptance call.</span>{onReviewSecurity?<button type="button" style={button} onClick={onReviewSecurity}>Open this number's caller confirmation</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=security')}>Open this number's caller confirmation</a>}</>:
+      next==='destination'?<><span>The ticket destination cannot currently be used as saved.</span>{onReviewDestination?<button type="button" style={button} onClick={onReviewDestination}>Open this number's ticket destination</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=destination')}>Open this number's ticket destination</a>}</>:
+      next==='health'?<><span>The last actual call recorded an AI or admission problem. Review diagnostic evidence before retrying yourself.</span><a href={hrefFor('/health')}>Open Realtime and call connection health</a></>:
+      next==='answering'?<><span>The last carrier outcome was not a completed call. Review how this number handles unanswered calls or transfers.</span>{onReviewAnswering?<button type="button" style={button} onClick={onReviewAnswering}>Review this number's answering and fallback policy</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=answering')}>Review this number's answering and fallback policy</a>}</>:
+      next==='handset'?<span>No recorded inbound call. After you verify live activation, place your own short acceptance call and refresh this evidence.</span>:
+      <span>Open the actual call record; do not infer a current successful AI call from a historical result.</span>}
+   </div>
    <strong>Current saved assignment</strong><p style={{margin:0}}>Receptionist {value.profileReady?'available and assigned':'unassigned or unavailable'}{value.profileVersion?' (current revision '+value.profileVersion+')':''}<br/>Workflow {value.flowReady?'published revision '+value.flowVersion:'unassigned or unavailable'}</p>
    <p style={{margin:0}}><strong>Preferred ticket destination:</strong> {value.ticketDestination?destinationLabels[value.ticketDestination]:'Unavailable'}<br/>{destinationStates[value.ticketDestinationState]}</p>
    <a href={hrefFor('/workflows')}>Review assigned workflow and preferred ticket destination</a>
@@ -126,6 +190,14 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
       Workflow evidence: {call.workflowTrace==='matches-revision'?'Stored workflow trace matches the current published revision; this is post-call evidence, not proof of the AI conversation.':call.workflowTrace==='different-revision'?'Stored workflow trace references a different revision.':'No matching stored workflow trace verified.'}</p>
      <a href={hrefFor('/calls/'+encodeURIComponent(call.callId))}>Open this exact inbound call in history</a>
    </>:<p>No real inbound provider call has been recorded for this exact number. If you already enabled it, make a short call yourself and refresh this history.</p>}
+   {earlier.length>0&&<details><summary>Compare {earlier.length} preceding actual inbound {earlier.length===1?'call':'calls'} on this number</summary><div style={{display:'grid',gap:8}}>
+     {earlier.map((item,i)=><article key={item.callId} style={{...cardStyle,padding:8,display:'grid',gap:4}}>
+      <strong>{item.createdAt?new Date(item.createdAt).toLocaleString():'Call time unavailable'}</strong>
+      <span>{carrierHistoryOutcome(item)}</span><span>{aiHistoryOutcome(item)}</span>
+      <small>{item.profileMatch==='matches-id'?'Current receptionist ID':item.profileMatch==='different-id'?'Different receptionist ID':'Receptionist not confirmed'}; {item.workflowTrace==='matches-revision'?'Current published workflow trace':item.workflowTrace==='different-revision'?'Different workflow revision':'Workflow not confirmed'}</small>
+      <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Open preceding call {i+1}</a>
+     </article>)}
+    </div></details>}
    <small>Checked saved records {new Date(value.checkedAt).toLocaleString()}. A historical outcome is never a live connection guarantee.</small>
   </>}
  </section></details>;

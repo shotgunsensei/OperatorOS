@@ -37,7 +37,13 @@ test.beforeAll(async () => {
 });
 
 async function fixture(page: Page, options: { built?: boolean; owner?: boolean; paid?: boolean; holdFirst?: boolean; wrongTenant?: boolean } = {}) {
-  const origin = new URL(test.info().project.use.baseURL as string).origin;
+  const configured = test.info().project.use.baseURL ?? (options.built ? process.env.E2E_APP_URL : 'http://127.0.0.1:5125');
+  if (!configured) throw new Error('Exact local browser fixture origin is required');
+  const target = new URL(configured);
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
+  const exactHost = process.env.E2E_PRODUCTION_HOSTS === '1' && target.origin === 'https://app.operatoros.net';
+  if ((!loopback && !exactHost) || target.username || target.password || target.search || target.hash || target.pathname !== '/') throw new Error('Tool-product fixture requires the verified local or mapped canonical origin');
+  const origin = target.origin;
   // Only satisfy the local middleware's cookie-presence check; the fixture
   // still replaces auth/API responses and grants no real authenticated access.
   if (options.built) await page.context().addCookies([
@@ -87,7 +93,7 @@ async function fixture(page: Page, options: { built?: boolean; owner?: boolean; 
     else { status = 404; body = { error: 'No synthetic fixture for endpoint' }; }
     return route.fulfill({ status, json: body });
   });
-  await page.goto(options.built ? '/app?page=apps' : '/component-probe');
+  await page.goto(new URL(options.built ? '/app?page=apps' : '/component-probe',origin).href);
   await expect(page.getByTestId('independent-tools-catalog')).toBeVisible();
   return {
     requests,

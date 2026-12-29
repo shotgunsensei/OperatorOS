@@ -59,6 +59,57 @@ function parsePreview(raw:unknown,confirm:boolean){if(!exact(raw,confirm?['text'
 function historic(row:Row|undefined,actor:string,id:string){if(!row||row.status!=='recorded'||row.createdByUserId!==actor||row.data.callId!==id||!uuid(row.data.deliveryId)||!external(row.data.destination)||typeof row.data.previewDigest!=='string'||!['queued','suppressed'].includes(String(row.data.outcome)))return null;return {receiptId:row.id,callId:id,deliveryId:row.data.deliveryId,destination:row.data.destination,outcome:row.data.outcome,previewDigest:row.data.previewDigest};}
 export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){const read=[requireTenantModuleAccess(slug)],admin=[...read,requireTenantModuleWriteAccess,requireTenantAdmin];
 
+ // Recover an accidentally archived basic follow-up workflow as a new draft.
+ // Never reactivate an old revision or copy its prior routing/security policy,
+ // provider settings, external delivery destination or automation.
+ const recoveredDraftKind='archived_basic_workflow_copy_v1';
+ async function archivedDraftReview(tx:Tx,tenant:string,id:string){
+  const row=(await tx.execute(sql`SELECT f.id,f.name,f.version,f.updated_at,f.start_node_key,v.graph_json
+    FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.version
+    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status='archived' AND f.product_mode='general' AND f.deleted_at IS NULL LIMIT 1 FOR SHARE OF f,v`)).rows[0];
+  if(!row||!version(row.version))return null;
+  let graph:ReturnType<typeof validateFlowGraph>['graph']|null=null;try{graph=validateFlowGraph(row.graph_json).graph;}catch{/* not reusable */}
+  const node=graph?.nodes[0];
+  const eligible=!!graph&&graph.nodes.length===1&&!!node&&graph.start===node.key&&row.start_node_key===node.key&&node.type==='action'&&!node.next&&!node.yes&&!node.no&&
+    exact(node.config,['actionType','title'])&&node.config.actionType==='task'&&typeof node.config.title==='string'&&node.config.title.trim().length>0;
+  const facts={sourceId:String(row.id),sourceName:String(row.name),sourceVersion:Number(row.version),eligible,taskTitle:eligible?String(node!.config.title):null};
+  return {facts,graph:eligible?graph:null,digest:digest([tenant,facts,String(row.updated_at),eligible?graph:null])};
+ }
+ app.get(root+'/archived-workflows/:id/copy-draft',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);
+  if(!uuid(params.id))return reply.code(404).send({error:'Archived general workflow unavailable.'});
+  try{const review=await withCallCommandRoutingLock(tenant,tx=>archivedDraftReview(tx,tenant,params.id));return review?{...review.facts,digest:review.digest}:reply.code(404).send({error:'Archived general workflow unavailable.'});}
+  catch{return reply.code(409).send({error:'Current archived workflow unavailable for review.'});}
+ });
+ app.post(root+'/archived-workflows/:id/copy-draft',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['name','digest','requestId','confirmed'])||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true||
+    typeof raw.name!=='string'||raw.name!==raw.name.trim()||raw.name.length<1||raw.name.length>160||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review and name the exact archived basic workflow copy.'});
+  const requestId=raw.requestId,name=raw.name,commandDigest=digest([params.id,raw]);
+  try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+    await lock(tx,tenant);const review=await archivedDraftReview(tx,tenant,params.id);
+    if(!review?.graph||review.digest!==raw.digest)return null;
+    const prior=await tx.select().from(items).where(and(...scope(tenant,recoveredDraftKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+    if(prior.length){
+      const receipt=prior[0];if(prior.length!==1||receipt.createdByUserId!==actor||receipt.data.commandDigest!==commandDigest||!uuid(receipt.data.draftId))return null;
+      const draft=(await tx.execute(sql`SELECT id,name,version,status,active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${receipt.data.draftId} AND status='draft' AND product_mode='general' AND deleted_at IS NULL`)).rows[0];
+      if(!draft||draft.name!==name||draft.version!==1)return null;
+      return {sourceId:params.id,sourceVersion:review.facts.sourceVersion,requestId,flow:{id:String(draft.id),name,status:'draft',version:1}};
+    }
+    const duplicate=await tx.execute(sql`SELECT id FROM callcommand_flows WHERE tenant_id=${tenant} AND lower(name)=lower(${name}) AND deleted_at IS NULL AND status<>'archived' LIMIT 1`);
+    if(duplicate.rows.length)return null;
+    const created=(await tx.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,start_node_key)
+      VALUES(${tenant},${actor},${name},'general','draft',${review.graph.start}) RETURNING id`)).rows[0];
+    if(!created||!uuid(created.id))throw Error('Exact draft creation unconfirmed.');
+    await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
+      VALUES(${tenant},${created.id},1,${JSON.stringify(review.graph)}::jsonb,${JSON.stringify({valid:true,reachable:1})}::jsonb,${actor})`);
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:recoveredDraftKind,status:'recorded',title:'Archived workflow draft copy',data:{requestId,commandDigest,sourceId:params.id,sourceVersion:review.facts.sourceVersion,draftId:created.id}});
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.archive_copy_draft',entityType:'call_flow',entityId:created.id,metadata:{sourceId:params.id,sourceVersion:review.facts.sourceVersion}});
+    return {sourceId:params.id,sourceVersion:review.facts.sourceVersion,requestId,flow:{id:created.id,name,status:'draft',version:1}};
+  });return result??reply.code(409).send({error:'The archived source, name or exact draft receipt changed. Refresh before continuing.'});}
+  catch{return reply.code(409).send({error:'Draft copy unconfirmed. Review the exact original request before trying again.'});}
+ });
+
  // Account-level live readiness is not evidence for the exact business number.
  // Read only persisted native call/trace and current route configuration, with no
  // provider probe, caller identifiers, transcript, destination address or secret.
@@ -91,8 +142,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
     FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
     AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
-    ORDER BY c.created_at DESC,c.id DESC LIMIT 1`);
-  const c=callResult.rows[0];
+    ORDER BY c.created_at DESC,c.id DESC LIMIT 5`);
   const safe=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v)?v:null;
   const ts=(v:unknown)=>{if(!v)return null;const t=new Date(String(v));return Number.isFinite(t.getTime())?t.toISOString():null;};
   const knownErrors=['CALLCOMMAND_REALTIME_ACCEPT_DECLINED','CALLCOMMAND_REALTIME_ACCEPT_FAILED','CALLCOMMAND_REALTIME_ACCEPT_OUTCOME_UNKNOWN','CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE',
@@ -112,16 +162,17 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   if(latestRoute?.id!==route?.id||latestRoute?.version!==route?.version)return reply.code(409).send({error:'The preferred destination changed; reload and check again.'});
   const latestConfirmation=await securityLineReadiness(tenant,String(params.id),flowReady?flowId:null,flowReady?flowVersion:null);
   if(latestConfirmation.state!==callerConfirmation.state||latestConfirmation.revision!==callerConfirmation.revision)return reply.code(409).send({error:'Caller confirmation changed; reload and check again.'});
-  return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
-    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
-    checkedAt:new Date().toISOString(),lastInbound:c&&uuid(c.id)?{callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
+  const recentInbound=callResult.rows.filter(c=>uuid(c.id)).map(c=>({callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
       status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
       realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
       realtimeErrorCode:safe(c.realtime_error_code,knownErrors),setupBlockReason:c.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED'?'security-confirmation-review-required':null,terminalReconciledAt:ts(c.terminal_reconciled_at),
       providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
       profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
       workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'
-    }:null};
+    }));
+  return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
+    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
+    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound};
  });
  // Finish missing native saved defaults without buying, activating or changing
  // provider routing. A valid existing assigned component is never replaced.
