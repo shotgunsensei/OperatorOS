@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import PropertyIssueMaintenance from './PropertyIssueMaintenance';
 const root='/api/modules/hoa-property-management/issue-cure';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -20,7 +21,7 @@ type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:str
 type ReviewerReplacement={issueId:string;unitId:string;oldReviewerId:string;newReviewerId:string;investigatorId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
 type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
-type Detail={current:Row;canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type Detail={current:Row;canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
@@ -449,6 +450,10 @@ function Desk({tenantId}:{tenantId:string}){
       <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
+      {details.maintenance&&<p style={wrap}>Linked operational maintenance reference: {details.maintenance.workId} · Current work status: {details.maintenance.status}. This is not an independent issue disposition.</p>}
+      {details.canCreateMaintenance&&current.unitId&&current.digest&&<PropertyIssueMaintenance key={current.id+':'+current.revision} tenantId={tenantId}
+        issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} disabled={locked}
+        onSaved={()=>choose(current.id,current)}/>}
       {details.canCorrectInitialDraft&&<form style={field} aria-label="Correct initial internal issue draft" key={current.id+':initial:'+current.revision} onSubmit={correctInitialDraft}>
         <p>Correct the initial wording before routing or recording any observation. The original wording is retained privately; the location, designation and follow-up date are unchanged.</p>
         <label style={field}>Corrected issue title<input name="title" defaultValue={current.title} minLength={4} maxLength={120} required disabled={locked}/></label>
