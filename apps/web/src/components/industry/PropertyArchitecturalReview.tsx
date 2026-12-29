@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyArcDecisionRound from './PropertyArcDecisionRound';
 import PropertyArcRoutingRound from './PropertyArcRoutingRound';
 import PropertyResidentArcIntake from './PropertyResidentArcIntake';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -136,6 +137,7 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
     <button type="button" style={buttonStyles.secondary} disabled={locked||!options?.units.length}
       onClick={()=>{setDetails(null);setEditing(true);}}>Create request draft</button>
     {options&&<PropertyArcRoutingRound tenantId={tenantId} rows={queue} units={options.units} reviewers={options.reviewers} disabled={locked||editing||!!details} refresh={refresh}/>}
+    <PropertyArcDecisionRound tenantId={tenantId} disabled={locked||editing||!!details} refresh={refresh}/>
     <label style={field}>Open request<select style={{width:'100%',minWidth:0}} value={current?.id??''} disabled={locked}
       onChange={event=>open(event.target.value)}>
       <option value="">Select a request</option>

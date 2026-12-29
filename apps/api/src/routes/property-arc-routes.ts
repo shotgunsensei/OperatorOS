@@ -22,6 +22,7 @@ const replaceUnavailable=z.object({requestId:uuid,digest:z.string().regex(/^[a-f
 const recusal=z.object({reason:z.string().trim().min(5).max(300)}).strict();
 const decision=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true),
   outcome:z.enum(['recommended','not_recommended','more_information']),reason:z.string().trim().min(5).max(600)}).strict();
+const decisionRound=z.object({entries:z.array(decision.extend({caseId:uuid,unitId:uuid,revision:z.number().int().min(1).max(10000)})).min(2).max(8)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -57,6 +58,18 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
   });
   app.get(base+'/:caseId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.read(actor(request),meetingPath.parse(request.params).caseId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/decision-round',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.decisionRoundQueue(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/decision-round',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);return reply.code(201).send(await service.decideRound(actor(request),decisionRound.parse(request.body).entries));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/decision-round/verify',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.decideRound(actor(request),decisionRound.parse(request.body).entries,true);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/routing-round',write,async(request,reply)=>{
