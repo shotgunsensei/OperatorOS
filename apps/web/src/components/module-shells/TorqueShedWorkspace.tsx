@@ -21,7 +21,6 @@ import {
   Grid2X2,
   Plus,
   RefreshCw,
-  Search,
   ShieldCheck,
   LifeBuoy,
   UserRound,
@@ -44,6 +43,7 @@ import {
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
+import TorqueShedGarageSpread from './TorqueShedGarageSpread';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
 import { GARAGE_COVERS, GARAGE_STYLES, DEFAULT_GARAGE_APPEARANCE, garageAppearanceScope, readGarageAppearance, saveGarageAppearance, type GarageAppearance } from './torqueshed-profile-appearance';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -156,6 +156,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   })), [hrefFor]);
   const [dashboard, setDashboard] = useState<TorqueShedDashboard | null>(null);
   const [vehicles, setVehicles] = useState<TorqueShedVehicle[]>([]);
+  const [vehicleListKey,setVehicleListKey]=useState('');
   const [builds, setBuilds] = useState<Array<Record<string, any>>>([]);
   const [diagnostics, setDiagnostics] = useState<TorqueShedDiagnostic[]>([]);
   const [diagnosticsScope, setDiagnosticsScope] = useState('');
@@ -165,6 +166,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const [vehicleDetail, setVehicleDetail] = useState<Record<string, any> | null>(null);
   const [diagnosticDetail, setDiagnosticDetail] = useState<Record<string, any> | null>(null);
   const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
+  const vehicleQueryKey=JSON.stringify([creditScope,search.trim()]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -174,6 +176,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
     setLoading(true);
+    setVehicleListKey('');
     setError('');
     const query = new URLSearchParams({ limit: '100' });
     if (search.trim()) query.set('search', search.trim());
@@ -189,7 +192,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     const needsBuilds = ['dashboard', 'builds', 'journal', 'live'].includes(route.area);
     const needsDiagnostics = ['dashboard', 'diagnostics', 'live', 'credits'].includes(route.area) || route.kind === 'exports';
     if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), setDashboard));
-    if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => setVehicles(value.vehicles)));
+    if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => {setVehicles(value.vehicles);setVehicleListKey(vehicleQueryKey);}));
     if (needsBuilds) tasks.push(task('Builds', moduleShellApi.torqueshed.listBuilds(), value => setBuilds(value.builds)));
     if (needsDiagnostics) tasks.push(task('Diagnostics', moduleShellApi.torqueshed.listDiagnostics('limit=100'), value => { setDiagnostics(value.diagnostics); setDiagnosticsScope(creditScope); }));
     if (route.area === 'service' || route.area === 'dashboard') tasks.push(task('Reminders', moduleShellApi.torqueshed.listReminders(), value => setReminders(value.reminders)));
@@ -203,7 +206,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     if (version !== loadVersion.current) return;
     if (failures.length) setError(failures.join(' '));
     setLoading(false);
-  }, [creditScope, route.area, search]);
+  }, [creditScope, route.area, search, vehicleQueryKey]);
 
   const openVehicle = useCallback(async (id: string) => {
     setBusy('vehicle-detail');
@@ -618,7 +621,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
           data-testid="torqueshed-garage"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,320px),1fr))',
+            gridTemplateColumns: route.kind==='garage'?'minmax(0,1fr)':'repeat(auto-fit,minmax(min(100%,320px),1fr))',
             gap: space.lg,
             alignItems: 'start',
           }}
@@ -704,48 +707,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </form>
           </div>}
           {route.kind !== 'vehicle-new' && <div style={{ display: 'grid', gap: space.md, minWidth: 0 }}>
-            {route.kind === 'garage' && <>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Search size={18} color={semantic.textMuted} />
-              <input
-                aria-label="Search garage"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search make, model, or nickname"
-                style={input}
-              />
-            </div>
-            {vehicles.map((row) => (
-              <article key={row.id} style={{ ...cardStyle, borderLeft: '3px solid #f59e0b' }}>
-                <button
-                  onClick={() => router.push(hrefFor(`/garage/vehicles/${row.id}`))}
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    padding: 0,
-                    color: semantic.text,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    width: '100%',
-                  }}
-                >
-                  <h3 style={{ margin: 0 }}>
-                    {row.nickname || `${row.year} ${row.make} ${row.model}`}
-                  </h3>
-                  <div style={{ color: semantic.textMuted, marginTop: 5 }}>
-                    {row.year} {row.make} {row.model} {row.trim || ''} ·{' '}
-                    {row.currentMileage?.toLocaleString() ?? '—'} mi ·{' '}
-                    {row.vinMasked ?? 'VIN not recorded'}
-                  </div>
-                </button>
-              </article>
-            ))}
-            {vehicles.length === 0 && !loading && (
-              <div style={{ ...cardStyle, color: semantic.textMuted }}>
-                No vehicles match this garage view.
-              </div>
-            )}
-            </>}
+            {route.kind === 'garage' && <TorqueShedGarageSpread key={profileScope??'unavailable'} rows={vehicleListKey===vehicleQueryKey?vehicles:[]} loading={loading} unavailable={!loading&&vehicleListKey!==vehicleQueryKey} scope={profileScope} userId={user?.id} search={search} onSearch={setSearch} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} profileHref={hrefFor('/profile')} createHref={hrefFor('/garage/vehicles/new')} canWrite={canWriteModule}/>}
             {vehicleDetail && (
               <article style={{ ...cardStyle, borderColor: '#f59e0b55' }}>
                 <h2 style={{ marginTop: 0, color: semantic.text }}>
