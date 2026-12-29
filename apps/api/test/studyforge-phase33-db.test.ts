@@ -286,6 +286,18 @@ test('user/tenant isolation, plan projection, countdown, and export gates are en
   const csv = await app.inject({ method: 'GET', url: `/v1/modules/studyforge-ai/study-sets/${setId}/export?format=csv`, headers: headers(ownerA, ownerA.currentTenantId) });
   assert.equal(csv.statusCode, 200, csv.body);
   assert.match(csv.body, /short_answer/);
+  const exportPath=`/v1/modules/studyforge-ai/study-sets/${setId}/export`,own=headers(ownerA,ownerA.currentTenantId);
+  const current=(await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${setId}`,headers:own})).json();
+  const suffix='&expectedVersion='+current.version;
+  const worksheet=await app.inject({method:'GET',url:exportPath+'?format=worksheet'+suffix,headers:own});
+  assert.equal(worksheet.statusCode,200,worksheet.body);assert.match(String(worksheet.headers['content-disposition']),/worksheet[.]html/);assert.equal(worksheet.headers['cache-control'],'no-store');
+  assert.match(worksheet.body,/Blank writing space/);assert.doesNotMatch(worksheet.body,/Saved answer:|Source excerpt:/);
+  const key=await app.inject({method:'GET',url:exportPath+'?format=answer-key'+suffix,headers:own});assert.equal(key.statusCode,200,key.body);assert.match(key.body,/Saved answer:/);
+  const sheet=await app.inject({method:'GET',url:exportPath+'?format=review-sheet'+suffix,headers:own});assert.equal(sheet.statusCode,200,sheet.body);assert.match(sheet.body,/Last-minute cram section/);
+  assert.equal((await app.inject({method:'GET',url:exportPath+'?format=worksheet',headers:own})).statusCode,400);
+  assert.equal((await app.inject({method:'GET',url:exportPath+'?format=worksheet&expectedVersion='+(current.version+1),headers:own})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:exportPath+'?format=answer-key'+suffix,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+
   const freeCountdown = await app.inject({ method: 'POST', url: '/v1/modules/studyforge-ai/exam-countdowns', headers: headers(ownerB, ownerB.currentTenantId), payload: { title: 'Blocked', examDate: '2026-09-01', timeZone: 'UTC' } });
   assert.equal(freeCountdown.statusCode, 403, freeCountdown.body);
 });
@@ -297,6 +309,7 @@ test('free and concurrent generation limits fail closed without partial orphan r
     assert.equal(response.statusCode, 201, response.body);
     freeSets.push(response.json().set);
   }
+  const freeExport=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${freeSets[0].id}/export?format=worksheet&expectedVersion=${freeSets[0].version}`,headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(freeExport.statusCode,403,freeExport.body);
   const blocked = await app.inject({ method: 'POST', url: '/v1/modules/studyforge-ai/study-sets', headers: headers(ownerB, ownerB.currentTenantId), payload: setPayload('Free set 4', 'phase33-free-set-0004') });
   assert.equal(blocked.statusCode, 402, blocked.body);
   const freeCounts = await db.execute(sql`SELECT (SELECT count(*) FROM studyforge_study_sets WHERE tenant_id=${ownerB.currentTenantId})::int AS sets,(SELECT count(*) FROM studyforge_generations WHERE tenant_id=${ownerB.currentTenantId})::int AS generations,(SELECT generation_count FROM studyforge_usage_counters WHERE tenant_id=${ownerB.currentTenantId} AND user_id=${ownerB.id})::int AS usage`);

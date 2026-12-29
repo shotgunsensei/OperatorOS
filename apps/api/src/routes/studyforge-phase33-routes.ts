@@ -890,8 +890,25 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       const format = String(((request.query ?? {}) as Row).format ?? 'json');
       const access = await resolveStudyForgeAccess(actor(request), tenant(request));
       if (format === 'csv' && !access.limits.advancedExport) throw new InputError('CSV export requires a Pro or Tutor OperatorOS entitlement', 'STUDYFORGE_FEATURE_NOT_ENTITLED', 403);
+      if (['worksheet','answer-key','review-sheet'].includes(format)) {
+        if(!access.limits.advancedExport)throw new InputError('Printable study materials require a Pro or Tutor OperatorOS entitlement','STUDYFORGE_FEATURE_NOT_ENTITLED',403);
+        const expected=String(((request.query??{}) as Row).expectedVersion??'');
+        if(!/^[1-9]\d{0,8}$/.test(expected))throw new InputError('An exact saved set version is required');
+        if(Number(expected)!==Number(data.version))throw new InputError('Study set changed. Reopen the current saved set.','STUDYFORGE_VERSION_CONFLICT',409);
+        const escape=(value:unknown)=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+        const heading=format==='worksheet'?'Short-answer practice worksheet':format==='answer-key'?'Short-answer answer key':'Personal review sheet';
+        const review=data.reviewSheet as Row;
+        const sections=format==='review-sheet'?
+          [...(Array.isArray(review?.sections)?review.sections:[]),{heading:'Last-minute cram section',bullets:review?.cramSection??[]}].map((section:Row)=>
+            `<section><h2>${escape(section.heading)}</h2><ul>${(Array.isArray(section.bullets)?section.bullets:[]).map((b:unknown)=>`<li>${escape(b)}</li>`).join('')}</ul></section>`).join(''):
+          data.shortAnswers.map((q:Row,index:number)=>`<section><h2>${index+1}. ${escape(q.question)}</h2>${format==='answer-key'?
+            `<p><strong>Saved answer:</strong> ${escape(q.answer)}</p>${q.sourceExcerpt?`<p class="source">Source excerpt: ${escape(q.sourceExcerpt)}</p>`:''}`:
+            '<div class="writing" aria-label="Blank writing space"></div>'}</section>`).join('');
+        const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${escape(heading)} | ${escape(data.title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;color:#17223a;max-width:800px;margin:24px auto;padding:0 16px;overflow-wrap:anywhere}header{border-bottom:5px solid #5145a6;padding-bottom:12px}header small{font-weight:700;letter-spacing:.14em}h1{font-size:28px;margin:8px 0}h2{font-size:18px}section{border-bottom:1px solid #bfc6d4;padding:10px 0;break-inside:avoid}.writing{height:88px;background:repeating-linear-gradient(transparent,transparent 21px,#c9cfdb 22px,#c9cfdb 23px)}.source{font-size:14px;color:#475569}footer{margin-top:18px;font-size:12px}@media print{body{max-width:none;margin:0;padding:0}.writing{border-bottom:1px solid #999;print-color-adjust:exact;-webkit-print-color-adjust:exact}section{break-inside:avoid}}</style></head><body><header><small>STUDYFORGE AI / PERSONAL STUDY MATERIAL</small><h1>${escape(heading)}</h1><strong>${escape(data.title)}</strong><p>Saved set version ${escape(data.version)}${data.course?' / '+escape(data.course):''}</p></header>${sections}<footer>Private personal learning material. No grade, completion or activity recorded by this export.</footer></body></html>`;
+        return reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'").header('Content-Type','text/html; charset=utf-8').header('Content-Disposition',`attachment; filename="studyforge-${data.id}-v${data.version}-${format}.html"`).send(html);
+      }
       if (format === 'json') return reply.header('content-type', 'application/json').header('content-disposition', `attachment; filename="studyforge-${data.id}.json"`).send(JSON.stringify({ schemaVersion: 2, exportedAt: new Date().toISOString(), set: data }, null, 2));
-      if (format !== 'csv') throw new InputError('format must be json or csv');
+      if (format !== 'csv') throw new InputError('format must be json, csv, worksheet, answer-key or review-sheet');
       const quote = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
       const rows = [['artifact', 'prompt', 'answer', 'sourceExcerpt'], ...data.cards.map((item: Row) => ['flashcard', item.question, item.answer, item.sourceExcerpt]), ...data.questions.map((item: Row) => ['mcq', item.question, JSON.stringify(item.choices), item.sourceExcerpt]), ...data.shortAnswers.map((item: Row) => ['short_answer', item.question, item.answer, item.sourceExcerpt])];
       return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="studyforge-${data.id}.csv"`).send(rows.map((row: unknown[]) => row.map(quote).join(',')).join('\r\n'));

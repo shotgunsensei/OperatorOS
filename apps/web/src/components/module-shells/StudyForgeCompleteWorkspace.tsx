@@ -5,6 +5,7 @@ import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
 import StudyForgePlanWorkday from './StudyForgePlanWorkday';
+import StudyForgeRecallDesk from './StudyForgeRecallDesk';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -290,7 +291,7 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
       {tab === 'overview' && <Overview set={set} />}
       {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
       {tab === 'quiz' && studyTenant && user?.id && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} tenantId={studyTenant} userId={user.id}/>}
-      {tab === 'review' && <Review set={set} />}
+      {tab === 'review' && studyTenant && user?.id && <StudyForgeRecallDesk key={set.id+':'+studyTenant+':'+user.id+':'+set.version} setId={set.id} version={set.version} tenantId={studyTenant} title={set.title} reviewSheet={set.reviewSheet} questions={set.shortAnswers} advancedExport={!!plan.limits.advancedExport}/>}
       {tab === 'plan' && studyTenant && user?.id && <StudyForgePlanWorkday key={set.id+':'+studyTenant+':'+user.id} setId={set.id} planId={set.planId} title={set.title} sessions={set.studyPlan} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onSaved={()=>void act(async()=>{},refresh)}/>}
     </div>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -347,14 +348,6 @@ function AttemptReview({ attempt, questions }: { attempt: Item; questions: Item[
       })}
     </div>
   </details>;
-}
-
-function Review({ set }: { set: Item }) {
-  return <div style={{ display: 'grid', gap: 16 }}>
-    {(set.reviewSheet?.sections || []).map((section: Item, index: number) => <article key={`${section.heading}-${index}`}><h3>{section.heading}</h3><ul>{section.bullets.map((bullet: string, bulletIndex: number) => <li key={bulletIndex} style={{ marginBottom: 8, color: semantic.textMuted }}>{bullet}</li>)}</ul></article>)}
-    <article style={{ background: 'rgba(124,58,237,.13)', borderRadius: 12, padding: 14 }}><h3>Last-minute cram section</h3><ul>{(set.reviewSheet?.cramSection || []).map((bullet: string, index: number) => <li key={index} style={{ marginBottom: 8 }}>{bullet}</li>)}</ul></article>
-    <article><h3>Short-answer practice</h3>{set.shortAnswers.map((question: Item) => <details key={question.id} style={{ background: '#090d1c', padding: 12, borderRadius: 8, marginBottom: 8 }}><summary>{question.question}</summary><p style={{ color: semantic.textMuted }}>{question.answer}</p></details>)}</article>
-  </div>;
 }
 
 function Countdowns({ workspace, busy, act, canWrite }: { workspace: CompleteWorkspace; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
