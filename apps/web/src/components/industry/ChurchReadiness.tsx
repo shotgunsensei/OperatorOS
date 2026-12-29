@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import ChurchBlockerWork from './ChurchBlockerWork';
+import ChurchReadinessCreateBatch from './ChurchReadinessCreateBatch';
 import {getActiveTenantId} from '@/lib/auth';
 import type {ChurchBlockerTarget} from './ChurchReadinessQueue';
 import { downloadFieldReport, churchAfterActionHandoff } from './field-service-reports';
@@ -13,6 +14,7 @@ type Props={
   reload?:()=>void;create:Workflow['create'];update:Workflow['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 };
 export default function ChurchReadiness({service,records,disabled,canWrite,canManage,create,update,run,target,reload}:Props) {
+  const [showBatch,setShowBatch]=useState(false);
   const [resolvedReceipt,setResolvedReceipt]=useState<{serviceId:string;receiptId:string}|null>(null);
   const blockers=records.filter(row=>row.kind==='service_blocker'&&row.data.serviceId===service.id);
   const panel=useRef<HTMLDetailsElement>(null),destination=useRef<HTMLHeadingElement>(null);
@@ -57,6 +59,7 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
         {canManage&&<button type="submit" value="exception" disabled={disabled}>Sign manager exception</button>}
       </form>}
     </article>)}
+    {canWrite&&canManage&&service.status==='planned'&&<><button type="button" disabled={disabled} onClick={()=>setShowBatch(v=>!v)}>{showBatch?'Close readiness quick entry':'Open readiness quick entry'}</button>{showBatch&&<ChurchReadinessCreateBatch key={service.id} service={service} disabled={disabled} onSaved={()=>reload?.()}/>}</>}
     {canWrite&&service.status==='planned'&&<form aria-label="Add readiness blocker" onSubmit={e=>onAdd(e,'service_blocker')}>
       <label>Blocker <input name="title" required maxLength={160}/></label>
       <label>Responsible team or owner <input name="owner" required maxLength={90}/></label>
