@@ -190,6 +190,16 @@ test('native exact sent quote follow-up creates one internal self-assigned task 
  const quoteState=await db.execute(sql`select status,version,total_cents from tradeflowkit_quotes where id=${q.id}`);assert.deepEqual(quoteState.rows,[{status:'sent',version:current.version,total_cents:5000}]);
  const billed=await db.execute(sql`select count(*)::int count from tradeflowkit_invoices where tenant_id=${tenant} and source_quote_id=${q.id}`);assert.equal(billed.rows[0].count,0);
  const outcomePath=base+'/tasks/'+receipt.taskId+'/quote-followup-outcome',review=async(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:outcomePath,headers:headers(actor,scope)}),outcome=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:outcomePath,headers:headers(actor,scope),payload});
+ const nativeTaskPath=base+'/tasks/'+receipt.taskId;
+ const originalTask=(await app.inject({method:'GET',url:nativeTaskPath,headers:headers(ownerA,tenant)})).json();
+ for(const payload of [{expectedVersion:originalTask.version,status:'completed'},{expectedVersion:originalTask.version,dueAt:new Date(Date.now()+7*86400000).toISOString()},{expectedVersion:originalTask.version,assignedToUserId:ownerB.id}]){
+  const bypass=await app.inject({method:'PATCH',url:nativeTaskPath,headers:headers(ownerA,tenant),payload});assert.equal(bypass.statusCode,409,bypass.body);assert.equal(bypass.json().code,'QUOTE_FOLLOWUP_REVIEW_REQUIRED');
+ }
+ const archive=await app.inject({method:'DELETE',url:nativeTaskPath,headers:headers(ownerA,tenant),payload:{expectedVersion:originalTask.version}});assert.equal(archive.statusCode,409,archive.body);assert.equal(archive.json().code,'QUOTE_FOLLOWUP_REVIEW_REQUIRED');
+ assert.deepEqual((await app.inject({method:'GET',url:nativeTaskPath,headers:headers(ownerA,tenant)})).json(),originalTask);
+ const ordinary=await app.inject({method:'POST',url:base+'/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Ordinary task remains editable',priority:'normal'}});assert.equal(ordinary.statusCode,201,ordinary.body);
+ const ordinaryPath=base+'/tasks/'+ordinary.json().id,ordinaryDone=await app.inject({method:'PATCH',url:ordinaryPath,headers:headers(ownerA,tenant),payload:{expectedVersion:ordinary.json().version,status:'completed'}});assert.equal(ordinaryDone.statusCode,200,ordinaryDone.body);
+ assert.equal((await app.inject({method:'DELETE',url:ordinaryPath,headers:headers(ownerA,tenant),payload:{expectedVersion:ordinaryDone.json().version}})).statusCode,200);
  const firstReview=await review();assert.equal(firstReview.statusCode,200,firstReview.body);const firstBasis=firstReview.json();assert.equal(firstBasis.canReschedule,true);assert.equal(firstBasis.canComplete,false);
  assert.equal((await review(ownerB,tenant)).statusCode,404);assert.equal((await review(ownerB,ownerB.currentTenantId)).statusCode,404);assert.equal((await review(viewer)).statusCode,403);
  const actionId='00000000-0000-4000-8000-000000004603',rescheduledDue=new Date(Date.now()+2*86400000).toISOString().slice(0,10),reschedule={requestId:actionId,digest:firstBasis.digest,action:'reschedule',dueOn:rescheduledDue,observation:'Reviewed current sent quote; decision not recorded.',reviewed:true};
