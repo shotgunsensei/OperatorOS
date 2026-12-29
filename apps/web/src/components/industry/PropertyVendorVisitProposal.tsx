@@ -8,7 +8,7 @@ type ProposalReceipt=Receipt&Pick<Source,'offerHash'|'holdHash'|'zoneHash'>&{pri
 type Ack={proposalHash:string;receiptHash:string;recordedAt:string};
 type Cancel={requestId:string;proposalHash:string;revision:number;reason:string;internalOnlyConfirmed:true};
 type Cancellation={jobId:string;requestId:string;proposalHash:string;revision:number;reason:string;actorId:string};
-type Desk={cancellationHistory?:{proposalHash:string;revision:number;reason:string}[];busyWindows?:{startAt:string;endAt:string;localStart:string;localEnd:string;zone:string}[];busyWindowsTruncated?:boolean;acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
+type Desk={cancellationHistory?:{proposalHash:string;revision:number;reason:string;vendorDeclined?:true}[];busyWindows?:{startAt:string;endAt:string;localStart:string;localEnd:string;zone:string}[];busyWindowsTruncated?:boolean;acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
 type Props={tenantId:string;jobId:string};
 export default function PropertyVendorVisitProposal(props:Props){
  return <DeskBody key={props.tenantId+'/'+props.jobId} {...props}/>;
@@ -102,7 +102,7 @@ function DeskBody({tenantId,jobId}:Props){
   {desk&&!desk.source&&<p>No current accepted offer, scheduling hold and verified unit time zone are available together.</p>}
   {desk?.source&&<form onSubmit={event=>void submit(event)} style={{display:'grid',gap:10}}>
    <p>Use the unit's declared time zone: {desk.source.zone}.</p>
-   {!!desk.busyWindows?.length&&<aside aria-label="Other current vendor windows"><h3>Other internal windows for this vendor</h3><p>Choose a non-overlapping time. These are coordination windows, not confirmed bookings.</p><ul>{desk.busyWindows.map((window,index)=><li key={window.startAt+'/'+window.endAt+'/'+index}>{window.localStart} to {window.localEnd} ({window.zone}) · UTC {window.startAt} to {window.endAt}</li>)}</ul>{desk.busyWindowsTruncated&&<p>More windows exist. All current overlaps are checked when saving.</p>}</aside>}
+   {!!desk.busyWindows?.length&&<aside aria-label="Other current vendor windows"><h3>Other internal windows for this vendor</h3><p>Choose a non-overlapping time. These are coordination windows, not confirmed bookings.</p><ul>{desk.busyWindows.map((window,index)=><li key={window.startAt+'/'+window.endAt+'/'+index}>{window.localStart} to {window.localEnd} ({window.zone}) Â· UTC {window.startAt} to {window.endAt}</li>)}</ul>{desk.busyWindowsTruncated&&<p>More windows exist. All current overlaps are checked when saving.</p>}</aside>}
 
    <label>Local start <input name="localStart" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
    <label>Local end <input name="localEnd" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
@@ -117,7 +117,7 @@ function DeskBody({tenantId,jobId}:Props){
    <button type="submit" disabled={busy}>Withdraw internal vendor window</button></form>}
   {desk?.current&&desk.acknowledgment&&<p role="status">Assigned vendor acknowledged this exact window. No visit was booked.</p>}
   {desk&&desk.history.length>0&&<details><summary>Proposal history</summary><ul>
-   {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone}){desk.acknowledgmentHistory?.some(receipt=>receipt.proposalHash===item.proposalHash)&&' · Vendor acknowledgment retained'}{desk.cancellationHistory?.find(c=>c.proposalHash===item.proposalHash)&&' / Internal withdrawal retained: '+desk.cancellationHistory.find(c=>c.proposalHash===item.proposalHash)?.reason}</li>)}
+   {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone}){desk.acknowledgmentHistory?.some(receipt=>receipt.proposalHash===item.proposalHash)&&' Â· Vendor acknowledgment retained'}{desk.cancellationHistory?.find(c=>c.proposalHash===item.proposalHash)&&(desk.cancellationHistory.find(c=>c.proposalHash===item.proposalHash)?.vendorDeclined?' / Vendor declined this window: ':' / Internal withdrawal retained: ')+desk.cancellationHistory.find(c=>c.proposalHash===item.proposalHash)?.reason}</li>)}
   </ul></details>}
  <PropertyResidentAvailabilityManager tenantId={tenantId} jobId={jobId} onApplied={()=>void refresh()}/>
  </section>;
