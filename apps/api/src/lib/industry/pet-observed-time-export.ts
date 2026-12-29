@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
-import {and,asc,eq,isNull,sql} from 'drizzle-orm';
+import {and,asc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
+import {petTimeDisputeKind,petTimeDecisionKind,verifiedVisitTimeDispute} from './pet-visit-time-dispute.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -69,8 +70,14 @@ export async function readPetObservedTimeEvidence(tx:Tx,tenantId:string,worker:s
         where pass.tenant_id=${tenantId} and pass.module_slug=${slug} and pass.item_type='industry_v1:worker_qualification'
         and pass.deleted_at is null and pass.id::text=${items.data}->>'workerQualificationId'
         and pass.data->>'workerId'=${worker}))`)).orderBy(asc(items.id)).limit(maxEvidence+1);
-  const digest=createHash('sha256').update(JSON.stringify([tenantId,worker,from,through,qualifications,candidates])).digest('hex');
-  const oversized=qualifications.length>100||candidates.length>maxEvidence;
+  const disputeLimit=maxEvidence*2;
+  const disputes=candidates.length&&candidates.length<=maxEvidence?await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),inArray(items.itemType,[petTimeDisputeKind,petTimeDecisionKind]),inArray(sql<string>`${items.data}->>'visitId'`,candidates.map(x=>x.id)))).orderBy(asc(items.id)).limit(disputeLimit+1).for('share'):[];
+  const evidenceParts:unknown[]=[tenantId,worker,from,through,qualifications,candidates];
+  if(disputes.length)evidenceParts.push(disputes.map(r=>[r.id,r.version,r.status,r.createdByUserId,r.deletedAt,r.data]));
+  const digest=createHash('sha256').update(JSON.stringify(evidenceParts)).digest('hex');
+  const disputeClock=disputes.length?await tx.execute<{ms:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as ms`):null;
+  const asOf=disputeClock&&Number.isFinite(disputeClock.rows[0]?.ms)?new Date(disputeClock.rows[0].ms).toISOString():null;
+  const oversized=qualifications.length>100||candidates.length>maxEvidence||disputes.length>disputeLimit;
   const qualificationsById=new Set(qualifications.map(row=>row.id));
   const evidence:Evidence[]=oversized?[]:candidates.map(row=>{
     const start=observed(row.opened),end=observed(row.closed);
@@ -81,6 +88,9 @@ export async function readPetObservedTimeEvidence(tx:Tx,tenantId:string,worker:s
   // Examine other recorded service dates too. A contradictory UTC range
   // must not disappear when the manager views only one civil service date.
   excludeOverlap(evidence);
+  // Preserve overlap exclusions from original server clocks even when one is disputed.
+  // Pending, excluded or malformed dispute evidence never contributes to verified totals.
+  for(const e of evidence){const related=disputes.filter(r=>r.data.visitId===e.id);if(related.length&&(!asOf||verifiedVisitTimeDispute(related,{visitId:e.id,visitVersion:e.version,workerId:worker,qualificationId:e.qualification,opened:String(e.opened),closed:String(e.closed)},asOf).excluded))e.excluded=true;}
   const snapshots=new Map<string,[string,number,number,number]>();
   let unplaced=0;
   for(const row of evidence){

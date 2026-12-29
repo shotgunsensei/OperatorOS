@@ -30,6 +30,7 @@ import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-ro
 import {registerPetStaleRequestBatch} from './pet-stale-request-batch-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
+import {registerPetVisitTimeDispute} from './pet-visit-time-dispute-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
 import {registerPetFreezeReplacement} from './pet-package-freeze-replacement-routes.js';
 import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
@@ -491,6 +492,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'package_freeze',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetVisitTimeDispute(app,path+'/visit-time-dispute',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetRenewalScheduleReplacement(app,path+'/renewal-schedule-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

@@ -55,6 +55,22 @@ test('signed preferred published workflow route and reviewed external ticket que
   const compiled=compileCallCommandInstructions({businessName:contextRecord.business_name,departmentName:contextRecord.department_name,agentPurpose:contextRecord.agent_purpose,businessDescription:contextRecord.business_description},[]);
   for(const value of Object.values(businessContext))assert.ok(compiled.includes(value));
 
+  const callGuidance='Ask what work is blocked and request a concise non-sensitive problem description.';
+  const guidedChange={...businessChange,digest:savedContext.digest,callGuidance};
+  await call('PATCH',behaviorPath,400,{...guidedChange,callGuidance:'x'.repeat(4001)});
+  await call('PATCH',behaviorPath,403,guidedChange,staff);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',behaviorPath,409,guidedChange);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const savedGuidance=await call('PATCH',behaviorPath,200,guidedChange);
+  assert.equal(savedGuidance.callGuidance,callGuidance);
+  assert.equal(savedGuidance.profileVersion,savedContext.profileVersion+1);
+  assert.deepEqual(await call('GET',behaviorPath,200),savedGuidance);
+  await call('PATCH',behaviorPath,409,guidedChange);
+  const storedGuidance=(await db.execute(sql`SELECT script FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0];
+  assert.equal(storedGuidance.script,callGuidance);
+  assert.ok(compileCallCommandInstructions({script:storedGuidance.script},[]).includes(callGuidance));
+
   const faqPath=route+'/lines/'+channel+'/public-faq';
   await call('GET',faqPath,403,undefined,staff);await call('GET',faqPath,404,undefined,foreign,foreign.currentTenantId);
   const emptyFaq=await call('GET',faqPath,200);assert.deepEqual(emptyFaq.faqs,[]);

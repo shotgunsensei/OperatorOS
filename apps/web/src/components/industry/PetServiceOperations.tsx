@@ -60,6 +60,7 @@ import PetCreditReviewDesk from './PetCreditReviewDesk';
 import { PetReminderReview,type PetReminderReviewHandle } from './PetReminderReview';
 import { PetRoomUsageReport } from './PetRoomUsageReport';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
+import {PetVisitTimeDispute} from './PetVisitTimeDispute';
 import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
@@ -1025,6 +1026,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite&&row.status==='completed'&&row.data.returnRecordedAt&&<PetRecordedReturn data={row.data}/>}
               {canWrite&&row.status==='completed'&&petReturnConcern(row.data)&&<PetReturnFollowthrough key={tenantId+':return-followthrough:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} mask={['returnPet','returnEntry','returnEquipment'].reduce((m,k,i)=>m|(row.data[k]==='not_verified'?1<<i:0),0)} ready={ready&&!store.refreshRequired&&!store.error}/>}
+              {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.actualArrivedAt==='string'&&typeof row.data.actualCompletedAt==='string'&&<PetVisitTimeDispute key={tenantId+':time-dispute:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} opened={row.data.actualArrivedAt} closed={row.data.actualCompletedAt} ready={ready&&!store.refreshRequired&&!store.error}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&row.data.actualCompletedAt&&<PetVisitMileage key={tenantId+':mileage:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
                 <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}

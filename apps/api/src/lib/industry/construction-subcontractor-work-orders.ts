@@ -378,9 +378,11 @@ async function workCompletionState(tx:Tx,s:Scope,id:string){
  const order=await rowFor(tx,s,id);
  if(!s.manager&& (order.data.assigneeId!==s.actorId||order.status!=='acknowledged'||!(await eligible(tx,s,String(order.data.dispatchId),s.actorId)).length))throw missing();
  const basis=await completionBasis(tx,s,order),history=await completionHistory(tx,s,id),head=history.at(-1),sha=basis?digest(basis):null;
- const canReport=!!basis&&basis.assigneeId===s.actorId&&Date.parse(basis.endsAt)>=Date.now()&&(!head||head.action==='return'||head.action==='report'&&head.basisSha256!==sha);
- const canReview=!!basis&&s.manager&&basis.assigneeId!==s.actorId&&head?.action==='report'&&head.basisSha256===sha;
- return {orderId:id,basis,basisSha256:sha,history,canReport,canReview,current:!!basis&&(!head||head.basisSha256===sha)};
+ const obstruction=await scopeBlockerHistory(tx,s,id);const latestObstruction=obstruction.at(-1),hasBlocker=latestObstruction?.action==='block';
+ const needsFreshScope=latestObstruction?.action==='clear'&&head?.action==='report'&&head.recordedAt<=latestObstruction.at;
+ const canReport=!hasBlocker&&!!basis&&basis.assigneeId===s.actorId&&Date.parse(basis.endsAt)>=Date.now()&&(!head||head.action==='return'||head.action==='report'&&(head.basisSha256!==sha||needsFreshScope));
+ const canReview=!hasBlocker&&!needsFreshScope&&!!basis&&s.manager&&basis.assigneeId!==s.actorId&&head?.action==='report'&&head.basisSha256===sha;
+ return {orderId:id,basis,basisSha256:sha,history,canReport,canReview,hasBlocker,needsFreshScope:!!needsFreshScope,current:!!basis&&(!head||head.basisSha256===sha)};
 }
 export function readWorkOrderCompletion(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return workCompletionState(tx,s,id);});}
 export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){return db.transaction(async tx=>{await lock(tx,s);return writeWorkOrderCompletionLocked(tx,s,id,c);});}
@@ -404,6 +406,42 @@ async function writeWorkOrderCompletionLocked(tx:Tx,s:Scope,id:string,c:Completi
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:workCompletion,entityId:saved.id,action:'permit_work_order_scope_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
  return {receipt:completionView(saved),replayed:false};
 }
+
+// Actual obstruction in an acknowledged work direction; internal record only.
+const blockerType='construction_work_order_actual_blocker_v1';
+export type ScopeBlockerCommand={requestId:string;expectedBasisSha256:string;previousId:string|null}&({action:'block';category:'materials'|'access'|'scope'|'equipment'|'prior_work';note:string;confirmedActual:true}|{action:'clear';note:string;confirmedActual:true});
+type BlockerFact={projectId:string;orderId:string;actorId:string;assigneeId:string;basisSha256:string;command:ScopeBlockerCommand};
+function blockerRows(s:Scope,id:string){return and(scoped(s),eq(items.itemType,blockerType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'orderId'=${id}`);}
+async function scopeBlockerHistory(tx:Tx,s:Scope,id:string){
+ const rows=await tx.select().from(items).where(blockerRows(s,id)).limit(41);if(rows.length>40)throw blocked('The work obstruction history limit was reached.');
+ const raw=rows.map(r=>{const payload=r.data.payload;if(typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256||r.version!==1)throw blocked('The retained obstruction could not be verified.');
+  let f:BlockerFact;try{f=JSON.parse(payload);}catch{throw blocked('The retained obstruction could not be verified.');}
+  if(f?.orderId!==id||f.projectId!==s.projectId||f.actorId!==r.createdByUserId||f.command?.requestId!==r.data.requestId||f.command?.action!==r.status||f.command.expectedBasisSha256!==f.basisSha256||!(/^[a-f0-9]{64}$/.test(f.basisSha256))||f.command.confirmedActual!==true||typeof f.command.note!=='string'||f.command.note.trim().length<6||f.command.note.length>550||!(f.command.action==='block'?f.actorId===f.assigneeId&&['materials','access','scope','equipment','prior_work'].includes(f.command.category):f.command.action==='clear'&&f.actorId!==f.assigneeId))throw blocked('The retained obstruction could not be verified.');
+  return {id:r.id,at:r.createdAt.toISOString(),action:f.command.action,...f};});
+ const chain:typeof raw=[];while(chain.length<raw.length){const next=raw.filter(r=>r.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0])||next[0].action===(chain.at(-1)?.action??'clear'))throw blocked('The retained obstruction sequence could not be verified.');chain.push(next[0]);}
+ if(new Set(chain.map(r=>r.command.requestId)).size!==chain.length||new Set(chain.map(r=>r.assigneeId)).size>1)throw blocked('The retained obstruction sequence could not be verified.');return chain;
+}
+async function currentBlockerActor(tx:Tx,s:Scope){
+ const m=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${s.actorId} AND roster.role IN ('owner','admin','member') AND u.platform_role='user' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF roster,u`);if(m.rows.length!==1)throw missing();
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel)||s.manager&&!(access.accessLevel==='manager'||['owner','admin'].includes(m.rows[0].role)))throw missing();
+}
+async function blockerState(tx:Tx,s:Scope,id:string){
+ await currentBlockerActor(tx,s);const base=await workCompletionState(tx,s,id),history=await scopeBlockerHistory(tx,s,id),tail=history.at(-1);
+ const b=base.basis,open=tail?.action==='block',finished=base.history.at(-1)?.action==='verify';
+ if(!s.manager&&(!b||b.assigneeId!==s.actorId))throw missing();
+ return {orderId:id,basisSha256:base.basisSha256,blocked:open,canBlock:!!b&&b.assigneeId===s.actorId&&!open&&!finished&&Date.parse(b.startsAt)<=Date.now()&&Date.parse(b.endsAt)>=Date.now(),canClear:!!b&&s.manager&&b.assigneeId!==s.actorId&&open,history:history.map(e=>({id:e.id,at:e.at,action:e.action,own:e.actorId===s.actorId,command:{...e.command,requestId:e.actorId===s.actorId?e.command.requestId:null}})),raw:history,assigneeId:b?.assigneeId};
+}
+function publicBlocker(s:Awaited<ReturnType<typeof blockerState>>){const {raw:_,assigneeId:__,...v}=s;return v;}
+export function readWorkOrderBlocker(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return publicBlocker(await blockerState(tx,s,id));});}
+export function writeWorkOrderBlocker(s:Scope,id:string,c:ScopeBlockerCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await blockerState(tx,s,id),prior=b.raw.find(e=>e.command.requestId===c.requestId);
+ if(prior){if(prior.actorId!==s.actorId||digest(prior.command)!==digest(c))throw blocked('Original obstruction request differs.');return publicBlocker(b);}
+ if(!b.assigneeId||!b.basisSha256||c.expectedBasisSha256!==b.basisSha256||c.previousId!==(b.raw.at(-1)?.id??null)||b.raw.length>=40||!(c.action==='block'?b.canBlock:b.canClear))throw blocked('Current acknowledged scope or obstruction changed. Reload first.');
+ const fact:BlockerFact={projectId:s.projectId,orderId:id,actorId:s.actorId,assigneeId:b.assigneeId,basisSha256:b.basisSha256,command:c},payload=JSON.stringify(fact);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:blockerType,title:'Actual internal scope obstruction',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,orderId:id,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:blockerType,entityId:saved.id,action:'permit_scope_obstruction_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
+ return publicBlocker(await blockerState(tx,s,id));
+});}
 
 // Existing manager scope, exact currently reviewable submitted work only.
 export async function listSubcontractorCompletionReviews(tenantId:string,actorId:string){

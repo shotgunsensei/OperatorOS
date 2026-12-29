@@ -8,7 +8,14 @@ type Case={case_id:string;unit_id:string|null;title:string;author_id:string|null
 type Packet={revision:number;draft_id:string;summary:string;amendment_reason:string|null;reviewer_id:string|null;assigned_by:string|null;
   recusal_reason:string|null;recused_at:Date|null;outcome:'recommended'|'not_recommended'|'more_information'|null;
   decision_reason:string|null;decided_at:Date|null;decision_hash:string|null};
-type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null;previousDecisionHash?:string};
+type Guideline={documentId:string;revision:number;digest:string};
+type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null;previousDecisionHash?:string;guideline?:Guideline};
+const guidelinePrefix='[Indexed internal policy edition] ';
+type IndexedPolicy={document_id:string;title:string;revision:number;version_id:string;source_ref:string;note:string};
+const policyDigest=(row:IndexedPolicy)=>hash([row.document_id,row.title,row.revision,row.version_id,row.source_ref,row.note]);
+function guidelineLine(row:IndexedPolicy){return guidelinePrefix+JSON.stringify({documentId:row.document_id,revision:row.revision,digest:policyDigest(row),title:row.title});}
+function summaryText(summary:string){return summary.startsWith(guidelinePrefix)&&summary.includes('\n')?summary.slice(summary.indexOf('\n')+1):summary;}
+
 const fields='revision,draft_id,summary,amendment_reason,reviewer_id,assigned_by,recusal_reason,recused_at,outcome,decision_reason,decided_at,decision_hash';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -21,7 +28,7 @@ const declinedBasis=(c:Case,p:Packet)=>p.decided_at&&p.outcome==='not_recommende
 function checkDraftBasis(c:Case,before:Packet|null,input:Draft){
   if(before?.decided_at&&before.outcome==='not_recommended'){
     const basis=declinedBasis(c,before);
-    if(!basis||input.previousDecisionHash!==basis||input.summary===before.summary)throw conflict();
+    if(!basis||input.previousDecisionHash!==basis||summaryText(input.summary)===summaryText(before.summary))throw conflict();
   }else if(input.previousDecisionHash!==undefined||(before?.decided_at&&before.outcome!=='more_information'))throw conflict();
 }
 const view=(c:Case,p:Packet,maySee:boolean)=>({id:c.case_id,unitId:c.unit_id,title:c.title,revision:p.revision,draftId:p.draft_id,
@@ -135,6 +142,31 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return result.rows[0]??null;
   }
+  async function policyAvailable(db:Query){
+    return (await db.query<{ready:boolean}>(`SELECT to_regclass('hoa_policy_index') IS NOT NULL AND to_regclass('hoa_policy_versions') IS NOT NULL AS ready`)).rows[0]?.ready===true;
+  }
+  async function guidelineRow(db:Query,tenant:string,pin:Guideline,current:boolean){
+    if(!await policyAvailable(db))throw conflict();
+    const doc=(await db.query<{document_id:string;title:string}>(`SELECT document_id,title FROM hoa_policy_index WHERE tenant_id=$1 AND document_id=$2 FOR SHARE`,[tenant,pin.documentId])).rows[0];
+    if(!doc)throw conflict();
+    const row=(await db.query<Omit<IndexedPolicy,'document_id'|'title'>>(`SELECT revision,version_id,source_ref,note FROM hoa_policy_versions WHERE tenant_id=$1 AND document_id=$2 ${current?'':'AND revision=$3'} ORDER BY revision DESC LIMIT 1 FOR SHARE`,current?[tenant,pin.documentId]:[tenant,pin.documentId,pin.revision])).rows[0];
+    if(!row||row.revision!==pin.revision||policyDigest({...doc,...row})!==pin.digest)throw conflict();return {...doc,...row};
+  }
+  async function pinnedSummary(db:Query,tenant:string,input:Draft,current:boolean){
+    // The reserved reference cannot be hand-authored. Native summary and
+    // downstream decision digests retain the exact verified edition bytes.
+    if(input.summary.includes(guidelinePrefix))throw conflict();
+    if(!input.guideline)return input.summary;
+    const row=await guidelineRow(db,tenant,input.guideline,current),summary=guidelineLine(row)+'\n'+input.summary;
+    if(summary.length>1500)throw conflict();return summary;
+  }
+  async function verifyPacketGuideline(db:Query,tenant:string,p:Packet){
+    if(!p.summary.startsWith(guidelinePrefix))return;
+    const line=p.summary.split('\n')[0],raw=line.slice(guidelinePrefix.length);let pin:Guideline;
+    try{const parsed=JSON.parse(raw);if(!parsed||typeof parsed.documentId!=='string'||!/^[a-f0-9-]{36}$/.test(parsed.documentId)||!Number.isInteger(parsed.revision)||parsed.revision<1||typeof parsed.digest!=='string'||!/^[a-f0-9]{64}$/.test(parsed.digest))throw Error();pin=parsed;}catch{throw conflict();}
+    const row=await guidelineRow(db,tenant,pin,false);
+    if(guidelineLine(row)!==line||summaryText(p.summary).length<10)throw conflict();
+  }
   async function eligible(db:Query,actor:PropertyActor,c:Case,user:string){
     if(!c.author_id||user===c.author_id||!c.unit_id)return false;
     const result=await db.query(`
@@ -176,7 +208,8 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
             AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId,actor.userId]);
-        return {units:units.rows,reviewers:reviewers.rows};
+        const guidelines=await policyAvailable(db)?(await db.query<IndexedPolicy>(`SELECT d.document_id,d.title,v.revision,v.version_id,v.source_ref,v.note FROM hoa_policy_index d JOIN LATERAL (SELECT revision,version_id,source_ref,note FROM hoa_policy_versions WHERE tenant_id=d.tenant_id AND document_id=d.document_id ORDER BY revision DESC LIMIT 1)v ON true WHERE d.tenant_id=$1 ORDER BY d.title,d.document_id LIMIT 100`,[actor.tenantId])).rows.map(row=>({documentId:row.document_id,title:row.title,revision:row.revision,digest:policyDigest(row)})):[];
+        return {units:units.rows,reviewers:reviewers.rows,...(guidelines.length?{guidelines}:{})};
       });
     },
     read(actor:PropertyActor,id:string){
@@ -216,22 +249,24 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         `,[actor.tenantId,id,draftId]);
         if(replay.rows[0]){
           const p=replay.rows[0];
-          if(p.summary!==input.summary||p.amendment_reason!==input.amendmentReason||(p.revision===1?null:p.revision-1)!==input.expectedRevision)throw conflict();
+          const summary=await pinnedSummary(db,actor.tenantId,input,false);
+          if(p.summary!==summary||p.amendment_reason!==input.amendmentReason||(p.revision===1?null:p.revision-1)!==input.expectedRevision)throw conflict();
           // Native revisions stay contiguous and immutable. The previous row is
           // the durable predecessor; recheck its original decision even on retry.
           const predecessor=p.revision>1?(await db.query<Packet>(`
             SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND revision=$3
           `,[actor.tenantId,id,p.revision-1])).rows[0]:null;
           if(p.revision>1&&!predecessor)throw conflict();
-          checkDraftBasis(c,predecessor??null,input);
+          checkDraftBasis(c,predecessor??null,{...input,summary});
           return {created:false,packet:view(c,p,true)};
         }
         const before=await latest(db,actor.tenantId,id);
         if((before?.revision??null)!==input.expectedRevision||((before===null)!==(input.amendmentReason===null)))throw conflict();
-        checkDraftBasis(c,before,input);
+        const summary=await pinnedSummary(db,actor.tenantId,input,true);
+        checkDraftBasis(c,before,{...input,summary});
         const saved=await db.query<Packet>(`
           INSERT INTO hoa_arc_packets(tenant_id,case_id,revision,draft_id,summary,amendment_reason) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields}
-        `,[actor.tenantId,id,(before?.revision??0)+1,draftId,input.summary,input.amendmentReason]);
+        `,[actor.tenantId,id,(before?.revision??0)+1,draftId,summary,input.amendmentReason]);
         return {created:true,packet:view(c,saved.rows[0],true)};
       });
     },
@@ -286,6 +321,7 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         await unit(db,actor.tenantId,c.unit_id);
         const preceding=(await db.query<Packet>(`SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND revision=$3`,[actor.tenantId,id,revision])).rows[0];
         if(!preceding||!preceding.reviewer_id||preceding.decided_at||preceding.recused_at||digest(c,preceding)!==sourceDigest||replacementId===preceding.reviewer_id||replacementId===actor.userId)throw conflict();
+        await verifyPacketGuideline(db,actor.tenantId,preceding);
         const replay=(await db.query<Packet>(`SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND draft_id=$3`,[actor.tenantId,id,requestId])).rows[0];
         const amendment='Unavailable reviewer replacement: '+reason;
         if(replay){
@@ -343,6 +379,7 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
           const c=await arc(db,actor.tenantId,e.caseId,true);
           const p=await latest(db,actor.tenantId,e.caseId);
           if(!p||c.unit_id!==e.unitId||p.revision!==e.revision||p.reviewer_id!==actor.userId||p.recused_at||digest(c,p)!==e.digest)throw conflict();
+          await verifyPacketGuideline(db,actor.tenantId,p);
           const decisionHash=hash([e.digest,e.outcome,e.reason]);
           if(readOnly?(!p.decided_at||p.outcome!==e.outcome||p.decision_reason!==e.reason||p.decision_hash!==decisionHash):!!p.decided_at)throw conflict();
           selected.push({e,c,p,decisionHash});
@@ -371,6 +408,7 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         if(!p||p.revision!==revision||p.reviewer_id!==actor.userId||p.recused_at||digest(c,p)!==snapshot)throw conflict();
         await unit(db,actor.tenantId,c.unit_id);
         if(!(await eligible(db,actor,c,actor.userId)))throw conflict();
+        await verifyPacketGuideline(db,actor.tenantId,p);
         if(p.decided_at){
           if(p.outcome!==outcome||p.decision_reason!==reason)throw conflict();
           return view(c,p,true);
