@@ -412,6 +412,22 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.ok(!check(await call(manager,'GET',releaseQueue),200).released.some((r:any)=>r.workId===staffReturned.work.id));
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseCommand.requestId),200).receipt,releaseProof);
 
+  // The exact multi-location intake can be scheduled without separately reentering each assignment.
+  const reportedWorkload={ownerUserId:who.id,ownerMembershipId:who.membershipId,orders:intakeCohort.orders.map((o:any)=>({workId:o.workId,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,newScheduledDate:today}))};
+  check(await call(manager,'POST',bulkReview,{...reportedWorkload,orders:[reportedWorkload.orders[0],{workId:reportedWorkload.orders[1].workId,unitId:reportedWorkload.orders[1].unitId,unitVersion:reportedWorkload.orders[1].unitVersion,workVersion:reportedWorkload.orders[1].workVersion}]}),409);
+  const reportedReview=check(await call(manager,'POST',bulkReview,reportedWorkload),200).review;assert.ok(reportedReview.selected.every((o:any)=>o.previousStatus==='reported'&&o.currentAssignee===''));
+  const reportedCommand={...reportedWorkload,requestId:randomUUID(),expectedDigest:reportedReview.digest,internalStaffOnlyConfirmed:true};
+  const reportedResult=check(await call(manager,'POST',bulkBind,reportedCommand),201).receipt;
+  assert.deepEqual(check(await call(manager,'POST',bulkBind,reportedCommand),200).receipt,reportedResult);
+  for(const o of reportedWorkload.orders){
+   const r=reportedResult.assigned.find((item:any)=>item.workId===o.workId);assert.equal(r.workVersion,o.workVersion+2);assert.equal(r.previousStatus,'reported');
+   const [savedOrder]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(savedOrder.status,'scheduled');assert.equal(savedOrder.data.scheduledDate,today);assert.equal(savedOrder.data.dueDate,today);
+   const changes=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,o.workId),eq(activityFeed.action,slug+'_industry_updated')));
+   assert.ok(changes.some(e=>e.metadata?.from==='reported'&&e.metadata?.status==='assigned'&&e.metadata?.version===o.workVersion+1));
+   assert.ok(changes.some(e=>e.metadata?.from==='assigned'&&e.metadata?.status==='scheduled'&&e.metadata?.version===o.workVersion+2));
+   const scheduledSource={unitId:o.unitId,unitVersion:o.unitVersion,workVersion:r.workVersion};
+   assert.equal(check(await view(staff,{source:scheduledSource,url:internal+'/'+o.workId}),200).task.canAcknowledge,true);
+  }
   await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
   check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
