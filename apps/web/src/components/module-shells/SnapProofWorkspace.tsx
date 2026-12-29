@@ -4,8 +4,12 @@ import CoreSuiteSection from './CoreSuiteSection';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   Archive,
+  Camera,
+  BriefcaseBusiness,
+  FileText,
   CheckCircle2,
   ClipboardCheck,
   Download,
@@ -286,6 +290,24 @@ function Panel({ id, title, description, children }: { id: string; title: string
 function Dashboard({ counts, cases, evidence, reports, onOpen, navigate, hrefFor, canWrite }: { counts: Record<string, number>; cases: SnapProofCase[]; evidence: SnapProofEvidence[]; reports: SnapProofReport[]; onOpen: (id: string) => void; navigate: (tab: Tab) => void; hrefFor: (path: string) => string; canWrite: boolean }) {
   const brief = buildSnapProofWorkflowFocus(counts, cases, evidence, reports);
   return <Panel id="snapproofos-dashboard" title="Field operations command dashboard" description="See customers, active and overdue jobs, captured proof, approval state, financial totals, and recent activity.">
+    <div className="snapproof-field-hero">
+      <div className="snapproof-field-hero-copy">
+        <span className="snapproof-hero-kicker">SnapProofOS / field operations</span>
+        <h2>From worksite to verified report.</h2>
+        <p>Plan the job, capture the original evidence, record findings, and prepare a private customer-ready report.</p>
+        <div className="snapproof-hero-actions">
+          <Link href={hrefFor(canWrite?'/capture':'/jobs')} className="snapproof-hero-action">{canWrite?<Camera size={16}/>:<BriefcaseBusiness size={16}/>} {canWrite?'Start job capture':'Browse current jobs'}</Link>
+          <Link href={hrefFor('/reports')} className="snapproof-hero-action snapproof-hero-secondary"><FileText size={15}/> Open report desk</Link>
+        </div>
+      </div>
+      <img className="snapproof-hero-image" src="/app-brand/snapproofos-hero.webp" alt="Field camera recording an industrial structural connection" width={736} height={414}/>
+    </div>
+    <div className="snapproof-field-kpis" aria-label="Current proof workload">
+      {[
+        ['Active jobs',counts.activeJobs],['Overdue jobs',counts.overdueJobs],
+        ['Evidence awaiting review',counts.evidenceInReview],['Approved reports',counts.approvedReports],
+      ].map(([label,value])=><div key={String(label)} className="snapproof-field-kpi"><strong>{typeof value==='number'?value:'—'}</strong><span>{label}</span></div>)}
+    </div>
     <div style={{ marginBottom: space.lg }}>
       <CoreSuiteWorkdayBrief moduleId="snapproofos" eyebrow="Next best proof actions" brief={brief} hrefFor={hrefFor} />
     </div>
