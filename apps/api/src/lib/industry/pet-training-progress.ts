@@ -70,10 +70,40 @@ export async function enforcePetTrainingProgress({tx,tenantId,kind,next,current,
   if(next.status!=='completed')throw badState('Training progress belongs to a completed visit.');
   if(['goalLabelSnapshot','targetPercentSnapshot','minimumTrialsSnapshot'].some(key=>next.data[key]!==current?.data[key]))
     throw badState('Training goal snapshots are assigned by the server.');
-  const [goal]=await tx.select({data:items.data,status:items.status}).from(items)
+  const [goal]=await tx.select({data:items.data,status:items.status,version:items.version}).from(items)
     .where(and(scope('training_goal'),eq(items.id,next.data.trainingGoalId))).limit(1);
   if(!goal||goal.data.petId!==next.data.petId)throw notFound();
   if(goal.status!=='working')throw badState('Choose an active training goal.');
+  if(next.data.trainingTrialSourceId!==undefined||next.data.trainingTrialGoalVersion!==undefined){
+    const refuse=()=>badState('The exact observed training counter or current goal changed. Review and confirm again.');
+    if(!current||current.status!=='arrived'||current.data.serviceType!=='training'||current.data.actualArrivalWorkerId!==actorId||
+      goal.version!==next.data.trainingTrialGoalVersion||typeof next.data.trainingTrialSourceId!=='string'||typeof current.data.workerQualificationId!=='string')throw refuse();
+    const membership=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${tenantId} and m.user_id=${actorId} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
+    const history=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),eq(items.itemType,'industry_v1:private_active_visit_milestone'),sql`${items.data}->>'visitId'=${current.id}`)).limit(33).for('share');
+    const clock=await tx.execute<{ms:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as ms`),now=clock.rows[0]?.ms;
+    if(!Number.isFinite(now)||membership.rows.length!==1||!history.length||history.length>32)throw refuse();
+    history.sort((a,b)=>Number(a.data.ordinal)-Number(b.data.ordinal));
+    if(history.at(-1)?.id!==next.data.trainingTrialSourceId)throw refuse();
+    let previous:string|null=null,lastTime=String(current.data.actualArrivedAt),state='not_started',attempts=0,successes=0;
+    const commands=new Set<string>();
+    for(const [index,row] of history.entries()){
+      const d=row.data,m=d.milestone,when=d.recordedAt;
+      if(row.deletedAt||row.version!==1||row.status!=='recorded'||row.createdByUserId!==actorId||d.visitVersion!==current.version||
+        d.workerId!==actorId||d.qualificationId!==current.data.workerQualificationId||d.membershipId!==membership.rows[0].id||d.arrivedAt!==current.data.actualArrivedAt||
+        d.ordinal!==index+1||d.previousId!==previous||typeof d.commandId!=='string'||commands.has(d.commandId)||typeof when!=='string'||!Number.isFinite(Date.parse(when))||when<lastTime||Date.parse(when)>now)throw refuse();
+      const observed=m==='training_trial_met'||m==='training_trial_not_met';
+      if(observed){if(Object.hasOwn(d,'goal')||state!=='in_progress'||d.goalId!==next.data.trainingGoalId||d.goalVersion!==goal.version||d.goalLabel!==goal.data.goalLabel)throw refuse();attempts++;if(m==='training_trial_met')successes++;}
+      else{
+        if(['goalId','goalVersion','goalLabel','goal'].some(key=>Object.hasOwn(d,key)))throw refuse();
+        if(m==='activity_started'&&state==='not_started'||m==='activity_resumed'&&state==='paused')state='in_progress';
+        else if(m==='activity_paused'&&state==='in_progress')state='paused';
+        else if(m==='activity_finished'&&['in_progress','paused'].includes(state))state='finished';
+        else if(m!=='water_offered'&&m!=='rest_break_provided')throw refuse();
+      }
+      previous=row.id;lastTime=when;commands.add(d.commandId);
+    }
+    if(state!=='finished'||!attempts||attempts!==next.data.observedAttempts||successes!==next.data.observedSuccesses)throw refuse();
+  }
   next.data.goalLabelSnapshot=String(goal.data.goalLabel);
   next.data.targetPercentSnapshot=Number(goal.data.targetPercent);
   next.data.minimumTrialsSnapshot=Number(goal.data.minimumTrials);

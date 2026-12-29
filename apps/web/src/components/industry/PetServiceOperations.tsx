@@ -145,18 +145,45 @@ function downloadHomework(petName: string, visitDate: string, instructions: stri
   downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
 }
 
-function VisitReportFields({goals,materials,assigned,recovered}:{goals:Row[];materials:Row[];assigned:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
+function VisitReportFields({goals,materials,assigned,recovered,visit,ready}:{goals:Row[];materials:Row[];assigned:boolean;visit:Row;ready:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
   const [enabled, setEnabled] = useState(false);
   const [goalId,setGoalId]=useState('');
   const [attempts,setAttempts]=useState(''),[successes,setSuccesses]=useState('');
+  type TrialSource={id:string;goalId:string;goalVersion:number;label:string;attempts:number;successes:number};
+  const {user,captureIdentity}=useAuth(),[source,setSource]=useState<TrialSource|null>(null),[imported,setImported]=useState<TrialSource|null>(null),[trialMessage,setTrialMessage]=useState(''),[trialBusy,setTrialBusy]=useState(false);
+  const trialCtl=useRef<AbortController|null>(null),importedRef=useRef<TrialSource|null>(null),scope=JSON.stringify([visit.tenantId,visit.id,visit.version,user?.id,ready]),latest=useRef(scope);latest.current=scope;importedRef.current=imported;
+  useEffect(()=>{const clear=()=>{trialCtl.current?.abort();trialCtl.current=null;setSource(null);setImported(null);setTrialBusy(false);setTrialMessage('');if(importedRef.current){setGoalId('');setAttempts('');setSuccesses('');importedRef.current=null;}};clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);return()=>{trialCtl.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[scope]);
+  const exactGoal=(source:TrialSource)=>goals.some(g=>g.tenantId===visit.tenantId&&g.id===source.goalId&&g.version===source.goalVersion&&g.status==='working'&&g.data.goalLabel===source.label&&g.data.petId===visit.data.petId);
+  const canReview=assigned&&visit.data.serviceType==='training'&&visit.status==='arrived'&&visit.data.actualArrivalWorkerId===user?.id;
+  async function reviewTrials(){
+    if(!canReview||!ready||!user||trialCtl.current||getActiveTenantId()!==visit.tenantId||!navigator.onLine||document.visibilityState!=='visible')return;
+    const c=new AbortController(),identity=captureIdentity(user),live=()=>!c.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===visit.tenantId&&document.visibilityState==='visible';trialCtl.current=c;setTrialBusy(true);setSource(null);setTrialMessage('');
+    try{const r=await fetch('/api/modules/pet-service-manager/industry-operations/active-care-timeline?'+new URLSearchParams({visitId:visit.id,visitVersion:String(visit.version)}),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':visit.tenantId}});
+      if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();
+      const v=await r.json();const t=v.training,g=t?.goal,last=v.events?.at(-1),uuid=(x:unknown)=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x);
+      if(v.tenantId!==visit.tenantId||v.visitId!==visit.id||v.visitVersion!==visit.version||v.visitStatus!=='arrived'||v.activityState!=='finished'||!g||!uuid(g.goalId)||!Number.isInteger(g.goalVersion)||!uuid(last?.id)||!Array.isArray(v.events)||v.events.length>32||!Number.isInteger(t.attempts)||t.attempts<1||t.attempts>32||!Number.isInteger(t.successes)||t.successes<0||t.successes>t.attempts)throw Error();
+      const trialEvents=v.events.filter((e:{milestone:string})=>['training_trial_met','training_trial_not_met'].includes(e.milestone));
+      if(trialEvents.length!==t.attempts||trialEvents.filter((e:{milestone:string})=>e.milestone==='training_trial_met').length!==t.successes||trialEvents.some((e:{goal?:{goalId:string;goalVersion:number;label:string}})=>e.goal?.goalId!==g.goalId||e.goal?.goalVersion!==g.goalVersion||e.goal?.label!==g.label))throw Error();
+      const next:TrialSource={id:last.id,goalId:g.goalId,goalVersion:g.goalVersion,label:g.label,attempts:t.attempts,successes:t.successes};if(!exactGoal(next))throw Error();if(live())setSource(next);
+    }catch{if(live())setTrialMessage('No exact finished current-goal trial counter could be verified. Continue recording observations or enter a separately reviewed measurement manually.');}finally{if(trialCtl.current===c){trialCtl.current=null;setTrialBusy(false);}}
+  }
+  const clearImport=()=>{if(importedRef.current)setTrialMessage('Source removed. These are now manually reviewed unsaved counts.');importedRef.current=null;setImported(null);setSource(null);};
   const a=Number(attempts),b=Number(successes),validTally=(attempts===''&&successes===''||attempts!==''&&successes!=='')&&Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<=100&&b>=0&&b<=a;
   function recordAttempt(success:boolean){
     if(!validTally||a>=100)return;
-    setAttempts(String(a+1));setSuccesses(String(b+(success?1:0)));
+    clearImport();setAttempts(String(a+1));setSuccesses(String(b+(success?1:0)));
   }
   return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
     <legend>Visit report</legend>
-    {goals.length>0&&<Field label="Record progress on a training goal"><select name="trainingGoalId" value={goalId} style={css.input} onChange={event=>{setGoalId(event.target.value);setAttempts('');setSuccesses('');}}>
+    {canReview&&<section aria-label="Import exact recorded training trials" style={css.day}>
+      <p style={css.quiet}>Review the finished in-service counter. Transfer the exact recorded trials into this draft only after checking them. Final measurement and sharing remain separate choices.</p>
+      <button type="button" disabled={!ready||trialBusy} style={buttonStyles.secondary} onClick={()=>void reviewTrials()}>Review finished training trial counter</button>
+      {source&&exactGoal(source)&&<><p>{source.label}: {source.successes} of {source.attempts} actual observed trials met the criterion.</p><button type="button" disabled={!ready||trialBusy||getActiveTenantId()!==visit.tenantId} style={buttonStyles.primary} onClick={()=>{if(!exactGoal(source)||!navigator.onLine||!user||!captureIdentity(user)()||getActiveTenantId()!==visit.tenantId||document.visibilityState!=='visible')return;setGoalId(source.goalId);setAttempts(String(source.attempts));setSuccesses(String(source.successes));importedRef.current=source;setImported(source);setSource(null);setTrialMessage('Exact counter copied to this unsaved report. Review it before completing the visit.');}}>Confirm and use these observed trials</button></>}
+      {imported&&<><input type="hidden" name="trainingTrialSourceId" value={imported.id}/><input type="hidden" name="trainingTrialGoalVersion" value={imported.goalVersion}/><p>{exactGoal(imported)?'Exact counter source attached to the draft. Editing the counts manually removes this source.':'The imported goal changed; review the current goal before completing.'}</p></>}
+      {trialMessage&&<p role="status">{trialMessage}</p>}
+    </section>}
+
+    {goals.length>0&&<Field label="Record progress on a training goal"><select name="trainingGoalId" value={goalId} style={css.input} onChange={event=>{clearImport();setGoalId(event.target.value);setAttempts('');setSuccesses('');}}>
       <option value="">No measurement this visit</option>{goals.map(goal=><option key={goal.id} value={goal.id}>{s(goal,'goalLabel')}</option>)}
     </select></Field>}
     {goalId&&<section aria-label="Actual training attempt tally" style={css.day}>
@@ -166,12 +193,12 @@ function VisitReportFields({goals,materials,assigned,recovered}:{goals:Row[];mat
         <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!validTally||a>=100} onClick={()=>recordAttempt(false)}>+ Unsuccessful attempt</button>
       </div>
       <div style={css.fields}>
-        <Field label="Observed attempts"><input name="observedAttempts" type="number" min={1} max={100} step={1} required style={css.input} value={attempts} onChange={event=>setAttempts(event.target.value)}/></Field>
-        <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={attempts!==''&&Number.isInteger(a)&&a>=0&&a<=100?a:100} step={1} required style={css.input} value={successes} onChange={event=>setSuccesses(event.target.value)}/></Field>
+        <Field label="Observed attempts"><input name="observedAttempts" type="number" min={1} max={100} step={1} required style={css.input} value={attempts} onChange={event=>{clearImport();setAttempts(event.target.value);}}/></Field>
+        <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={attempts!==''&&Number.isInteger(a)&&a>=0&&a<=100?a:100} step={1} required style={css.input} value={successes} onChange={event=>{clearImport();setSuccesses(event.target.value);}}/></Field>
       </div>
       {validTally&&attempts!==''&&successes!==''&&<p role="status" style={css.quiet}>{b} of {a} attempts successful (unsaved)</p>}
       {!validTally&&<p role="alert">Fill both counts and ensure successful attempts do not exceed observed attempts.</p>}
-      <button type="button" style={buttonStyles.secondary} onClick={()=>{setAttempts('');setSuccesses('');}}>Clear unsaved attempt tally</button>
+      <button type="button" style={buttonStyles.secondary} onClick={()=>{clearImport();setAttempts('');setSuccesses('');}}>Clear unsaved attempt tally</button>
     </section>}
     <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
     {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values}/>}
@@ -770,13 +797,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const current=store.records.find(record=>record.id===row.id);
     if(!canWrite||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId||
       current?.tenantId!==tenantId||current.kind!=='service_booking'||current.version!==row.version||current.status!=='arrived')return;
+    if(get(f,'trainingTrialSourceId')&&(!get(f,'trainingGoalId')||!store.records.some(g=>g.tenantId===tenantId&&g.kind==='training_goal'&&g.status==='working'&&g.id===get(f,'trainingGoalId')&&g.version===Number(get(f,'trainingTrialGoalVersion'))&&g.data.petId===current.data.petId)))return;
     if(!await careDraft.checkBeforeSubmit(current))return;
     if(getActiveTenantId()!==tenantId)return;
     const entered={...careChecklistSubmission(f),followUp:get(f,'followUp'),ownerHomework:get(f,'ownerHomework'),
       ...(f.has('includeReport')?{careOutcome:get(f,'careOutcome'),ownerSummary:get(f,'ownerSummary'),
         ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}:{})}:{}),
       ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),observedAttempts:Number(get(f,'observedAttempts')),
-        observedSuccesses:Number(get(f,'observedSuccesses')),shareProgress:f.has('includeReport')&&f.has('shareProgress')}:{})};
+        observedSuccesses:Number(get(f,'observedSuccesses')),...(get(f,'trainingTrialSourceId')?{trainingTrialSourceId:get(f,'trainingTrialSourceId'),trainingTrialGoalVersion:Number(get(f,'trainingTrialGoalVersion'))}:{}),shareProgress:f.has('includeReport')&&f.has('shareProgress')}:{})};
     try {
       await store.update(current,{status:'completed',data:{...current.data,...entered}},
         saved=>confirmsPetCompletion(current,entered,saved));
@@ -1052,7 +1080,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 }}>Review recorded care activity without discarding this draft</button>}
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
+                <VisitReportFields key={tenantId+':report:'+row.id+':'+row.version} visit={row} ready={ready&&!store.refreshRequired&&!store.error} assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
                   <p style={css.quiet}>Only the three checklist choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes and sharing choices are not kept. Recover and complete only after reconnecting.</p>
                   {careDraft.hasPrepared(row)&&<p role="status">Offline checklist preparation active for this exact visit. Reconnect to recover or submit.</p>}

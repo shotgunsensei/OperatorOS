@@ -71,9 +71,18 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const finished=check(await req('POST',timeline,workerAccount,next(counted.events.at(-1).id,'activity_finished')),200);assert.equal(finished.activityState,'finished');
     const managerTimeline=check(await req('GET',timelineUrl()),200);assert.deepEqual(managerTimeline.events,finished.events);assert.deepEqual(managerTimeline.available,[]);assert.doesNotMatch(JSON.stringify(managerTimeline),/PRIVATE|householdId|membershipId|qualificationId|workerId/);
     const [unchangedActive]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(unchangedActive.version,arrived.version);assert.deepEqual(unchangedActive.data,arrived.data);assert.equal(unchangedActive.status,'arrived');
-    const done=await patch(arrived,workerAccount,{status:'completed',data:{followUp:'PRIVATE follow-up',careWater:'needs_followup',
-      careActivity:'adapted',careCondition:'needs_followup',shareCareChecklist:false}});
-    const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);assert.deepEqual([archivedTimeline.training.attempts,archivedTimeline.training.successes],[2,1]);assert.equal(done.data.observedAttempts,undefined);
+    const imported={trainingGoalId:goal.id,trainingTrialSourceId:finished.events.at(-1).id,trainingTrialGoalVersion:goal.version,observedAttempts:2,observedSuccesses:1,shareProgress:false};
+    const completion={followUp:'PRIVATE follow-up',careWater:'needs_followup',careActivity:'adapted',careCondition:'needs_followup',shareCareChecklist:false,...imported};
+    const complete=(data:Record<string,unknown>)=>req('PATCH',ops+'/'+arrived.id,workerAccount,{expectedVersion:arrived.version,status:'completed',data});
+    check(await complete({...completion,trainingTrialSourceId:counted.events.at(-1).id}),409);
+    check(await complete({...completion,trainingTrialGoalVersion:goal.version+1}),409);
+    check(await complete({...completion,observedSuccesses:2}),409);
+    const [beforeImport]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(beforeImport.status,'arrived');assert.equal(beforeImport.data.observedAttempts,undefined);
+    const done=check(await complete(completion),200);
+    assert.equal(done.data.trainingTrialSourceId,imported.trainingTrialSourceId);assert.equal(done.data.trainingTrialGoalVersion,goal.version);assert.equal(done.data.shareProgress,false);
+    assert.deepEqual([done.data.observedAttempts,done.data.observedSuccesses],[2,1]);
+    const [unchangedGoal]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,goal.id));assert.equal(unchangedGoal.status,'working');assert.equal(unchangedGoal.version,goal.version);
+    const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);assert.deepEqual([archivedTimeline.training.attempts,archivedTimeline.training.successes],[2,1]);
     check(await req('POST',timeline,workerAccount,{...next(finished.events.at(-1).id,'rest_break_provided'),visitVersion:done.version}),404);
 
     const endpoint=ops+'/completed-care-handoff',args={visitId:done.id,expectedVersion:done.version};
