@@ -3175,6 +3175,34 @@ test('Pet sealed restart restores only fixed choices, rechecks the new signed sc
     careWater:'offered',careActivity:'adapted',careCondition:'needs_followup',followUp:'Fresh manual note'});
 });
 
+test('Pet walking handback fixed choices survive sealed restart but private follow-up must be entered again',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const session={userId:'active-worker',secure:true,restartSeal:'d'.repeat(64)};
+  const visit=row('walk','service_booking','Assigned walking visit','arrived',{petId:'pet',workerQualificationId:'worker',date:'2027-06-09',startTime:'09:00',duration:45,staff:'Morgan',location:'Private location',instruction:'Internal instructions',followUp:'',serviceType:'walking',actualArrivalWorkerId:session.userId,actualArrivedAt:'2027-06-09T13:00:00.000Z'});
+  const records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),visit];let writes=0;
+  page.on('request',request=>{if(request.method()==='PATCH'&&request.url().includes('/industry-operations'))writes++;});
+  await openFixture(page,'pet',records,session);
+  await page.getByLabel('Agenda date').fill('2027-06-09');await page.getByRole('button',{name:'Record completion'}).click();
+  const form=page.getByRole('form',{name:'Complete visit'}),controls=form.getByRole('region',{name:'Interrupted checklist recovery'});
+  await form.getByLabel('Record my actual handback and departure observations').check();
+  await form.getByLabel('Pet handback',{exact:true}).selectOption('handed_to_authorized_person');
+  await form.getByLabel('Entry / exit',{exact:true}).selectOption('not_verified');
+  await form.getByLabel('Service equipment',{exact:true}).selectOption('returned_as_instructed');
+  await form.getByLabel('Private operational follow-up required').fill('Synthetic private follow-up must not persist');
+  await controls.getByRole('button',{name:'Secure choices for restart'}).click();
+  await expect(controls.getByText(/^Three choices secured on this browser/)).toBeVisible();expect(writes).toBe(0);
+  await page.reload();await page.addScriptTag({content:bundle});await page.getByLabel('Agenda date').fill('2027-06-09');await page.getByRole('button',{name:'Check for a saved checklist'}).click();
+  await expect(form.getByLabel('Pet handback',{exact:true})).toHaveValue('handed_to_authorized_person');
+  await expect(form.getByLabel('Entry / exit',{exact:true})).toHaveValue('not_verified');
+  await expect(form.getByLabel('Service equipment',{exact:true})).toHaveValue('returned_as_instructed');
+  await expect(form.getByLabel('Private operational follow-up required')).toHaveValue('');
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();await expect(form.getByLabel('Add an owner-facing visit report')).not.toBeChecked();expect(writes).toBe(0);
+  await form.getByLabel('Record the care I provided on this visit').check();await form.getByLabel('Water',{exact:true}).selectOption('offered');await form.getByLabel('Planned activity').selectOption('adapted');await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await controls.getByRole('button',{name:'Secure choices for restart'}).click();await expect(controls.getByText(/^Six choices secured on this browser/)).toBeVisible();
+  await page.reload();await page.addScriptTag({content:bundle});await page.getByLabel('Agenda date').fill('2027-06-09');await page.getByRole('button',{name:'Check for a saved checklist'}).click();
+  await expect(form.getByLabel('Entry / exit',{exact:true})).toHaveValue('not_verified');await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');await expect(form.getByLabel('Private operational follow-up required')).toHaveValue('');expect(writes).toBe(0);
+});
+
 test('Pet independent manager opens a completed care handoff and assigned worker acknowledges it on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('care-visit','service_booking','Completed care visit','completed',{
