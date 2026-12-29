@@ -758,6 +758,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{return readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id);}catch{return null;}});
   const draftKey='food-register-unsent-draft:'+JSON.stringify([tenant,stationId,drawer.id]);
   const [savedDraft,setSavedDraft]=useState<LocalCartDraft|null>(null),[draftReady,setDraftReady]=useState(false),[draftBlocked,setDraftBlocked]=useState(false);
+  const [subsetReview,setSubsetReview]=useState('');
   useEffect(()=>{
     try{setSaveAttempt(readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id));}
     catch{setScheduledUnreadable(true);}
@@ -893,11 +894,38 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     try{sessionStorage.removeItem(scheduledKey);sessionStorage.removeItem(draftKey);setSavedDraft(null);}catch{setScheduledUnreadable(true);}
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
   }
-  async function restoreUnsentCart(){
+  // A lost local cart is not an order. Only an explicit review may retain
+  // still-available original selections; a different menu cannot be restored.
+  function recoveryLines(d:LocalCartDraft,edition:FoodRegisterMenu){
+    const unavailable=new Set(edition.availability.filter(item=>item.soldOut).map(item=>item.itemId));
+    return d.lines.map((line,index)=>{
+      const item=edition.definition.items.find(i=>i.id===line.itemId);
+      const entry=item&&!unavailable.has(item.id)?foodDraftEntry(item,line):null;
+      return {index,line,label:item?.name??line.itemId,entry};
+    });
+  }
+  const recoveryPreview=savedDraft&&menu?.id===savedDraft.menuId?recoveryLines(savedDraft,menu):[];
+  const recoverableCount=recoveryPreview.filter(row=>!!row.entry).length;
+  const subsetPossible=recoverableCount>0&&recoverableCount<recoveryPreview.length;
+  const subsetBasis=subsetPossible?JSON.stringify([savedDraft,menu?.id,recoveryPreview.map(row=>[row.index,row.label,row.entry])]):'';
+  async function restoreUnsentCart(reviewSubset=false){
     const d=savedDraft;if(!d||!menu||menu.id!==d.menuId||saveAttempt||scheduledUnreadable||draftBlocked||operation.current||!pendingLoaded||closing||closePending!==null||ticket||recovery.command||recovery.unreadable||voidBlocked)return;
+    if(reviewSubset&&(!subsetPossible||subsetReview!==subsetBasis))return;
     await run(async()=>{
-      const restored=d.lines.map(line=>{const item=menu.definition.items.find(i=>i.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
-      if(restored.some(r=>!r))throw Error('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.');
+      const original=readLocalCartDraft(sessionStorage.getItem(draftKey));
+      if(JSON.stringify(original)!==JSON.stringify(d))throw Error('The saved cart changed. Reopen the original drawer before restoring it.');
+      const fresh=await api.menu(tenant,stationId);
+      if(getActiveTenantId()!==tenant||fresh.id!==d.menuId||JSON.stringify(fresh.definition)!==JSON.stringify(menu.definition)){
+        setSubsetReview('');refreshMenu();throw Error('The menu changed. Review current prices before creating a replacement.');
+      }
+      const reviewed=recoveryLines(d,fresh);
+      const restored=reviewed.flatMap(row=>row.entry?[row.entry]:[]);
+      if(reviewSubset){
+        const currentBasis=JSON.stringify([d,fresh.id,reviewed.map(row=>[row.index,row.label,row.entry])]);
+        if(currentBasis!==subsetBasis||restored.length===0||restored.length===d.lines.length){
+          setSubsetReview('');refreshMenu();throw Error('Available selections changed. Review which original lines can still be kept.');
+        }
+      }else if(restored.length!==d.lines.length)throw Error('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.');
       let bound:FoodRegisterReviewedStop|null=null;
       if(d.stopMenu){
         const value=await api.reviewedRegisterStop(tenant,stationId),s=value.stop;
@@ -905,13 +933,20 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           s.windowStart!==d.stopMenu.windowStart||s.windowEnd!==d.stopMenu.windowEnd)throw Error('The original reviewed stop changed. Discard the unsent draft and review the current stop before starting again.');
         bound=s;
       }
-      setStopContext(bound);setStopInvalid(false);setCart(restored as FoodDraftEntry[]);setDraftMenuId(d.menuId);setChannel(d.channel);setCashTip(d.tipText);setNote('');setSavedDraft(null);
-      setNotice('Original unsent cart restored. Reenter any ticket note and reselect a pickup window if needed. Nothing was held or charged.');
+      if(getActiveTenantId()!==tenant||JSON.stringify(readLocalCartDraft(sessionStorage.getItem(draftKey)))!==JSON.stringify(d))throw Error('The original drawer or saved cart changed. Nothing was restored.');
+      const tipText=reviewSubset?'':d.tipText;
+      const replacement:LocalCartDraft={...d,tipText,lines:restored.map(entry=>entry.line)};
+      // Retain the replacement atomically before reopening composing controls.
+      // No request to hold a ticket or take cash is made here.
+      sessionStorage.setItem(draftKey,JSON.stringify(replacement));
+      if(JSON.stringify(readLocalCartDraft(sessionStorage.getItem(draftKey)))!==JSON.stringify(replacement))throw Error('The restored local draft could not be retained. Reopen the drawer.');
+      setStopContext(bound);setStopInvalid(false);setCart(restored);setDraftMenuId(d.menuId);setChannel(d.channel);setCashTip(tipText);setNote('');setSavedDraft(null);setSubsetReview('');
+      setNotice(reviewSubset?'Available original lines restored. Review the revised ticket and reenter any tip, note or pickup window. Nothing was held or charged.':'Original unsent cart restored. Reenter any ticket note and reselect a pickup window if needed. Nothing was held or charged.');
     });
   }
   function discardUnsentCart(){
     if(saveAttempt||scheduledUnreadable||busy||operation.current)return;
-    try{sessionStorage.removeItem(draftKey);setSavedDraft(null);setDraftBlocked(false);}catch{setDraftBlocked(true);}
+    try{sessionStorage.removeItem(draftKey);setSavedDraft(null);setDraftBlocked(false);setSubsetReview('');}catch{setDraftBlocked(true);}
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
@@ -1719,7 +1754,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     </div>}
     {scheduledUnreadable&&<p role="alert">Saved ticket hold reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
     {draftBlocked&&!saveAttempt&&<p role="alert">Saved unsent cart storage cannot be verified. Do not start a new ticket until the original draft is checked or discarded.</p>}
-    {savedDraft&&!saveAttempt&&<section aria-label="Saved unsent cart" style={section}><h3>Restore an unsent cart</h3><p>{savedDraft.lines.length} original item lines. No ticket, stock booking or payment was recorded. The original menu and any reviewed stop must still match.</p>{menu&&menu.id!==savedDraft.menuId&&<p role="alert">The menu changed. Review current prices before creating a replacement.</p>}<button type="button" style={primary} disabled={busy||draftBlocked||scheduledUnreadable||!pendingLoaded||menu?.id!==savedDraft.menuId||!!closing||closePending!==null||!!ticket||!!recovery.command||recovery.unreadable||voidBlocked} onClick={()=>void restoreUnsentCart()}>Restore exact unsent cart</button><button type="button" style={button} disabled={busy||scheduledUnreadable} onClick={discardUnsentCart}>Discard unsent cart</button></section>}
+    {savedDraft&&!saveAttempt&&<section aria-label="Saved unsent cart" style={section}><h3>Restore an unsent cart</h3><p>{savedDraft.lines.length} original item lines. No ticket, stock booking or payment was recorded. The original menu and any reviewed stop must still match.</p>{menu&&menu.id!==savedDraft.menuId&&<p role="alert">The menu changed. Review current prices before creating a replacement.</p>}<button type="button" style={primary} disabled={busy||draftBlocked||scheduledUnreadable||!pendingLoaded||menu?.id!==savedDraft.menuId||!!closing||closePending!==null||!!ticket||!!recovery.command||recovery.unreadable||voidBlocked} onClick={()=>void restoreUnsentCart()}>Restore exact unsent cart</button>
+      {subsetPossible&&<section aria-label="Review available saved cart lines" style={section}>
+        <h4>Keep available original selections</h4><p>{recoverableCount} of {recoveryPreview.length} original lines can be kept under the same menu. Check the quantity and choices below. Unavailable lines will be removed only with your confirmation; any tip must be entered again.</p>
+        <ul>{recoveryPreview.map(row=><li key={row.index}>{row.line.quantity} × {row.label}{row.entry?.choiceLabel?' · '+row.entry.choiceLabel:''} — {row.entry?'Keep':'Unavailable; remove'}</li>)}</ul>
+        <label><input type="checkbox" checked={subsetReview===subsetBasis} disabled={busy} onChange={e=>setSubsetReview(e.target.checked?subsetBasis:'')}/> I reviewed every retained and removed original line.</label>
+        <button type="button" style={primary} disabled={subsetReview!==subsetBasis||busy||draftBlocked||scheduledUnreadable||!pendingLoaded||!!closing||closePending!==null||!!ticket||!!recovery.command||recovery.unreadable||voidBlocked} onClick={()=>void restoreUnsentCart(true)}>Restore available original lines</button>
+      </section>}
+      <button type="button" style={button} disabled={busy||scheduledUnreadable} onClick={discardUnsentCart}>Discard unsent cart</button></section>}
     {draftBlocked&&!savedDraft&&!saveAttempt&&!scheduledUnreadable&&<button type="button" style={button} disabled={busy} onClick={discardUnsentCart}>Discard unreadable unsent cart</button>}
     {saveAttempt&&!saveAttempt.pickup&&cart.length===0&&<section aria-label="Original held ticket recovery" style={section}><p>Original ticket hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={checkOriginalHold}>Check original hold</button><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry holding ticket</button></section>}
     {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
