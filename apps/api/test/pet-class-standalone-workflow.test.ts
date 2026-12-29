@@ -72,5 +72,19 @@ test('signed Pet corrects an unused standalone class atomically and refuses any 
   const updatedPin={classId:cls.id,classVersion:saved.version},change={...command,...updatedPin,commandId:randomUUID(),terms:{...command.terms,capacity:5}};check(await req('GET',path+'?'+new URLSearchParams({classId:cls.id,classVersion:String(saved.version)})),409);check(await req('POST',path,manager,change),409);
   check(await req('PATCH',base+'/'+seat.id,manager,{expectedVersion:seat.version,status:'cancelled'}),200);check(await req('POST',path,manager,change),409);
   assert.equal(check(await req('GET',base),200).records.find((r:any)=>r.id===cls.id).version,saved.version);
+  const cancelUsed={...updatedPin,commandId:randomUUID(),action:'cancel',terms:command.terms,confirmed:true};
+  check(await req('POST',path,manager,cancelUsed),409);
+  check(await req('PATCH',base+'/'+cls.id,manager,{expectedVersion:saved.version,status:'cancelled'}),409);
+  const unused=await post('group_class','Unused standalone',{...terms,classLabel:'Unused standalone',timeZone:'UTC'});
+  const cancel={classId:unused.id,classVersion:unused.version,commandId:randomUUID(),action:'cancel',terms,confirmed:true};
+  check(await req('PATCH',base+'/'+unused.id,manager,{expectedVersion:unused.version,status:'cancelled'}),409);
+  check(await req('POST',path,worker,cancel),404);
+  const withdrawal=check(await req('POST',path,manager,cancel),201).receipt;
+  assert.equal(withdrawal.action,'cancel');assert.deepEqual(withdrawal.prior,terms);assert.deepEqual(withdrawal.next,terms);
+  assert.deepEqual(check(await req('POST',path,manager,cancel),200).receipt,withdrawal);
+  assert.deepEqual(check(await req('GET',path+'/receipt?commandId='+cancel.commandId),200).receipt,withdrawal);
+  const closed=check(await req('GET',base),200).records.find((r:any)=>r.id===unused.id);
+  assert.equal(closed.status,'cancelled');assert.equal(closed.version,unused.version+1);assert.deepEqual(closed.data,unused.data);
+
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });
