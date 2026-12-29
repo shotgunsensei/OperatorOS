@@ -50,7 +50,7 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
   app.post(daily+'/batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
    if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned directions unavailable.'});
-   const b=z.object({requestId:uuid,items:z.array(order.extend({editionSha256:z.string().regex(/^[a-f0-9]{64}$/),command:response}).strict()).min(2).max(10)}).strict().safeParse(r.body);
+   const b=z.object({requestId:uuid,items:z.array(order.extend({editionSha256:z.string().regex(/^[a-f0-9]{64}$/),command:response}).strict()).min(1).max(10)}).strict().safeParse(r.body);
    if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);
    try{const result=await respondToWorkOrderBatch(actor.tenantContext.tenantId,actor.user.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
