@@ -42,7 +42,7 @@ async function evidence(tx:Tx,a:Actor,r:Row,now:number){
  const pet=await native(tx,a.tenantId,'pet_profile',String(r.data.petId)),house=await native(tx,a.tenantId,'household',String(pet.data.householdId));
  if(pet.status!=='active'||house.status!=='active')throw changed('Current active pet and household are required.');
  const e=await appointmentProof(tx,a.tenantId,r),review=await currentPetEligibilityReview(tx,a.tenantId,pet.id,String(r.data.date));
- if(!e||!review||!['on_hold','expired_on_visit'].includes(e.code)||await petEligibleOnDate(tx,a.tenantId,pet.id,String(r.data.date))||
+ if(!e||!review||!['on_hold','expired_on_visit'].includes(e.code)||await petEligibleOnDate(tx,a.tenantId,pet.id,String(r.data.date),r.data.serviceType)||
   !day.safeParse(review.data.effectiveFrom).success||String(review.data.effectiveFrom)>String(r.data.date)||
   (e.code==='on_hold'?(review.data.decision!=='hold'||review.data.validThrough!==null):
     (review.data.decision!=='cleared'||!day.safeParse(review.data.validThrough).success||String(review.data.validThrough)>=String(r.data.date))))throw changed('No verified explicit unresolved hold or expired clearance for this date.');
