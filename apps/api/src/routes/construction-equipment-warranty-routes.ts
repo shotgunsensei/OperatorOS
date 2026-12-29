@@ -1,5 +1,5 @@
 import {installedAssetCommand,readInstalledAsset,writeInstalledAsset,installedAssetGroupCommand,readInstalledAssetGroup,applyInstalledAssetGroup,installedAssetReviewGroupCommand,readInstalledAssetReviewGroup,applyInstalledAssetReviewGroup,InstalledAssetError} from '../lib/industry/construction-installed-asset.js';
-import {readEquipmentMaintenance,writeEquipmentMaintenance,equipmentMaintenanceCommand,MaintenanceError} from '../lib/industry/construction-equipment-maintenance.js';
+import {readEquipmentMaintenance,writeEquipmentMaintenance,equipmentMaintenanceCommand,maintenanceWorkdayCommand,readMaintenanceWorkday,applyMaintenanceWorkday,MaintenanceError} from '../lib/industry/construction-equipment-maintenance.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -45,6 +45,11 @@ export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,
   registerConstructionWarrantyClockRoutes(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   registerConstructionEquipmentExpiryFollowupRoutes(app,manager,read,write);
+  for(const method of ['GET','POST'] as const)app.route({method,url:'/v1/modules/'+slug+'/equipment-maintenance-workday',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const c=method==='POST'?maintenanceWorkdayCommand.safeParse(r.body):undefined;if(!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual assigned maintenance reports.');
+   const scope={tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyMaintenanceWorkday(scope,c.data):await readMaintenanceWorkday(scope);}catch(e){if(e instanceof MaintenanceError)return reject(reply,e.status,e.message);throw e;}
+  }});
   for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:editionId/maintenance-work',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
    const p=params.extend({editionId:uuid}).safeParse(r.params),c=method==='POST'?equipmentMaintenanceCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual maintenance work.');
