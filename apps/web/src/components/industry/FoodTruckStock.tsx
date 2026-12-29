@@ -2,7 +2,7 @@
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
-  type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+  type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipe,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderDeliveryBatch from './FoodTruckReorderDeliveryBatch';
 import FoodTruckReorderWorksheet,{type PrepReorderTarget} from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
@@ -63,6 +63,10 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
   const [carry,setCarry]=useState<Awaited<ReturnType<typeof api.recipeCarryForward>>|null>(null),[carrySelected,setCarrySelected]=useState(''),[carryReviewed,setCarryReviewed]=useState(false);
   const [draft,setDraft]=useState<FoodRecipeLine[]>([]);
+  const [siblingId,setSiblingId]=useState(''),[siblingSource,setSiblingSource]=useState<FoodRecipe|null>(null),[siblingChecked,setSiblingChecked]=useState(false);
+  const [ratioNumerator,setRatioNumerator]=useState('1'),[ratioDenominator,setRatioDenominator]=useState('1');
+  function clearSibling(){setSiblingId('');setSiblingSource(null);setSiblingChecked(false);setRatioNumerator('1');setRatioDenominator('1');}
+
   const [batchYield,setBatchYield]=useState('1');
   const [wasteMarker,setWasteMarker]=useState<{id:string;input:FoodStockWasteBatchInput}|null>(null);
   const markerKey='food-measured-spoilage:'+tenant+':'+station;
@@ -262,7 +266,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
     });
   }
   const refreshMenu=()=>void run(async()=>{
-    setPair('');setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);
+    setPair('');setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);clearSibling();
     setMenu(await api.menu(tenant,station));
   });
   const readRecipes=(after?:string)=>void run(async()=>{
@@ -274,6 +278,33 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   const carried=carry?.candidates.find(r=>r.id===carrySelected);
   const sourceAvailable=!!carried&&carried.ingredients.every(i=>{const current=ingredientIndex.get(i.ingredientId);return current?.unit===i.unit&&current.name===i.name;});
   function copyCarry(){if(disabled||!carried||!carryReviewed||!sourceAvailable||draft.length)return;setBatchYield(String(carried.batchYield));setDraft(carried.ingredients.map(i=>({ingredientId:i.ingredientId,quantity:i.quantity*carried.batchYield})));setCarryReviewed(false);setNotice('Verified prior recipe copied into an unsaved draft. Review current portions and explicitly publish the new menu recipe when correct.');}
+  const siblingOptions=menu?.definition.items.find(item=>item.id===itemId)?.variants.filter(variant=>variant.id!==variantId)??[];
+  const siblingAmounts=siblingSource&&/^\d{1,3}$/.test(ratioNumerator)&&/^\d{1,3}$/.test(ratioDenominator)&&Number(ratioNumerator)>0&&Number(ratioDenominator)>0?
+    siblingSource.ingredients.map(i=>({ingredientId:i.ingredientId,name:i.name,unit:i.unit,perItem:i.quantity*Number(ratioNumerator)/Number(ratioDenominator}))):null;
+  const siblingValid=!!siblingAmounts&&siblingAmounts.length>0&&siblingAmounts.every(i=>Number.isSafeInteger(i.perItem)&&i.perItem>0&&i.perItem*(siblingSource?.batchYield??1)<=999999999&&
+    ingredientIndex.get(i.ingredientId)?.name===i.name&&ingredientIndex.get(i.ingredientId)?.unit===i.unit);
+  function readSibling(){if(disabled||!menu||!itemId||!variantId||!siblingOptions.some(v=>v.id===siblingId)||draft.length)return;
+    void run(async()=>{
+      setSiblingSource(null);setSiblingChecked(false);
+      const source=(await api.recipes(tenant,station,menu.id,itemId,siblingId)).recipes[0];
+      if(!source){setNotice('No published base recipe exists for that sibling size.');return;}
+      if(getActiveTenantId()!==tenant||source.menuId!==menu.id||source.itemId!==itemId||source.variantId!==siblingId||!source.id||
+        !Number.isSafeInteger(source.batchYield)||source.batchYield<1||source.batchYield>1000||!source.ingredients.length||source.ingredients.length>25||
+        new Set(source.ingredients.map(i=>i.ingredientId)).size!==source.ingredients.length||source.ingredients.some(i=>!Number.isSafeInteger(i.quantity)||i.quantity<=0||i.quantity*source.batchYield>999999999))
+        throw Error('Could not verify exact sibling recipe.');
+      setSiblingSource(source);
+    });
+  }
+  function copySibling(){if(disabled||!menu||!published||!siblingSource||!siblingAmounts||!siblingValid||!siblingChecked||draft.length)return;
+    void run(async()=>{
+      const [source,active,target]=await Promise.all([api.recipes(tenant,station,menu.id,itemId,siblingId),api.menu(tenant,station),api.recipes(tenant,station,menu.id,itemId,variantId)]);
+      if(getActiveTenantId()!==tenant||active.id!==menu.id||JSON.stringify(source.recipes[0])!==JSON.stringify(siblingSource)||
+        (target.recipes[0]?.id??null)!==(published.recipes[0]?.id??null))throw Error('Current menu or recipe changed. Reload sources before copying.');
+      setBatchYield(String(siblingSource.batchYield));
+      setDraft(siblingAmounts.map(i=>({ingredientId:i.ingredientId,quantity:i.perItem*siblingSource.batchYield})));
+      setSiblingChecked(false);setNotice('Reviewed sibling size recipe staged in the unsaved draft. Confirm actual ingredient amounts before publishing this variant. No stock changed.');
+    });
+  }
   function addDraft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(disabled)return;
     const form=new FormData(e.currentTarget), ingredientId=text(form,'ingredient');
@@ -398,7 +429,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
           <p>Publish quantities for one menu-item variant. Modifiers are not included. Draft edits here are not saved until you publish.</p>
           <button type="button" style={button} disabled={disabled} onClick={refreshMenu}>{menu?'Reload published menu':'Open published menu'}</button>
           {menu&&<label>Menu item and variant<select style={field} value={pair} disabled={disabled}
-            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);}}>
+            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);clearSibling();}}>
             <option value="">Choose a menu item and variant</option>{menu.definition.items.flatMap(item=>item.variants.map(variant=>
               <option key={item.id+':'+variant.id} value={item.id+':'+variant.id}>{item.name} · {variant.name}</option>))}
           </select></label>}
@@ -422,6 +453,20 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
               Copy latest to draft
             </button>}
             <section aria-label="Carry forward reviewed prior menu recipe" style={panel}><h4>Reuse a verified earlier menu recipe</h4><p>New menu editions need their own recipe. Find the latest exact recipe revisions from older editions with the same item and variant identity and current unchanged ingredient names/units. Nothing is inherited or published automatically.</p><button type="button" style={button} disabled={disabled} onClick={loadCarry}>Load prior menu recipe templates</button>{carry&&<>{!carry.candidates.length?<p>No verified prior recipe for this exact item and variant.</p>:<><label>Prior menu recipe template<select style={field} value={carrySelected} disabled={disabled||!!draft.length} onChange={e=>{setCarrySelected(e.target.value);setCarryReviewed(false);}}><option value="">Choose actual prior recipe</option>{carry.candidates.map(r=><option key={r.id} value={r.id}>{r.sourceMenuLabel} / {r.sourceItemName} / {r.sourceVariantName} - revision {r.revision}</option>)}</select></label>{carried&&<article style={panel}><p>Source menu {carried.sourceMenuLabel}, batch yield {carried.batchYield}, published {new Date(carried.publishedAt).toLocaleDateString()}.</p>{carried.ingredients.map(r=><p key={r.ingredientId}>{r.name}: {r.quantity} {r.unit} per item / {r.quantity*carried.batchYield} per batch</p>)}{!sourceAvailable&&<p>Load current ingredient records before copying; an ingredient name or unit is unavailable or changed.</p>}<label><input type="checkbox" checked={carryReviewed} disabled={disabled||!sourceAvailable||!!draft.length} onChange={e=>setCarryReviewed(e.target.checked)}/> I verified the source portions, units and current item configuration are appropriate for this new menu edition.</label><button type="button" style={button} disabled={disabled||!carryReviewed||!sourceAvailable||!!draft.length} onClick={copyCarry}>Copy reviewed prior recipe to unsaved draft</button>{draft.length>0&&<p>Remove or publish the existing draft before copying another.</p>}</article>}</>}</>}</section>
+            {siblingOptions.length>0&&<section aria-label="Review sibling size recipe" style={panel}>
+              <h4>Start this size from another published size</h4><p>Review the same item’s current published base recipe. An explicit ratio may be used only when every per-item quantity is a whole native unit. Do not assume ingredients or modifiers scale equally; edit individual amounts where necessary. Nothing is copied or published automatically.</p>
+              <label>Sibling size<select style={field} value={siblingId} disabled={disabled||!!draft.length} onChange={e=>{setSiblingId(e.target.value);setSiblingSource(null);setSiblingChecked(false);}}>
+                <option value="">Choose a published sibling size</option>{siblingOptions.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+              <button type="button" style={button} disabled={disabled||!!draft.length||!siblingId} onClick={readSibling}>Review exact sibling recipe</button>
+              {siblingSource&&<><p>Source revision {siblingSource.revision}; {siblingSource.batchYield} items per batch.</p>
+                <label>Scale numerator<input style={field} inputMode="numeric" maxLength={3} value={ratioNumerator} disabled={disabled||!!draft.length} onChange={e=>{setRatioNumerator(e.target.value);setSiblingChecked(false);}}/></label>
+                <label>Scale denominator<input style={field} inputMode="numeric" maxLength={3} value={ratioDenominator} disabled={disabled||!!draft.length} onChange={e=>{setRatioDenominator(e.target.value);setSiblingChecked(false);}}/></label>
+                {siblingAmounts?.map((row,index)=><p key={row.ingredientId}>{row.name}: {siblingSource.ingredients[index].quantity} → {Number.isSafeInteger(row.perItem)?row.perItem:'not a whole unit'} {row.unit} per item</p>)}
+                {!siblingValid&&<p>Every scaled amount must be a supported whole unit and match a currently loaded ingredient. Review or enter the recipe manually.</p>}
+                <label><input type="checkbox" checked={siblingChecked} disabled={disabled||!!draft.length||!siblingValid} onChange={e=>setSiblingChecked(e.target.checked)}/> I reviewed actual ingredient quantities for this size and will correct any differences before publication.</label>
+                <button type="button" style={button} disabled={disabled||!!draft.length||!siblingValid||!siblingChecked} onClick={copySibling}>Copy reviewed sibling recipe to draft</button>
+              </>}
+            </section>}
             <p>Enter the whole amount of each ingredient in a batch. Every amount must divide evenly by the number of menu items it yields.</p>
             <label>Menu items per batch<input style={field} inputMode="numeric" maxLength={4} value={batchYield}
               disabled={disabled} onChange={e=>setBatchYield(e.currentTarget.value)}/></label>
