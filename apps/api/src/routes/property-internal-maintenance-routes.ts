@@ -11,7 +11,7 @@ const vendorKind='private_hoa_native_vendor_closeout_v1';
 const activeStatuses=['bound','acknowledged','submitted'];
 const id=z.string().uuid(),ver=z.number().int().positive().max(2_147_483_646),wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const source=z.object({unitId:id,unitVersion:ver,workVersion:ver}).strict();
-const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept','reschedule']);
+const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept','reschedule','release']);
 const staffWorkday=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const d=new Date(value+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===value&&value>='2000-01-01'&&value<='2099-12-31';});
 const common=source.extend({requestId:id,confirmed:z.literal(true)}).strict();
 const command=z.discriminatedUnion('action',[
@@ -20,13 +20,14 @@ const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('submit'),taskId:id,taskVersion:ver,resolution:z.string().trim().min(8).max(1500)}).strict(),
  common.extend({action:z.literal('return'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('withdraw'),taskId:id,taskVersion:ver}).strict(),
+ common.extend({action:z.literal('release'),taskId:id,taskVersion:ver,releaseReason:z.string().trim().min(8).max(600)}).strict(),
  common.extend({action:z.literal('accept'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('reschedule'),taskId:id,taskVersion:ver,previousScheduledDate:staffWorkday,newScheduledDate:staffWorkday}).strict(),
 ]);
 const taskData=source.extend({workId:id,ownerUserId:id,ownerMembershipId:id}).strict();
 const receiptData=z.object({workId:id,unitId:id,unitVersion:ver,workVersion:ver,requestId:id,taskId:id,taskVersion:ver,
  actorMembershipId:id,action,taskStatus:z.enum(['bound','acknowledged','submitted','withdrawn','accepted']),nativeWorkVersion:ver,nativeStatus:z.enum(['scheduled','awaiting_acceptance','accepted']),
- commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),previousScheduledDate:staffWorkday.optional(),newScheduledDate:staffWorkday.optional()}).strict();
+ commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),previousScheduledDate:staffWorkday.optional(),newScheduledDate:staffWorkday.optional(),releaseReason:z.string().trim().min(8).max(600).optional()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string;manager:boolean};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -79,6 +80,7 @@ function taskView(row:Row,actor:Actor&{membershipId:string},p:z.infer<typeof sou
  return {id:row.id,version:row.version,status:row.status,ownerUserId:d.data.ownerUserId,sourceCurrent:current,
   canAcknowledge:current&&own&&row.status==='bound'&&actual.work.status==='scheduled',
   canSubmit:current&&own&&row.status==='acknowledged'&&actual.work.status==='scheduled',
+  ...(current&&own&&['bound','acknowledged'].includes(row.status)&&actual.work.status==='scheduled'?{canRelease:true as const}:{}),
   canReview:current&&actor.manager&&d.data.ownerUserId!==actor.userId&&row.status==='submitted'&&actual.work.status==='awaiting_acceptance',
   canWithdraw:actor.manager&&activeStatuses.includes(row.status)&&['scheduled','awaiting_acceptance'].includes(actual.work.status)};
 }
@@ -347,6 +349,28 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    });return reply.code(201).send(result);
   }catch(e){return fail(reply,e);}
  });
+ app.get(base+'/released-staff-work',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const result=await tx.execute<{receipt_id:string;data:unknown;title:string;scheduled_date:string}>(sql`
+    select e.id as receipt_id,e.data,w.title,w.data->>'scheduledDate' as scheduled_date
+    from module_workflow_items e
+    join module_workflow_items w on w.tenant_id=e.tenant_id and w.module_slug=e.module_slug and w.item_type='industry_v1:maintenance'
+      and w.id=e.data->>'workId' and w.status='scheduled' and w.deleted_at is null and w.version::text=e.data->>'nativeWorkVersion'
+    join module_workflow_items u on u.tenant_id=e.tenant_id and u.module_slug=e.module_slug and u.item_type='industry_v1:unit'
+      and u.id=e.data->>'unitId' and u.id=w.data->>'unitId' and u.status='active' and u.deleted_at is null and u.version::text=e.data->>'unitVersion'
+    join module_workflow_items t on t.tenant_id=e.tenant_id and t.module_slug=e.module_slug and t.item_type=${taskKind}
+      and t.id=e.data->>'taskId' and t.status='withdrawn' and t.deleted_at is null and t.version::text=e.data->>'taskVersion'
+      and t.data->>'workId'=w.id and t.data->>'ownerUserId'=e.created_by_user_id and t.data->>'ownerMembershipId'=e.data->>'actorMembershipId'
+    where e.tenant_id=${a.tenantId} and e.module_slug=${slug} and e.item_type=${eventKind} and e.status='recorded' and e.deleted_at is null
+      and e.data->>'action'='release' and e.data->>'taskStatus'='withdrawn' and e.data->>'nativeStatus'='scheduled'
+      and not exists(select 1 from module_workflow_items b where b.tenant_id=e.tenant_id and b.module_slug=e.module_slug and b.item_type=${taskKind}
+        and b.data->>'workId'=w.id and b.status in ('bound','acknowledged','submitted') and b.deleted_at is null)
+    order by w.data->>'scheduledDate',e.created_at,e.id limit 51`);
+   const released=result.rows.slice(0,50).map(row=>{const e=receiptData.parse(row.data);if(!e.releaseReason||e.workVersion!==e.nativeWorkVersion)throw stale();return {receiptId:row.receipt_id,workId:e.workId,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.nativeWorkVersion,title:row.title,scheduledDate:row.scheduled_date,releaseReason:e.releaseReason,recordedAt:e.recordedAt};});
+   return {released,more:result.rows.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
@@ -376,8 +400,13 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
      if(e.workId!==workId||e.taskVersion!==row.version||e.nativeWorkVersion!==actual.work.version)throw stale();
      acceptance={receiptId:records[0].id,recordedAt:e.recordedAt};
     }
+    let staffRelease:{receiptId:string;reason:string;recordedAt:string}|undefined;
+    if(a.manager&&!row&&actual.work.status==='scheduled'){
+      const [released]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),sql`${items.data}->>'workId'=${workId}`,sql`${items.data}->>'action'='release'`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).orderBy(desc(items.createdAt)).limit(1);
+      if(released){const e=receiptData.parse(released.data);if(e.releaseReason&&e.nativeStatus==='scheduled'&&e.taskStatus==='withdrawn')staffRelease={receiptId:released.id,reason:e.releaseReason,recordedAt:e.recordedAt};}
+    }
     return {tenantId:a.tenantId,workId,...p,workStatus:actual.work.status,manager:a.manager,
-     canBind:a.manager&&actual.work.status==='scheduled'&&!row,
+     canBind:a.manager&&actual.work.status==='scheduled'&&!row,...(staffRelease?{staffRelease}:{}),
      task:view?{...view,acceptance,...(a.manager?{ownerName,ownerCurrent}:{})}:null};
    });
   }catch(e){return fail(reply,e);}
@@ -421,6 +450,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
      if(!current||current.id!==p.taskId||current.version!==p.taskVersion)throw stale();
      const d=taskData.parse(current.data),v=taskView(current,a,p,actual);
      if(p.action==='acknowledge'&&!v.canAcknowledge||p.action==='submit'&&!v.canSubmit)throw stale();
+     if(p.action==='release'&&!v.canRelease)throw stale();
      if(p.action==='return'||p.action==='accept'){
       if(!v.canReview)throw stale();
       if(p.action==='accept'){
@@ -453,7 +483,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     const receipt=receiptData.parse({workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:p.workVersion,requestId:p.requestId,
      taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:p.action,taskStatus:saved.status,
      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(p),recordedAt:new Date().toISOString(),
-     ...(p.action==='reschedule'?{previousScheduledDate:p.previousScheduledDate,newScheduledDate:p.newScheduledDate}:{})});
+     ...(p.action==='reschedule'?{previousScheduledDate:p.previousScheduledDate,newScheduledDate:p.newScheduledDate}:{}),...(p.action==='release'?{releaseReason:p.releaseReason}:{})});
     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',
       data:receipt,createdByUserId:a.userId}).returning();
     return {created:true,body:projection(event,a)};
