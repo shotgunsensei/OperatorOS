@@ -29,6 +29,7 @@ import {PetSlotSwap} from './PetSlotSwap';
 import {PetIrregularVisits} from './PetIrregularVisits';
 import {PetHouseholdCancellation} from './PetHouseholdCancellation';
 import {PetWorkerHours} from './PetWorkerHours';
+import {PetFindVisitSlot} from './PetFindVisitSlot';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -1263,6 +1264,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetWorkerReassignment key={'worker-reassignment:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetRoomRelocation key={'room-relocation:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetFindVisitSlot key={'find-visit:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetIrregularVisits key={'irregular-visits:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetHouseholdCancellation key={'household-cancel:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetSlotSwap key={'slot-swap:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error} defaultDay={day} records={store.records} reload={store.reload}/>}

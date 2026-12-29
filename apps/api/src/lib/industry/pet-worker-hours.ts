@@ -18,7 +18,7 @@ export async function petWorkerHoursEvidence(tx:Tx,t:string,workerId:string,slot
  const rows=await active(tx,t,workerId);if(rows.length>50||rows.some(r=>!valid(r.data)||r.version!==1))return {state:'unknown' as const};
  if(!day(slot.date))return {state:'unknown' as const};const now=slot.date,matching=rows.filter(r=>String(r.data.from)<=now&&String(r.data.through)>=now);
  if(matching.length>1)return {state:'unknown' as const};if(!matching.length)return {state:'unrestricted' as const};
- const r=matching[0];return fits(r.data,slot)?{state:'within' as const}:{state:'outside' as const,source:[r.id,r.version,r.data.from,r.data.through,r.data.weekdayMask,r.data.opens,r.data.closes]};
+ const r=matching[0],source=[r.id,r.version,r.data.from,r.data.through,r.data.weekdayMask,r.data.opens,r.data.closes];return fits(r.data,slot)?{state:'within' as const,source}:{state:'outside' as const,source};
 }
 export async function enforcePetWorkerHours({tx,tenantId:t,next,current,badState,notFound}:{tx:Tx;tenantId:string;next:{status:string;data:Data};current?:Row;badState:(m:string)=>Error;notFound:()=>Error}){
  if(current)return; // Generic contract permits only exact immutable release.
