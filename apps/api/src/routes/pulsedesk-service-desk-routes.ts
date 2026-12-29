@@ -1387,6 +1387,60 @@ async function updateFacilityRequest(request: FastifyRequest, reply: FastifyRepl
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+// Explicit native facility task lifecycle connects an existing request to a
+// manager-assigned worker, actual service work, and independent closeout.
+const facilityAction='exact_facility_work';
+const facilityCommand=z.object({expectedVersion:assignmentExpected,commandId:z.string().uuid(),action:z.enum(['assign','start','resolve','close','return']),assignee:z.string().uuid().nullable(),confirmed:z.literal(true)}).strict().refine(p=>(p.action==='assign')===(p.assignee!==null));
+const facilityReceipt=z.object({expectedVersion:assignmentExpected,savedVersion:z.number().int().positive(),commandId:z.string().uuid(),action:z.enum(['assign','start','resolve','close','return']),assignee:z.string().uuid(),fromStatus:z.string(),toStatus:z.string()}).strict();
+async function exactFacilityWork(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request),manager=capabilities(request).canManage,parsed=write?facilityCommand.safeParse(request.body):null;
+ if(!z.string().uuid().safeParse(id).success||Object.keys(request.query as object).length||parsed&&!parsed.success)return reply.code(400).send({error:'Confirm the exact current facility task.'});
+ const result=await db.transaction(async tx=>{
+  const [row]=await tx.select().from(pulsedeskFacilityRequests).where(and(eq(pulsedeskFacilityRequests.tenantId,t),eq(pulsedeskFacilityRequests.id,id),isNull(pulsedeskFacilityRequests.archivedAt))).limit(1).for('update');
+  if(!row||!manager&&row.assignedToUserId!==actor)return {state:'missing' as const};
+  const where=and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_facility_request'),eq(activityFeed.entityId,id),eq(activityFeed.action,facilityAction));
+  const render=(event:typeof activityFeed.$inferSelect)=>{
+   const d=facilityReceipt.safeParse(event.metadata);
+   if(!d.success||d.data.savedVersion!==d.data.expectedVersion+1||
+    (d.data.action==='assign'?(!['new','assigned'].includes(d.data.fromStatus)||d.data.toStatus!=='assigned'):
+     d.data.action==='start'?(event.userId!==d.data.assignee||d.data.fromStatus!=='assigned'||d.data.toStatus!=='in_progress'):
+     d.data.action==='resolve'?(event.userId!==d.data.assignee||d.data.fromStatus!=='in_progress'||d.data.toStatus!=='resolved'):
+     event.userId===d.data.assignee||d.data.fromStatus!=='resolved'||d.data.toStatus!==(d.data.action==='close'?'closed':'assigned')))throw new PulseDeskServiceDeskError('Facility task evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   return {id:event.id,...d.data,commandId:event.userId===actor?d.data.commandId:null,recordedAt:event.createdAt};
+  };
+  const [prior]=await tx.select().from(activityFeed).where(where).orderBy(desc(activityFeed.createdAt),desc(activityFeed.id)).limit(1);
+  const previous=prior?render(prior):null;
+  const actions=(status:string,assigned:string|null,version:number,receipt:ReturnType<typeof render>|null)=>[
+   ...(manager&&['new','assigned'].includes(status)?['assign']:[]),
+   ...(actor===assigned&&status==='assigned'?['start']:[]),
+   ...(actor===assigned&&status==='in_progress'?['resolve']:[]),
+   ...(manager&&actor!==assigned&&!!assigned&&status==='resolved'&&receipt?.action==='resolve'&&receipt.savedVersion===version&&receipt.assignee===assigned?['close','return']:[]),
+  ];
+  const output=(current:typeof row,receipt:ReturnType<typeof render>|null)=>({state:'ok' as const,body:{tenantId:t,request:current,actions:actions(current.status,current.assignedToUserId,current.version,receipt),receipt}});
+  if(!parsed)return output(row,previous);
+  if(!parsed.success)return {state:'changed' as const};
+  const p=parsed.data,duplicates=await tx.select().from(activityFeed).where(and(where,sql`${activityFeed.metadata}->>'commandId'=${p.commandId}`)).limit(2);
+  if(duplicates.length){const d=render(duplicates[0]);if(duplicates.length!==1||d.commandId!==p.commandId||d.expectedVersion!==p.expectedVersion||d.action!==p.action||p.action==='assign'&&d.assignee!==p.assignee||row.version!==d.savedVersion)return {state:'changed' as const};return output(row,d);}
+  if(row.version!==p.expectedVersion||!actions(row.status,row.assignedToUserId,row.version,previous).includes(p.action))return {state:'changed' as const};
+  const assignee=p.action==='assign'?p.assignee:row.assignedToUserId;
+  if(!assignee)return {state:'changed' as const};
+  const member=await tx.execute<{id:string}>(sql`SELECT m.id FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${t} AND m.user_id=${assignee} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`);
+  await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${t} AND a.user_id=${assignee} AND m.slug='pulsedesk' FOR SHARE OF a`);
+  const access=await resolveTenantModuleAccess(assignee,t,'pulsedesk');
+  if(member.rows.length!==1||!access.hasAccess||!['user','manager'].includes(access.accessLevel))return {state:'changed' as const};
+  const status=p.action==='assign'||p.action==='return'?'assigned':p.action==='start'?'in_progress':p.action==='resolve'?'resolved':'closed';
+  const [updated]=await tx.update(pulsedeskFacilityRequests).set({assignedToUserId:assignee,status,updatedByUserId:actor,updatedAt:new Date(),version:row.version+1}).where(and(eq(pulsedeskFacilityRequests.tenantId,t),eq(pulsedeskFacilityRequests.id,id),eq(pulsedeskFacilityRequests.version,p.expectedVersion),isNull(pulsedeskFacilityRequests.archivedAt))).returning();
+  if(!updated)return {state:'changed' as const};
+  const data=facilityReceipt.parse({expectedVersion:p.expectedVersion,savedVersion:updated.version,commandId:p.commandId,action:p.action,assignee,fromStatus:row.status,toStatus:status});
+  const [saved]=await tx.insert(activityFeed).values({tenantId:t,userId:actor,action:facilityAction,entityType:'pulsedesk_facility_request',entityId:id,metadata:data}).returning();
+  return output(updated,render(saved));
+ });
+ if(result.state==='missing')return notFound(reply,'facility request');
+ if(result.state==='changed')return reply.code(409).send({code:'PULSEDESK_VERSION_CONFLICT',error:'Facility task or current assignment changed; refresh before continuing.'});
+ return result.body;
+}
+
 async function listKnowledge(request: FastifyRequest) {
   const internal = capabilities(request).canViewInternal;
   const conditions = [eq(pulsedeskKnowledgeArticles.tenantId, tenant(request)), isNull(pulsedeskKnowledgeArticles.archivedAt)];
@@ -1671,6 +1725,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
   app.post('/v1/modules/pulsedesk/facility-requests', { preHandler: writeGuards }, createFacilityRequest);
+  app.get('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards},async(req,reply)=>{try{return await exactFacilityWork(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactFacilityWork(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.patch('/v1/modules/pulsedesk/facility-requests/:id', { preHandler: internalGuards }, updateFacilityRequest);
 
   app.get('/v1/modules/pulsedesk/knowledge', { preHandler: readGuards }, listKnowledge);

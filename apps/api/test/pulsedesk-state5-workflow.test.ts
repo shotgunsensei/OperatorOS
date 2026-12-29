@@ -9,7 +9,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
-  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,
+  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -469,4 +469,35 @@ test('PulseDesk agent advances exact retained vendor engagement with atomic veri
  assert.equal(events.filter(e=>e.metadata?.action==='exact_vendor_followthrough').length,1);
  assert.equal(events.filter(e=>e.visibility==='requester'&&e.eventType==='vendor_updated').length,2);
  assert.ok(events.filter(e=>e.visibility==='requester').every(e=>!Object.hasOwn(e.metadata??{},'commandId')&&!Object.hasOwn(e.metadata??{},'referenceCode')));
+});
+
+test('PulseDesk facility task assigned worker starts and resolves then independent manager closes exact native request',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900005,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic facility linked service',description:'Operational context',status:'triage',category:'it_infrastructure',priority:'normal'}).returning();
+ const request=check(await inject('POST','/v1/modules/pulsedesk/facility-requests',member,{ticketId:ticket.id,title:'Inspect synthetic operational equipment',requestType:'maintenance',priority:'normal',phiAcknowledged:true}),201);
+ const path='/v1/modules/pulsedesk/facility-requests/'+request.id+'/work';
+ assert.deepEqual(check(await inject('GET',path,ownerA),200).actions,['assign']);
+ check(await inject('GET',path,member),404);check(await inject('GET',path,viewer),403);check(await inject('GET',path,ownerB),404);
+ const cmd=(action:string,expectedVersion:number,assignee:string|null=null)=>({action,expectedVersion,assignee,commandId:randomUUID(),confirmed:true});
+ check(await inject('POST',path,ownerA,cmd('assign',request.version,viewer.id)),409);
+ const assign=cmd('assign',request.version,member.id),assigned=check(await inject('POST',path,ownerA,assign),200);
+ assert.equal(assigned.request.status,'assigned');assert.equal(assigned.request.assignedToUserId,member.id);
+ const start=cmd('start',assigned.request.version);
+ check(await inject('POST',path,ownerA,start),409);
+ check(await inject('POST',path,member,{...start,expectedVersion:request.version}),409);
+ const starts=await Promise.all([inject('POST',path,member,start),inject('POST',path,member,start)]);
+ const working=check(starts[0],200);assert.equal(check(starts[1],200).receipt.id,working.receipt.id);assert.equal(working.request.status,'in_progress');
+ const resolved=check(await inject('POST',path,member,cmd('resolve',working.request.version)),200);assert.equal(resolved.request.status,'resolved');
+ check(await inject('POST',path,member,cmd('close',resolved.request.version)),409);
+ assert.deepEqual(check(await inject('GET',path,ownerA),200).actions,['close','return']);
+ const returned=check(await inject('POST',path,ownerA,cmd('return',resolved.request.version)),200);assert.equal(returned.request.status,'assigned');
+ const restarted=check(await inject('POST',path,member,cmd('start',returned.request.version)),200);
+ const reResolved=check(await inject('POST',path,member,cmd('resolve',restarted.request.version)),200);
+ const closed=check(await inject('POST',path,ownerA,cmd('close',reResolved.request.version)),200);
+ assert.equal(closed.request.status,'closed');assert.equal(closed.request.assignedToUserId,member.id);assert.equal(closed.request.ticketId,ticket.id);
+ assert.equal(check(await inject('GET',path,ownerA),200).receipt.id,closed.receipt.id);
+ check(await inject('POST',path,ownerA,cmd('close',closed.request.version)),409);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.version,ticket.version);assert.equal(unchanged.status,ticket.status);
+ const rows=await db.select().from(pulsedeskFacilityRequests).where(eq(pulsedeskFacilityRequests.id,request.id));assert.equal(rows.length,1);assert.equal(rows[0].version,request.version+7);
+ const receipts=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,request.id),eq(activityFeed.action,'exact_facility_work')));assert.equal(receipts.length,7);
 });
