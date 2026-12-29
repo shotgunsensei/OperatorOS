@@ -45,6 +45,14 @@ test('Assigned adult small-group leader can close attendance and correct only th
       method:payload?'POST':'GET',url:self+path,headers:headers(user),...(payload?{payload}:{})});
     const group=(user:Actor,title:string)=>post('church_small_group',title,{leaderUserId:user.id});
     check(await group(outsider,'Foreign leader'),404);
+    const lookup='/coordinator/leader-lookup';
+    check(await api(a,lookup,{email:a.email}),403);
+    check(await api(outsider,lookup,{email:a.email}),403);
+    check(await api(owner,lookup,{email:outsider.email}),404);
+    const leader=check(await api(owner,lookup,{email:a.email.toUpperCase()}),200);
+    assert.equal(leader.userId,a.id);assert.ok(leader.membershipId);assert.ok(leader.name);
+    assert.doesNotMatch(JSON.stringify(leader),/@/);
+
     const primary=check(await group(a,'Synthetic Group A'),201),other=check(await group(b,'Synthetic Group B'),201);
     const person=check(await post('volunteer','Synthetic A Member',{team:'Fixture',roleNotes:'Private roster note'}),201);
     const alternate=check(await post('volunteer','Synthetic B Member',{team:'Fixture',roleNotes:'Private other note'}),201);
