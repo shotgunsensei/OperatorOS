@@ -4303,3 +4303,29 @@ test('mobile worker finishes observed activity then opens actual completion with
  expect(posts).toBe(1);expect(patches).toBe(0);expect(records.find(r=>r.id===id)).toEqual(visit);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',id='target-dispatch-visit',primary='primary-q',backup='backup-q';
+ const qual=(id:string,title:string,workerId:string)=>row(id,'worker_qualification',title,'qualified',{workerId,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=row(id,'service_booking','Current customer visit','booked',{petId:'pet-a',date,startTime:'14:00',duration:30,staff:'Original worker',workerQualificationId:primary,serviceType:'walking',location:'Studio'});
+ const stale=row('stale-visit','service_booking','Different revised visit','booked',{...visit.data,startTime:'16:00'});
+ const incident=row('exact-dispatch','visit_dispatch','Actual worker delay','open',{visitId:id,originalBookingVersion:1,originalQualificationId:primary,originalWorkerId:'worker-a',originalStaff:'Original worker',visitDate:date,visitTime:'14:00',incident:'late',incidentNote:'Exact delay evidence'});
+ const old=row('old-dispatch','visit_dispatch','Historical report','open',{...incident.data,visitId:stale.id,originalBookingVersion:2,visitTime:'16:00',incidentNote:'Historical evidence'});
+ const records=[qual(primary,'Original worker','worker-a'),qual(backup,'Backup worker','worker-b'),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),visit,stale,incident,old];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='PATCH'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ await expect(workday.getByRole('button',{name:'Resolve current dispatch incident: Current customer visit'})).toBeVisible();
+ await expect(workday.getByRole('button',{name:'Resolve current dispatch incident: Different revised visit'})).toHaveCount(0);
+ await workday.getByRole('button',{name:'Resolve current dispatch incident: Current customer visit'}).click();
+ const card=page.getByRole('article',{name:date+' dispatch'}).filter({hasText:'Exact delay evidence'});
+ await expect(card).toBeFocused();
+ await card.getByLabel('Backup worker').selectOption(backup);await card.getByLabel('Decision reason').fill('Backup confirmed available');
+ await card.getByRole('button',{name:'Record dispatch decision'}).click();
+ await expect(card).toContainText('Reassigned to Backup worker');await expect(card.getByRole('button',{name:'Open exact reassigned appointment'})).toBeEnabled();
+ await card.getByRole('button',{name:'Open exact reassigned appointment'}).click();
+ const current=agenda.getByRole('article',{name:visit.title});await expect(current).toBeFocused();await expect(current).toContainText('Backup worker');
+ expect(writes).toEqual([{expectedVersion:1,status:'reassigned',data:{resolutionNote:'Backup confirmed available',replacementQualificationId:backup}}]);
+ expect(records.find(r=>r.id===id)?.version).toBe(2);expect(records.find(r=>r.id===stale.id)?.version).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

@@ -51,6 +51,20 @@ function exactReassignedPackage(incident:Row,records:Row[]){
   if(packages.length===1&&Number.isSafeInteger(packages[0].version)&&packages[0].version>0)return {visit,pack:packages[0]};
 }
 
+// A resolved dispatch may lead to the exact new appointment, but never to
+// a similarly named worker or a booking subsequently changed by another action.
+export function exactDispatchReassignedVisit(incident:Row,records:Row[]){
+ if(incident.kind!=='visit_dispatch'||incident.status!=='reassigned'||typeof incident.data.replacementWorkerId!=='string'||
+   typeof incident.data.replacementQualificationId!=='string'||!Number.isSafeInteger(incident.data.reassignedBookingVersion)||
+   !Number.isSafeInteger(incident.data.originalBookingVersion)||Number(incident.data.reassignedBookingVersion)!==Number(incident.data.originalBookingVersion)+1)return;
+ const matches=records.filter(r=>r.tenantId===incident.tenantId&&r.kind==='service_booking'&&r.id===incident.data.visitId),visit=matches[0];
+ if(matches.length!==1||visit.status!=='booked'||visit.version!==incident.data.reassignedBookingVersion||
+   visit.data.workerQualificationId!==incident.data.replacementQualificationId||visit.data.date!==incident.data.visitDate||
+   visit.data.startTime!==incident.data.visitTime)return;
+ const workers=records.filter(r=>r.tenantId===incident.tenantId&&r.kind==='worker_qualification'&&r.id===incident.data.replacementQualificationId);
+ if(workers.length!==1||workers[0].data.workerId!==incident.data.replacementWorkerId)return;
+ return visit;
+}
 function DispatchPackageReview({incident,store,ready}:{incident:Row;store:Store;ready:boolean}){
   const [expanded,setExpanded]=useState(false);
   const exact=exactReassignedPackage(incident,store.records);
@@ -75,7 +89,7 @@ function savedDecision(record:Row,attempt:DecisionAttempt){
     record.data.replacementQualificationId===attempt.replacementQualificationId;
 }
 
-function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(attempt:DecisionAttempt)=>void}){
+function DispatchDecision({incident,workers,store,ready,onUnconfirmed,onConfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(attempt:DecisionAttempt)=>void;onConfirmed:(saved:Row)=>void}){
   const [selectedDecision,setDecision]=useState('reassigned');
   const pending=useRef(false);
   const visits=store.records.filter(row=>row.kind==='service_booking'&&row.tenantId===incident.tenantId&&row.id===incident.data.visitId);
@@ -96,7 +110,8 @@ function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident
     const attempt:DecisionAttempt={incident,decision,resolutionNote,replacementQualificationId};
     pending.current=true;
     try {
-      await store.update(incident,{status:decision,data:{resolutionNote,replacementQualificationId}},saved=>savedDecision(saved,attempt));
+      const saved=await store.update(incident,{status:decision,data:{resolutionNote,replacementQualificationId}},saved=>savedDecision(saved,attempt));
+      if(getActiveTenantId()===incident.tenantId)onConfirmed(saved);
       store.reload();
     } catch { if(getActiveTenantId()===incident.tenantId)onUnconfirmed(attempt); }
     finally {pending.current=false;}
@@ -157,12 +172,13 @@ export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;read
   </div>;
 }
 
-export const PetVisitDispatch=forwardRef<PetDispatchHandle,{store:Store;canWrite:boolean;ready:boolean}>(
-function PetVisitDispatch({store,canWrite,ready},ref){
+export const PetVisitDispatch=forwardRef<PetDispatchHandle,{store:Store;canWrite:boolean;ready:boolean;onOpenVisit?:(incident:Row)=>void;visitNavigationReady?:boolean}>(
+function PetVisitDispatch({store,canWrite,ready,onOpenVisit,visitNavigationReady=false},ref){
   const [adding,setAdding]=useState(false),[selection,setSelection]=useState('');
   const [expanded,setExpanded]=useState(false);
   const [filter,setFilter]=useState<'all'|'open'|'closed'>('all');
   const [focusTarget,setFocusTarget]=useState<CoverageDispatchTarget|null>(null);
+  const [decisionFocus,setDecisionFocus]=useState<{tenantId:string;id:string;version:number}|null>(null);
   const [recovery,setRecovery]=useState<(DecisionAttempt&{checking:boolean})|null>(null);
   const detail=useRef<HTMLDetailsElement>(null),cards=useRef(new Map<string,HTMLElement>());
   useImperativeHandle(ref,()=>({reviewCoverageIncident(target){
@@ -181,6 +197,13 @@ function PetVisitDispatch({store,canWrite,ready},ref){
     const exact=exactOpenCoverageIncident(store.records,focusTarget);
     if(exact)cards.current.get(exact.id)?.focus();
   },[focusTarget,ready,canWrite,store.canManage,store.error,store.refreshRequired,store.records]);
+  useEffect(()=>{
+    if(!decisionFocus||!ready||store.loading||store.working)return;
+    setDecisionFocus(null);
+    if(!store.canManage||store.refreshRequired||store.error||getActiveTenantId()!==decisionFocus.tenantId)return;
+    const exact=store.records.find(r=>r.tenantId===decisionFocus.tenantId&&r.kind==='visit_dispatch'&&r.id===decisionFocus.id&&r.version===decisionFocus.version&&r.status!=='open');
+    if(exact)cards.current.get(exact.id)?.focus();
+  },[decisionFocus,ready,store.loading,store.working,store.canManage,store.refreshRequired,store.error,store.records]);
   // A failed response is not evidence of a failed write. Keep only the exact record key
   // in this mounted organization; use a fresh authorized read, never a blind write retry.
   if(!store.canManage&&(!recovery?.checking||!store.loading&&!store.error))return null;
@@ -266,10 +289,13 @@ function PetVisitDispatch({store,canWrite,ready},ref){
       <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
       <p style={css.quiet}>{incident.data.incidentNote}</p>
       {incident.status==='reassigned'&&<p role="status">Reassigned to {incident.data.replacementStaff}</p>}
+      {incident.status==='reassigned'&&onOpenVisit&&exactDispatchReassignedVisit(incident,store.records)&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!ready||!visitNavigationReady||!canWrite||!store.canManage||store.refreshRequired||!!store.error||!!recovery} onClick={()=>{
+        if(getActiveTenantId()===incident.tenantId&&exactDispatchReassignedVisit(incident,store.records))onOpenVisit(incident);
+      }}>Open exact reassigned appointment</button>}
       {incident.status==='reassigned'&&<DispatchPackageReview incident={incident} store={store} ready={ready}/>}
       {incident.status==='closed_no_change'&&<p>Closed without changing visit.</p>}
       {incident.status!=='open'&&<p style={css.quiet}>{incident.data.resolutionNote}</p>}
-      {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready&&!store.refreshRequired&&!recovery} onUnconfirmed={attempt=>setRecovery({...attempt,checking:false})}/>}
+      {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready&&!store.refreshRequired&&!recovery} onUnconfirmed={attempt=>setRecovery({...attempt,checking:false})} onConfirmed={saved=>{setFilter('all');setDecisionFocus({tenantId:saved.tenantId,id:saved.id,version:saved.version});}}/>}
     </article>)}
   </details>}
   </>;
