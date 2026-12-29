@@ -29,6 +29,8 @@ const css = {
   row: { padding: '10px 0', borderBottom: '1px solid ' + semantic.border, display: 'grid', gap: 7 },
 } satisfies Record<string, CSSProperties>;
 
+const deskButton={...buttonStyles.secondary,minHeight:48,border:'1px solid #6d7c87',background:'#233341',color:'#f5f8fb',fontWeight:750,whiteSpace:'normal'} satisfies CSSProperties;
+const deskActive={...deskButton,background:'#ffbf6b',color:'#17202a',border:'1px solid #d89443'} satisfies CSSProperties;
 const eventName: Record<string, string> = { planned: 'Planned', prepping: 'In prep', serving: 'Serving', closed: 'Closed', cancelled: 'Cancelled' };
 const prepName: Record<string, string> = { pending: 'To prep', blocked: 'Blocked', ready: 'Packed and ready' };
 const text = (data: FormData, key: string) => String(data.get(key) ?? '').trim();
@@ -176,19 +178,20 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         .ft-new-stop input,.ft-new-stop textarea { font-size: 16px }
       }
     `}</style>
-    <header style={css.panel}>
-      <div style={css.pills}>
-        <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
-        <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span>
-        <button type="button" style={{...buttonStyles.primary,minHeight:46}} aria-expanded={registerOpen}
+    <header style={{...css.panel,color:'#f5f8fb',border:'1px solid #52616d',borderTop:'3px solid #ffbf6b',background:'linear-gradient(90deg,#0b131df5,#101a24cc),url(/app-brand/food-truck-ops-hero.webp) center/cover'}}>
+      <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}><span aria-hidden="true" style={{width:48,height:48,flexShrink:0,background:"url(/app-brand/food-truck-ops-mark.svg) center/contain no-repeat"}}/><div style={{minWidth:0}}><small style={{color:'#ffbf6b',fontWeight:900,letterSpacing:'.12em'}}>FOOD TRUCK OPS / CREW WORKSPACE</small><h2 style={{margin:'4px 0',fontSize:'clamp(24px,4vw,36px)'}}>{registerOpen?'Counter service':kitchenOpen?'Kitchen service':desk==='catering'?'Private catering':'Today’s run sheet'}</h2><p style={{margin:0}}>Choose the native work area for this shift.</p></div></div>
+      <div style={css.pills}>{loading?<span style={css.chip}>Checking stops</span>:error?<span style={css.chip}>Stop status unavailable</span>:<><span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
+        <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span></>}</div>
+      <div role="group" aria-label="Food truck work areas" style={{...css.fields,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,125px),1fr))'}}>
+        <button type="button" style={registerOpen?deskActive:deskButton} aria-expanded={registerOpen}
           onClick={()=>{setRegisterFocus(undefined);setDesk(registerOpen?'schedule':'register');}}>{registerOpen?'Back to stop schedule':'Open register'}</button>
-        {canWrite && <button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={kitchenOpen}
+        {canWrite && <button type="button" style={kitchenOpen?deskActive:deskButton} aria-expanded={kitchenOpen}
           onClick={()=>{setKitchenFocus(undefined);setDesk(kitchenOpen?'schedule':'kitchen');}}>{kitchenOpen?'Close kitchen':'Open kitchen'}</button>}
-        {canWrite&&store.canManage&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={desk==='catering'}
+        {canWrite&&store.canManage&&<button type="button" style={desk==='catering'?deskActive:deskButton} aria-expanded={desk==='catering'}
           onClick={()=>setDesk(desk==='catering'?'schedule':'catering')}>{desk==='catering'?'Close catering':'Open private catering'}</button>}
-        {((registerOpen&&registerFocus)||(kitchenOpen&&kitchenFocus))&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} onClick={()=>setDesk('schedule')}>Back to shift workboard</button>}
-        {desk==='schedule' && canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
+        {((registerOpen&&registerFocus)||(kitchenOpen&&kitchenFocus))&&<button type="button" style={deskButton} onClick={()=>setDesk('schedule')}>Back to shift workboard</button>}
+        {desk==='schedule' && canWrite && <button type="button" style={newStop?deskActive:deskButton} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
+        <button type="button" style={deskButton} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
 
