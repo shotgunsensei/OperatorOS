@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError,warrantyProofReturnCommand,returnWarrantyProof,readWarrantyProofReturn} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -129,6 +129,14 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
       if(e instanceof WarrantyServiceError)return failure(reply,e);
       return reply.code(500).send({code:'PERMIT_WARRANTY_RESOLUTION_UNAVAILABLE',error:'The exact callback resolution could not be recorded.'});
     }
+  });
+  app.post(base+'/:id/return-proof',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent repair proof return unavailable.'});const p=visit.safeParse(r.params),c=warrantyProofReturnCommand.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{const {id,...parent}=p.data;return await returnWarrantyProof(scope(r,parent),id,c.data);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/return-proof/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent repair proof return unavailable.'});const p=visit.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{const {id,requestId,...parent}=p.data;return await readWarrantyProofReturn(scope(r,parent),id,requestId);}catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/handback-review',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
     const p=visit.safeParse(r.params),c=holdCommand.safeParse(r.body);
