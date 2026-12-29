@@ -42,6 +42,18 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   check(await call(manager,'POST',internal+'/owner-lookup',{email:portal.email}),404);
   check(await call(portal,'POST',internal+'/owner-lookup',{email:staff.email}),403);
   const today=new Date().toISOString().slice(0,10),due=new Date(Date.now()-2*86400000).toISOString().slice(0,10);
+  const intakeUnitTwo=await create('unit','Synthetic second location',{propertyName:'Synthetic association',unitCode:'INTAKE-02'});
+  const intakeBatchCommand={requestId:randomUUID(),units:[{unitId:unit.id,unitVersion:unit.version},{unitId:intakeUnitTwo.id,unitVersion:intakeUnitTwo.version}],title:'Synthetic shared grounds problem',category:'grounds',priority:'standard',description:'Fictional observed grounds issue at both locations.',dueDate:today,observedEachConfirmed:true};
+  check(await call(staff,'POST',internal+'/intake-batch',intakeBatchCommand),404);
+  check(await call(portal,'POST',internal+'/intake-batch',intakeBatchCommand),403);
+  check(await call(manager,'POST',internal+'/intake-batch',{...intakeBatchCommand,units:[intakeBatchCommand.units[0],{...intakeBatchCommand.units[1],unitVersion:99}]}),404);
+  const intakeCohort=check(await call(manager,'POST',internal+'/intake-batch',intakeBatchCommand),201).receipt;
+  assert.equal(intakeCohort.orders.length,2);assert.notEqual(intakeCohort.orders[0].workId,intakeCohort.orders[1].workId);
+  assert.deepEqual(check(await call(manager,'POST',internal+'/intake-batch',intakeBatchCommand),200).receipt,intakeCohort);
+  check(await call(manager,'POST',internal+'/intake-batch',{...intakeBatchCommand,requestId:randomUUID()}),409);
+  check(await call(reviewer,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),404);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),200).receipt,intakeCohort);
+  for(const order of intakeCohort.orders){const [currentOrder]=await db.select().from(items).where(eq(items.id,order.workId));assert.equal(currentOrder.data.unitId,order.unitId);assert.equal(currentOrder.status,'reported');assert.equal(currentOrder.data.assignee,null);assert.equal(currentOrder.data.resolution,null);}
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;
