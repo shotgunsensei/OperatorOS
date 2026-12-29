@@ -1681,6 +1681,50 @@ async function saveNotificationPreferences(request: FastifyRequest, reply: Fasti
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+// Internal relationship history, without merging tickets or changing requester state.
+const relationId=z.string().uuid(),relationVersion=z.number().int().positive().max(2147483646),relationType=z.enum(['same_incident','related_work']);
+const relationPin=z.object({sourceVersion:relationVersion,peerId:relationId,peerVersion:relationVersion,commandId:relationId,confirmed:z.literal(true)}).strict();
+const relationCommand=z.discriminatedUnion('action',[relationPin.extend({action:z.literal('link'),relationship:relationType}).strict(),relationPin.extend({action:z.literal('release'),linkId:relationId}).strict()]);
+const relationStored=z.object({action:z.enum(['link','release']),commandId:relationId,linkId:relationId,sourceId:relationId,sourceVersion:relationVersion,peerId:relationId,peerVersion:relationVersion,relationship:relationType,recordedAt:z.string().datetime()}).strict();
+const relationEvent='related_ticket_evidence';
+async function exactTicketRelationship(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');const {id}=request.params as {id:string},t=tenant(request),actor=user(request),parsed=write?relationCommand.safeParse(request.body):null,q=request.query as Record<string,unknown>;
+ if(!relationId.safeParse(id).success||write&&(!parsed?.success||Object.keys(q).length)||!write&&(!z.object({version:z.coerce.number().int().positive().max(2147483646)}).strict().safeParse(q).success))return reply.code(400).send({error:'Review exact current tickets.'});
+ const cmd=parsed?.success?parsed.data:null,expected=cmd?.sourceVersion??Number(q.version);
+ const conflict=(msg='The exact related ticket evidence changed. Reopen both tickets.')=>new PulseDeskServiceDeskError(msg,'PULSEDESK_VERSION_CONFLICT','sourceVersion',409);
+ const out=await db.transaction(async tx=>{
+  const members=await tx.execute<{role:string}>(sql`select m.role from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${actor} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null for share of m,u`);
+  await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${actor} and mod.slug='pulsedesk' for share of a`);
+  const access=await resolveTenantModuleAccess(actor,t,'pulsedesk');if(members.rows.length!==1||!access.hasAccess||access.viaPlatformRole||!['manager','user'].includes(access.accessLevel))return null;
+  const manager=['owner','admin'].includes(members.rows[0].role)||access.accessLevel==='manager';
+  if(cmd){if(cmd.peerId===id)throw conflict('A ticket cannot be related to itself.');await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'pulsedesk:ticket-relation:'+t},0))`);}
+  const sourceRows=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),inArray(pulsedeskRequests.id,cmd?[id,cmd.peerId]:[id]))).orderBy(asc(pulsedeskRequests.id)).for(cmd?'update':'share');
+  const source=sourceRows.find(r=>r.id===id);if(!source||source.archivedAt)return null;
+  const eventScope=and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.visibility,'internal'),eq(pulsedeskRequestEvents.eventType,'updated'),sql`${pulsedeskRequestEvents.metadata}->>'kind'=${relationEvent}`);
+  const raw=await tx.select().from(pulsedeskRequestEvents).where(eventScope).limit(41).for('share');if(raw.length>40)throw conflict('Too much relationship history. Individual manager review is required.');
+  const read=async(event:typeof pulsedeskRequestEvents.$inferSelect)=>{const d=relationStored.safeParse(event.metadata?.receipt);if(!d.success||d.data.sourceId===d.data.peerId||![d.data.sourceId,d.data.peerId].includes(id))throw conflict();const other=d.data.sourceId===id?d.data.peerId:d.data.sourceId;
+   const mirror=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,other),eq(pulsedeskRequestEvents.visibility,'internal'),eq(pulsedeskRequestEvents.eventType,'updated'),sql`${pulsedeskRequestEvents.metadata}->>'kind'=${relationEvent}`,sql`${pulsedeskRequestEvents.metadata}->'receipt'->>'commandId'=${d.data.commandId}`)).limit(2).for('share');
+   const m=relationStored.safeParse(mirror[0]?.metadata?.receipt);if(mirror.length!==1||!m.success||JSON.stringify(m.data)!==JSON.stringify(d.data)||mirror[0].actorUserId!==event.actorUserId)throw conflict();return {event,d:d.data,other};};
+  const records=[];for(const e of raw)records.push(await read(e));if(new Set(records.map(r=>r.d.commandId)).size!==records.length)throw conflict();
+  const links=records.filter(x=>x.d.action==='link'),releases=records.filter(x=>x.d.action==='release');
+  if(links.some(x=>x.d.linkId!==x.d.commandId)||releases.some(x=>!links.some(y=>y.d.linkId===x.d.linkId&&y.other===x.other&&y.d.relationship===x.d.relationship&&y.d.recordedAt<=x.d.recordedAt))||new Set(releases.map(x=>x.d.linkId)).size!==releases.length)throw conflict();
+  const active=links.filter(x=>!releases.some(y=>y.d.linkId===x.d.linkId));if(new Set(active.map(x=>x.other)).size!==active.length)throw conflict();
+  if(cmd){const prior=records.find(x=>x.d.commandId===cmd.commandId);if(prior){if(prior.event.actorUserId!==actor||prior.d.sourceId!==id||prior.d.peerId!==cmd.peerId||prior.d.sourceVersion!==cmd.sourceVersion||prior.d.peerVersion!==cmd.peerVersion||prior.d.action!==cmd.action||cmd.action==='link'&&prior.d.relationship!==cmd.relationship||cmd.action==='release'&&prior.d.linkId!==cmd.linkId)throw conflict();}
+   else{const duplicate=await tx.select({id:pulsedeskRequestEvents.id}).from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'kind'=${relationEvent}`,sql`${pulsedeskRequestEvents.metadata}->'receipt'->>'commandId'=${cmd.commandId}`)).limit(1);if(duplicate.length)throw conflict();
+    const peer=sourceRows.find(r=>r.id===cmd.peerId);if(!peer||peer.archivedAt||source.version!==expected||peer.version!==cmd.peerVersion||raw.length>=40)throw conflict();
+    const peerHistory=await tx.select({id:pulsedeskRequestEvents.id,metadata:pulsedeskRequestEvents.metadata}).from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,peer.id),eq(pulsedeskRequestEvents.visibility,'internal'),eq(pulsedeskRequestEvents.eventType,'updated'),sql`${pulsedeskRequestEvents.metadata}->>'kind'=${relationEvent}`)).limit(41);
+    const peerFacts=peerHistory.map(e=>relationStored.safeParse(e.metadata?.receipt));if(peerFacts.some(x=>!x.success))throw conflict();const peerActive=peerFacts.filter(x=>x.success&&x.data.action==='link').length-peerFacts.filter(x=>x.success&&x.data.action==='release').length;if(peerActive<0)throw conflict();
+    const previous=active.find(r=>r.other===peer.id);if(cmd.action==='link'&&(raw.length+active.length+2>40||peerHistory.length+peerActive+2>40||previous||['resolved','closed'].includes(source.status)||['resolved','closed'].includes(peer.status))||cmd.action==='release'&&(peerHistory.length>=40||!previous||previous.d.linkId!==cmd.linkId||previous.event.actorUserId!==actor&&!manager))throw conflict();
+    const d=relationStored.parse({action:cmd.action,commandId:cmd.commandId,linkId:cmd.action==='link'?cmd.commandId:cmd.linkId,sourceId:id,sourceVersion:source.version,peerId:peer.id,peerVersion:peer.version,relationship:cmd.action==='link'?cmd.relationship:previous!.d.relationship,recordedAt:new Date().toISOString()});
+    const events=await tx.insert(pulsedeskRequestEvents).values([source,peer].map(ticket=>({tenantId:t,requestId:ticket.id,actorUserId:actor,eventType:'updated' as const,visibility:'internal' as const,metadata:{kind:relationEvent,receipt:d}}))).returning();const event=events.find(e=>e.requestId===id)!;const row={event,d,other:peer.id};records.push(row);if(cmd.action==='link')links.push(row);else releases.push(row);
+    await audit(tx,{tenantId:t,userId:actor,action:cmd.action==='link'?'related_ticket_linked':'related_ticket_released',entityType:'ticket',entityId:id,metadata:{commandId:cmd.commandId,linkId:d.linkId}});
+   }
+  }else if(source.version!==expected)throw conflict();
+  const views=[];for(const link of links){const [peer]=await tx.select({id:pulsedeskRequests.id,number:pulsedeskRequests.number,status:pulsedeskRequests.status,version:pulsedeskRequests.version,archivedAt:pulsedeskRequests.archivedAt}).from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,link.other))).limit(1);if(!peer)throw conflict();const release=releases.find(r=>r.d.linkId===link.d.linkId);views.push({linkId:link.d.linkId,peerId:peer.id,peerHumanId:pulseDeskHumanId(peer.number),peerVersion:peer.version,peerStatus:peer.status,peerArchived:!!peer.archivedAt,relationship:link.d.relationship,recordedAt:link.d.recordedAt,releasedAt:release?.d.recordedAt??null,canRelease:!release&&!peer.archivedAt&&(link.event.actorUserId===actor||manager),linkCommandId:link.event.actorUserId===actor?link.d.commandId:null,releaseCommandId:release?.event.actorUserId===actor?release.d.commandId:null});}
+  return {tenantId:t,ticketId:id,currentVersion:source.version,links:views};
+ });return out?reply.send(out):notFound(reply,'ticket');
+}
+
 const bulkRouteId=z.string().uuid(),bulkRouteVersion=z.number().int().positive().max(2147483646);
 const bulkRouteFields=z.object({assignedToUserId:bulkRouteId.nullable(),queueId:bulkRouteId.nullable(),teamId:bulkRouteId.nullable()}).strict();
 const bulkRoutePin=z.object({id:bulkRouteId,expectedVersion:bulkRouteVersion}).strict();
@@ -1851,6 +1895,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
   app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
+  app.get('/v1/modules/pulsedesk/tickets/:id/relationships',{preHandler:internalGuards},async(req,reply)=>{try{return await exactTicketRelationship(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/:id/relationships',{preHandler:internalGuards,bodyLimit:2048},async(req,reply)=>{try{return await exactTicketRelationship(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id/escalation-clearance',{preHandler:managerGuards},async(req,reply)=>{try{return await managerEscalationClearance(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/escalation-clearance',{preHandler:managerGuards,bodyLimit:1024},async(req,reply)=>{try{return await managerEscalationClearance(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id/assigned-decision',{preHandler:internalGuards},async(req,reply)=>{try{return await assignedOperatorDecision(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
