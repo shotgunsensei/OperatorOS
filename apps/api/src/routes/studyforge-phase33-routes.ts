@@ -575,6 +575,36 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply,error); }
   });
 
+  // Exact empty-folder retirement preserves every saved study set and history.
+  app.post(`${base}/folders/:id/empty-retirement`, {preHandler:writeGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    try{
+      const input=body(request),tenantId=tenant(request),userId=actor(request),id=identifier(request);
+      if(input.confirmEmptyRetirement!==true||Object.keys(input).some(key=>!['expectedVersion','confirmEmptyRetirement'].includes(key)))throw new InputError('Explicit empty-folder retirement confirmation is required');
+      const expected=integer(input.expectedVersion,'expectedVersion',1,2_147_483_646);
+      const saved=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        const result=await tx.execute(sql`UPDATE studyforge_folders f SET deleted_at=NOW(),updated_at=NOW(),version=version+1
+          WHERE f.tenant_id=${tenantId} AND f.user_id=${userId} AND f.id=${id} AND f.deleted_at IS NULL AND f.version=${expected}
+          AND NOT EXISTS(SELECT 1 FROM studyforge_study_sets s WHERE s.tenant_id=f.tenant_id AND s.user_id=f.user_id AND s.folder_id=f.id)
+          RETURNING id,version,name,color`);
+        return result.rows[0];
+      });
+      if(!saved)throw new InputError('Folder contains saved sets, changed, or cannot be retired','STUDYFORGE_FOLDER_CONFLICT',409);
+      return {...camel(saved),retiredEmpty:true};
+    }catch(error){return failure(reply,error);}
+  });
+  app.get(`${base}/folders/:id/empty-retirement`,{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    try {
+      const result=await db.execute(sql`SELECT f.id,f.version,f.name,f.color FROM studyforge_folders f
+        WHERE f.tenant_id=${tenant(request)} AND f.user_id=${actor(request)} AND f.id=${identifier(request)} AND f.deleted_at IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM studyforge_study_sets s WHERE s.tenant_id=f.tenant_id AND s.user_id=f.user_id AND s.folder_id=f.id)`);
+      if(!result.rows[0])throw new InputError('No empty retired folder found','STUDYFORGE_FOLDER_NOT_FOUND',404);
+      return {...camel(result.rows[0]),retiredEmpty:true};
+    }catch(error){return failure(reply,error);}
+  });
+
   app.delete(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const tenantId = tenant(request), userId = actor(request), id = identifier(request);
     const removed = await db.transaction(async (tx) => {
