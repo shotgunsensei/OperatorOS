@@ -4,7 +4,7 @@ import { and,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
-import { requireTenantMember } from '../lib/tenant-auth.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { churchScope } from '../lib/industry/church-service-handoff.js';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
@@ -41,7 +41,7 @@ async function linked(tx:Tx,a:Actor){
   return {linkId:links[0].id,linkVersion:links[0].version,volunteerId};
 }
 type Link=Awaited<ReturnType<typeof linked>>;
-async function blocks(tx:Tx,a:Actor,link:Link){
+async function blocks(tx:Tx,a:Actor,link:Pick<Link,'volunteerId'>){
   const active=await tx.select().from(items).where(and(...churchScope(a.tenantId,blockKind),eq(items.status,'blocked'),
     eq(field('volunteerId'),link.volunteerId))).limit(101);
   if(active.length>100)throw conflict('Ask a roster manager to review the availability history limit.');
@@ -61,7 +61,7 @@ async function evidence(tx:Tx,a:Actor,link:Link,values:Row['data']){
     itemType:'industry_v1:'+receiptKind,title:'Private volunteer availability receipt',status:'recorded',data:{...values,linkId:link.linkId}}).returning();
   return receipt(row);
 }
-async function dutyConflicts(tx:Tx,a:Actor,link:Link,windows:{from:string;through:string}[]){
+async function dutyConflicts(tx:Tx,a:Actor,link:Pick<Link,'volunteerId'>,windows:{from:string;through:string}[]){
   const planned=tx.select({id:items.id}).from(items).where(and(...churchScope(a.tenantId,'service'),eq(items.status,'planned')));
   const coverage=await tx.select().from(items).where(and(...churchScope(a.tenantId,'coverage'),
     eq(field('volunteerId'),link.volunteerId),inArray(items.status,['assigned','confirmed']),
@@ -131,7 +131,7 @@ async function batchReceipt(tx:Tx,a:Actor,link:Awaited<ReturnType<typeof exactLi
  }
  return {id:row.id,requestId:d.requestId,digest:d.digest,dates:d.dates,entries};
 }
-export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance){
+export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
   const opts={preHandler:[requireTenantMember],bodyLimit:4096,
     onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
   async function who(request:unknown){
@@ -146,6 +146,50 @@ export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance){
     if(error instanceof z.ZodError)return reply.code(400).send({error:'Check the exact availability dates or decision.'});
     return reply.code(503).send({error:'Private availability could not be verified. Check your saved dates before retrying.'});
   }
+  // Coordinator may record an exact existing volunteer's reported recurring
+  // unavailable dates. This never changes linked identities or duties.
+  const managerBase='/v1/modules/'+slug+'/industry-operations/roster-availability';
+  const managerOpts={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  const managerKind='church_coordinator_availability_batch';
+  const managerPlan=batchDates.extend({volunteerId:uuid,volunteerVersion:version}).strict();
+  const managerConfirm=managerPlan.extend({digest:z.string().regex(/^[0-9a-f]{64}$/),requestId:uuid,confirmed:z.literal(true)}).strict();
+  async function managerWho(req:unknown){const ctx=req as {authTokenFingerprint?:string;tenantContext:{status:string;membershipRole?:string}};
+    if(!hasManagerAccess(req))throw new Refusal(403,'A Church Ops manager must record coordinator availability.');
+    if(!ctx.authTokenFingerprint||ctx.tenantContext.status!=='active'||!['owner','admin','member'].includes(ctx.tenantContext.membershipRole??''))throw missing();
+    return who(req);
+  }
+  async function managerMembership(tx:Tx,a:Actor){const members=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),
+    inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+    if(members.length!==1)throw missing();return members[0].id;
+  }
+  async function managerReview(tx:Tx,a:Actor,input:z.infer<typeof managerPlan>,membershipId:string){
+    const [roster]=await tx.select().from(items).where(and(...churchScope(a.tenantId,'volunteer'),eq(items.id,input.volunteerId),eq(items.status,'active'))).limit(1);
+    if(!roster)throw missing();if(roster.version!==input.volunteerVersion)throw conflict('Review the current roster entry.');
+    const days=[...input.dates].sort(),today=new Date().toISOString().slice(0,10);
+    if(days[0]<today||(Date.parse(days.at(-1)!)-Date.parse(days[0]))/86400000>=90)throw conflict('Choose future dates within 90 calendar days.');
+    const current=await blocks(tx,a,input);if(current.length+days.length>100||current.some(r=>days.some(d=>String(r.data.from)<=d&&String(r.data.through)>=d)))throw conflict('Selected dates overlap an existing availability block or the active limit.');
+    const duties=await dutyConflicts(tx,a,input,days.map(d=>({from:d,through:d})));
+    const basis={volunteerId:roster.id,volunteerVersion:roster.version,dates:days,conflicts:duties};
+    return {...basis,digest:digest([a.tenantId,a.userId,membershipId,basis,current.map(r=>[r.id,r.version])])};
+  }
+  app.post(managerBase+'/review',managerOpts,async(req,reply)=>{try{
+    const a=await managerWho(req),input=managerPlan.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);return managerReview(tx,a,input,await managerMembership(tx,a));});
+  }catch(e){return fail(reply,e);}});
+  app.post(managerBase+'/confirm',managerOpts,async(req,reply)=>{try{
+    const a=await managerWho(req),p=managerConfirm.parse(req.body);
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const m=await managerMembership(tx,a),hash=digest(p);
+      const known=await tx.select().from(items).where(and(...churchScope(a.tenantId,managerKind),eq(field('requestId'),p.requestId))).limit(2);
+      if(known.length){if(known.length!==1||known[0].createdByUserId!==a.userId||known[0].data.membershipId!==m||known[0].data.hash!==hash)throw conflict('Exact coordinator request changed.');return JSON.parse(String(known[0].data.result));}
+      const v=await managerReview(tx,a,p,m);if(v.digest!==p.digest)throw conflict('Roster, unavailable days or duties changed. Review again.');
+      const rows=await tx.insert(items).values(v.dates.map(d=>({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+blockKind,createdByUserId:a.userId,title:'Volunteer unavailable',status:'blocked',data:{volunteerId:p.volunteerId,from:d,through:d}}))).returning();
+      if(rows.length!==v.dates.length)throw conflict('Could not verify all coordinator dates.');
+      const result={volunteerId:p.volunteerId,volunteerVersion:p.volunteerVersion,requestId:p.requestId,entries:rows.map(row=>({id:row.id,date:row.data.from,version:row.version}))};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+managerKind,createdByUserId:a.userId,title:'Reviewed coordinator availability dates',status:'recorded',data:{requestId:p.requestId,membershipId:m,hash,result:JSON.stringify(result)}});
+      return result;
+    });
+  }catch(e){return fail(reply,e);}});
   app.get(base,opts,async(request,reply)=>{
     try{
       const a=await who(request);
