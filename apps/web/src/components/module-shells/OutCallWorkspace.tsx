@@ -39,6 +39,11 @@ const button: React.CSSProperties = {
   color: '#fff', fontWeight: 700, cursor: 'pointer',
 };
 const outCallLink = '#c4b5fd';
+const privateProfilePresets=[
+  {name:'Personal break',message:'This is your scheduled personal reminder. Take a few minutes for yourself if you need a break.'},
+  {name:'Step outside',message:'This is your personal reminder to step outside for a little fresh air when you are ready.'},
+  {name:'Time check',message:'This is your scheduled time check. Review your plans and decide what you need to do next.'}
+] as const;
 
 function outCallTabStorage():Storage|null {
   try{return window.sessionStorage;}catch{return null;}
@@ -60,6 +65,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [verificationOrigin,setVerificationOrigin]=useState<'requested'|'existing'|null>(null);
   const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
+  const [pendingProfile,setPendingProfile]=useState<{tenantId:string;userId:string;name:string;message:string}|null>(null);
   const [editingProfileId, setEditingProfileId] = useState('');
   const [profileReview,setProfileReview]=useState<ProfileReview>();
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
@@ -91,7 +97,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       latestSettings.current=next.settings;
       const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
       if(ownerKey!==pendingOwnerKey.current){
-        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});
+        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});setPendingProfile(null);
         setOlderCalls([]);setOlderHasMore(null);setUncheckedCancellation(null);confirmedCancellations.current.clear();
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
@@ -263,6 +269,33 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       setProfile({name:data.profile.name,message:data.profile.message});
     },'Current profile reviewed. No call or trigger was changed.');
   }
+  async function recoverNewProfile(draft:{tenantId:string;userId:string;name:string;message:string}){
+    const owner=pendingOwnerKey.current;
+    const fresh=await moduleShellApi.outcall.workspace() as Workspace;
+    if(!owner||getActiveTenantId()!==draft.tenantId||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==draft.userId||fresh.settings?.tenantId!==draft.tenantId||fresh.settings?.userId!==draft.userId)throw Error('Reopen the correct owner workspace before checking this draft.');
+    const matches=fresh.profiles.filter(p=>p.tenantId===draft.tenantId&&p.userId===draft.userId&&p.name===draft.name&&p.message===draft.message&&p.version===1&&p.active===true&&typeof p.id==='string');
+    if(matches.length!==1)throw Error('Exact saved profile not yet confirmed. No new profile or call was requested by this check.');
+    const current=await readProfileReview(matches[0].id);
+    if(current.profile.name!==draft.name||current.profile.message!==draft.message||current.profile.version!==1||!current.profile.active)throw Error('The current profile no longer matches this draft.');
+    setPendingProfile(null);setProfile({name:'',message:''});setEditingProfileId('');
+  }
+  async function saveNewProfile(){
+    const tenantId=getActiveTenantId(),userId=latestSettings.current?.userId,owner=pendingOwnerKey.current;
+    if(!tenantId||typeof userId!=='string'||!owner||pendingProfile)throw Error('Review the current owner workspace before creating a profile.');
+    const draft={tenantId,userId,name:profile.name.trim(),message:profile.message.trim()};
+    if(!draft.name||draft.name.length>120||!draft.message||draft.message.length>800)throw Error('Enter a valid private profile name and message.');
+    if(workspace?.profiles.some(p=>String(p.name).toLowerCase()===draft.name.toLowerCase()))throw Error('That profile name already exists. Review that existing profile rather than creating another.');
+    try{
+      const result=await moduleShellApi.outcall.createProfile({name:draft.name,message:draft.message}) as {profile:Row};
+      const saved=result.profile;
+      if(getActiveTenantId()!==tenantId||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==userId||!saved||saved.tenantId!==tenantId||saved.userId!==userId||typeof saved.id!=='string'||saved.name!==draft.name||saved.message!==draft.message||saved.version!==1||saved.active!==true)throw Error('Exact saved private profile could not be confirmed.');
+      setProfile({name:'',message:''});setEditingProfileId('');
+    }catch(e){
+      if(getActiveTenantId()===tenantId&&pendingOwnerKey.current===owner&&latestSettings.current?.userId===userId){setPendingProfile(draft);throw Error(errorMessage(e)+' Check the exact saved profile before another creation; no call was requested.');}
+      throw e;
+    }
+  }
+
   async function saveReviewedProfile(){
     const existing=profileReview,draft={name:profile.name.trim(),message:profile.message.trim()};
     if(!editingProfileId||!existing?.canEdit||existing.profile.id!==editingProfileId)throw Error('Review the exact available profile before saving.');
@@ -418,12 +451,19 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy}
              onClick={()=>{setEditingProfileId('');setProfileReview(undefined);setProfile({name:'',message:''});}}>Stop editing profile</button>
           </section>}
-          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite||!!busy||!!editingProfileId&&!profileReview?.canEdit} />
-          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite||!!busy||!!editingProfileId&&!profileReview?.canEdit} />
-          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy||!!editingProfileId&&!profileReview?.canEdit||!profile.name.trim()||!profile.message.trim()}
+          {!editingProfileId&&!pendingProfile&&<section aria-label="Private callback profile starter choices" style={{...cardStyle,display:'grid',gap:space.sm,minWidth:0}}>
+            <strong>Prepare a neutral personal reminder</strong><p>Choose wording for your own verified mobile, then review or edit it before saving. No call, schedule, or trigger is created.</p>
+            <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}>{privateProfilePresets.map(item=><button type="button" key={item.name} style={{...button,minHeight:44,whiteSpace:'normal',background:semantic.bg,color:semantic.text,border:'1px solid '+semantic.border}} disabled={!canWrite||!!busy||!!profile.name.trim()||!!profile.message.trim()} onClick={()=>setProfile({name:item.name,message:item.message})}>Use {item.name.toLowerCase()}</button>)}</div>
+            {(profile.name||profile.message)&&<small>Finish or clear this unsaved draft before choosing another.</small>}
+            {(profile.name||profile.message)&&<button type="button" style={{...button,background:semantic.bg,color:semantic.text}} disabled={!!busy} onClick={()=>setProfile({name:'',message:''})}>Clear unsaved profile draft</button>}
+          </section>}
+          {pendingProfile&&<section aria-label="Unconfirmed private profile" style={{...cardStyle,minWidth:0}}><p>The exact saved profile is not confirmed. Recheck the saved record without creating another or requesting a call.</p><button type="button" style={{...button,minHeight:44}} disabled={!!busy||!canWrite} onClick={()=>run('profile-recheck',()=>recoverNewProfile(pendingProfile),'Exact saved private profile confirmed. No call or trigger changed.')}>Check exact saved profile</button><button type="button" style={{...button,background:semantic.bg,color:semantic.text}} disabled={!!busy} onClick={()=>{setPendingProfile(null);setProfile({name:'',message:''});}}>Close unconfirmed draft</button></section>}
+          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite||!!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit} />
+          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite||!!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit} />
+          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit||!profile.name.trim()||!profile.message.trim()}
             onClick={() => run('profile', async () => {
               if (editingProfileId){await saveReviewedProfile();return;}
-              else await moduleShellApi.outcall.createProfile(profile);
+              else await saveNewProfile();
               setEditingProfileId('');
               setProfile({ name: '', message: '' });
             }, editingProfileId ? 'Rescue profile updated.' : 'Rescue profile created.')}>
@@ -431,8 +471,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           </button>
           <ActionList rows={workspace.profiles} empty="No rescue profiles yet." render={row => `${row.name} · ${row.language}`}
             secondaryActionLabel="Edit profile" onSecondaryAction={row => void enterProfileEdit(row)}
-            secondaryActionEnabled={canWrite&&!busy}
-            actionLabel="Remove profile" actionEnabled={canWrite&&!busy} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
+            secondaryActionEnabled={canWrite&&!busy&&!pendingProfile}
+            actionLabel="Remove profile" actionEnabled={canWrite&&!busy&&!pendingProfile} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
         </section>}
 
         {view === 'campaigns' && <section id="outcall-triggers" tabIndex={-1} style={cardStyle}>

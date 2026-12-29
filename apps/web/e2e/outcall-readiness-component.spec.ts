@@ -56,6 +56,13 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         profileId:payload.profileId,idempotencyKey:fixture.badScheduleReceipt?'wrong-key':payload.idempotencyKey,source:'web',
         destinationMasked:fixture.workspace.settings.phoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},
         replayed:fixture.scheduleKeys.length>1}; },
+      createProfile:async(input:any)=>{
+        fixture.createProfileWrites??=[];fixture.createProfileWrites.push(input);
+        const profile={id:'new-profile-exact',tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,...input,voice:'alice',language:'en-US',version:1,active:true};
+        fixture.workspace.profiles.push(profile);
+        if(fixture.createProfileLost)throw Error('Synthetic create response lost');
+        return {profile};
+      },
       profileEditReview:async(id:string)=>{
         fixture.profileReviewReads??=[];fixture.profileReviewReads.push(id);
         const p=fixture.workspace.profiles.find((x:any)=>x.id===id);
@@ -473,4 +480,23 @@ test('390px profile edit shows exact linked work and recovers saved change witho
  expect(await page.evaluate(()=>({reads:(window as any).profileReviewReads,writes:(window as any).profileWrites,scheduled:(window as any).scheduleKeys}))).toEqual({
    reads:['profile-1','profile-1','profile-1'],writes:[{id:'profile-1',name:'Neutral callback',message:'Updated actual reminder.',voice:'alice',language:'en-US',expectedVersion:1}],scheduled:[]});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('OutCall neutral profile starter preserves draft and recovers exact saved private profile without a call',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await mount(page,'contacts',true,true,false,{profile:false});
+ await page.evaluate(()=>{(window as any).createProfileLost=true;});
+ const starter=page.getByRole('region',{name:'Private callback profile starter choices'}),name=page.getByLabel('Rescue profile name'),message=page.getByLabel('Neutral assistance message');
+ await starter.getByRole('button',{name:'Use personal break'}).click();
+ await expect(name).toHaveValue('Personal break');await expect(message).toHaveValue(/scheduled personal reminder/);
+ await expect(starter.getByRole('button',{name:'Use step outside'})).toBeDisabled();
+ await message.fill('This is my private reminder to take a break.');
+ expect(await page.evaluate(()=>((window as any).createProfileWrites??[]))).toEqual([]);
+ await page.getByTestId('button-outcall-create-profile').click();
+ const pending=page.getByRole('region',{name:'Unconfirmed private profile'});
+ await expect(pending).toBeVisible();await expect(page.getByTestId('button-outcall-create-profile')).toBeDisabled();
+ await pending.getByRole('button',{name:'Check exact saved profile'}).click();await expect(pending).toHaveCount(0);
+ await expect(page.getByText('Personal break', {exact:false}).last()).toBeVisible();
+ expect(await page.evaluate(()=>({writes:(window as any).createProfileWrites,schedules:(window as any).scheduleKeys,reads:(window as any).profileReviewReads}))).toEqual({writes:[{name:'Personal break',message:'This is my private reminder to take a break.'}],schedules:[],reads:['new-profile-exact']});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
