@@ -278,6 +278,36 @@ test('390px closure explicitly confirms the exact resident follow-ups; changed n
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('390px assigned reviewer decides exact resident closure request without changing private notes',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),requestId=randomUUID(),digest='3'.repeat(64),reason='Inspection still required.';
+  let version=5,update='Review started',writes=0;
+  await installBundle(context,({path,method,body})=>{
+    const row={id,status:'under_review',version,update};
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true,followups:true}};
+    if(path==='/mine')return {status:200,body:{reports:[],units:[]}};
+    if(path==='/assigned')return {status:200,body:{assigned:[row]}};
+    if(path==='/'+id+'/review')return {status:200,body:{...row,description,internalNote:'Private existing reviewer note'}};
+    if(path==='/'+id+'/follow-ups')return {status:200,body:{followups:[{id:requestId,note:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',receivedAt:'2026-12-13T00:00:00Z'}],closureBasis:{caseId:id,caseVersion:version,noteCount:1,digest},closureRequests:[{id:requestId,reason:'resolved'}]}};
+    if(path==='/'+id+'/closure-decision'&&method==='PUT'){
+      expect(body).toEqual({expectedVersion:5,digest,requestId,decision:'continue',reason,reviewConfirmed:true});writes++;version++;update='Closure request reviewed; report remains open. '+reason;
+      return {status:200,body:{...row,version,update}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);await page.getByRole('button',{name:'Assigned reviews'}).click();
+  const open=page.getByRole('button',{name:new RegExp(id)});await open.click();
+  const form=page.getByRole('form',{name:'Decide resident closure request'});
+  await form.getByLabel('Current resident request').selectOption(requestId);
+  await form.getByLabel('Reviewer decision').selectOption('continue');
+  await form.getByLabel('Resident-visible reason').fill(reason);
+  await form.getByRole('checkbox',{name:/I reviewed the exact current report/}).check();
+  await form.getByRole('button',{name:'Save closure request decision'}).click();
+  await expect(page.getByText('Reviewed closure request; report remains open.')).toBeVisible();expect(writes).toBe(1);
+  await open.click();await expect(page.getByLabel('Board-only note')).toHaveValue('Private existing reviewer note');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px reviewer returns the exact private review, and an unconfirmed return recovers one redacted receipt',async({page,context})=>{
  const id=randomUUID(),path='/'+id;
  const row={id,status:'under_review',version:4,update:'The unchanged resident wording.'};
@@ -570,4 +600,17 @@ test('390px manager removes selected exact unit resident grants and checks curre
  await page.getByText('Review and revoke current unit access',{exact:true}).click();await page.getByLabel('Unit access ledger').selectOption(unit.id);await page.getByRole('button',{name:'Load exact current resident grants'}).click();
  await page.getByLabel(/Revoke Resident 1/).check();await page.getByLabel(/Revoke Resident 2/).check();await page.getByLabel('Revoke these exact grant epochs and clear any old masked same-unit reviewer assignments only.').check();await page.getByRole('button',{name:'Revoke selected exact unit access'}).click();
  await page.getByRole('button',{name:'Check current exact revoked grants'}).click();await expect(page.getByText(/Selected grants currently show revoked/)).toBeVisible();expect(writes).toBe(1);await expect(page.getByText(/Revoked: Resident 1/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+test('390px resident answers the exact current reviewer clarification while preserving open report status',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const id=randomUUID(),key=randomUUID(),question='Which room contains the fictional damaged item?',response='Utility room on the first floor.';let answer:null|{id:string;note:string;receivedAt:string}=null,writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false,followups:true}};
+  if(path==='/mine')return {status:200,body:{units:[unit],reports:[{id,status:'under_review',version:4,update:'Resident clarification requested: '+question}]}};
+  if(path==='/'+id+'/update-acknowledgment')return {status:200,body:{caseId:id,version:4,status:'under_review',available:false,acknowledgedAt:null,update:'Resident clarification requested: '+question,digest:null}};
+  if(path==='/'+id+'/clarification')return {status:200,body:{caseId:id,version:answer?5:4,available:true,question,key,answer,canAnswer:!answer}};
+  if(path==='/'+id+'/clarification-answer'&&method==='PUT'){expect(body).toEqual({expectedVersion:4,key,question,answer:response,confirmed:true});writes++;answer={id:key,note:'Reply to resident clarification: '+question+'\nResident answer: '+response,receivedAt:'2026-12-29T12:00:00.000Z'};return {status:201,body:{caseId:id,followup:answer}};}
+  return {status:404};});
+ await openFixture(page);const pane=page.getByRole('region',{name:'Private clarification'});await pane.getByRole('button',{name:'Check current clarification'}).click();await expect(pane.getByText(question,{exact:true})).toBeVisible();await pane.getByLabel('Answer to current question').fill(response);await pane.getByLabel('Attach my answer to this exact question.').check();await pane.getByRole('button',{name:'Send clarification answer'}).click();await expect(pane.getByText('Your exact answer was recorded privately. The report remains open.')).toBeVisible();await expect(pane.getByText(/Resident answer: Utility room/)).toBeVisible();await expect(pane.getByRole('button',{name:'Send clarification answer'})).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

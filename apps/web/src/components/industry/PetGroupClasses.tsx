@@ -1,4 +1,5 @@
 'use client';
+import {PetClassArrivalDesk} from './PetClassArrivalDesk';
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -216,6 +217,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             }}>{petName?'Review elapsed offer for '+petName:'Review elapsed offer due '+at}{sameName?' (offer '+(index+1)+')':''}</button>;
         })}
         {selected===session.id&&<>
+          {canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&<PetClassArrivalDesk key={tenantId+':class-arrival:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&canWrite&&tenantId&&session.data.seriesId&&['open','completed'].includes(session.status)&&
             <PetClassCloseout key={tenantId+':class-closeout:'+session.id+':'+session.version} row={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&

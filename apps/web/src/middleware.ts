@@ -566,7 +566,7 @@ export async function middleware(req: NextRequest) {
       if (!registered) return withAuthSecurityHeaders(NextResponse.json({
         error: 'FieldNode management route is not registered', code: 'FIELDNODE_GATEWAY_ROUTE_NOT_REGISTERED',
       }, { status: 404 }));
-      if (registered.kind === 'html' && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
+      if ((registered.kind === 'html'||registered.kind==='fleet_status') && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
       if (context.surface === 'local-module') {
         return withAuthSecurityHeaders(rewriteTo(`/api/modules/fieldnode${managementApi}`, req));
       }

@@ -1,3 +1,4 @@
+import {assertPetArrivalExceptionResolved} from './pet-arrival-exception.js';
 import {enforcePetInvoiceEvidence} from './pet-invoice-evidence.js';
 import {enforcePetHomeworkCorrection} from './pet-homework-correction.js';
 import {assertNoPetClassStaffingVisitConflict} from './pet-class-staffing.js';
@@ -87,6 +88,7 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   if(!available)throw badState('The assigned worker is not qualified for this visit date.');
   if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
   if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');
+  if(current?.status==='booked'&&next.status==='arrived')await assertPetArrivalExceptionResolved(tx,tenantId,current,actorId,badState);
   attestPetCareChecklist({next,current,actorId,assignedWorkerId:record.data.workerId,badState});
   await guardPetVisitTime({tx,next,current,actorId,assignedWorkerId:record.data.workerId,badState});
 

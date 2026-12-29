@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 
 const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
@@ -92,6 +93,20 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await arrival.click();
   await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
   await expect(findArrival).toHaveValue('');await expect(findArrival).toBeFocused();
+  await page.getByRole('button',{name:'Prepare anonymous adult check-in label',exact:true}).click();
+  const labelReview=page.getByRole('region',{name:'Review anonymous adult entry label'});
+  await expect(labelReview).toContainText('No name, identifier, code, access or pickup permission');
+  const downloadPromise=page.waitForEvent('download');
+  await labelReview.getByRole('button',{name:'Download reviewed 4 x 2 inch label'}).click();
+  const download=await downloadPromise;
+  expect(download.suggestedFilename()).toBe('adult-check-in-label.svg');
+  const label=await readFile((await download.path())!,'utf8');
+  expect(label).toContain('width="4in" height="2in"');
+  expect(label).toContain('2027-12-05 - 09:00 local');
+  expect(label).toContain('NOT AN ACCESS OR PICKUP PASS');
+  for(const privateValue of [linked[0].name,linked[0].rosterId,linked[0].accountId,'receipt-1','presence'])expect(label).not.toContain(privateValue==='presence'?'presenceId':privateValue==='roster'?'rosterId':privateValue);
+  expect(commands).toHaveLength(2); // fresh verification was read-only
+
   await findArrival.fill('second');await findArrival.press('Enter');
   await expect(page.getByRole('alert')).toContainText('headcount cap');expect(commands).toHaveLength(2);
   await roster.selectOption('second');
@@ -103,7 +118,7 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(page.getByRole('button',{name:'Review closing adult door'})).toBeDisabled();
   await expect(page.getByRole('button',{name:'Review departure of Synthetic verified adult',exact:true})).toHaveCount(0);
   await findDeparture.fill('  VERIFIED    ADULT ');
-  expect(reads).toBe(3);
+  expect(reads).toBe(4);
   expect(commands).toHaveLength(2);
   await page.getByRole('button',{name:'Review departure of Synthetic verified adult',exact:true}).click();
   const depart=page.getByRole('button',{name:'Record adult departure',exact:true});
@@ -113,6 +128,7 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
   await depart.click();
   await expect(page.getByText('0 of 1 adults inside',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Prepare anonymous adult check-in label'})).toHaveCount(0);
   await expect(page.getByRole('list',{name:'Recent immutable adult door receipts'})).toContainText('receipt-1');
   await expect(page.getByRole('list',{name:'Recent immutable adult door receipts'})).toContainText('receipt-2');
   expect(commands[1]).toEqual(commands[0]);

@@ -41,15 +41,18 @@ function RunSheet({archive}:{archive:Archive}) {
     {archive.cues.length?<ol>{archive.cues.map(cue=><li key={cue.id}>Cue at {cue.time} · {cue.status} · v{cue.version}</li>)}</ol>:<p>No timed cues were recorded.</p>}
   </section>;
 }
-export function ChurchServiceFollowupCoordinator({tenantId,service,records,disabled,create,run}:{
+export function ChurchServiceFollowupCoordinator({tenantId,service,records,disabled,create,run,onChanged}:{
   tenantId:string;service:IndustryRecord;records:IndustryRecord[];disabled:boolean;create:W['create'];
-  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onChanged?:()=>void;
 }) {
   const [archive,setArchive]=useState<Archive|null>(null),[working,setWorking]=useState(false);
   const [returnReview,setReturnReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
   const [returnRecord,setReturnRecord]=useState<{task:Task;returnReceiptId:string}|null>(null);
   const [verifyReview,setVerifyReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
   const [verified,setVerified]=useState<Record<string,{id:string;tenantId:string;basis:ChurchStaffingVerificationBasis}>>({});
+  const [operationalReview,setOperationalReview]=useState<{row:IndustryRecord;decision:'verify'|'return';requestId:string}|null>(null);
+  const [operationalAttempt,setOperationalAttempt]=useState<Record<string,unknown>|null>(null);
+  const [operationalResult,setOperationalResult]=useState<{taskId:string;decision:string;id:string;completionVersion:number}|null>(null);
   const busy=useRef(false);
   const rows=records.filter(row=>row.kind==='church_service_followup'&&row.data.serviceId===service.id);
   async function inspect(){
@@ -98,6 +101,28 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
       setVerified(previous=>({...previous,[row.id]:{id,tenantId,basis}}));setVerifyReview(null);
     }).finally(()=>{busy.current=false;setWorking(false);});
   }
+  async function recoverOperational(review:NonNullable<typeof operationalReview>,input:Record<string,unknown>){
+    const row=review.row,path='/manager/task/'+row.id+'/operational-review';
+    const {receipt}=await api<{receipt:{id:string;taskId:string;archiveId:string;requestId:string;ownerId:string;decision:string;completedAt:string;completionVersion:number;resultVersion:number;reason:string|null}}>(
+      tenantId,path+'?requestId='+encodeURIComponent(review.requestId));
+    if(!receipt?.id||receipt.taskId!==row.id||receipt.requestId!==review.requestId||receipt.archiveId!==input.archiveId||receipt.ownerId!==row.data.ownerUserId||
+      receipt.decision!==review.decision||receipt.completedAt!==row.data.completedAt||receipt.completionVersion!==row.version||receipt.resultVersion!==row.version+1||
+      receipt.reason!==(input.reason??null))throw Error('Exact operational review receipt could not be verified.');
+    setOperationalResult(receipt);setOperationalReview(null);setOperationalAttempt(null);onChanged?.();
+  }
+  function sendOperational(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!operationalReview||!archive||disabled||busy.current||operationalAttempt)return;
+    const review=operationalReview,row=review.row,fields=new FormData(event.currentTarget);
+    if(fields.get('sourceReviewed')!=='on'||review.decision==='verify'&&fields.get('outcomeVerified')!=='on')return;
+    const reason=String(fields.get('reason')??'');
+    if(review.decision==='return'&&!Object.hasOwn(returnReasons,reason))return;
+    const input={expectedVersion:row.version,expectedCompletedAt:row.data.completedAt,archiveId:archive.id,ownerId:row.data.ownerUserId,
+      requestId:review.requestId,sourceReviewed:true,decision:review.decision,...(review.decision==='verify'?{outcomeVerified:true}:{reason})};
+    setOperationalAttempt(input);busy.current=true;setWorking(true);
+    void run(async()=>{try{await api(tenantId,'/manager/task/'+row.id+'/operational-review',input);}catch{/* one explicit write, recover by GET */}
+      await recoverOperational(review,input);
+    }).finally(()=>{busy.current=false;setWorking(false);});
+  }
   if(service.status!=='completed')return null;
   return <details>
     <summary>Team handoff and after-action tasks</summary>
@@ -113,6 +138,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
       <button type="submit" disabled={disabled}>Assign handoff task</button>
     </form></>}
     {returnRecord&&<p role="status">Returned to the same owner · Receipt {returnRecord.returnReceiptId}</p>}
+    {operationalResult&&<p role="status">{operationalResult.decision==='verify'?'Operational completion independently verified.':'Operational completion returned to the same owner.'} Receipt {operationalResult.id}</p>}
     <ul aria-label="Assigned follow-ups">{rows.map(row=>{
       const isLocalReturn=returnRecord?.task.id===row.id&&returnRecord.task.version>=row.version;
       const hasReturn=isLocalReturn||!!row.data.staffingReturnReceiptId;
@@ -124,6 +150,14 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
       return <li key={row.id}>{row.title} · {String(row.data.team)} · {isLocalReturn?returnRecord.task.status:row.status}
         {!isLocalReturn&&row.data.acknowledgedAt?' · Owner acknowledged':''}{!isLocalReturn&&row.data.completedAt?' · Owner completed':''}
         {hasReturn&&<p>Original completion retained in the private review receipt. The existing owner keeps this task.</p>}
+        {!row.data.staffingCloseoutId&&row.data.operationalVerificationReceiptId&&<p>Operational completion independently verified. Receipt {String(row.data.operationalVerificationReceiptId)}</p>}
+        {!row.data.staffingCloseoutId&&row.data.operationalReturnReceiptId&&<p>Prior operational completion retained; current owner must acknowledge and finish returned work.</p>}
+        {archive&&row.status==='completed'&&!row.data.staffingCloseoutId&&!row.data.staffingArchiveId&&!!row.data.completedAt&&!row.data.operationalVerificationReceiptId&&
+          !(operationalResult?.taskId===row.id&&operationalResult.completionVersion===row.version)&&<>
+          <button type="button" disabled={disabled||working||!!returnReview||!!verifyReview||!!operationalReview} onClick={()=>setOperationalReview({row,decision:'verify',requestId:crypto.randomUUID()})}>Review operational completion of {row.title}</button>
+          {!row.data.operationalReturnReceiptId&&<button type="button" disabled={disabled||working||!!returnReview||!!verifyReview||!!operationalReview}
+            onClick={()=>setOperationalReview({row,decision:'return',requestId:crypto.randomUUID()})}>Review returning operational task {row.title}</button>}
+        </>}
         {verification&&<p role="status">Independently verified · Receipt {String(verification)}</p>}
         {row.status==='completed'&&!!row.data.staffingCloseoutId&&!!row.data.staffingArchiveId&&!!row.data.completedAt&&!isLocalReturn&&!verification&&
           <button type="button" disabled={disabled||working||!!returnReview||!!verifyReview} onClick={()=>setVerifyReview({row,requestId:crypto.randomUUID()})}>
@@ -133,6 +167,19 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
             Review return of {row.title}</button>}
       </li>;
     })}</ul>
+    {operationalReview&&archive&&<form aria-label="Review exact operational task completion" onSubmit={sendOperational}>
+      <p>{operationalReview.row.title} - completed task v{operationalReview.row.version}, archived run sheet {archive.id}. A different authorized manager must independently review the observed result.</p>
+      {!operationalAttempt?<><label><input name="sourceReviewed" type="checkbox" required/> I reviewed the exact task and archived operational source.</label>
+        {operationalReview.decision==='verify'?<label><input name="outcomeVerified" type="checkbox" required/> I independently verified the operational task was completed.</label>:
+          <label>Return reason<select name="reason" required defaultValue=""><option value="">Choose reason</option>{Object.entries(returnReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}
+        <button type="submit" disabled={disabled||working}>{operationalReview.decision==='verify'?'Verify operational completion':'Return operational task to same owner'}</button>
+        <button type="button" disabled={working} onClick={()=>setOperationalReview(null)}>Cancel operational review</button>
+      </>:<>
+        <p>Check the original review receipt before performing another action.</p>
+        <button type="button" disabled={disabled||working} onClick={()=>{busy.current=true;setWorking(true);void run(()=>recoverOperational(operationalReview,operationalAttempt)).finally(()=>{busy.current=false;setWorking(false);});}}>Check original operational review receipt</button>
+        <button type="button" disabled={working} onClick={()=>{setOperationalReview(null);setOperationalAttempt(null);setArchive(null);onChanged?.();}}>Close uncertain review and refresh records</button>
+      </>}
+    </form>}
     {verifyReview&&<form aria-label="Verify exact staffing task completion" onSubmit={verifyCompletion}>
       <p>{verifyReview.row.title} · Completed task v{verifyReview.row.version}. This records independent verification without changing the owner’s original completion or the archived run sheet.</p>
       <label><input type="checkbox" name="sourceReviewed" required/> I checked this completion against its original staffing source.</label>

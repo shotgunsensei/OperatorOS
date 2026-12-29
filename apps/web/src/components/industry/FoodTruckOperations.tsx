@@ -4,6 +4,8 @@ import { useState, type CSSProperties, type FormEvent, type ReactNode } from 're
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
 import FoodTruckRegister from './FoodTruckRegister';
+import FoodTruckShiftWorkboard from './FoodTruckShiftWorkboard';
+import type {FoodKitchenLane} from '@/lib/auth';
 import FoodTruckKitchen from './FoodTruckKitchen';
 import FoodTruckCatering from './FoodTruckCatering';
 import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
@@ -43,6 +45,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const { records, loading, error, working, reload } = store;
   const [desk,setDesk]=useState<'schedule'|'register'|'kitchen'|'catering'>('schedule');
+  const [registerFocus,setRegisterFocus]=useState<{stationId:string;history:boolean}|undefined>();
+  const [kitchenFocus,setKitchenFocus]=useState<FoodKitchenLane|undefined>();
   const registerOpen=desk==='register',kitchenOpen=desk==='kitchen';
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
@@ -177,18 +181,21 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
         <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span>
         <button type="button" style={{...buttonStyles.primary,minHeight:46}} aria-expanded={registerOpen}
-          onClick={()=>setDesk(registerOpen?'schedule':'register')}>{registerOpen?'Back to stop schedule':'Open register'}</button>
+          onClick={()=>{setRegisterFocus(undefined);setDesk(registerOpen?'schedule':'register');}}>{registerOpen?'Back to stop schedule':'Open register'}</button>
         {canWrite && <button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={kitchenOpen}
-          onClick={()=>setDesk(kitchenOpen?'schedule':'kitchen')}>{kitchenOpen?'Close kitchen':'Open kitchen'}</button>}
+          onClick={()=>{setKitchenFocus(undefined);setDesk(kitchenOpen?'schedule':'kitchen');}}>{kitchenOpen?'Close kitchen':'Open kitchen'}</button>}
         {canWrite&&store.canManage&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={desk==='catering'}
           onClick={()=>setDesk(desk==='catering'?'schedule':'catering')}>{desk==='catering'?'Close catering':'Open private catering'}</button>}
+        {((registerOpen&&registerFocus)||(kitchenOpen&&kitchenFocus))&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} onClick={()=>setDesk('schedule')}>Back to shift workboard</button>}
         {desk==='schedule' && canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
 
-    {desk==='catering'&&canWrite&&store.canManage ? <FoodTruckCatering key={tenantId} tenant={tenantId}/> : registerOpen ? <FoodTruckRegister key={tenantId} tenantId={tenantId} canWrite={canWrite} canManage={store.canManage}/> : kitchenOpen&&canWrite ?
-      <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage}/> : <>
+    {canWrite&&<div hidden={desk!=='schedule'}><FoodTruckShiftWorkboard key={tenantId} tenant={tenantId} canManage={store.canManage}
+      onRegister={(stationId,history)=>{setRegisterFocus({stationId,history});setDesk('register');}} onKitchen={lane=>{setKitchenFocus(lane);setDesk('kitchen');}}/></div>}
+    {desk==='catering'&&canWrite&&store.canManage ? <FoodTruckCatering key={tenantId} tenant={tenantId}/> : registerOpen ? <FoodTruckRegister key={tenantId} tenantId={tenantId} canWrite={canWrite} canManage={store.canManage} initialStationId={registerFocus?.stationId} focusHistory={registerFocus?.history}/> : kitchenOpen&&canWrite ?
+      <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage} initialLane={kitchenFocus}/> : <>
     {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}
     {canWrite&&store.canManage&&<FoodTruckUpcomingStopMenus key={tenantId+':next-service-menus'} tenant={tenantId}/>}

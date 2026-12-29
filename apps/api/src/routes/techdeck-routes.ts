@@ -1,3 +1,7 @@
+import {registerTechDeckTicketRunbooks} from './techdeck-ticket-runbook-routes.js';
+import {registerTechDeckFollowupRoutes} from './techdeck-followup-routes.js';
+import {registerTechDeckWorkRoutes} from './techdeck-work-routes.js';
+import {registerTechDeckDispatchRoutes} from './techdeck-dispatch-routes.js';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -260,6 +264,10 @@ function parseDocument(raw: unknown, mode: 'create' | 'patch') {
 }
 
 export async function registerTechDeckRoutes(app: FastifyInstance): Promise<void> {
+  registerTechDeckDispatchRoutes(app);
+  registerTechDeckWorkRoutes(app);
+  registerTechDeckFollowupRoutes(app);
+  registerTechDeckTicketRunbooks(app);
   app.get('/v1/modules/techdeck/workspace', { preHandler: [...readGuards] }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const tenantId = tenant(request);

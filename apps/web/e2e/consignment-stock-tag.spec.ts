@@ -2762,6 +2762,7 @@ async function exerciseCheckoutHoldRelease(page:Page,wrong:boolean){
   await checkout.getByRole('button',{name:'Hold and add scanned item'}).click();
  }
  const remove=checkout.getByRole('button',{name:'Remove Dish from basket'});
+ const tender=checkout.getByLabel('Full tender already accepted (USD)');await tender.fill('31.01');await expect(remove).toBeDisabled();await tender.fill('');await expect(remove).toBeEnabled();
  await remove.click();
  if(wrong){
   await expect(page.getByRole('alert')).toHaveText('Could not verify this exact hold release. Refresh records before changing the basket.');

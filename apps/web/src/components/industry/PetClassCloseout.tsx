@@ -10,7 +10,7 @@ const endpoint='/api/modules/pet-service-manager/industry-operations/class-close
 const uuid=(s:unknown)=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s);
 const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const ver=(v:unknown)=>typeof v==='number'&&Number.isInteger(v)&&v>0&&v<2147483647;
-type Seat={seatId:string;version:number;petId:string;petLabel:string;householdLabel:string};
+type Seat={seatId:string;version:number;petId:string;petLabel:string;householdLabel:string;arrival:{state:'none'|'recorded'|'unverified';recordedAt:string|null}};
 type Choice={seatId:string;version:number;outcome:'attended'|'no_show'};
 type Pin={classId:string;classVersion:number};
 type Review=Pin&{tenantId:string;reviewDigest:string;seats:Seat[];withdrawn:number};
@@ -24,7 +24,7 @@ function exactReview(v:unknown,row:Row):Review{
  const x=v as Review;
  if(!x||x.tenantId!==row.tenantId||x.classId!==row.id||x.classVersion!==row.version||!hex(x.reviewDigest)||!count(x.withdrawn)||
   !Array.isArray(x.seats)||!x.seats.length||x.seats.length>20||new Set(x.seats.map(s=>s.seatId)).size!==x.seats.length||
-  x.seats.some(s=>!uuid(s.seatId)||!ver(s.version)||!uuid(s.petId)||typeof s.petLabel!=='string'||!s.petLabel.trim()||typeof s.householdLabel!=='string'||!s.householdLabel.trim()))throw Error();
+  x.seats.some(s=>!uuid(s.seatId)||!ver(s.version)||!uuid(s.petId)||typeof s.petLabel!=='string'||!s.petLabel.trim()||typeof s.householdLabel!=='string'||!s.householdLabel.trim()||(!s.arrival||!['none','recorded','unverified'].includes(s.arrival.state)||(s.arrival.state==='recorded'?!Number.isFinite(Date.parse(s.arrival.recordedAt??'')):s.arrival.recordedAt!==null))))throw Error();
  return x;
 }
 function exactReceipt(v:unknown,row:Row,expected?:Command,review?:Review):Receipt|null{
@@ -93,8 +93,9 @@ export function PetClassCloseout({row,ready,reload}:{row:Row;ready:boolean;reloa
   {review&&<><p>{review.seats.length} unresolved reservations. Closing the class also withdraws {review.withdrawn} remaining queue entries through the normal class close action.</p>
    {review.seats.map(s=><fieldset key={s.seatId} style={{minWidth:0,border:'1px solid currentColor',borderRadius:8}}>
     <legend>{s.petLabel} · {s.householdLabel}</legend>
+    <p>{s.arrival.state==='recorded'?'Trainer observed arrival: '+new Date(s.arrival.recordedAt!).toLocaleString()+'. This is not proof of attendance.':s.arrival.state==='unverified'?'Arrival history could not be verified. Review any no-show individually.':'No arrival observation was recorded; this does not prove absence.'}</p>
     {(['attended','no_show'] as const).map(value=><label key={value} style={{display:'flex',minHeight:44,alignItems:'center',gap:8}}>
-      <input type="radio" name={'outcome-'+s.seatId} checked={decisions[s.seatId]===value} onChange={()=>{setChecked(false);setDecisions(old=>({...old,[s.seatId]:value}));}}/>{value==='attended'?'Attended':'No-show'}</label>)}
+      <input type="radio" name={'outcome-'+s.seatId} checked={decisions[s.seatId]===value} disabled={value==='no_show'&&s.arrival.state!=='none'} onChange={()=>{setChecked(false);setDecisions(old=>({...old,[s.seatId]:value}));}}/>{value==='attended'?'Attended':'No-show'}</label>)}
    </fieldset>)}
    <label style={{display:'flex',gap:8,minHeight:44,alignItems:'center'}}><input type="checkbox" disabled={!complete} checked={checked} onChange={e=>setChecked(e.target.checked)}/> I reviewed every selected outcome and confirm class completion.</label>
    <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!ready||busy||!complete||!checked} onClick={()=>void run('record')}>Record outcomes and complete class</button>

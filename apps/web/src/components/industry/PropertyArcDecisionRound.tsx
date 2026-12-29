@@ -1,0 +1,40 @@
+'use client';
+import {useState,useRef,useEffect} from 'react';
+import {ClipboardCheck} from 'lucide-react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/architectural-review/decision-round';
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md,overflowWrap:'anywhere'} as const;
+const input={width:'100%',minWidth:0,boxSizing:'border-box',minHeight:44} as const;
+const button={...buttonStyles.primary,minHeight:44,whiteSpace:'normal',maxWidth:'100%'} as const;
+const outcomes={recommended:'Recommended internally',not_recommended:'Not recommended internally',more_information:'More information requested'} as const;
+type Outcome=keyof typeof outcomes;
+type Packet={id:string;unitId:string;title:string;revision:number;digest:string;summary:string;status:string;reviewerId:string};
+type Entry={caseId:string;unitId:string;revision:number;digest:string;outcome:Outcome;reason:string;internalOnlyConfirmed:true};
+type Input={outcome:string;reason:string;confirmed:boolean};
+type Receipt={caseId:string;unitId:string;revision:number;outcome:Outcome;decisionHash:string;decidedAt:string;reviewerId:string};
+const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const valid=(p:Packet)=>p&&typeof p.id==='string'&&typeof p.unitId==='string'&&Number.isSafeInteger(p.revision)&&typeof p.title==='string'&&typeof p.summary==='string'&&typeof p.reviewerId==='string'&&p.status==='assigned'&&hex(p.digest);
+export default function PropertyArcDecisionRound({tenantId,disabled,refresh}:{tenantId:string;disabled:boolean;refresh:()=>void}){
+ const [packets,setPackets]=useState<Packet[]|null>(null),[inputs,setInputs]=useState<Record<string,Input>>({}),[pending,setPending]=useState<Entry[]|null>(null),[receipt,setReceipt]=useState<Receipt[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const active=useRef<AbortController|null>(null);
+ useEffect(()=>{const conceal=()=>{if(document.visibilityState!=='visible'||!navigator.onLine){active.current?.abort();active.current=null;setPackets(null);setInputs({});setReceipt(null);setBusy(false);}};const reset=()=>{active.current?.abort();active.current=null;setPackets(null);setInputs({});setPending(null);setReceipt(null);setBusy(false);setError('');};document.addEventListener('visibilitychange',conceal);window.addEventListener('offline',conceal);window.addEventListener('storage',reset);return()=>{active.current?.abort();document.removeEventListener('visibilitychange',conceal);window.removeEventListener('offline',conceal);window.removeEventListener('storage',reset);};},[]);
+ const defaultInput:Input={outcome:'',reason:'',confirmed:false};
+ const selected=(packets??[]).filter(p=>inputs[p.id]?.outcome);
+ const ready=selected.length>=2&&selected.length<=8&&selected.every(p=>inputs[p.id].confirmed&&Object.hasOwn(outcomes,inputs[p.id].outcome)&&inputs[p.id].reason.trim().length>=5);
+ function run(action:(signal:AbortSignal)=>Promise<void>){if(disabled||active.current||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine)return;const c=new AbortController();active.current=c;setBusy(true);setError('');void action(c.signal).catch(()=>{if(!c.signal.aborted)setError('No exact current recommendation round was confirmed. Refresh access or check the original round before another action.');}).finally(()=>{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}});}
+ async function request(signal:AbortSignal,mode:'read'|'write'|'verify',entries?:Entry[]){const res=await fetch(root+(mode==='verify'?'/verify':''),{method:mode==='read'?'GET':mode==='write'?'PUT':'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal,headers:{'X-Tenant-Id':tenantId,...(entries?{'Content-Type':'application/json'}:{})},...(entries?{body:JSON.stringify({entries})}:{})});if(!res.ok||!res.headers.get('cache-control')?.includes('no-store')||signal.aborted||getActiveTenantId()!==tenantId)throw Error('Unconfirmed');return await res.json();}
+ function load(){if(pending)return;setPackets(null);setInputs({});setReceipt(null);run(async signal=>{const value=await request(signal,'read');if(!Array.isArray(value.packets)||value.packets.length>50||!value.packets.every(valid))throw Error('Invalid');
+ if(!signal.aborted)setPackets(value.packets);});}
+ function save(entries:Entry[],verify:boolean){if(active.current||disabled)return;setPending(entries);setPackets(null);setInputs({});run(async signal=>{const data=await request(signal,verify?'verify':'write',entries);if(!Array.isArray(data.receipts)||data.receipts.length!==entries.length||!entries.every(e=>data.receipts.filter((r:Receipt)=>r.caseId===e.caseId&&r.unitId===e.unitId&&r.revision===e.revision&&r.outcome===e.outcome&&hex(r.decisionHash)&&typeof r.decidedAt==='string'&&typeof r.reviewerId==='string').length===1)||new Set(data.receipts.map((r:Receipt)=>r.decidedAt)).size!==1)throw Error('Unconfirmed');if(!signal.aborted){setReceipt(data.receipts);setPending(null);refresh();}});}
+ function change(id:string,field:keyof Input,value:string|boolean){setInputs(current=>({...current,[id]:{...(current[id]??defaultInput),[field]:value,...(field==='confirmed'?{}:{confirmed:false})}}));}
+ return <section aria-label="Independent architectural recommendation round" style={card}><header style={{...card,background:'#16283a',color:'#f5f7ff'}}><small>HOA / INDEPENDENT REVIEW</small><h3 style={{margin:0}}><ClipboardCheck size={19}/> Review my assigned proposals</h3><p>Read each exact private packet, choose a separate internal recommendation and reason, then record 2–8 reviewed decisions together. No notices, permits or official approval.</p></header>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={load}>Load my assigned review packets</button>
+ {error&&<p role="alert">{error}</p>}{pending&&<div style={card}><button type="button" style={button} disabled={busy||disabled} onClick={()=>save(pending,true)}>Check exact original recommendation round</button><button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>{setPending(null);setError('');}}>Discard unconfirmed selection</button></div>}
+ {receipt&&<div role="status" style={card}><strong>Exact internal recommendation round confirmed ({receipt.length})</strong>{receipt.map(r=><p key={r.caseId}>Version {r.revision} · {outcomes[r.outcome]}<br/>Receipt: {r.decisionHash}</p>)}</div>}
+ {packets&&packets.length<2&&<p>Fewer than two current eligible assigned packets. Use the individual review workflow.</p>}
+ {packets&&packets.length>=2&&<form style={card} onSubmit={e=>{e.preventDefault();if(!ready)return;save(selected.map(p=>({caseId:p.id,unitId:p.unitId,revision:p.revision,digest:p.digest,outcome:inputs[p.id].outcome as Outcome,reason:inputs[p.id].reason.trim(),internalOnlyConfirmed:true})),false);}}>
+ {packets.map(p=>{const data=inputs[p.id]??defaultInput;return <section key={p.id} style={card}><strong>{p.title}</strong><small>Unit {p.unitId} · Version {p.revision}</small><p style={{whiteSpace:'pre-wrap'}}>{p.summary}</p><label>Internal outcome for {p.title}<select style={input} value={data.outcome} disabled={busy||disabled} onChange={e=>change(p.id,'outcome',e.target.value)}><option value="">Do not include</option>{Object.entries(outcomes).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>{data.outcome&&<><label>Separate reason for {p.title}<textarea style={input} rows={3} maxLength={600} value={data.reason} onChange={e=>change(p.id,'reason',e.target.value)} disabled={busy||disabled}/></label><label><input type="checkbox" checked={data.confirmed} disabled={busy||disabled} onChange={e=>change(p.id,'confirmed',e.target.checked)}/> I reviewed this exact packet and have no conflict.</label></>}</section>;})}
+ <button style={button} disabled={busy||disabled||!ready}>Record {selected.length} internal recommendations</button></form>}
+ </section>;
+}

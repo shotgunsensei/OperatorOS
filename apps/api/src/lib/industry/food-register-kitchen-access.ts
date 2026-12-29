@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import { databasePool, db } from '../../db.js';
+import {kitchenDelayJoin,kitchenDelayReviewJoin,projectKitchenDelay,projectKitchenDelayReview} from './food-kitchen-delay.js';
 import {isKitchenExpedited,kitchenExpediteJoin} from './food-kitchen-expedite.js';
 import {kitchenPickupWindowJoin,projectKitchenPickupWindow} from './food-kitchen-pickup-window.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
@@ -55,7 +56,7 @@ export async function verifyFoodRegisterKitchenStaff(pool: Pick<Pool,'query'> = 
   if (!result.rows[0]?.present) throw new Error('Database release verification failed: incomplete kitchen staff scope');
 }
 
-export async function readKitchenLanes(s:KitchenScope, after?:string) {
+export async function readKitchenLanes(s:KitchenScope, after?:string,station?:string) {
   const result=await db.execute<{stationId:string;label:string;lane:PrepLane}>(sql`
     SELECT st.id AS "stationId",st.label,v.lane FROM food_register_stations st
     CROSS JOIN (VALUES ('cold'),('hot')) AS v(lane)
@@ -64,6 +65,7 @@ export async function readKitchenLanes(s:KitchenScope, after?:string) {
     JOIN users u ON u.id=m.user_id AND u.status='active'
     WHERE st.tenant_id=${s.tenantId} AND m.role IN ('owner','admin','member')
       AND (${s.manager} OR a.member_id=m.id)
+      AND (${station??null}::varchar IS NULL OR st.id=${station??null}::varchar)
       AND (${after??null}::varchar IS NULL OR st.id > ${after??null}::varchar)
     ORDER BY st.id,v.lane LIMIT 101`);
   // All lanes for a station stay on the same page.
@@ -72,8 +74,8 @@ export async function readKitchenLanes(s:KitchenScope, after?:string) {
   return { lanes, nextCursor:overflow ? lanes.at(-1)?.stationId??null : null };
 }
 
-export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string}) {
-  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown}>(sql`
+export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string},ticketSuffix?:string) {
+  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown;delayEvidence:unknown;delayReviewEvidence:unknown}>(sql`
     WITH allowed AS (
       SELECT st.tenant_id,st.id FROM food_register_stations st
       JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actorId}
@@ -86,6 +88,7 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       FROM allowed st JOIN food_register_kitchen_tickets k ON k.tenant_id=st.tenant_id AND k.station_id=st.id AND k.lane=${lane}
       ${kitchenExpediteJoin}
       WHERE ${queueStateFilter('k',state)}
+        AND (${ticketSuffix??null}::text IS NULL OR upper(right(k.order_id,6))=${ticketSuffix??null}::text)
     ), anchor AS (
       SELECT priority_position,queued_at,drawer_id,order_id FROM eligible
       WHERE drawer_id=${after?.drawerId??null} AND order_id=${after?.orderId??null}
@@ -97,18 +100,21 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id LIMIT 26
     )
     SELECT q.order_id AS "orderId",q.drawer_id AS "drawerId",q.queued_at AS "queuedAt",q.lines,q.ready_at AS "readyAt",q.revision,
-      (q.priority_position=0) AS expedited,q."cursorOk",handoff.evidence AS "pickupEvidence"
+      (q.priority_position=0) AS expedited,q."cursorOk",handoff.evidence AS "pickupEvidence",delay.data AS "delayEvidence",delay_review.data AS "delayReviewEvidence"
     FROM page q
     ${kitchenPickupWindowJoin}
+    ${kitchenDelayJoin}
+    ${kitchenDelayReviewJoin}
     ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id`);
   if (!result.rows[0]?.cursorOk) throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
-  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited,pickupEvidence})=>{
-    const pickupWindow=projectKitchenPickupWindow(pickupEvidence);
+  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited,pickupEvidence,delayEvidence,delayReviewEvidence})=>{
+    const pickupWindow=projectKitchenPickupWindow(pickupEvidence),delay=state==='active'?projectKitchenDelay(delayEvidence):null;
+    const review=delay?.action==='report'?projectKitchenDelayReview(delayReviewEvidence,delay.id):null;
     return {orderId,drawerId,queuedAt:new Date(queuedAt).toISOString(),lines,readyAt:readyAt?new Date(readyAt).toISOString():null,
-      revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{})};
+      revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{}),...(delay?{delay:{...delay,...(review?{review}:{})}}:{})};
   });
   const last=tickets.at(-1);
-  return {tickets,next:result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
+  return {tickets,next:!ticketSuffix && result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
 }
 
 export async function readKitchenAssignment(tenant:string,station:string,lane:PrepLane) {

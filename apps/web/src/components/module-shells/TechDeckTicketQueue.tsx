@@ -2,6 +2,12 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CoreSuiteSection from './CoreSuiteSection';
+import TechDeckDispatchDesk from './TechDeckDispatchDesk';
+import TechDeckWorkLog from './TechDeckWorkLog';
+import TechDeckRecurrence from './TechDeckRecurrence';
+import TechDeckPriorityReview from './TechDeckPriorityReview';
+import TechDeckFollowupDesk from './TechDeckFollowupDesk';
+import TechDeckTicketRunbooks from './TechDeckTicketRunbooks';
 import {
   AlertTriangle,
   Archive,
@@ -28,6 +34,7 @@ interface TechDeckTicketQueueProps {
   currentUserId: string;
   canWriteTickets: boolean;
   canManageTickets: boolean;
+  canDispatchTickets?:boolean;
   recordId?: string;
 }
 
@@ -136,9 +143,12 @@ export default function TechDeckTicketQueue({
   currentUserId,
   canWriteTickets,
   canManageTickets,
+  canDispatchTickets=false,
   recordId,
 }: TechDeckTicketQueueProps) {
   const [tickets, setTickets] = useState<TechDeckTicket[]>([]);
+  const [workLogRequest,setWorkLogRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[workLogBlocked,setWorkLogBlocked]=useState(false);
+  const [followupRequest,setFollowupRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[followupBlocked,setFollowupBlocked]=useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{ ticketId?: string; message: string } | null>(null);
@@ -427,6 +437,10 @@ export default function TechDeckTicketQueue({
         </div>
       )}
 
+      {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">
         <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
         <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
@@ -707,6 +721,10 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
                     <AlertTriangle size={16} aria-hidden="true" />

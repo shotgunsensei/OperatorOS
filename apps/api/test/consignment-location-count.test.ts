@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {db,databasePool} from '../src/db.js';
 import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
@@ -31,5 +32,15 @@ test('signed location cohort seals only complete exact tags and records independ
   await call('PATCH',409,'/'+sealed.id,{expectedVersion:sealed.version,title:'Rewrite'});await call('PATCH',409,'/'+reviewed.id,{expectedVersion:reviewed.version,title:'Rewrite'},reviewer);
   delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;assert.equal((await call('POST',200,'',count(cohort))).id,sealed.id);assert.equal((await call('POST',200,'',quarantine,reviewer)).id,reviewed.id);
   const after=(await call('GET',200)).records.filter((r:{kind:string})=>r.kind==='stock_item');assert.deepEqual(after,before);
+  process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT='1';await receive('LOC-D');const newCohort=await call('GET',200,preview),d=newCohort.rows.find((r:any)=>r.sku==='LOC-D');
+  const second=await call('POST',201,'',post('location_cycle_count',{bin:newCohort.bin,stage:newCohort.stage,cohortDigest:newCohort.digest,reference:'LOC-COUNT-02',reason:'Original item physically located elsewhere',observations:JSON.stringify(newCohort.rows.map((r:any)=>[r.id,r.version,r.sku,r.id===d.id?'misplaced':'seen',r.id===d.id?'RECV/B2':newCohort.bin])),verified:true}));
+  const finding=await call('POST',201,'',post('location_count_review',{countId:second.id,stockId:d.id,expectedVersion:d.version,reference:'LOC-CORRECT-01',outcome:'located_elsewhere',observedBin:'RECV/B2',reason:'Independent physical verification of actual wrong bin',verified:true}),reviewer);
+  const correctionPath='/location-count-bin-correction',correction={requestId:randomUUID(),countId:second.id,reviewId:finding.id,stockId:d.id,expectedVersion:d.version,sku:d.sku,from:'RECV/A1',to:'RECV/B2',reason:'Verified physical tag and found bin again',reviewed:true};
+  await call('POST',403,correctionPath,correction,clerk);await call('POST',409,correctionPath,correction,owner);await call('POST',409,correctionPath,correction,foreign,foreign.currentTenantId);await call('POST',409,correctionPath,{...correction,to:'RECV/B3'},reviewer);
+  const beforeMove=(await call('GET',200)).records.find((r:any)=>r.id===d.id);const corrected=await call('POST',201,correctionPath,correction,reviewer);assert.equal(corrected.newVersion,d.version+1);assert.ok(corrected.movementId);
+  const moved=(await call('GET',200)).records.find((r:any)=>r.id===d.id);assert.equal(moved.status,beforeMove.status);assert.deepEqual(moved.data,{...beforeMove.data,binCode:'RECV/B2',binTransferId:corrected.movementId});
+  delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;assert.deepEqual(await call('POST',200,correctionPath,correction,reviewer),corrected);assert.deepEqual(await call('GET',200,correctionPath+'?requestId='+correction.requestId,undefined,reviewer),corrected);await call('GET',404,correctionPath+'?requestId='+correction.requestId,undefined,owner);
+  const retained=(await call('GET',200,'',undefined,reviewer)).records;assert.deepEqual(retained.find((r:any)=>r.id===finding.id),finding);assert.equal(retained.find((r:any)=>r.id===second.id).data.observations,second.data.observations);
+
  }finally{if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;else process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT=old;await app?.close();for(const p of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,p.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,p.currentTenantId));await cleanupUser(p.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
 });

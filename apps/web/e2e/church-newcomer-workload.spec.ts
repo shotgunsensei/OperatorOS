@@ -11,7 +11,7 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
  const path='/api/modules/church-ops/industry-operations/newcomer-followups',due='2027-01-02',stamp='2027-01-02T00:00:00.000Z';
  const task={id,reference:'VC-HANDOFF',version:3,status:'acknowledged',due,contact:'opted-out',ownerId:prior,
   ownerName:'Old staff',ownerAvailable:false,handoffEligible:true};
- const writes:Record<string,unknown>[]=[];let receipt:Record<string,unknown>|null=null,reads=0;
+ const writes:Record<string,unknown>[]=[];let receipt:Record<string,unknown>|null=null,dueReceipt:Record<string,unknown>|null=null,reads=0,dueWrites=0;
  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:
   "import React from 'react';import {createRoot} from 'react-dom/client';import {ChurchNewcomerWorkload} from './src/components/industry/ChurchNewcomerFollowup';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')).render(<ChurchNewcomerWorkload tenantId={"+JSON.stringify(tenant)+"} disabled={false} onReassigned={()=>{}}/>);"},
   bundle:true,write:false,outfile:'church-newcomer-workload-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
@@ -28,6 +28,14 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
   expect(req.headers()['x-tenant-id']).toBe(tenant);
   if(url.pathname===path+'/coordinator/workload')return answer({tasks:[task],asOf:'2027-01-03',truncated:false});
+  if(url.pathname===path+'/coordinator/'+id+'/due-date'){
+   if(req.method()==='POST'){
+    const body=req.postDataJSON();dueWrites++;expect(body).toMatchObject({expectedVersion:6,expectedOwnerUserId:next,expectedDue:due,due:'2027-01-12',reason:'staffing-capacity',confirmed:true});
+    dueReceipt={id:receiptId,intakeId:id,requestId:body.requestId,fromVersion:6,resultVersion:7,ownerId:next,previousDue:due,due:body.due,reason:body.reason,recordedAt:stamp};
+    Object.assign(task,{version:7,due:body.due});return route.abort('failed');
+   }
+   expect(url.searchParams.get('requestId')).toBe(dueReceipt?.requestId);return answer({receipt:dueReceipt});
+  }
   if(url.pathname===path+'/coordinator/'+id+'/resolve-blocker'){
    const body=req.postDataJSON();expect(body).toMatchObject({expectedVersion:5,blockerId:'blocked-item',ownerId:next,
      reason:'internal-material-ready',confirmed:true});
@@ -74,7 +82,7 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
  await page.setViewportSize({width:1280,height:900});
  await expect(page.getByRole('region',{name:'Acknowledged handoff receipt'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
- Object.assign(task,{version:5,status:'acknowledged',handoffEligible:false,blocker:{id:'blocked-item',state:'open',reason:'internal-material-unavailable',
+ Object.assign(task,{version:5,status:'acknowledged',rescheduleEligible:true,handoffEligible:false,blocker:{id:'blocked-item',state:'open',reason:'internal-material-unavailable',
    resolutionId:null,resolutionReason:null}});
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('button',{name:'Load current newcomer workload'}).click();
@@ -85,4 +93,13 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
  await expect(page.getByText(/Internal dependency cleared. Original owner continues/)).toBeVisible();
  await expect(page.getByText(/Dependency resolved: Internal material verified ready/)).toBeVisible();
  await expect(page.getByRole('article',{name:'Workload VC-HANDOFF'})).toContainText('Do not contact');
+ await page.getByRole('button',{name:'Review internal due date change'}).click();
+ const dueReview=page.getByRole('region',{name:'Review exact newcomer due date'});
+ await dueReview.getByLabel('New internal due date').fill('2027-01-12');
+ await dueReview.getByLabel('Due date change reason').selectOption('staffing-capacity');
+ await dueReview.getByRole('checkbox').check();
+ await dueReview.getByRole('button',{name:'Save reviewed internal due date'}).click();
+ await expect(page.getByText(/Exact due date changed from 2027-01-02 to 2027-01-12/)).toBeVisible();
+ await expect(page.getByRole('article',{name:'Workload VC-HANDOFF'})).toContainText('Due 2027-01-12');
+ expect(dueWrites).toBe(1);
 });

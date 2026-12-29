@@ -143,7 +143,7 @@ function AppContent() {
       case 'apps': return <AppsPage onNavigate={handleNavigate} />;
       case 'ai-tools': return <AiToolsPage />;
       case 'billing': return <BillingPage />;
-      case 'settings': return <SettingsPage />;
+      case 'settings': return <SettingsPage onNavigate={handleNavigate} />;
       case 'command-center':
         return userIsTenantAdmin
           ? <TenantCommandCenterPage onNavigate={handleNavigate} />

@@ -7,9 +7,9 @@ import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledge
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, readRegisterCorrection, replaceRegisterOrder, cancelRegisterCorrection, registerCorrectionInput, cancelCorrectionInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
-import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { readReceiptRepeatSelections, findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, reviewBlindDrawerClose, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
-import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
+import { listClosedRegisterMovements, listRegisterMovements, readOwnRegisterMovement, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
@@ -19,7 +19,7 @@ import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
 import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
-import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
+import { listRegisterCashRefunds, readOwnRegisterCashRefund, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
   type TenantContext,
@@ -300,6 +300,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     try { return key.startsWith('sealed-')?await readSealedRegisterReceiptSuffix(scope,key.slice(7)):await readRegisterReceipt(scope,key); }
     catch (error) { return receiptFailure(request,reply,error); }
   });
+  app.get(receiptListPath+'/:receiptId/repeat-selections',write,async(request,reply)=>{
+    const p=receiptPath.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidReceipt(reply);
+    try{return await readReceiptRepeatSelections(registerReadScope(request,p.data.drawerId),p.data.receiptId);}
+    catch(error){return receiptFailure(request,reply,error);}
+  });
   const refundPath=receiptListPath+'/:receiptId/cash-refunds';
   const refundRefusals = {
     REGISTER_REFUND_NOT_FOUND: [404,'The receipt is not available on this drawer.'],
@@ -393,6 +398,12 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     try{const out=await decideCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return refundFailure(request,reply,e);}
   });
   const refundIdPath=receiptPath.extend({refundId:id});
+  app.get(refundPath+'/:refundId',write,async(request,reply)=>{
+    const path=refundIdPath.safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{return await readOwnRegisterCashRefund(registerReadScope(request,path.data.drawerId),path.data.receiptId,path.data.refundId);}
+    catch(error){return refundFailure(request,reply,error);}
+  });
   app.put(refundPath+'/:refundId',{...write,bodyLimit:2048},async(request,reply)=>{
     const path=refundIdPath.safeParse(request.params),body=registerCashRefundInput.safeParse(request.body);
     if(!path.success||!body.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
@@ -449,6 +460,12 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     try {
       return await listClosedRegisterMovements(registerReadScope(request,path.data.drawerId),path.data.stationId,query.data.after);
     } catch (error) { return movementFailure(request,reply,error); }
+  });
+  app.get(movementPath+'/:movementId',write,async(request,reply)=>{
+    const path=movementIdPath.safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)return invalidMovement(reply);
+    try{return await readOwnRegisterMovement(registerReadScope(request,path.data.drawerId),path.data.movementId);}
+    catch(error){return movementFailure(request,reply,error);}
   });
   app.put(movementPath + '/:movementId', { ...write, bodyLimit: 2048 }, async (request, reply) => {
     const path = movementIdPath.safeParse(request.params), body = registerMovementInput.safeParse(request.body);

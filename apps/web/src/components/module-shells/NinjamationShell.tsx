@@ -3,6 +3,9 @@
 import CoreSuiteSection from './CoreSuiteSection';
 import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
+import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
+import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
+import {ScriptOpsReviewWorksheet} from './ScriptOpsReviewWorksheet';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -36,7 +39,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
-import {reviewedScriptIdentity,verifyReviewedScriptBlob} from '@/lib/scriptops-reviewed-download';
+import {reviewedScriptIdentity,verifyReviewedScriptBlob,buildReviewedScriptHandoff,safeScriptHandoffFilename} from '@/lib/scriptops-reviewed-download';
+import {useAuth} from '@/components/AuthProvider';
 import { useModuleDeepLinkTarget } from '@/app/apps/[slug]/ModuleDeepLinkTarget';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ExperiencePrimitives';
 import { ShellWorkspaceBadge } from './ShellChrome';
@@ -210,6 +214,7 @@ export default function NinjamationShell({
   canManage: boolean;
 }) {
   const router = useRouter();
+  const {user,captureIdentity}=useAuth();
   const deepLink = useModuleDeepLinkTarget();
   const [active, setActive] = useState<Section>(() =>
     view ? sectionFromView(view) : sectionFromTarget(deepLink.sectionId),
@@ -227,6 +232,9 @@ export default function NinjamationShell({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [lifecycleNote,setLifecycleNote]=useState('');
+  const lifecycleLock=useRef(false);
+  useEffect(()=>setLifecycleNote(''),[detail?.script?.id,detail?.script?.version]);
   const [query, setQuery] = useState({
     search: '',
     format: '',
@@ -404,21 +412,23 @@ export default function NinjamationShell({
       setError('Clipboard permission was not available.');
     }
   }
-  async function downloadSource() {
+  async function downloadSource(asHandoff=false) {
     if (!detail || busy) return;
     const reviewed=reviewedScriptIdentity(detail.script),tenant=getActiveTenantId(),selection=detailSequence.current;
-    if(!reviewed||!tenant){setError('Reopen the active approved version before downloading.');return;}
-    setBusy('download');
+    if(!reviewed||!tenant||!user){setError('Reopen the active approved version before downloading.');return;}
+    const identity=captureIdentity(user),sourceFilename=detail.script.fileName || (asHandoff?`script-v${reviewed.expectedVersion}.txt`:`${detail.script.displayName || 'ninjamation-script'}.txt`);
+    if(asHandoff&&!safeScriptHandoffFilename(sourceFilename)){setError('The reviewed filename is not safe for an offline package. Download the verified source normally.');return;}
+    setBusy(asHandoff?'handoff-package':'download');
     setError(null);
     try {
       const blob=await moduleShellApi.ninjamation.productDownload(reviewed.id,{expectedVersion:reviewed.expectedVersion,expectedSha256:reviewed.expectedSha256});
-      if(!await verifyReviewedScriptBlob(blob,reviewed.expectedSha256))throw new Error('The received file does not match the reviewed SHA-256. No file was saved.');
-      if(tenant!==getActiveTenantId()||selection!==detailSequence.current)throw new Error('The selected script or organization changed. No file was saved.');
-      const url = URL.createObjectURL(blob);
+      const packageFile=asHandoff?await buildReviewedScriptHandoff(blob,reviewed,sourceFilename):null;
+      if(!asHandoff&&!await verifyReviewedScriptBlob(blob,reviewed.expectedSha256))throw new Error('The received file does not match the reviewed SHA-256. No file was saved.');
+      if(!identity()||tenant!==getActiveTenantId()||selection!==detailSequence.current)throw new Error('The selected script or organization changed. No file was saved.');
+      const url = URL.createObjectURL(packageFile?.blob??blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download =
-        detail.script.fileName || `${detail.script.displayName || 'ninjamation-script'}.txt`;
+      link.download = packageFile?.filename??sourceFilename;
       link.hidden = true;
       document.body.append(link);
       link.click();
@@ -427,7 +437,7 @@ export default function NinjamationShell({
         link.remove();
       }, 1_000);
       setNotice(
-        `Downloaded approved version ${reviewed.expectedVersion}. Received bytes matched the reviewed SHA-256.`,
+        asHandoff?`Downloaded offline handoff package for approved version ${reviewed.expectedVersion}. Exact source bytes, checksum and manifest included. Nothing was executed.`:`Downloaded approved version ${reviewed.expectedVersion}. Received bytes matched the reviewed SHA-256.`,
       );
       await Promise.all([loadDetail(detail.script.id), loadWorkspace()]);
     } catch (caught) {
@@ -436,34 +446,40 @@ export default function NinjamationShell({
       setBusy(null);
     }
   }
-  async function lifecycle(action: 'review' | 'approve' | 'reject' | 'retire') {
+  async function lifecycle(action: 'review' | 'approve' | 'reject' | 'retire',guidedNote?:string) {
     const permitted = action === 'review' ? canWrite : canManage;
-    if (!permitted || !detail || busy) return;
-    setBusy(action);
-    setError(null);
+    if (!permitted || !detail || busy || lifecycleLock.current || !user) return;
+    const source=detail.script,tenant=getActiveTenantId(),identity=captureIdentity(user),selection=detailSequence.current;
+    const id=String(source.id),version=Number(source.version),edition=source.scriptVersionId,sha=source.contentSha256,note=(guidedNote??lifecycleNote).trim();
+    if(!tenant||!id||!Number.isSafeInteger(version)||version<1||typeof edition!=='string'||!edition||typeof sha!=='string'||!(/^[a-f0-9]{64}$/.test(sha))) {setError('Reload the exact source edition before changing its review state.');return;}
+    const same=(r:Row|undefined,status:string)=>!!r&&r.id===id&&r.version===version+1&&r.scriptVersionId===edition&&r.contentSha256===sha&&r.status===status;
+    const status={review:'review',approve:'approved',reject:'draft',retire:'retired'}[action];
+    const decision={review:'submitted',approve:'approved',reject:'rejected',retire:'retired'}[action];
+    const owns=()=>identity()&&tenant===getActiveTenantId()&&selection===detailSequence.current;
+    const priorIds=new Set(detail.reviews.map(r=>r.id));
+    lifecycleLock.current=true;setBusy(action);setError(null);setNotice(null);
     try {
-      const id = String(detail.script.id),
-        version = Number(detail.script.version);
-      if (action === 'review') await moduleShellApi.ninjamation.submitReview(id, version);
-      if (action === 'approve') await moduleShellApi.ninjamation.approve(id, version);
-      if (action === 'reject') await moduleShellApi.ninjamation.reject(id, version);
-      if (action === 'retire') await moduleShellApi.ninjamation.retire(id, version);
-      setNotice(
-        action === 'review'
-          ? 'Submitted for organization-admin review.'
-          : action === 'approve'
-            ? 'Approved current immutable version.'
-            : action === 'reject'
-              ? 'Returned to draft.'
-              : 'Script retired.',
-      );
-      await Promise.all([loadDetail(id), loadWorkspace(), loadLibrary()]);
+      let result;
+      if(action==='review')result=await moduleShellApi.ninjamation.submitReview(id,version,note||undefined);
+      else if(action==='approve')result=await moduleShellApi.ninjamation.approve(id,version,note||undefined);
+      else if(action==='reject')result=await moduleShellApi.ninjamation.reject(id,version,note||undefined);
+      else result=await moduleShellApi.ninjamation.retire(id,version,note||undefined);
+      if(!owns())return;
+      if(!same((result as {script?:Row})?.script,status))throw Error('The exact source transition could not be confirmed. Reload before another decision.');
+      const current=await moduleShellApi.ninjamation.productDetail(id) as Detail;
+      if(!owns())return;
+      if(!same(current?.script,status)||!Array.isArray(current.reviews)||!current.reviews.some(r=>r.id&&!priorIds.has(r.id)&&r.scriptVersionId===edition&&r.decision===decision&&String(r.note??'')===note))throw Error('The exact recorded review note and source transition could not be confirmed. Reload before another decision.');
+      setDetail(current);setLifecycleNote('');
+      setNotice(action==='review'?'Submitted exact version for organization-admin review.':action==='approve'?'Approved current immutable version.':action==='reject'?'Returned exact version to draft.':'Exact script retired.');
+      await Promise.all([loadWorkspace(),loadLibrary()]);
     } catch (caught) {
-      setError(errorMessage(caught, `Could not ${action} the script`));
-    } finally {
-      setBusy(null);
-    }
+      if(owns()){
+        setError(errorMessage(caught, `Could not ${action} the script`)+' Current state will be reloaded; no second action was sent.');
+        try{await loadDetail(id);}catch{/* The source remains withheld until a successful reload. */}
+      }
+    } finally { lifecycleLock.current=false;setBusy(null); }
   }
+
   async function openNewDraft(id: string) {
     if (embedded) {
       router.push(routeHref('/scripts/' + encodeURIComponent(id)));
@@ -878,7 +894,7 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
-                {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks}/>}
+                {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks} onOpen={id=>void openNewDraft(id).catch(caught=>setError(errorMessage(caught,'Could not open the reviewed script')))}/>}
                 <form
                   onSubmit={search}
                   style={{
@@ -1183,6 +1199,7 @@ export default function NinjamationShell({
                             <code>{detail.script.content}</code>
                           </pre>
                         </div>
+                        {canManage&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&typeof detail.script.content==='string'&&<ScriptOpsRevisionComparison key={'comparison:'+detail.script.id+':'+detail.script.currentVersionNumber} scriptId={detail.script.id} currentVersion={detail.script.currentVersionNumber} currentSha256={detail.script.contentSha256} content={detail.script.content} versions={detail.versions.map(v=>({versionNumber:Number(v.versionNumber),contentSha256:String(v.contentSha256??'')}))}/> }
                         <div
                           id="ninjamation-review"
                           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}
@@ -1196,6 +1213,7 @@ export default function NinjamationShell({
                                   : 'Waiting for an organization admin to review this version. No further action is needed here.'}
                             </p>
                           )}
+                          {(detail.script.status==='draft'&&canWrite||detail.script.status==='review'&&canManage||detail.script.status==='approved'&&canManage)&&<label style={{display:'grid',gap:6,flexBasis:'100%',minWidth:0}}>Review note (optional)<textarea aria-label="Review note (optional)" maxLength={2000} disabled={Boolean(busy)} value={lifecycleNote} onChange={e=>setLifecycleNote(e.target.value)} placeholder="Explain what was checked or what needs to change. Do not include credentials or secrets." style={{width:'100%',minHeight:76,boxSizing:'border-box',background:'#020813',color:colors.text,border:'1px solid #334155',borderRadius:8,padding:10}}/></label>}
                           {detail.script.status === 'draft' && (
                             <button
                               data-testid="button-ninjamation-submit-review"
@@ -1243,6 +1261,7 @@ export default function NinjamationShell({
                               {busy === 'download' ? 'Preparing…' : 'Download verified version'}
                             </button>
                           )}
+                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
                           {canManage && detail.script.status !== 'retired' && (
                             <button
                               data-testid="button-ninjamation-retire"
@@ -1255,8 +1274,11 @@ export default function NinjamationShell({
                             </button>
                           )}
                         </div>
+                        {canManage&&detail.script.status==='review'&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&<ScriptOpsReviewWorksheet key={detail.script.id+':'+detail.script.version+':'+detail.script.contentSha256} sourceVersion={detail.script.currentVersionNumber} sha256={detail.script.contentSha256} findings={selectedFindings.length} busy={Boolean(busy)} onDecision={(decision,note)=>void lifecycle(decision,note)}/>}
+                        {detail.reviews.length>0&&<section aria-label="Recorded review history" style={{marginTop:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}><h3>Recorded review history</h3><p style={{color:colors.muted,margin:0}}>Existing decisions and notes are retained with the source edition they reviewed. A previous approval does not approve a new draft.</p>{detail.reviews.slice(0,100).map(r=><article key={r.id} style={{borderTop:'1px solid #334155',paddingTop:8}}><strong>{String(r.decision).replaceAll('_',' ')} — {detail.versions.find(v=>v.id===r.scriptVersionId)?'Source version '+detail.versions.find(v=>v.id===r.scriptVersionId)?.versionNumber:'Historical source edition'}{r.scriptVersionId===detail.script.scriptVersionId?' (current edition)':''}</strong><p style={{color:colors.muted,margin:'4px 0'}}>{date(r.createdAt)}</p><p style={{whiteSpace:'pre-wrap',margin:'4px 0'}}>{r.note||'No note recorded.'}</p></article>)}</section>}
                         {reviewedScriptIdentity(detail.script) && (
                           <div style={{ marginTop: 16 }}>
+                            <ScriptOpsLocalFileCheck key={'file-check:'+detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
                             <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
                             <OutcomeWorkflowAction
                               workflowKey="ninjamation.script_to_techdeck"

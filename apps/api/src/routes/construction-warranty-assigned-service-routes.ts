@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -23,6 +23,7 @@ const reopen=dispatch.extend({expectedVersion:version,reason:note});
 const recurrence=dispatch.extend({expectedVersion:version,expectedClaimVersion:version,reason:note,reportReference:reference,reportDate:day});
 const replaceUnstarted=dispatch.extend({expectedVersion:version,expectedAssigneeId:uuid,expectedClaimVersion:version,reason:z.string().trim().min(6).max(300)});
 const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('acknowledge_dispatch'),expectedVersion:version}).strict(),
   z.object({action:z.literal('hand_back'),expectedVersion:version,reasonCode:z.enum(handbackReasons),detail:z.string().trim().min(6).max(300)}).strict(),
   z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
   z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),
@@ -50,6 +51,16 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
   const daily='/v1/modules/'+slug+'/warranty-resolution-work';
   const dailyInput=z.object({requestId:uuid,items:z.array(claim.extend({visitId:uuid,requestId:uuid,expectedClaimVersion:version,expectedVisitVersion:version}).strict()).min(2).max(20)}).strict();
   const dailyScope=(r:FastifyRequest)=>r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  app.get('/v1/modules/'+slug+'/my-warranty-service',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const a=dailyScope(r);if(a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned service unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listMyWarrantyService(a.tenantContext.tenantId,a.user.id);}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/'+slug+'/warranty-review-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent warranty review unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listDailyWarrantyReview(a.tenantContext.tenantId,a.user.id,true);}catch(e){return failure(reply,e);}
+  });
   app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{
    const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Callback resolution work unavailable.'});
    if(!query.safeParse(r.query).success)return invalid(reply);

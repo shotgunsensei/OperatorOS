@@ -1254,7 +1254,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByLabel('Cash received').fill('1.00');
   await page.getByRole('button',{name:'Record cash'}).click();
   await expect(page.getByRole('alert').filter({hasText:'A discounted ticket must be paid in one cash tender. No cash was posted.'})).toBeVisible();
-  await page.getByLabel('Cash received').fill('3.00');
+  await page.getByText('Count mixed cash tender',{exact:true}).click();const countPad=page.getByRole('region',{name:'Count physically received mixed cash'});
+  await countPad.getByRole('button',{name:'Add one $1 bill',exact:true}).click();await expect(countPad.getByRole('button',{name:'Use counted tender amount'})).toBeDisabled();
+  await countPad.getByRole('button',{name:'Add one $2 bill',exact:true}).click();await countPad.getByRole('button',{name:'Add one 25-cent coin',exact:true}).click();await countPad.getByRole('button',{name:'Undo last counted denomination'}).click();
+  await expect(countPad.getByText('Counted received: $3.00')).toBeVisible();await countPad.getByRole('button',{name:'Use counted tender amount'}).click();await expect(page.getByLabel('Cash received')).toHaveValue('3.00');
+  await expect(countPad.getByText('Amount transferred to Cash received. No cash recorded yet.')).toBeVisible();
   await page.getByRole('button', { name: 'Record cash' }).click();
   const receipt = page.getByRole('article', { name: 'Receipt', exact: true });
   await expect(receipt.getByText(/Total \$2\.00/)).toBeVisible();
@@ -1488,8 +1492,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(blind.getByRole('alert')).toHaveText('This count exceeds the maximum for this drawer.');
   await expect(blind.getByRole('button',{name:'Use physically counted total'})).toBeDisabled();
   await blind.getByRole('button',{name:'Clear bill and coin counts'}).click();
-  await blind.getByLabel('$10 bills',{exact:true}).fill('1');
+  await blind.getByRole('button',{name:'Add 1 $10 bills',exact:true}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Add 5/}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Remove 1/}).click();
   const quarters=blind.getByLabel('25¢ coins',{exact:true});
+  await expect(quarters).toHaveValue('4');
   await quarters.fill('2');
   await quarters.press('Enter');
   expect(submittedCounts).toEqual([]);

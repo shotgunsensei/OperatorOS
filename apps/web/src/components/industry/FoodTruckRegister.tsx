@@ -1,10 +1,12 @@
 'use client';
 
 import {quickPickPreview} from './food-quick-pick-preview';
+import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
-import {foodDraftEntry,changeFoodDraftQuantity,type FoodDraftEntry} from './food-draft-line';
+import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
+import {readHeldAttemptMarker,readLocalCartDraft,type LocalCartDraft} from './food-draft-continuity';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
@@ -25,6 +27,7 @@ import FoodTruckShiftJournal from './FoodTruckShiftJournal';
 import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
+import FoodTruckFleetAvailability from './FoodTruckFleetAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckVoidRequest,{FoodTruckVoidRequestDesk} from './FoodTruckVoidRequest';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
@@ -32,10 +35,12 @@ import FoodTruckDiscountRequest from './FoodTruckDiscountRequest';
 import FoodTruckHeldCorrection from './FoodTruckHeldCorrection';
 import {readCorrectionMarker,retainCorrectionMarker,clearCorrectionMarker,verifyCorrectionOutcome,type CorrectionMarker} from './food-held-correction-recovery';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
+import FoodTruckQuickPriceRevision from './FoodTruckQuickPriceRevision';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
 import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+import FoodTruckCashierAssignment from './FoodTruckCashierAssignment';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
@@ -87,9 +92,9 @@ function loadOpeningRecovery(tenant:string):OpeningRecovery {
  catch{return {marker:null,unreadable:true};}
 }
 
-export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
+export default function FoodTruckRegister({tenantId,canWrite,canManage,initialStationId,focusHistory=false}:{tenantId:string;canWrite:boolean;canManage:boolean;initialStationId?:string;focusHistory?:boolean}) {
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
-  const [stationId,setStationId]=useState('');
+  const [stationId,setStationId]=useState(initialStationId??'');
   const [epoch,setEpoch]=useState(0);
   const [menuEpoch,setMenuEpoch]=useState(0);
   const [error,setError]=useState('');
@@ -118,7 +123,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     return()=>controller.abort();
   },[tenantId,epoch]);
   const openingRecovery=openingChecked?loadOpeningRecovery(tenantId):{marker:null,unreadable:false};
-  const station=openingRecovery.marker?stations.find(value=>value.id===openingRecovery.marker?.station):stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
+  const station=openingRecovery.marker?stations.find(value=>value.id===openingRecovery.marker?.station):stations.find(value=>value.id===stationId)??(initialStationId&&stationId===initialStationId?undefined:stations.find(value=>value.assignedToYou)??stations[0]);
   const closeRecovery=station?loadCloseRecovery(tenantId,station.id):{marker:null,unreadable:false};
   const sealedHere=!!station&&sealedStation===station.id;
   // A verified close seals the drawer until reload; it does not prevent the manager
@@ -140,18 +145,21 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     {loading&&<p role="status">Loading stations…</p>}
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
     {openingRecovery.unreadable&&<p role="alert">This tab cannot verify the opening cash record. Ask a manager to reconcile the register before opening a drawer.</p>}
-    {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
+    {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<><p>{initialStationId?'This exact register is no longer available to your account.':'No register is assigned to you. Ask a manager to set one up.'}</p>{initialStationId&&stations.length>0&&<button type="button" style={button} onClick={()=>setStationId(stations[0].id)}>Choose an available register</button>}</>:<>
       <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
+      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
+      {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
+      {canWrite&&canManage&&!controlsBlocked&&stations.length>=2&&<FoodTruckFleetAvailability key={'fleet:'+tenantId} tenant={tenantId} stations={stations} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}
+      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} focusHistory={focusHistory&&station.id===initialStationId}/>}
       {station.assignedToYou&&canWrite
         ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
           onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
@@ -170,7 +178,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
 const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
   'pay-in':'Cash added','pay-out':'Cash paid out',drop:'Safe drop',
 };
-function RegisterHistory({tenant,station,canManage}:{tenant:string;station:string;canManage:boolean}) {
+function RegisterHistory({tenant,station,canManage,focusHistory=false}:{tenant:string;station:string;canManage:boolean;focusHistory?:boolean}) {
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
   const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
   const lookupEpoch=useRef(0);
@@ -303,7 +311,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       setFound(result);
     });
   };
-  return <details>
+  return <details open={focusHistory?true:undefined}>
     <summary>Shift history and receipt lookup</summary>
     <section aria-label="Shift history and receipt lookup" style={{display:'grid',gap:8,minWidth:0}}>
       {canManage&&<FoodTruckStationDayClose tenant={tenant} station={station}/> }
@@ -681,7 +689,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
   const [stopInvalid,setStopInvalid]=useState(false);
   const stopMenuMismatch=!!stopContext&&(stopInvalid||menu?.id!==stopContext.menuId);
-  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement}|null>(null);
+  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement;edit?:FoodDraftEntry;oneOnly?:boolean}|null>(null);
   const [search,setSearch]=useState('');
   const searchBox=useRef<HTMLInputElement>(null);
   const draftHeading=useRef<HTMLHeadingElement>(null);
@@ -696,8 +704,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [cashTip,setCashTip]=useState('');
   const scheduledKey='food-native-pickup-hold:'+tenant+':'+stationId+':'+drawer.id;
   const [scheduledUnreadable,setScheduledUnreadable]=useState(false);
-  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{const raw=sessionStorage.getItem(scheduledKey);if(!raw)return null;const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')return null;return m;}catch{return null;}});
-  useEffect(()=>{try{const raw=sessionStorage.getItem(scheduledKey);if(raw){const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')setScheduledUnreadable(true);else setSaveAttempt(m);}}catch{setScheduledUnreadable(true);}},[scheduledKey]);
+  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{return readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id);}catch{return null;}});
+  const draftKey='food-register-unsent-draft:'+JSON.stringify([tenant,stationId,drawer.id]);
+  const [savedDraft,setSavedDraft]=useState<LocalCartDraft|null>(null),[draftReady,setDraftReady]=useState(false),[draftBlocked,setDraftBlocked]=useState(false);
+  useEffect(()=>{
+    try{setSaveAttempt(readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id));}
+    catch{setScheduledUnreadable(true);}
+    try{setSavedDraft(readLocalCartDraft(sessionStorage.getItem(draftKey)));}
+    catch{setDraftBlocked(true);}finally{setDraftReady(true);}
+  },[scheduledKey,draftKey,stationId,drawer.id]);
+  useEffect(()=>{
+    if(!draftReady||savedDraft||draftBlocked||saveAttempt||scheduledUnreadable)return;
+    try{
+      if(!cart.length||!draftMenuId){sessionStorage.removeItem(draftKey);return;}
+      const d:LocalCartDraft={menuId:draftMenuId,channel,tipText:cashTip,lines:cart.map(x=>x.line),
+        ...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
+      sessionStorage.setItem(draftKey,JSON.stringify(d));
+    }catch{setDraftBlocked(true);}
+  },[draftReady,savedDraft,draftBlocked,saveAttempt,scheduledUnreadable,cart,draftMenuId,channel,cashTip,stopContext,draftKey]);
   const [pickupChoices,setPickupChoices]=useState<{planRevision:number;choices:{start:string;end:string;limit:number}[]}|null>(null);
   const [pickupSlot,setPickupSlot]=useState('');
   useEffect(()=>{setPickupChoices(null);setPickupSlot('');},[stopContext?.stopId,stopContext?.planRevision]);
@@ -708,6 +732,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const correctionBlocked=!!correctionRecovery.marker||correctionRecovery.blocked;
   const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable||correctionBlocked;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
+  const [repeatDraft,setRepeatDraft]=useState<{receiptId:string;menuId:string;entries:FoodDraftEntry[];totalCents:number}|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
   const cashFullOnly=(ticket?.quote.discountCents??0)>0;
@@ -814,8 +839,28 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     return true;
   }
   function clearHeldDraft() {
-    if(saveAttempt?.pickup){try{sessionStorage.removeItem(scheduledKey);}catch{setScheduledUnreadable(true);}}
+    try{sessionStorage.removeItem(scheduledKey);sessionStorage.removeItem(draftKey);setSavedDraft(null);}catch{setScheduledUnreadable(true);}
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
+  }
+  async function restoreUnsentCart(){
+    const d=savedDraft;if(!d||!menu||menu.id!==d.menuId||saveAttempt||scheduledUnreadable||draftBlocked||operation.current||!pendingLoaded||closing||closePending!==null||ticket||recovery.command||recovery.unreadable||voidBlocked)return;
+    await run(async()=>{
+      const restored=d.lines.map(line=>{const item=menu.definition.items.find(i=>i.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
+      if(restored.some(r=>!r))throw Error('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.');
+      let bound:FoodRegisterReviewedStop|null=null;
+      if(d.stopMenu){
+        const value=await api.reviewedRegisterStop(tenant,stationId),s=value.stop;
+        if(getActiveTenantId()!==tenant||value.stationId!==stationId||!s||s.menuId!==d.menuId||s.stopId!==d.stopMenu.stopId||s.planRevision!==d.stopMenu.planRevision||
+          s.windowStart!==d.stopMenu.windowStart||s.windowEnd!==d.stopMenu.windowEnd)throw Error('The original reviewed stop changed. Discard the unsent draft and review the current stop before starting again.');
+        bound=s;
+      }
+      setStopContext(bound);setStopInvalid(false);setCart(restored as FoodDraftEntry[]);setDraftMenuId(d.menuId);setChannel(d.channel);setCashTip(d.tipText);setNote('');setSavedDraft(null);
+      setNotice('Original unsent cart restored. Reenter any ticket note and reselect a pickup window if needed. Nothing was held or charged.');
+    });
+  }
+  function discardUnsentCart(){
+    if(saveAttempt||scheduledUnreadable||busy||operation.current)return;
+    try{sessionStorage.removeItem(draftKey);setSavedDraft(null);setDraftBlocked(false);}catch{setDraftBlocked(true);}
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
@@ -862,7 +907,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setPickupChoices({planRevision:desk.planRevision,choices:desk.choices});setPickupSlot('');});
   }
   async function hold(cashTrigger?:HTMLButtonElement,slot?:string) {
-    if(scheduledUnreadable||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+    if(scheduledUnreadable||(!saveAttempt&&(!draftReady||draftBlocked||savedDraft))||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
     if(slot&&(!stopContext||!pickupChoices||channel!=='pickup'||pickupChoices.planRevision!==stopContext.planRevision||!pickupChoices.choices.some(c=>c.start===slot)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
@@ -870,7 +915,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(!attempt){
       if(!menu)return;
       const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line),...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
-      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};if(attempt.pickup)sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));}
+      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));if(!readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id))throw Error('Could not retain original hold');}
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
     const original=attempt;
@@ -896,7 +941,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       } catch(error) {
         const reason=code(error);
         if(['REGISTER_MENU_CHANGED','REGISTER_INVALID_ORDER','REGISTER_ITEM_SOLD_OUT','REGISTER_STOP_MENU_CHANGED','REGISTER_NATIVE_CAPACITY','REGISTER_NATIVE_CAP_SCOPE','PICKUP_ALLOCATION_FULL','PICKUP_ALLOCATION_PLAN','PICKUP_ALLOCATION_MENU','PICKUP_ALLOCATION_OFFLINE'].includes(String(reason))){
-          if(original.pickup){sessionStorage.removeItem(scheduledKey);setPickupChoices(null);setPickupSlot('');}
+          sessionStorage.removeItem(scheduledKey);if(original.pickup){setPickupChoices(null);setPickupSlot('');}
           setSaveAttempt(null);
         }
         if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAP_SCOPE'&&stopContext||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
@@ -939,7 +984,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setCashValue('');
   }
   function resumeHeldOrder(selection:FoodRegisterOrder,trigger:HTMLButtonElement){
-    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidBlocked)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidBlocked||savedDraft||saveAttempt||draftBlocked||scheduledUnreadable)return;
     setTicket(null);setCashValue('');setChange(null);setReceipt(null);setNotice('');
     const controller=new AbortController();
     resumeRequest.current?.abort();
@@ -1114,6 +1159,18 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       await postOriginalCash(pending,true);
     });
   }
+  async function checkSavedMovement(){
+    if(!movementPending||getActiveTenantId()!==tenant||movement.unreadable)return;
+    const pending=movementPending;
+    await run(async()=>{
+      const saved=await api.savedMovement(tenant,drawer.id,pending.id);
+      if(getActiveTenantId()!==tenant||saved.id!==pending.id||saved.kind!==pending.kind||saved.amountCents!==pending.amountCents||typeof saved.reason!=='string'||
+        typeof saved.movedAt!=='string'||!Number.isFinite(Date.parse(saved.movedAt))||await movementReasonDigest(pending.id,saved.reason)!==pending.reasonDigest)
+        throw Error('Original movement could not be verified. Do not move cash again.');
+      if(getActiveTenantId()!==tenant)return;
+      sessionStorage.removeItem(movementKey);setMovement({pending:null,unreadable:false});setNotice('Original cash movement confirmed. No new cash movement was recorded.');
+    });
+  }
   async function move(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||closePending!==null||movement.unreadable)return;
@@ -1180,7 +1237,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||movementBlocked||saveAttempt||
-      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
+      (closePending===null&&(savedDraft||draftBlocked||scheduledUnreadable||!draftReady||!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
     if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
@@ -1276,7 +1333,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     matchesMenuSearch(item,item.quickPickBadge?{kind:item.quickPickBadge.kind,label:quickPickName(item.quickPickBadge)}:undefined))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
-  const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
+  const composing=draftReady&&!savedDraft&&!draftBlocked&&!scheduledUnreadable&&!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
   function removeLastDraftLine(){
@@ -1285,6 +1342,26 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setCart(current=>current.at(-1)===lastDraftLine?current.slice(0,-1):current);
     setQuickPickStatus(lastDraftLine.label+' removed from the ticket draft.');
     searchBox.current?.focus();
+  }
+  const canRepeat=!!receipt&&!!menu&&composing&&!busy&&!cart.length&&!choice&&!saveAttempt&&!stopMenuMismatch&&pendingLoaded;
+  async function reviewRepeatReceipt(){
+    if(!canRepeat||!receipt||!menu||operation.current)return;
+    const source=receipt,active=menu;setRepeatDraft(null);
+    await run(async()=>{
+      const r=await api.repeatReceiptSelections(tenant,drawer.id,source.id);
+      if(getActiveTenantId()!==tenant||r.receiptId!==source.id||r.orderId!==source.orderId||r.drawerId!==drawer.id||r.stationId!==stationId||
+        !Array.isArray(r.lines)||!r.lines.length||r.lines.length>50)throw Error('Original paid receipt selections could not be verified.');
+      const entries=r.lines.map(line=>{const item=active.definition.items.find(x=>x.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
+      if(entries.some(x=>!x))throw Error('An original selection is unavailable on the current menu. Ring a fresh ticket instead.');
+      const quote=quoteRegisterMenuSelection(active.definition,{tipCents:0,lines:r.lines});
+      setRepeatDraft({receiptId:source.id,menuId:active.id,entries:entries as FoodDraftEntry[],totalCents:quote.totalCents});
+    });
+  }
+  function applyRepeatReceipt(){
+    if(!canRepeat||!repeatDraft||!menu||receipt?.id!==repeatDraft.receiptId||menu.id!==repeatDraft.menuId||!repeatDraft.entries.every(e=>!soldOut.has(e.line.itemId)))return;
+    // This is a new unsent draft, never a new receipt, charge or copied discount.
+    setCart(repeatDraft.entries);setDraftMenuId(menu.id);setChannel('walk-up');setNote('');setCashTip('');setPickupChoices(null);setPickupSlot('');
+    setRepeatDraft(null);setNotice('New ticket draft prepared at current menu prices. No stock or cash recorded.');requestAnimationFrame(()=>draftHeading.current?.focus());
   }
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   const touchPicks=orderedFoodQuickPicks(menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[]);
@@ -1360,7 +1437,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {(receipt.quote.discountCents??0)>0&&<p>{receipt.quote.compLineIndex===undefined?'Approved discount':'Comped item: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item')} {usd(receipt.quote.discountCents??0)}</p>}
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
-      <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
+      <button style={button} onClick={()=>{setReceipt(null);setRepeatDraft(null);}}>Hide receipt</button>
+      {composing&&!cart.length&&!choice&&!saveAttempt&&<section aria-label="Repeat original receipt selections" style={section}>
+        <h4 style={{margin:0}}>Ring another order like this</h4><p>Review current menu choices and prices. The original receipt stays unchanged; no previous tip, discount, notes or pickup window is copied.</p>
+        <button type="button" style={button} disabled={!canRepeat} onClick={()=>void reviewRepeatReceipt()}>Review selections for a new order</button>
+        {repeatDraft&&repeatDraft.receiptId===receipt.id&&<><ul>{repeatDraft.entries.map((e,i)=><li key={i}>{e.line.quantity} x {e.label}{e.choiceLabel?' - '+e.choiceLabel:''}</li>)}</ul>
+        <p>Estimated current total {usd(repeatDraft.totalCents)} with no tip or discount.</p>
+        <button type="button" style={primary} disabled={!canRepeat||menu?.id!==repeatDraft.menuId||repeatDraft.entries.some(e=>soldOut.has(e.line.itemId))} onClick={applyRepeatReceipt}>Start new ticket with these choices</button>
+        <button type="button" style={button} onClick={()=>setRepeatDraft(null)}>Cancel repeat order</button></>}
+      </section>}
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
       {canManage&&<FoodTruckPaidWaste key={'waste-'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id}/>}
       {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}
@@ -1385,6 +1470,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             {pick.kind==='exact'?'Exact cash '+usd(pick.cents):usd(pick.cents)}
           </button>)}
         </div>
+        <FoodTruckTenderCountPad key={'tender:'+ticket.id+':'+ticket.version} balance={ticket.remainingCents} fullOnly={cashFullOnly} disabled={busy} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue(value);}}/>
         {cashEstimate&&<p aria-live="polite" style={{margin:0}}>{cashEstimate.kind==='remaining'?'Estimated remaining balance '+usd(cashEstimate.cents):
           cashEstimate.kind==='change'?'Estimated change '+usd(cashEstimate.cents):'Exact tender — no change'}. Cash is not recorded yet.</p>}
         <div style={row}><button style={primary} disabled={busy}>Record cash</button>
@@ -1481,9 +1567,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
       {activeChoice&&<ItemChoice item={activeChoice.item} key={activeChoice.item.id} cancel={cancelChoice}
-        focusHeading={activeChoice.keyboard||!!activeChoice.pad} blocked={busy||!!saveAttempt}
+        focusHeading={activeChoice.keyboard||!!activeChoice.pad||!!activeChoice.edit} blocked={busy||!!saveAttempt||stopMenuMismatch}
+        initial={activeChoice.edit?{...activeChoice.edit.line,quantity:activeChoice.oneOnly?1:activeChoice.edit.line.quantity}:undefined} oneOnly={activeChoice.oneOnly}
         add={line=>{
           if(busy||operation.current||saveAttempt)return;
+          if(activeChoice.edit){
+            if(!composing||outdatedDraft||stopMenuMismatch||soldOut.has(activeChoice.item.id)||!cart.includes(activeChoice.edit))return;
+            const revised=reviseFoodDraftEntry(cart,activeChoice.edit,activeChoice.item,line,!!activeChoice.oneOnly);
+            if(revised===cart){setFault('The exact original draft line is no longer available for editing.');return;}
+            setCart(current=>reviseFoodDraftEntry(current,activeChoice.edit!,activeChoice.item,line,!!activeChoice.oneOnly));
+            setChoice(null);setQuickPickStatus(activeChoice.oneOnly?'One item separated with its own reviewed choices.':'Original draft line updated.');draftHeading.current?.focus();return;
+          }
           if(!add(activeChoice.item,line))return;
           if(!activeChoice.pad)setSearch('');
           returnFromChoice(activeChoice);
@@ -1517,10 +1611,16 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
               <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity>=100}
                 aria-label={'Increase quantity for '+entry.label+' line '+(i+1)} onClick={()=>revise(quantity+1)}>+</button>
             </div>
+            {item&&(item.variants.length>1||item.modifierGroups.length>0||!!item.allergyNotes)&&<button type="button" style={button}
+              disabled={editLocked||stopMenuMismatch} aria-label={'Edit choices for '+entry.label+' line '+(i+1)}
+              onClick={()=>{if(!menu||!composing||operation.current||editLocked)return;setChoice({item,menuId:menu.id,edit:entry});}}>Edit choices</button>}
+            {item&&quantity>1&&(item.variants.length>1||item.modifierGroups.length>0)&&<button type="button" style={button}
+              disabled={editLocked||stopMenuMismatch||cart.length>=50} aria-label={'Customize one '+entry.label+' from line '+(i+1)}
+              onClick={()=>{if(!menu||!composing||operation.current||editLocked||cart.length>=50)return;setChoice({item,menuId:menu.id,edit:entry,oneOnly:true});}}>Customize one</button>}
             {item&&repeatable&&<button type="button" style={button}
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
               aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
-            <button style={button} disabled={busy||!!saveAttempt}
+            <button style={button} disabled={busy||!!saveAttempt||!!choice}
               aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
                 if(cart.length===1)setCashTip('');
                 setCart(items=>items.filter((_,n)=>n!==i));
@@ -1548,7 +1648,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </div>
       </section>}
     </div>}
-    {scheduledUnreadable&&<p role="alert">Saved scheduled pickup reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {scheduledUnreadable&&<p role="alert">Saved ticket hold reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {draftBlocked&&!saveAttempt&&<p role="alert">Saved unsent cart storage cannot be verified. Do not start a new ticket until the original draft is checked or discarded.</p>}
+    {savedDraft&&!saveAttempt&&<section aria-label="Saved unsent cart" style={section}><h3>Restore an unsent cart</h3><p>{savedDraft.lines.length} original item lines. No ticket, stock booking or payment was recorded. The original menu and any reviewed stop must still match.</p>{menu&&menu.id!==savedDraft.menuId&&<p role="alert">The menu changed. Review current prices before creating a replacement.</p>}<button type="button" style={primary} disabled={busy||draftBlocked||scheduledUnreadable||!pendingLoaded||menu?.id!==savedDraft.menuId||!!closing||closePending!==null||!!ticket||!!recovery.command||recovery.unreadable||voidBlocked} onClick={()=>void restoreUnsentCart()}>Restore exact unsent cart</button><button type="button" style={button} disabled={busy||scheduledUnreadable} onClick={discardUnsentCart}>Discard unsent cart</button></section>}
+    {draftBlocked&&!savedDraft&&!saveAttempt&&!scheduledUnreadable&&<button type="button" style={button} disabled={busy} onClick={discardUnsentCart}>Discard unreadable unsent cart</button>}
+    {saveAttempt&&!saveAttempt.pickup&&cart.length===0&&<section aria-label="Original held ticket recovery" style={section}><p>Original ticket hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={checkOriginalHold}>Check original hold</button><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry holding ticket</button></section>}
     {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
       <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
@@ -1568,7 +1672,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {pendingLoaded&&heldLookup.matches.map(order=>{
         const short=heldTicketCode(order.id);
         const reference=short&&(shortCodeCounts.get(short)??0)>1?order.id:short;
-        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable||voidBlocked}
+        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable||voidBlocked||!!savedDraft||!!saveAttempt||draftBlocked||scheduledUnreadable}
           onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
           Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}{reference?' · #'+reference:''}
         </button>;
@@ -1577,7 +1681,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {movement.unreadable&&<p role="alert">This tab cannot verify the last cash movement. Ask a manager to reconcile the drawer before closing.</p>}
     {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&!voidBlocked&&
       <details open={movementPending?true:undefined}><summary>Cash movements</summary>
-      {movementPending&&<p role="status">Last cash movement unconfirmed. Do not move the cash again.</p>}
+      {movementPending&&<><p role="status">Last cash movement unconfirmed. Do not move the cash again. Check the original receipt first; retry only with the exact original reason if it cannot be confirmed.</p><button type="button" style={primary} disabled={busy} onClick={()=>void checkSavedMovement()}>Check original cash movement receipt</button></>}
       <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
         <label>Movement type<select name="kind" style={input} key={movementPending?.id??'new'} defaultValue={movementPending?.kind} disabled={busy||!!movementPending}>
           <option value="pay-in">Pay in</option><option value="pay-out">Pay out</option><option value="drop">Safe drop</option>
@@ -1591,17 +1695,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
       {closePending===null&&<section aria-label="Blind close readiness" style={{...section,gap:8}}>
         <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
-        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||cart.length>0}
+        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||cart.length>0}
           onClick={()=>void prepareBlindClose()}>{blindReview?'Refresh blind close review':'Prepare blind close'}</button>
         {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
         {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
       </section>}
-      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
-        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
+      {closePending===null&&<CashDenominationCounter touchCount key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
+        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null||voidBlocked||(blindRequested&&!blindReview?.ready)} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
+      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}
@@ -1625,12 +1729,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   </div>;
 }
 
-function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean}) {
+function ItemChoice({item,cancel,add,focusHeading,blocked,initial,oneOnly}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean;initial?:FoodRegisterSelection;oneOnly?:boolean}) {
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
-  const [variant,setVariant]=useState(item.variants[0].id);
-  const [selected,setSelected]=useState<string[]>([]);
-  const [quantityText,setQuantityText]=useState('1');
+  const [variant,setVariant]=useState(initial?.variantId??item.variants[0].id);
+  const [selected,setSelected]=useState<string[]>(initial?.modifierIds??[]);
+  const [quantityText,setQuantityText]=useState(String(initial?.quantity??1));
   const quantity=Number(quantityText);
   const validQuantity=/^[0-9]{1,3}$/.test(quantityText)&&quantity>=1&&quantity<=100;
   const hintId=useId();
@@ -1660,6 +1764,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
       {item.variants.map(option=><option key={option.id} value={option.id}>{option.name} · {usd(option.priceCents)}</option>)}
     </select></label>
     <div>
+      {oneOnly?<p>Customize exactly one unit; the other units retain their original choices.</p>:<>
       <div style={{...row,alignItems:'end'}}>
         <button type="button" style={{...button,minWidth:46}} aria-label="Decrease quantity"
           disabled={blocked||!validQuantity||quantity<=1} onClick={()=>setQuantityText(String(quantity-1))}>−</button>
@@ -1672,7 +1777,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
         {[1,2,3,5,10].map(value=><button key={value} type="button" style={{...(validQuantity&&quantity===value?primary:button),minWidth:44}}
           aria-pressed={validQuantity&&quantity===value} aria-label={'Set quantity to '+value} disabled={blocked} onClick={()=>setQuantityText(String(value))}>{value}</button>)}
       </div>
-      {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}
+      {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}</>}
     </div>
     {item.modifierGroups.map(g=><fieldset key={g.id} style={{minWidth:0,border:'1px solid '+semantic.border}}>
       <legend>{g.name} ({g.minimum===g.maximum?g.maximum:g.minimum+'–'+g.maximum})</legend>
@@ -1687,7 +1792,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
     {linePrice&&<p aria-live="polite" style={{margin:0}}>Selected line before tax: {usd(linePrice.unitCents)} each · {usd(linePrice.lineCents)} total.</p>}
     {unavailable&&<p id={hintId} role="status" style={{margin:0,overflowWrap:'anywhere'}}>{hint}</p>}
     <div style={row}><button style={unavailable?{...button,color:semantic.textMuted,cursor:'not-allowed'}:primary}
-      disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>Add to ticket</button>
+      disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>{oneOnly?'Save separate item':initial?'Update draft choices':'Add to ticket'}</button>
       <button type="button" style={button} onClick={cancel}>Cancel</button></div>
   </form>;
 }

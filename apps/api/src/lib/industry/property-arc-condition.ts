@@ -319,6 +319,20 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
       });
     },
     inspect(actor:PropertyActor,id:string,key:string,input:Inspect){return managed(actor,db=>inspectOne(db,actor,id,key,input));},
+    inspectRound(actor:PropertyActor,entries:{conditionId:string;attemptId:string;inspection:Inspect}[]){
+      if(entries.length<2||entries.length>10||new Set(entries.map(e=>e.conditionId)).size!==entries.length||new Set(entries.map(e=>e.attemptId)).size!==entries.length)throw conflict();
+      return managed(actor,async db=>{
+        const ordered=[...entries].sort((a,b)=>a.conditionId.localeCompare(b.conditionId,'en'));
+        const roots=[];let prior=0;
+        for(const e of ordered){const c=await condition(db,actor.tenantId,e.conditionId,'write');if(!c||c.inspector_id!==actor.userId)throw missing();roots.push(c);
+          if((await attempts(db,actor.tenantId,e.conditionId)).some(a=>a.attempt_id===e.attemptId))prior++;}
+        if(new Set(roots.map(c=>c.case_id)).size<2||ordered.some(e=>e.inspection.inspectedOn!==ordered[0].inspection.inspectedOn)||prior!==0&&prior!==ordered.length)throw conflict();
+        const receipts=[];
+        // Each separate source and role is independently checked by the native immutable receipt writer.
+        for(const e of ordered){const result=await inspectOne(db,actor,e.conditionId,e.attemptId,e.inspection);if(result.created!==(prior===0))throw conflict();receipts.push({conditionId:e.conditionId,attempt:result.attempt});}
+        return {created:prior===0,receipts};
+      });
+    },
     inspectVisit(actor:PropertyActor,entries:{conditionId:string;attemptId:string;inspection:Inspect}[]){
       if(entries.length<2||entries.length>10||new Set(entries.map(e=>e.conditionId)).size!==entries.length||new Set(entries.map(e=>e.attemptId)).size!==entries.length)throw conflict();
       return managed(actor,async db=>{

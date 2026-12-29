@@ -15,24 +15,29 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
     bundle: true, write: false, outdir: resolve(web, 'test-results/fixture'),
     jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'pulsedesk-ticket-fixture', setup(plugin) {
-      plugin.onResolve({ filter: /^@\/lib\/auth$|^next\/(navigation|link)$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      plugin.onResolve({ filter: /^@\/lib\/auth$|^@\/components\/AuthProvider$|^next\/(navigation|link)$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
+        if (args.path === '@/components/AuthProvider') return { contents: 'export const useAuth=()=>({user:{id:"fixture-agent"},captureIdentity:()=>()=>true})' };
         if (args.path === 'next/navigation') return { contents: 'export function usePathname(){return "/pulsedesk/tickets"}' };
         if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function Action(){return null}' };
         return { contents: `
-          const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', status:'open', priority:'high', sla:{state:'healthy'}};
+          const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', status:'assigned', version:1, priority:'high', sla:{state:'healthy'}};
           const filteredTicket = { ...ticket,id:'waiting',humanId:'PD-51',summary:'Check overnight facilities handoff',status:'in_progress' };
           let attempts=0;
-          export const moduleShellApi={pulsedesk:{
+          export const getActiveTenantId=()=> 'fixture'; export const moduleShellApi={pulsedesk:{
             listServiceTickets: async query => {
               const p = new URLSearchParams(query);
               const isRecall = p.get('status') === 'in_progress' && p.get('priority') === 'high'
                 && p.get('search') === 'overnight' && p.get('sort') === 'createdAt' && p.get('direction') === 'asc';
               const isDefault = p.get('sort') === 'updatedAt' && p.get('direction') === 'desc'
                 && !p.has('status') && !p.has('priority') && !p.has('search');
-              const tickets = isRecall ? [filteredTicket] : isDefault ? [ticket, filteredTicket] : [];
+              const tickets = p.get('workScope') === 'mine-open' ? [ticket] : isRecall ? [filteredTicket] : isDefault ? [ticket, filteredTicket] : [];
               return {tickets,pagination:{total:tickets.length}};
+            },
+            transitionServiceTicket:async(id,action,version)=>{
+              if(id!==ticket.id||version!==ticket.version||action!=='in_progress')throw Error('unexpected transition');
+              ticket.status=action;ticket.version++;window.fixtureStatusChanges=(window.fixtureStatusChanges||0)+1;return {...ticket};
             },
             getServiceTicket: async () => ({ ticket, capabilities:{canViewInternal:true}, messages:[
               {id:'message', visibility:'requester', body:'Paper feeder fails after page two.'}
@@ -42,7 +47,7 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
               if (++attempts===1) {await new Promise(resolve => setTimeout(resolve, 800)); throw new Error('Synthetic outage');}
               return [{id:'i',originalName:'internal-repair-note.txt'}];
             },
-            getServiceConfiguration: async () => ({departments:[],queues:[],teams:[],slaPolicies:[],defaults:{statuses:['open','in_progress'],priorities:['high','normal'],categories:[],types:[]}}),
+            getServiceConfiguration: async () => ({departments:[],queues:[],teams:[],slaPolicies:[],defaults:{statuses:['assigned','in_progress'],priorities:['high','normal'],categories:[],types:[]}}),
             listServiceAssets: async () => ({assets:[]}),
             listServiceClients: async () => ({organizations:[]}),
             listServiceFacilities: async () => ({sites:[]}),
@@ -90,5 +95,17 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
   await saved.getByRole('button', { name: 'All requests' }).click();
   await expect(page.getByRole('heading', { name: 'Ticket queue (2)' })).toBeVisible();
   await expect(saved.getByRole('button', { name: 'All requests' })).toBeFocused();
+  await page.getByRole('button',{name:'My open assigned requests'}).click();
+  await expect(page.getByRole('heading',{name:'Ticket queue (1)'})).toBeVisible();
+  await page.getByRole('button',{name:/Replace the office scanner/}).click();
+  const work=page.getByRole('region',{name:'Operational next action'});
+  await work.getByLabel('Next operational status').selectOption('in_progress');
+  await work.getByRole('button',{name:'Review work status change'}).click();
+  await expect(work.getByRole('group',{name:'Review exact ticket work status'})).toContainText('PD-47: assigned to in progress');
+  expect(await page.evaluate(()=>(window as any).fixtureStatusChanges??0)).toBe(0);
+  await work.getByRole('button',{name:'Confirm work status'}).click();
+  await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('in progress');
+  expect(await page.evaluate(()=>(window as any).fixtureStatusChanges)).toBe(1);
+
 });
 

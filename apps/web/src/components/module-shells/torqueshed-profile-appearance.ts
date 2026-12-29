@@ -47,3 +47,13 @@ export function saveGarageAppearance(storage: BrowserStorage, scope: string | nu
   try { storage.setItem(scope, JSON.stringify(appearance)); return true; }
   catch { return false; }
 }
+
+// Only an opaque native vehicle reference is kept on this browser. Never cache vehicle data.
+const featuredKey=(scope:string)=>scope+':featured-vehicle:v1';
+const validVehicleId=(id:unknown):id is string=>typeof id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+export function readFeaturedVehicle(storage:BrowserStorage,scope:string|null):string|null{
+  if(!scope)return null;try{const id=storage.getItem(featuredKey(scope));return validVehicleId(id)?id:null;}catch{return null;}
+}
+export function saveFeaturedVehicle(storage:BrowserStorage,scope:string|null,id:string|null):boolean{
+  if(!scope||id!==null&&!validVehicleId(id))return false;try{storage.setItem(featuredKey(scope),id??'');return true;}catch{return false;}
+}

@@ -33,9 +33,9 @@ test('exact pending booked-visit timing request can be withdrawn without alterin
   const pet=await post('pet_profile','Synthetic Moss',{householdId:house.id,species:'Dog',handling:'PRIVATE behavior'});
   const today=new Date().toISOString().slice(0,10),date=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
   const worker=await post('worker_qualification',manager.name,{workerId:manager.id,effectiveFrom:today,validThrough:date});
-  const pack=await post('visit_package','Existing credits',{petId:pet.id,credits:3,noShowPolicy:'release'});
+  const pack=await post('visit_package','Existing credits',{petId:pet.id,credits:4,noShowPolicy:'release'});
   const visits=[];
-  for(const startTime of ['09:00','10:00','11:00'])visits.push(await post('service_booking','Synthetic visit '+startTime,
+  for(const startTime of ['09:00','10:00','11:00','12:00'])visits.push(await post('service_booking','Synthetic visit '+startTime,
    {petId:pet.id,serviceType:'walking',date,startTime,duration:30,staff:manager.name,location:'PRIVATE visit site',
     instruction:'PRIVATE staff note',followUp:'',workerQualificationId:worker.id,packageId:pack.id}));
   const snapshot=()=>db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[pack.id,...visits.map(v=>v.id)])).orderBy(moduleWorkflowItems.id);
@@ -50,7 +50,7 @@ test('exact pending booked-visit timing request can be withdrawn without alterin
    const request=check(await call('POST',path,owner,preference),200).request;
    return {grantId:g.grantId,requestId:request.id,requestDigest:request.digest,confirmed:true,preference};
   };
-  const [first,second,third]=[await makeRequest(visits[0]),await makeRequest(visits[1]),await makeRequest(visits[2])];
+  const [first,second,third,fourth]=[await makeRequest(visits[0]),await makeRequest(visits[1]),await makeRequest(visits[2]),await makeRequest(visits[3])];
   const pin=({preference:_preference,...value}:typeof first)=>value;
   const verify=(value:typeof first)=>({action:'verify',...pin(value)});
   check(await call('POST',path+'/withdraw',neighbor,pin(first)),404);
@@ -85,8 +85,24 @@ test('exact pending booked-visit timing request can be withdrawn without alterin
   check(await call('POST',path+'/withdraw',owner,pin(correctedSecond)),409);
   const [w,v]=await Promise.all([call('POST',path+'/withdraw',owner,pin(third)),call('POST',path+'/admin',manager,verify(third))]);
   assert.deepEqual([w.statusCode,v.statusCode].sort(),[200,409]);
+  const fourthCorrection=check(await call('POST',path+'/correct',owner,{...pin(fourth),preferredDate:date,preferredWindow:'evening'}),200);
+  const correctedFourth={...fourth,requestDigest:fourthCorrection.request.digest};
+  const decline={action:'decline',...pin(correctedFourth),reason:'requested_window_unavailable'};
+  assert.ok([403,404].includes((await call('POST',path+'/admin',owner,decline)).statusCode));
+  check(await call('POST',path+'/admin',manager,{...decline,requestDigest:fourth.requestDigest}),409);
+  check(await call('POST',path+'/admin',manager,{...decline,reason:'arbitrary customer note'}),400);
+  const declined=check(await call('POST',path+'/admin',manager,decline),200);
+  assert.equal(declined.request.state,'declined');assert.equal(declined.request.decline.reason,'requested_window_unavailable');assert.ok(declined.request.correction);
+  assert.deepEqual(check(await call('POST',path+'/admin',manager,decline),200),declined);
+  check(await call('POST',path+'/admin',manager,{...decline,reason:'original_visit_needed'}),409);
+  check(await call('POST',path+'/admin',manager,verify(correctedFourth)),409);
+  check(await call('POST',path+'/withdraw',owner,pin(correctedFourth)),409);
+  check(await call('POST',path+'/correct',owner,{...pin(correctedFourth),preferredDate:date,preferredWindow:'morning'}),409);
+  check(await call('POST',path,owner,{...fourth.preference,preferredWindow:'evening'}),409);
+  assert.deepEqual(check(await call('GET',path+'/admin'+query(pair(visits[3]))),200).request,declined.request);
   const ownerView=check(await call('GET',path,owner),200);
   assert.deepEqual(ownerView.grants.find((g:any)=>g.grantId===first.grantId).request,saved.request);
+  assert.deepEqual(ownerView.grants.find((g:any)=>g.grantId===fourth.grantId).request,declined.request);
   assert.doesNotMatch(JSON.stringify(ownerView),/PRIVATE|membershipId|accessId|staffIntakeId|householdId|visitId/);
   assert.deepEqual(check(await call('GET',path,neighbor),200).grants,[]);
   const all=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,tenant));
@@ -94,7 +110,7 @@ test('exact pending booked-visit timing request can be withdrawn without alterin
   assert.equal(receipts.length,w.statusCode===200?2:1);
   const receipt=receipts.find(r=>r.data.requestId===first.requestId)!;
   assert.equal(receipt.id,saved.request.withdrawal.id);assert.equal(receipt.createdByUserId,owner.id);
-  assert.equal(all.find(r=>r.id===first.requestId)?.status,'withdrawn');assert.equal(all.find(r=>r.id===first.requestId)?.version,3);assert.equal(all.filter(r=>r.itemType==='industry_v1:private_owner_timing_correction').length,2);
+  assert.equal(all.find(r=>r.id===first.requestId)?.status,'withdrawn');assert.equal(all.find(r=>r.id===first.requestId)?.version,3);assert.equal(all.filter(r=>r.itemType==='industry_v1:private_owner_timing_correction').length,3);assert.equal(all.filter(r=>r.itemType==='industry_v1:private_owner_timing_decline').length,1);assert.equal(all.find(r=>r.id===fourth.requestId)?.status,'declined');
   assert.equal(all.filter(r=>r.itemType==='industry_v1:staff_request_intake').length,v.statusCode===200?2:1);
   assert.deepEqual(await snapshot(),original);
   const native=check(await call('GET',base),200);

@@ -408,21 +408,27 @@ export async function registerTorqueShedSocialRoutes(app: FastifyInstance): Prom
     async (request, reply) => {
       try {
         await consumeSocialRate({ tenantId: tenant(request), userId: user(request) });
-        const input = parseProfileInput(body(request));
+        const raw=body(request),input=parseProfileInput(raw);
+        const expected=raw.expectedVersion===undefined?null:raw.expectedVersion;
+        if(expected!==null&&(!Number.isSafeInteger(expected)||Number(expected)<0||Number(expected)>2147483646))throw new TorqueShedSocialError('Invalid profile revision','SOCIAL_PROFILE_VERSION_INVALID',400);
         const row = first(
           await db.execute(sql`
           INSERT INTO torqueshed_social_profiles
             (tenant_id,user_id,display_name,bio,specialties,locality,region,country_code,visibility,created_by_user_id,updated_by_user_id)
-          VALUES (${tenant(request)},${user(request)},${input.displayName},${input.bio},${input.specialties},
-            ${input.locality},${input.region},${input.countryCode},${input.visibility},${user(request)},${user(request)})
+          SELECT ${tenant(request)},${user(request)},${input.displayName},${input.bio},${input.specialties},
+            ${input.locality},${input.region},${input.countryCode},${input.visibility},${user(request)},${user(request)}
+          WHERE ${expected}::int IS NULL OR ${expected}::int=0 OR EXISTS(SELECT 1 FROM torqueshed_social_profiles existing
+            WHERE existing.tenant_id=${tenant(request)} AND existing.user_id=${user(request)} AND existing.archived_at IS NULL AND existing.version=${expected}::int)
           ON CONFLICT (tenant_id,user_id) DO UPDATE SET
             display_name=EXCLUDED.display_name,bio=EXCLUDED.bio,specialties=EXCLUDED.specialties,
             locality=EXCLUDED.locality,region=EXCLUDED.region,country_code=EXCLUDED.country_code,
             visibility=EXCLUDED.visibility,updated_by_user_id=EXCLUDED.updated_by_user_id,
             version=torqueshed_social_profiles.version+1,updated_at=NOW(),archived_at=NULL
+          WHERE ${expected}::int IS NULL OR (${expected}::int>0 AND torqueshed_social_profiles.archived_at IS NULL AND torqueshed_social_profiles.version=${expected}::int)
           RETURNING *
         `),
         )!;
+        if(!row)throw new TorqueShedSocialError('Profile changed. Reload and review the current profile.','SOCIAL_PROFILE_CHANGED',409);
         await audit(request, 'torqueshed_social_profile', String(row.id), 'social_profile_saved', {
           visibility: input.visibility,
           locality: input.locality,

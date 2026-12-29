@@ -1,0 +1,26 @@
+'use client';
+import {useState,type CSSProperties} from 'react';
+import {ArrowRight,BookOpen,CalendarClock,Layers3,Brain} from 'lucide-react';
+import AppLogo from '@/components/AppLogo';
+type Item=Record<string,any>;
+type Props={sets:Item[];countdowns:Item[];canWrite:boolean;hrefFor:(path:string)=>string};
+const validId=(id:unknown):id is string=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+const action:CSSProperties={display:'inline-flex',alignItems:'center',justifyContent:'center',gap:8,minHeight:44,padding:'8px 14px',borderRadius:8,background:'#b8a7f7',color:'#14122b',fontWeight:850,textDecoration:'none',boxSizing:'border-box'};
+export default function StudyForgeLearningDesk({sets,countdowns,canWrite,hrefFor}:Props){
+ const active=sets.filter(set=>validId(set.id)&&set.status==='active'&&typeof set.title==='string');
+ const [selection,setSelection]=useState('');const selected=active.find(set=>set.id===selection)??active[0];
+ const upcoming=countdowns.filter(row=>typeof row.daysRemaining==='number'&&Number.isFinite(row.daysRemaining)&&row.daysRemaining>=0&&row.examDayState!=='past'&&typeof row.title==='string').sort((a,b)=>a.daysRemaining-b.daysRemaining)[0];
+ return <article data-testid="studyforge-next-completed-outcome" aria-label="StudyForge learning mission desk" style={{border:'1px solid #7d6cb3',borderRadius:15,overflow:'hidden',minWidth:0,overflowWrap:'anywhere',color:'#f6f4ff',background:'#11162a',marginBottom:16}}>
+   <header style={{padding:'clamp(18px,4vw,32px)',background:'linear-gradient(100deg,#101328fa,#101328b3 66%,#1013286b),url("/app-brand/studyforge-ai-hero.webp") center/cover #101328',borderBottom:'1px solid #7d6cb3'}}>
+     <div style={{display:'flex',alignItems:'center',gap:10}}><AppLogo slug="studyforge-ai" name="StudyForge AI" size={44}/><span style={{color:'#c4b5fd',fontSize:12,fontWeight:900,letterSpacing:'.15em'}}>STUDYFORGE AI / LEARNING MISSION</span></div>
+     <h2 style={{fontSize:'clamp(24px,4vw,38px)',lineHeight:1.12,margin:'12px 0',fontWeight:850}}>{selected?'Continue “'+selected.title+'”':canWrite?'Build your next study session':'Review your saved learning library'}</h2>
+     <p style={{maxWidth:'60ch',lineHeight:1.5,color:'#ddd6fe',margin:'5px 0 16px'}}>{selected?(canWrite?'Open this actual active set to review its saved material or start its next practice session. Your practice results remain connected to the set.':'Open this saved active set to review its existing material. Read-only access cannot save practice answers.'):(canWrite?'Open your study-set library to create or restore a set using trusted notes.':'Open the library to view available saved sets. Creating or changing a set requires write access.')}</p>
+     <a style={action} href={hrefFor(selected?'/sets/'+selected.id:'/sets')}><BookOpen size={17} aria-hidden="true"/>{selected?'Continue this set':canWrite?'Create my complete study set':'Open saved study sets'}<ArrowRight size={17} aria-hidden="true"/></a>
+   </header>
+   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:12,padding:14}}>
+    <section style={{padding:12,border:'1px solid #58608b',borderRadius:10,background:'#171d35'}}><Layers3 size={21} color="#c4b5fd" aria-hidden="true"/><h3 style={{margin:'6px 0'}}>Choose a current study set</h3>{active.length?<><label>Active study set<select aria-label="Active study set" value={selected.id} onChange={e=>setSelection(e.target.value)} style={{minHeight:44,width:'100%',boxSizing:'border-box',background:'#0b1022',color:'#f6f4ff',border:'1px solid #68739d',borderRadius:7,padding:8,marginTop:5}}>{active.map(set=><option key={set.id} value={set.id}>{set.title}</option>)}</select></label><p style={{fontSize:13,color:'#c7c9e4',margin:'8px 0'}}>{selected.course||'Course not recorded'} · {selected.difficulty||'Difficulty not recorded'}</p></>:<p>No active sets returned. Archived sets remain in the library.</p>}<a href={hrefFor('/sets')} style={{color:'#c4b5fd'}}>Open study-set library</a></section>
+    <section style={{padding:12,border:'1px solid #58608b',borderRadius:10,background:'#171d35'}}><CalendarClock size={21} color="#c4b5fd" aria-hidden="true"/><h3 style={{margin:'6px 0'}}>Next recorded exam</h3>{upcoming?<><strong style={{fontSize:22}}>{upcoming.daysRemaining===0?'Today':upcoming.daysRemaining+' days'}</strong><p style={{margin:'5px 0'}}>{upcoming.title}</p>{typeof upcoming.examDate==='string'&&<p style={{color:'#c7c9e4',margin:'4px 0 12px'}}>{upcoming.examDate.slice(0,10)}</p>}</>:<p>No upcoming exam countdown returned.</p>}<a href={hrefFor('/sessions')} style={{color:'#c4b5fd'}}>Open sessions and exam planning</a></section>
+    <section style={{padding:12,border:'1px solid #58608b',borderRadius:10,background:'#171d35'}}><Brain size={21} color="#c4b5fd" aria-hidden="true"/><h3 style={{margin:'6px 0'}}>Practice paths</h3><p style={{color:'#c7c9e4'}}>Review saved material with the existing tools.</p><div style={{display:'flex',flexWrap:'wrap',gap:10}}><a href={hrefFor('/flashcards')} style={{color:'#c4b5fd'}}>Flashcards</a><a href={hrefFor('/quizzes')} style={{color:'#c4b5fd'}}>Quizzes</a><a href={hrefFor('/progress')} style={{color:'#c4b5fd'}}>Study progress</a></div></section>
+   </div>
+ </article>;
+}

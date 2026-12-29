@@ -76,6 +76,7 @@ before(async () => {
   app = Fastify();
   await app.register(cookie,{ secret:'phase38-route-cookie-secret' });
   await registerCrossModuleDataFabricRoutes(app);
+  const {registerPulseDeskServiceDeskRoutes}=await import('../src/routes/pulsedesk-service-desk-routes.js');await registerPulseDeskServiceDeskRoutes(app);
   const {registerNinjamationPhase36Routes}=await import('../src/routes/ninjamation-phase36-routes.js');
   const {reviewedPlatformCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
   await registerNinjamationPhase36Routes(app,[...reviewedPlatformCatalog,reviewedEntry,ordinaryEntry,receiptEntry]);
@@ -92,7 +93,7 @@ after(async () => {
       for (const table of [
         'shared_workflow_compensations','shared_resource_links','shared_event_inbox','shared_domain_events','shared_workflow_runs','shared_workflow_rules','shared_resource_references',
         'techdeck_document_revisions','techdeck_ticket_comments','techdeck_evidence','techdeck_documents','techdeck_runbooks','techdeck_tickets',
-        'faultlinelab_challenge_versions','faultlinelab_challenges','pulsedesk_ticket_messages','pulsedesk_requests',
+        'faultlinelab_challenge_versions','faultlinelab_challenges','pulsedesk_ticket_messages','pulsedesk_request_events','pulsedesk_requests',
         'callcommand_calls','callcommand_profiles','callcommand_channels',
         'torqueshed_diagnostic_entries','torqueshed_diagnostic_sessions','torqueshed_vehicles',
         'launchkit_product_revisions','launchkit_product_kits','launchkit_brand_profiles','launchkit_usage_counters',
@@ -1828,7 +1829,19 @@ test('Script Ops exact runbook receipt recovery uses native saved records with n
    (SELECT count(*)::int FROM ninjamation_downloads WHERE tenant_id=${tenantId}) AS downloads`);
   return out.rows[0];
  };
+ const reversePath='/v1/modules/techdeck/runbooks/'+expected.runbookId+'/scriptops-source';
+ const reverse=(h={...bearer(owner,'techdeck'),'x-tenant-id':tenantId},url=reversePath)=>app.inject({method:'GET',url,headers:h});
+ const reverseMember={...bearer(member,'techdeck'),'x-tenant-id':tenantId};
+ const originalSource={tenantId,scriptId,expectedVersion:1,expectedSha256:sha,receipt:expected,scriptPath:'/modules/ninjamation/scripts/'+scriptId};
  const before=await counts(),read=await get();
+ const reverseRead=await reverse();assert.equal(reverseRead.headers['cache-control'],'private, no-store');
+ assert.deepEqual(check(reverseRead,200),originalSource);
+ assert.deepEqual(check(await reverse(reverseMember),200),originalSource);
+ assert.doesNotMatch(reverseRead.body,/Synthetic reviewed catalog fixture only|actor_email|content|source_reference/);
+ check(await reverse(undefined,reversePath+'?scriptId='+scriptId),400);
+ check(await reverse(undefined,'/v1/modules/techdeck/runbooks/'+randomUUID()+'/scriptops-source'),404);
+ const foreignReverse=await reverse({...bearer(foreign),'x-tenant-id':foreign.currentTenantId});assert.ok([403,404].includes(foreignReverse.statusCode));
+ check(await reverse(headers),403);
  assert.equal(read.headers['cache-control'],'private, no-store');
  assert.deepEqual(check(read,200),{tenantId,scriptId,expectedVersion:1,expectedSha256:sha,receipt:expected});
  assert.doesNotMatch(read.body,/Synthetic reviewed catalog fixture only|actor_email|content|source_reference/);
@@ -1843,14 +1856,14 @@ test('Script Ops exact runbook receipt recovery uses native saved records with n
  check(await get(memberHeaders),404);
  await db.execute(sql`UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=${tenantId} AND user_id=${member.id} AND module_id=${String(mod.id)}`);
  await db.execute(sql`UPDATE techdeck_documents SET minimum_role='admin' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
- check(await get(memberHeaders),404);assert.deepEqual(check(await get(),200).receipt,expected);
+ check(await get(memberHeaders),404);check(await reverse(reverseMember),404);assert.deepEqual(check(await get(),200).receipt,expected);
  await db.execute(sql`UPDATE techdeck_documents SET minimum_role='member' WHERE tenant_id=${tenantId} AND id=${expected.runbookId}`);
  await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NOW() WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
- check(await get(),404);
+ check(await get(),404);check(await reverse(),404);
  await db.execute(sql`UPDATE techdeck_evidence SET archived_at=NULL WHERE tenant_id=${tenantId} AND id=${expected.evidenceId}`);
  assert.deepEqual(check(await get(),200).receipt,expected);
  await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated' WHERE tenant_id=${tenantId} AND id=${scriptId}`);
- check(await get(),409);assert.deepEqual(await counts(),before);
+ check(await get(),409);check(await reverse(),404);assert.deepEqual(await counts(),before);
 });
 
 test('actual owner-reviewed inventory edition remains exact through native tenant adoption and member library',async()=>{
@@ -1862,13 +1875,70 @@ test('actual owner-reviewed inventory edition remains exact through native tenan
  const tenantId=owner.currentTenantId,base='/v1/modules/ninjamation/product/reviewed-catalog';
  const headers={...bearer(owner,'ninjamation'),'x-tenant-id':tenantId},memberHeaders={...bearer(member,'ninjamation'),'x-tenant-id':tenantId};
  const count=async()=>(await db.execute(sql`SELECT count(*)::int n FROM ninjamation_scripts WHERE tenant_id=${tenantId} AND source_path=${evidence.path}`)).rows[0].n;
- assert.equal(await count(),0);const list=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(list.statusCode,200,list.body);assert.ok(list.json().entries.some((r:any)=>r.manifestDigest===manifestDigest));assert.doesNotMatch(list.body,/Get-CimInstance|ConvertTo-Json/);assert.equal(await count(),0);
+ assert.equal(await count(),0);const list=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(list.statusCode,200,list.body);assert.ok(list.json().entries.some((r:any)=>r.manifestDigest===manifestDigest&&r.adoptionState==='available'&&r.adoptedScriptId===undefined));assert.doesNotMatch(list.body,/Get-CimInstance|ConvertTo-Json/);assert.equal(await count(),0);
  const payload={manifestDigest,confirmed:true};assert.equal((await app.inject({method:'POST',url:base+'/adopt',headers:memberHeaders,payload})).statusCode,403);
  const foreignAttempt=await app.inject({method:'POST',url:base+'/adopt',headers:{...bearer(foreign),'x-tenant-id':tenantId},payload});assert.ok([403,404].includes(foreignAttempt.statusCode));
  const first=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(first.statusCode,201,first.body);const id=first.json().scriptId;const replay=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().scriptId,id);assert.equal(await count(),1);
+ const adoptedList=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(adoptedList.statusCode,200,adoptedList.body);
+ assert.equal(adoptedList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest).adoptedScriptId,id);
+ assert.equal(adoptedList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest).adoptionState,'adopted');assert.equal(await count(),1);
+ assert.doesNotMatch(adoptedList.body,/Get-CimInstance|ConvertTo-Json/);
+
  const rows=await db.execute(sql`SELECT s.status,s.risk_tier,s.source_commit,s.source_blob_sha,s.source_license,v.content,v.content_sha256,v.provenance_json FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id WHERE s.id=${id} AND s.tenant_id=${tenantId}`);
  assert.equal(rows.rows.length,1);const row=rows.rows[0];assert.equal(row.status,'approved');assert.equal(row.risk_tier,'low');assert.equal(row.source_commit,evidence.commit);assert.equal(row.source_blob_sha,evidence.blob);assert.equal(row.source_license,'Apache-2.0');assert.equal(row.content,script.content);assert.equal(row.content_sha256,evidence.contentSha256);assert.deepEqual(row.provenance_json.review,evidence.review);assert.equal(row.provenance_json.reviewedCatalogDigest,manifestDigest);
  const witness=await db.execute(sql`SELECT count(*)::int n FROM ninjamation_reviews WHERE tenant_id=${tenantId} AND script_id=${id} AND decision='approved'`);assert.equal(witness.rows[0].n,1);
  const download=await app.inject({method:'POST',url:'/v1/modules/ninjamation/product/scripts/'+id+'/download',headers:memberHeaders,payload:{expectedVersion:1,expectedSha256:evidence.contentSha256}});assert.equal(download.statusCode,200,download.body);assert.equal(download.body,script.content);
  const denied=await app.inject({method:'GET',url:'/v1/modules/ninjamation/product/scripts/'+id,headers:{...bearer(foreign),'x-tenant-id':foreign.currentTenantId}});assert.ok([403,404].includes(denied.statusCode));
+ await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated',status='retired' WHERE tenant_id=${tenantId} AND id=${id}`);
+ const staleList=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(staleList.statusCode,200,staleList.body);
+ const staleEdition=staleList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest);assert.equal(staleEdition.adoptionState,'conflict');assert.equal(staleEdition.adoptedScriptId,undefined);
+});
+
+
+test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into triage without new ticket or caller identity claim',async()=>{
+ const fabric=await import('../src/lib/cross-module-data-fabric.js'),tenant=owner.currentTenantId,phone=`+1555${Math.floor(1000000+Math.random()*8999999)}`;
+ const channel=await db.execute(sql`INSERT INTO callcommand_channels(tenant_id,created_by_user_id,name,phone_e164,timezone,consent_script,status) VALUES (${tenant},${owner.id},'Synthetic intake line',${phone},'America/New_York','Operational test line.','active') RETURNING id`);
+ const profile=await db.execute(sql`INSERT INTO callcommand_profiles(tenant_id,created_by_user_id,name,mode,greeting,intake_fields,status) VALUES (${tenant},${owner.id},'Synthetic intake receptionist','receptionist','How may we help?','[]'::jsonb,'active') RETURNING id`);
+ const call=await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,created_by_user_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,summary,intent,priority,analyzed_at,completed_at) VALUES (${tenant},${owner.id},${String(channel.rows[0].id)},${String(profile.rows[0].id)},${'b'.repeat(64)},'***-***-1212',${phone},'inbound','support','twilio',${'CA'+randomUUID().replaceAll('-','')},'completed',${'synthetic-intake-'+randomUUID()},'Synthetic operational workstation issue.','Workstation request','high',NOW(),NOW()) RETURNING id`);const callId=String(call.rows[0].id);
+ const delivery=await fabric.publishDataFabricWorkflow({tenantId:tenant,actorUserId:owner.id,workflowKey:'callcommand.analysis_to_pulsedesk',aggregateId:callId,sourceDeepLink:`/modules/callcommand-ai/calls/${callId}`,expectedSourceVersion:await currentWorkflowSourceVersion('callcommand.analysis_to_pulsedesk',callId),idempotencyKey:'synthetic-review-'+randomUUID(),correlationId:'synthetic-review',payload:{destinationType:'pulsedesk_ticket',operationsOnlyApproved:true},maxAttempts:1});await fabric.deliverDataFabricInbox(String(delivery.run.inbox_id));
+ const found=await db.execute(sql`SELECT dr.resource_id FROM shared_workflow_runs r JOIN shared_resource_references dr ON dr.tenant_id=r.tenant_id AND dr.id=r.destination_reference_id WHERE r.tenant_id=${tenant} AND r.id=${String(delivery.run.id)} AND r.status='completed'`);assert.equal(found.rows.length,1);const ticketId=String(found.rows[0].resource_id),path='/v1/modules/pulsedesk/tickets/'+ticketId+'/call-intake-review';const auth=(u:any,t:string)=>({authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),'x-tenant-id':t});const get=(u=owner,t=tenant,p=path)=>app.inject({method:'GET',url:p,headers:auth(u,t)}),post=(payload:any,u=owner,t=tenant)=>app.inject({method:'POST',url:path,headers:auth(u,t),payload});
+ const queuePath='/v1/modules/pulsedesk/call-intakes/pending';
+ const fake=await db.execute(sql`INSERT INTO pulsedesk_requests(tenant_id,number,created_by_user_id,summary,description,category,priority,status,location_label) VALUES (${tenant},999998,${owner.id},'Synthetic queue spoof','Manual label only','administrative','normal','new','CallCommand intake') RETURNING id`);
+ const pending=await get(owner,tenant,queuePath);assert.equal(pending.statusCode,200,pending.body);assert.equal(pending.headers['cache-control'],'private, no-store');
+ const entry=pending.json().entries.find((r:any)=>r.id===ticketId);assert.ok(entry);assert.deepEqual(Object.keys(entry).sort(),['createdAt','humanId','id','priority','version']);
+ assert.ok(!pending.json().entries.some((r:any)=>r.id===fake.rows[0].id));
+ const outside=await get(foreign,foreign.currentTenantId,queuePath);if(outside.statusCode===200)assert.ok(!outside.json().entries.some((r:any)=>r.id===ticketId));
+ const before=await get();assert.equal(before.statusCode,200,before.body);assert.equal(before.json().canReview,true);assert.equal(before.json().status,'new');assert.equal(Object.hasOwn(before.json(),'callId'),false);assert.notEqual((await get(foreign,foreign.currentTenantId)).statusCode,200);
+ const command={expectedVersion:before.json().version,sourceLinkId:before.json().sourceLinkId,summary:'Workstation unavailable',description:'Verified operational workstation issue; human triage required.',category:'it_infrastructure',priority:'high',reviewed:true};assert.equal((await post({...command,sourceLinkId:randomUUID()})).statusCode,409);assert.notEqual((await post({...command,description:'MRN: 123456'})).statusCode,201);
+ const accepted=await post(command);assert.equal(accepted.statusCode,201,accepted.body);const saved=await db.execute(sql`SELECT * FROM pulsedesk_requests WHERE tenant_id=${tenant} AND id=${ticketId}`);assert.equal(saved.rows[0].status,'triage');assert.equal(saved.rows[0].summary,command.summary);assert.equal(saved.rows[0].category,'it_infrastructure');assert.equal(saved.rows[0].version,command.expectedVersion+1);assert.equal((await post(command)).statusCode,200);assert.equal((await post({...command,priority:'critical'})).statusCode,409);const check=await get();assert.equal(check.json().review.reviewedByMe,true);assert.equal(check.json().review.id,accepted.json().reviewId);
+ // A new analysis version must never duplicate native support tickets or overwrite a human edit.
+ const nativeHandoff=async(workflowKey:'callcommand.analysis_to_pulsedesk'|'callcommand.analysis_to_techdeck')=>{
+  const q=await fabric.publishDataFabricWorkflow({tenantId:tenant,actorUserId:owner.id,workflowKey,aggregateId:callId,
+   sourceDeepLink:'/modules/callcommand-ai/calls/'+callId,expectedSourceVersion:await currentWorkflowSourceVersion(workflowKey,callId),
+   idempotencyKey:'native-recovery-'+randomUUID(),correlationId:'native-recovery',payload:workflowKey.endsWith('pulsedesk')?
+    {destinationType:'pulsedesk_ticket',operationsOnlyApproved:true}:{destinationType:'techdeck_ticket'},maxAttempts:1});
+  await fabric.deliverDataFabricInbox(String(q.run.inbox_id));
+  return fabric.getDataFabricRun({tenantId:tenant,actorUserId:owner.id,runId:String(q.run.id)});
+ };
+ const firstTech=await nativeHandoff('callcommand.analysis_to_techdeck');
+ assert.equal(firstTech.run.status,'completed');const techId=String(firstTech.links[0].destination_id);assert.ok(techId);
+ await db.execute(sql`UPDATE techdeck_tickets SET title='Human technical follow-up',version=version+1 WHERE tenant_id=${tenant} AND id=${techId}`);
+ await db.execute(sql`UPDATE callcommand_calls SET summary='Revised analyzed issue; do not overwrite human triage',updated_at=NOW()+interval '2 seconds',analyzed_at=NOW()+interval '2 seconds' WHERE tenant_id=${tenant} AND id=${callId}`);
+ const [againPulse,againTech]=await Promise.all([nativeHandoff('callcommand.analysis_to_pulsedesk'),nativeHandoff('callcommand.analysis_to_techdeck')]);
+ assert.equal(againPulse.run.status,'completed');assert.equal(againTech.run.status,'completed');
+ assert.equal(againPulse.links.length,1);assert.equal(againPulse.links[0].destination_id,ticketId);
+ assert.equal(againTech.links.length,1);assert.equal(againTech.links[0].destination_id,techId);
+ assert.match(String((againPulse.run.details_json as any).summary),/No duplicate was created/);
+ assert.match(String((againTech.run.details_json as any).summary),/No duplicate was created/);
+ const unchanged=await db.execute(sql`SELECT summary,version FROM pulsedesk_requests WHERE tenant_id=${tenant} AND id=${ticketId}`);
+ assert.equal(unchanged.rows[0].summary,command.summary);assert.equal(unchanged.rows[0].version,command.expectedVersion+1);
+ const techUnchanged=await db.execute(sql`SELECT title FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.equal(techUnchanged.rows[0].title,'Human technical follow-up');
+ assert.equal((await get()).json().review.id,accepted.json().reviewId);
+ const linkedCount=await db.execute(sql`SELECT count(*)::int AS count FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id WHERE l.tenant_id=${tenant} AND src.resource_id=${callId} AND l.relationship='call_generated_ticket'`);
+ assert.equal(linkedCount.rows[0].count,2);
+ await db.execute(sql`UPDATE techdeck_tickets SET deleted_at=NOW() WHERE tenant_id=${tenant} AND id=${techId}`);
+ await db.execute(sql`UPDATE callcommand_calls SET updated_at=NOW()+interval '4 seconds',analyzed_at=NOW()+interval '4 seconds' WHERE tenant_id=${tenant} AND id=${callId}`);
+ const blocked=await nativeHandoff('callcommand.analysis_to_techdeck');assert.equal(blocked.run.status,'dead_letter');assert.equal(blocked.run.delivery_error_code,'FABRIC_DESTINATION_ARCHIVED');
+ const after=await get(owner,tenant,queuePath);assert.equal(after.statusCode,200,after.body);assert.ok(!after.json().entries.some((r:any)=>r.id===ticketId));
+ const spoof=await db.execute(sql`INSERT INTO pulsedesk_requests(tenant_id,number,created_by_user_id,summary,description,category,priority,status,location_label) VALUES (${tenant},999999,${owner.id},'Spoofed label','Manual label only','administrative','normal','new','CallCommand intake') RETURNING id`);assert.equal((await get(owner,tenant,'/v1/modules/pulsedesk/tickets/'+spoof.rows[0].id+'/call-intake-review')).statusCode,404);const count=await db.execute(sql`SELECT count(*)::int AS count FROM pulsedesk_request_events WHERE tenant_id=${tenant} AND request_id=${ticketId} AND metadata->>'action'='callcommand_intake_reviewed'`);assert.equal(count.rows[0].count,1);
 });

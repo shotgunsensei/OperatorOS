@@ -658,3 +658,38 @@ test('390px officer acknowledges multiple exact assigned actions with individual
  expect(writes).toBe(1);expect(recovered).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
+
+
+test('390px recorder reassigns unchanged board evidence when original reviewer loses eligibility',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const meetingId=randomUUID(),officerId=randomUUID(),newReviewer=randomUUID(),itemId=randomUUID(),id=randomUUID(),sourceDigest='1'.repeat(64),acknowledgmentDigest='2'.repeat(64),evidenceDigest='3'.repeat(64),evidenceReference='BOARD-EXACT-PROOF',completionSummary='Original completed work remains unchanged.',reason='Original officer is no longer eligible.';
+ const expected=createHash('sha256').update(JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,id,sourceDigest,acknowledgmentDigest,officerId,newReviewer,evidenceReference,completionSummary])).digest('hex');
+ const followthrough={id,meetingId,revision:1,itemId,sourceDigest,officerId,dueOn:'2027-01-02',directive:'Inspect exact shared gate.',acknowledgment:'Accepted assignment.',acknowledgedAt:'2026-12-28T09:00:00Z'};
+ let writes=0,done=false;
+ await installBundle(context,({path,method,body})=>{
+  if(path===''&&method==='GET')return {status:200,body:{current:[{meetingId,meetingTitle:'Synthetic board meeting',revision:1,itemId,topic:'Gate inspection',decision:'recorded',sourceOwnerId:officerId,sourceDueOn:'2027-01-02',sourceAction:'Inspect shared gate.',signedAt:'2026-12-28T09:00:00Z',sourceDigest,followthrough,canAcknowledge:false,timing:'acknowledged',dueTiming:'upcoming',completion:{status:'submitted',canSubmit:false,canVerify:false,evidenceReference,completionSummary,evidenceDigest:done?expected:evidenceDigest,...(!done?{acknowledgmentDigest,replacementChoices:[{id:newReviewer,name:'Eligible officer'}]}:{})}}],superseded:[],officers:[{id:officerId,name:'Recorder'},{id:newReviewer,name:'Eligible officer'}]}};
+  if(path==='/'+id+'/completion/replace-reviewer'&&method==='PUT'){
+   expect(body).toEqual({sourceDigest,evidenceDigest,reviewerId:newReviewer,reason,replacementConfirmed:true});writes++;done=true;return {status:201,body:{status:'submitted',evidenceDigest:expected}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const form=page.getByRole('form',{name:'Replace unavailable board evidence reviewer'});
+ await form.getByLabel('Replacement independent reviewer').selectOption(newReviewer);
+ await form.getByLabel('Reason for reviewer replacement').fill(reason);
+ await form.getByRole('checkbox',{name:/I confirmed the original evidence/}).check();
+ await form.getByRole('button',{name:'Assign replacement reviewer'}).click();
+ await expect(page.getByText('Existing completion evidence assigned to a new eligible independent reviewer.')).toBeVisible();
+ await expect(form).toHaveCount(0);await expect(page.getByText('Evidence reference: '+evidenceReference)).toBeVisible();expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('390px acknowledged board officer records actual blocker and working forecast without changing signed due date',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const meetingId=randomUUID(),officerId=randomUUID(),itemId=randomUUID(),sourceDigest='a'.repeat(64),id=randomUUID();const action={meetingId,meetingTitle:'Synthetic board meeting',revision:1,itemId,topic:'Gate inspection',decision:'recorded',sourceOwnerId:officerId,sourceDueOn:'2027-01-01',sourceAction:'Inspect gate.',signedAt:'2026-12-28T09:00:00Z',sourceDigest,followthrough:{id,meetingId,revision:1,itemId,sourceDigest,officerId,dueOn:'2027-01-01',directive:'Inspect gate.',acknowledgment:'Accepted.',acknowledgedAt:'2026-12-28T09:00:00Z'},canAcknowledge:false,timing:'acknowledged',dueTiming:'upcoming',progressAccess:true,completion:{status:'none',canSubmit:false,canVerify:false}};
+ let writes=0;let history:Record<string,unknown>[]=[];await installBundle(context,({path,method,body})=>{
+  if(path===''&&method==='GET')return {status:200,body:{current:[action],superseded:[],officers:[]}};
+  if(path==='/'+id+'/progress'&&method==='GET')return {status:200,body:{followId:id,sourceDigest,canRecord:true,history}};
+  if(path==='/'+id+'/progress'&&method==='PUT'){expect(body).toMatchObject({sourceDigest,previousDigest:null,stage:'blocked',note:'Awaiting verified parts delivery.',forecastOn:'2027-01-05',progressConfirmed:true});const input=body as Record<string,unknown>;writes++;const event={followId:id,sourceDigest,requestId:input.requestId,sequence:1,previousDigest:null,stage:input.stage,note:input.note,forecastOn:input.forecastOn,recordedAt:'2026-12-29T09:00:00Z',digest:'b'.repeat(64)};history=[event];return {status:201,body:event};}
+  return {status:404};});await openFixture(page);await page.getByText('Internal action progress',{exact:true}).click();const pane=page.getByRole('region',{name:'Board work checkpoints'});await pane.getByRole('button',{name:'Load current work checkpoints'}).click();await pane.getByLabel('Current work status').selectOption('blocked');await pane.getByLabel('Observed progress or blocker').fill('Awaiting verified parts delivery.');await pane.getByLabel('Working completion forecast (optional)').fill('2027-01-05');await pane.getByLabel('I confirm this actual current work update; the original due date does not change.').check();await pane.getByRole('button',{name:'Record work checkpoint'}).click();await expect(pane.getByText(/Internal work checkpoint recorded/)).toBeVisible();await expect(pane.getByText('Awaiting verified parts delivery.',{exact:true})).toBeVisible();await expect(pane.getByText(/Working forecast 2027-01-05/)).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

@@ -76,14 +76,15 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
 
 test('Phone coordinator schedules an exact adult group meeting and sees its saved calendar entry',async({page})=>{
   const origin='http://127.0.0.1:41895',tenant='church-group-schedule-fixture';
-  const commands:unknown[]=[];
+  const commands:unknown[]=[],seriesCommands:unknown[]=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React,{useState} from 'react';
     import {createRoot} from 'react-dom/client';
     import {ChurchSmallGroupCoordinator as Coordinator} from './src/components/industry/ChurchSmallGroups';
+    localStorage.setItem('activeTenantId', '${tenant}');
     function Fixture(){
       const [records,setRecords]=useState([
-        {id:'one',tenantId:'${tenant}',kind:'church_small_group',title:'Synthetic group one',status:'active',data:{leaderUserId:'leader-a'}},
+        {id:'one',tenantId:'${tenant}',kind:'church_small_group',title:'Synthetic group one',status:'active',version:1,data:{leaderUserId:'leader-a'}},
         {id:'two',tenantId:'${tenant}',kind:'church_small_group',title:'Synthetic group two',status:'active',data:{leaderUserId:'leader-b'}},
         {id:'earlier',tenantId:'${tenant}',kind:'church_group_meeting',title:'Previous gathering',status:'closed',
           version:2,data:{groupId:'one',date:'2027-12-05',time:'08:30'}},
@@ -111,6 +112,14 @@ test('Phone coordinator schedules an exact adult group meeting and sees its save
       const command=route.request().postDataJSON();commands.push(command);
       return route.fulfill({status:201,json:{...command,tenantId:tenant,id:'saved-meeting',version:1}});
     }
+    if(url.pathname.endsWith('/manager/series/review')){
+      const p=route.request().postDataJSON();seriesCommands.push(p);
+      return route.fulfill({headers:{'cache-control':'private, no-store'},json:{groupId:p.groupId,groupVersion:p.groupVersion,occurrences:[0,1,2,3].map(i=>({date:new Date(Date.parse(p.startDate+'T00:00:00Z')+i*7*86400000).toISOString().slice(0,10),time:p.time,issue:i===1?'Existing meeting':null}))}});
+    }
+    if(url.pathname.endsWith('/manager/series/confirm')){
+      const p=route.request().postDataJSON();seriesCommands.push(p);
+      return route.fulfill({headers:{'cache-control':'private, no-store'},json:{requestId:p.requestId,groupId:p.groupId,meetings:p.dates.map((date:string,i:number)=>({id:'series-'+i,date,time:p.time,version:1}))}});
+    }
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
@@ -131,6 +140,16 @@ test('Phone coordinator schedules an exact adult group meeting and sees its save
   await expect(page.getByRole('article',{name:'Synthetic group two'})).not.toContainText('Next gathering');
   expect(commands).toEqual([{kind:'church_group_meeting',status:'planned',title:'Next gathering',
     data:{groupId:'one',date:'2027-12-12',time:'09:30'}}]);
+  await group.getByText('Schedule recurring group meetings',{exact:true}).click();
+  const recurring=group.getByRole('form',{name:'Recurring group meeting plan'});
+  await recurring.getByLabel('Series title').fill('Weekly meeting');await recurring.getByLabel('First date').fill('2027-12-01');await recurring.getByLabel('Local time').fill('16:00');
+  await recurring.getByRole('button',{name:'Review recurring meetings'}).click();
+  const reviewed=group.getByRole('region',{name:'Reviewed meeting occurrences'});
+  await expect(reviewed.getByLabel(/2027-12-08/)).toBeDisabled();
+  await reviewed.getByLabel(/2027-12-22/).uncheck();
+  await reviewed.getByRole('button',{name:'Create 2 selected group meetings'}).click();
+  await expect(group.getByText('Scheduled 2 separate native group meetings.')).toBeVisible();
+  expect(seriesCommands).toHaveLength(2);expect(seriesCommands[1]).toMatchObject({dates:['2027-12-01','2027-12-15'],confirmed:true});
 });
 
 test('Phone leader completes physical roll call without inferring attendance',async({page})=>{

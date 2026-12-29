@@ -69,6 +69,17 @@ test('Internal Church communication review rejects stale same-count consent and 
     const reviewed=check(await patch(doc,'reviewed',owner,current),200);
     assert.equal(reviewed.status,'reviewed');
     assert.equal(reviewed.data.audienceCount,'1');
+    const template=check(await post('communication_draft','Service reminder',{...draft,message:'Service starts at [date and local time].'}),201);
+    check(await patch(template,'reviewed',owner,current),409);
+    check(await patch(template,'draft',staff,{message:'Unauthorized edit'}),404);
+    const edited=check(await patch(template,'draft',owner,{message:'Service starts Sunday at 09:00.'}),200);
+    assert.equal(edited.version,template.version+1);assert.equal(edited.data.audienceDigest,'');assert.equal(edited.data.audienceCount,'');
+    check(await patch(template,'reviewed',owner,current),409);
+    const fresh=check(await patch(edited,'reviewed',owner,current),200);assert.equal(fresh.status,'reviewed');
+    const clone=check(await post('communication_draft',reviewed.title,{team:reviewed.data.team,channel:reviewed.data.channel,message:reviewed.data.message,
+      audienceDigest:'',audienceCount:''}),201);
+    assert.notEqual(clone.id,reviewed.id);assert.equal(clone.status,'draft');assert.equal(clone.data.audienceDigest,'');
+
     check(await patch(reviewed,'reviewed',owner,current),409);
     check(await patch(second,'withdrawn'),200);
     const stored=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;

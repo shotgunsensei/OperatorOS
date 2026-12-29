@@ -237,8 +237,8 @@ const workerResponseBatch='construction_work_order_worker_response_batch_v1';
 type WorkResponseBatch={requestId:string;items:{projectId:string;id:string;editionSha256:string;command:Decision}[]};
 export async function respondToWorkOrderBatch(tenantId:string,actorId:string,input:WorkResponseBatch){
  const root={tenantId,actorId,projectId:'',manager:false};
- if(input.items.length<2||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
-  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose two to ten distinct current issued directions.');
+ if(input.items.length<1||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
+  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose one to ten distinct current issued directions.');
  const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
  if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
  return db.transaction(async tx=>{
@@ -403,3 +403,38 @@ export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:workCompletion,entityId:saved.id,action:'permit_work_order_scope_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
  return {receipt:completionView(saved),replayed:false};
 });}
+
+// Existing manager scope, exact currently reviewable submitted work only.
+export async function listSubcontractorCompletionReviews(tenantId:string,actorId:string){
+ const root={tenantId,actorId,projectId:'',manager:true};
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const candidates=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT o.id,p.id AS "projectId",p.title AS "projectTitle"
+   FROM module_workflow_items o
+   JOIN module_workflow_items p ON p.id::text=o.data->>'projectId' AND p.tenant_id=o.tenant_id AND p.module_slug=o.module_slug
+     AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE o.tenant_id=${tenantId} AND o.module_slug=${slug} AND o.item_type=${workOrder} AND o.deleted_at IS NULL
+     AND o.status='acknowledged' AND o.data->>'assigneeId'<>${actorId}
+     AND EXISTS (SELECT 1 FROM module_workflow_items c WHERE c.tenant_id=o.tenant_id AND c.module_slug=o.module_slug
+       AND c.item_type=${workCompletion} AND c.deleted_at IS NULL AND c.data->>'orderId'=o.id::text
+       AND c.data->>'projectId'=p.id::text AND c.status='report'
+       AND NOT EXISTS (SELECT 1 FROM module_workflow_items n WHERE n.tenant_id=c.tenant_id AND n.module_slug=c.module_slug
+          AND n.item_type=${workCompletion} AND n.deleted_at IS NULL AND n.data->>'orderId'=o.id::text
+          AND n.data->>'projectId'=p.id::text AND n.created_at>c.created_at))
+   ORDER BY o.data->>'due',o.id LIMIT 101`);
+  const work=[];let withheld=0;
+  for(const candidate of candidates.rows.slice(0,100)){
+   const s={...root,projectId:candidate.projectId};
+   try{
+    const state=await workCompletionState(tx,s,candidate.id),head=state.history.at(-1);
+    if(!state.canReview||!state.basis||head?.action!=='report'){withheld++;continue;}
+    const row=await rowFor(tx,s,candidate.id);
+    work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,id:row.id,title:row.title,version:row.version,
+     editionSha256:state.basis.editionSha256,due:row.data.due,assigneeName:row.data.assigneeName,trade:row.data.trade,workArea:row.data.workArea,
+     workOn:head.workOn,reportedAt:head.recordedAt,receiptId:head.id});
+   }catch(e){if(!(e instanceof WorkOrderError))throw e;withheld++;}
+  }
+  return {work,truncated:candidates.rows.length>100,withheld};
+ });
+}

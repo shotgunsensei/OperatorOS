@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { activityFeed } from '../schema.js';
+import {registerTorqueShedReminderCompletion} from './torqueshed-reminder-completion-routes.js';
 import {
   requireTenantMember,
   requireTenantModuleAccess,
@@ -208,6 +209,7 @@ function idempotencyKey(request: FastifyRequest): string | null {
 }
 
 export async function registerTorqueShedRoutes(app: FastifyInstance) {
+  registerTorqueShedReminderCompletion(app);
   app.get('/v1/modules/torqueshed/dashboard', { preHandler: readGuards }, async (request) => {
     const scope = sql`tenant_id = ${tenant(request)} AND archived_at IS NULL`;
     const owner = sql`(${canManage(request)} OR owner_user_id = ${user(request)} OR visibility IN ('tenant','public_build'))`;
@@ -487,6 +489,17 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
     },
   );
 
+  app.get('/v1/modules/torqueshed/vehicles/:id/service-records/:serviceId/parts',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    try{const vehicleId=torqueId((request.params as any).id,'id',true)!,serviceId=torqueId((request.params as any).serviceId,'serviceId',true)!;
+      const result=await db.execute(sql`SELECT p.id,p.service_record_id,p.vendor_id,p.name,p.manufacturer,p.part_number,p.quantity,p.unit_cost_minor,p.currency,p.notes
+        FROM torqueshed_service_records s JOIN torqueshed_vehicles v ON v.tenant_id=s.tenant_id AND v.id=s.vehicle_id AND v.archived_at IS NULL
+        LEFT JOIN torqueshed_service_parts p ON p.tenant_id=s.tenant_id AND p.service_record_id=s.id AND p.archived_at IS NULL
+        WHERE s.tenant_id=${tenant(request)} AND s.vehicle_id=${vehicleId} AND s.id=${serviceId} AND s.archived_at IS NULL
+        AND (${canManage(request)} OR v.owner_user_id=${user(request)}) ORDER BY p.created_at,p.id`);
+      if(!result.rows.length)return notFound(reply,'service record');return {vehicleId,serviceId,parts:rows(result).filter(p=>p.id!==null)};
+    }catch(error){if(!handleError(reply,error))throw error;}
+  });
   app.post(
     '/v1/modules/torqueshed/vehicles/:id/service-records',
     { preHandler: writeGuards },
@@ -1321,9 +1334,11 @@ async function updateBuildChild(
       singleLine: true,
     });
     const status = 'status' in b ? torqueEnum(b.status, 'status', TORQUESHED_TASK_STATUSES) : null;
+    const stageId=table==='torqueshed_build_tasks'&&'stageId' in b?torqueId(b.stageId,'stageId'):null;
+    const costMinor=table==='torqueshed_build_tasks'&&'costMinor' in b?torqueInteger(b.costMinor,'costMinor',0,2_147_483_647):null;
     const query =
       table === 'torqueshed_build_tasks'
-        ? sql`UPDATE torqueshed_build_tasks c SET title=COALESCE(${title},c.title),notes=CASE WHEN ${'notes' in b} THEN ${torqueText(b.notes, 'notes', 5000)} ELSE c.notes END,status=COALESCE(${status},c.status),due_at=CASE WHEN ${'dueAt' in b} THEN ${torqueDate(b.dueAt, 'dueAt')} ELSE c.due_at END,completed_at=CASE WHEN ${status === 'completed'} THEN NOW() WHEN ${status !== null} THEN NULL ELSE c.completed_at END,version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND (${canManage(request)} OR p.owner_user_id=${user(request)}) RETURNING c.*`
+        ? sql`UPDATE torqueshed_build_tasks c SET title=COALESCE(${title},c.title),stage_id=CASE WHEN ${'stageId' in b} THEN ${stageId}::varchar ELSE c.stage_id END,cost_minor=CASE WHEN ${'costMinor' in b} THEN ${costMinor}::integer ELSE c.cost_minor END,notes=CASE WHEN ${'notes' in b} THEN ${torqueText(b.notes, 'notes', 5000)} ELSE c.notes END,status=COALESCE(${status},c.status),due_at=CASE WHEN ${'dueAt' in b} THEN ${torqueDate(b.dueAt, 'dueAt')} ELSE c.due_at END,completed_at=CASE WHEN ${status === 'completed'} THEN NOW() WHEN ${status !== null} THEN NULL ELSE c.completed_at END,version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND p.archived_at IS NULL AND (${canManage(request)} OR p.owner_user_id=${user(request)}) AND (${!('stageId' in b||'costMinor' in b)} OR c.status NOT IN ('completed','canceled')) AND (${!('stageId' in b)} OR ${stageId}::varchar IS NULL OR EXISTS(SELECT 1 FROM torqueshed_build_stages s WHERE s.tenant_id=c.tenant_id AND s.build_id=c.build_id AND s.id=${stageId}::varchar AND s.archived_at IS NULL)) RETURNING c.*`
         : sql`UPDATE torqueshed_build_stages c SET title=COALESCE(${title},c.title),description=CASE WHEN ${'description' in b} THEN ${torqueText(b.description, 'description', 5000)} ELSE c.description END,status=COALESCE(${status},c.status),version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND (${canManage(request)} OR p.owner_user_id=${user(request)}) RETURNING c.*`;
     const updated = first(await db.execute(query));
     if (!updated)

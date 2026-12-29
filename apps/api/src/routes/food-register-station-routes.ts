@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
+  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
-import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
+import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
-import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput } from '../lib/industry/food-register-availability.js';
+import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
+import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
@@ -38,8 +39,8 @@ const stationBody = z.object({ label: z.string().trim().min(1).max(100), cashier
 const drawerBody = z.object({ floatCents: z.number().int().min(0).max(999_999_999) }).strict();
 const pageQuery = z.object({ after: identifier.optional() }).strict();
 const kitchenPath=stationPath.extend({lane:z.enum(['hot','cold'])});
-const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
-  .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId));
+const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional(),ticketSuffix:z.string().regex(/^[0-9A-F]{6}$/).optional()})
+  .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId)&&!(value.ticketSuffix&&value.drawerId));
 const actionPath=kitchenPath.extend({drawerId:identifier,orderId:identifier});
 const actionBody=z.object({action:z.enum(['ready','recall','send-offline-to-prep','mark-offline-fulfilled']),revision:z.number().int().min(0).max(2147483646),commandId:identifier,expectedActorId:identifier.optional()}).strict();
 const actionReceiptQuery=actionBody.extend({revision:z.string().regex(/^(0|[1-9][0-9]{0,9})$/).transform(Number).pipe(z.number().int().min(0).max(2147483646))});
@@ -61,6 +62,7 @@ const menuFailures = {
   REGISTER_MENU_BASE_CHANGED: [409,'The active menu changed. Reload it before publishing this draft.'],
   REGISTER_MENU_CONFLICT: [409,'This menu revision was already published with different details.'],
   REGISTER_MENU_TIME_TAKEN: [409,'Another menu already starts at that time at this station.'],
+  REGISTER_PRICE_REVISION_INVALID:[409,'The reviewed variant prices produce an invalid menu. Check the selected prices and modifier limits.'],
   REGISTER_MENU_TIME_IN_PAST: [409,'Schedule a future start or choose to publish now.'],
 } as const satisfies Record<RegisterMenuError['code'], readonly [number, string]>;
 
@@ -130,16 +132,29 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
   };
   const managerRequired=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to assign prep staff.'});
   app.get(root+'/kitchen',write,async (request,reply)=>{
-    const query=pageQuery.safeParse(request.query);
+    const query=pageQuery.extend({station:identifier.optional()}).refine(q=>!q.station||!q.after).safeParse(request.query);
     if(!query.success)return invalid(reply);
-    try{return await readKitchenLanes(kitchenScope(request),query.data.after);}
+    try{return await readKitchenLanes(kitchenScope(request),query.data.after,query.data.station);}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane',write,async (request,reply)=>{
     const path=kitchenPath.safeParse(request.params),query=ticketPage.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
     try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
-      query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined);}
+      query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined,query.data.ticketSuffix);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/delay-review',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=actionPath.safeParse(request.params),b=kitchenDelayReviewInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {stationId,lane,drawerId,orderId}=p.data,s=kitchenScope(request);if(!s.manager)return reply.code(403).send({code:'KITCHEN_MANAGER_REQUIRED',error:'Manager review required.'});
+    try{const saved=await reviewKitchenDelay(s,stationId,lane,drawerId,orderId,b.data);return reply.code(saved.created?201:200).send(saved.value);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/delay',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=actionPath.safeParse(request.params),b=kitchenDelayInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {stationId,lane,drawerId,orderId}=p.data;
+    try{const saved=await changeKitchenDelay(kitchenScope(request),stationId,lane,drawerId,orderId,b.data);return reply.code(saved.created?201:200).send(saved.value);}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action-receipt',write,async(request,reply)=>{
@@ -263,6 +278,19 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
   });
+  app.get(root+'/:stationId/cashier-assignment',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await reviewCashierReassignment(context(request).tenantContext.tenantId,p.data.stationId);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/cashier-assignment/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=cashierReassignmentInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await reassignRegisterCashier(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);
+      return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
+  });
   app.put(root + '/:stationId/drawers/:drawerId', write, async (request, reply) => {
     const path = drawerPath.safeParse(request.params), data = drawerBody.safeParse(request.body);
     if (!path.success || !data.success || !emptyQuery.safeParse(request.query).success) return invalid(reply);
@@ -281,6 +309,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       command:path.data.menuId,base:query.data.base==='none'?null:query.data.base},body.data,canWriteQuickPick(request));}
     catch(error){return errorResponse(request,reply,error);}
   });
+  app.put(root+'/:stationId/price-revisions/:menuId',{...write,bodyLimit:16384},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to publish menu prices.'});
+    const p=menuPath.safeParse(request.params),b=registerPriceRevisionInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    if(tenantContext.viaPlatformRole)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Native manager access is required.'});
+    try{const result=await publishRegisterPriceRevision(tenantContext.tenantId,user.id,p.data.stationId,p.data.menuId,b.data,canWriteQuickPick(request),tenantModuleAccessLevel==='manager');
+      return reply.code(result.created?201:200).send(result.value);}catch(error){return errorResponse(request,reply,error);}
+  });
   app.put(root + '/:stationId/menus/:menuId', { ...write, bodyLimit: 65536 }, async (request, reply) => {
     if (!manager(request)) return reply.code(403).send({ code: 'REGISTER_MANAGER_REQUIRED', error: 'Manager access is required to publish menus.' });
     const path = menuPath.safeParse(request.params), data = registerMenuDefinition.safeParse(request.body);
@@ -293,6 +330,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review,canWriteQuickPick(request));
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root+'/fleet-availability/:commandId',{...write,bodyLimit:12288},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change fleet item availability.'});
+    const p=z.object({commandId:identifier}).strict().safeParse(request.params),b=registerFleetAvailabilityInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    if(tenantContext.viaPlatformRole)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Native manager access is required.'});
+    try{const out=await setFleetAvailability(tenantContext.tenantId,user.id,p.data.commandId,b.data,tenantModuleAccessLevel==='manager');return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root+'/:stationId/availability-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
     if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});

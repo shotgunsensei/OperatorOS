@@ -17,10 +17,12 @@ const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.t
 const iso=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const windows={morning:'Morning',afternoon:'Afternoon',evening:'Evening',any:'Any time'} as const;
 type Window=keyof typeof windows;
+const declineReasons={requested_window_unavailable:'Requested time window unavailable',original_visit_needed:'Original appointment remains necessary',contact_office_for_options:'Contact the office for other options'} as const;
+type DeclineReason=keyof typeof declineReasons;
 const isWindow=(v:unknown):v is Window=>typeof v==='string'&&Object.hasOwn(windows,v);
 type Preview={petName:string;bookingDate:string;bookingTime:string};
 type RequestView={id:string;digest:string;preferredDate:string;preferredWindow:Window;recordedAt:string;
- state:'pending'|'verified_for_staff'|'withdrawn';correction?:{id:string;priorDate:string;priorWindow:Window;recordedAt:string};withdrawal?:{id:string;recordedAt:string};verification:{id:string;recordedAt:string;staffIntakeId?:string}|null};
+ state:'pending'|'verified_for_staff'|'withdrawn'|'declined';decline?:{id:string;reason:DeclineReason;recordedAt:string};correction?:{id:string;priorDate:string;priorWindow:Window;recordedAt:string};withdrawal?:{id:string;recordedAt:string};verification:{id:string;recordedAt:string;staffIntakeId?:string}|null};
 type Grant={grantId:string;expiresAt:string;preview:Preview;request:RequestView|null};
 type Pair={householdId:string;householdVersion:number;petId:string;petVersion:number;visitId:string;visitVersion:number;recipientId:string};
 type ManagerView=Pair&{tenantId:string;state:'available'|'granted'|'stale';
@@ -40,10 +42,12 @@ function preview(v:unknown):v is Preview{
 function reqView(v:unknown,manager=false):v is RequestView|null{
  if(v===null)return true;
  const r=v as RequestView|null;
- if(!r||Object.keys(r).length!==((r.state==='withdrawn'?8:7)+(r.correction?1:0))||!uuid(r.id)||!hex(r.digest)||!date(r.preferredDate)||!isWindow(r.preferredWindow)||
-   !iso(r.recordedAt)||!['pending','verified_for_staff','withdrawn'].includes(r.state))return false;
+ if(!r||Object.keys(r).length!==((['withdrawn','declined'].includes(r.state)?8:7)+(r.correction?1:0))||!uuid(r.id)||!hex(r.digest)||!date(r.preferredDate)||!isWindow(r.preferredWindow)||
+   !iso(r.recordedAt)||!['pending','verified_for_staff','withdrawn','declined'].includes(r.state))return false;
  if(r.correction&&(!uuid(r.correction.id)||Object.keys(r.correction).length!==4||!date(r.correction.priorDate)||!isWindow(r.correction.priorWindow)||!iso(r.correction.recordedAt)||r.correction.recordedAt<r.recordedAt||
   r.correction.priorDate===r.preferredDate&&r.correction.priorWindow===r.preferredWindow))return false;
+ if(r.state==='declined')return r.verification===null&&!r.withdrawal&&!!r.decline&&Object.keys(r.decline).length===3&&uuid(r.decline.id)&&iso(r.decline.recordedAt)&&Object.hasOwn(declineReasons,r.decline.reason);
+ if(r.decline!==undefined)return false;
  if(r.state==='withdrawn')return r.verification===null&&!!r.withdrawal&&Object.keys(r.withdrawal).length===2&&uuid(r.withdrawal.id)&&iso(r.withdrawal.recordedAt);
  if(r.withdrawal!==undefined)return false;
  return r.state==='pending'?r.verification===null:!!r.verification&&uuid(r.verification.id)&&iso(r.verification.recordedAt)&&
@@ -74,8 +78,8 @@ function Slot({value}:{value:Preview}){
 }
 function RequestSummary({value}:{value:RequestView}){
  return <div><p>Preferred date: {value.preferredDate} · {windows[value.preferredWindow]}</p>
-  <p>{value.state==='pending'?'Submitted, pending staff verification. No appointment changed.':value.state==='withdrawn'?'Withdrawn before staff verification. The original appointment is unchanged.':'Verified into staff intake. No new booking or time has been confirmed.'}</p>
-  <p>Request receipt: {value.id}</p>{value.correction&&<p>Corrected from {value.correction.priorDate} · {windows[value.correction.priorWindow]} on {value.correction.recordedAt}. Original preference retained in history.</p>}{value.withdrawal&&<p>Withdrawal receipt: {value.withdrawal.id} at {value.withdrawal.recordedAt}</p>}</div>;
+  <p>{value.state==='pending'?'Submitted, pending staff verification. No appointment changed.':value.state==='withdrawn'?'Withdrawn before staff verification. The original appointment is unchanged.':value.state==='declined'?'Declined before staff verification. Your original appointment remains unchanged.':'Verified into staff intake. No new booking or time has been confirmed.'}</p>
+  <p>Request receipt: {value.id}</p>{value.correction&&<p>Corrected from {value.correction.priorDate} · {windows[value.correction.priorWindow]} on {value.correction.recordedAt}. Original preference retained in history.</p>}{value.withdrawal&&<p>Withdrawal receipt: {value.withdrawal.id} at {value.withdrawal.recordedAt}</p>}{value.decline&&<p>Reason: {declineReasons[value.decline.reason]}. Decision receipt: {value.decline.id} at {value.decline.recordedAt}</p>}</div>;
 }
 
 export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
@@ -83,7 +87,8 @@ export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
 }){
  const {user,captureIdentity}=useAuth();
  const [enabled,setEnabled]=useState(false),[selected,setSelected]=useState(''),[recipient,setRecipient]=useState('');
- const [review,setReview]=useState<ManagerView|null>(null),[confirmation,setConfirmation]=useState<'grant'|'revoke'|'verify'|null>(null);
+ const [review,setReview]=useState<ManagerView|null>(null),[confirmation,setConfirmation]=useState<'grant'|'revoke'|'verify'|'decline'|null>(null);
+ const [declineReason,setDeclineReason]=useState<DeclineReason|''>('');
  const [busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const running=useRef<AbortController|null>(null);
  const options=records.filter(v=>v.tenantId===tenantId&&v.kind==='service_booking'&&v.status==='booked')
@@ -107,15 +112,16 @@ export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
   return ()=>ctl.abort();
  },[tenantId,user,ready,hasBookings,captureIdentity]);
  useEffect(()=>{
-  setReview(null);setConfirmation(null);setBusy(false);setMessage('');
+  setReview(null);setConfirmation(null);setDeclineReason('');setBusy(false);setMessage('');
   return ()=>{running.current?.abort();running.current=null;};
  },[context,user]);
- async function run(action:'review'|'grant'|'revoke'|'verify'){
+ async function run(action:'review'|'grant'|'revoke'|'verify'|'decline'){
   if(!enabled||!user||!ready||!pair||running.current||getActiveTenantId()!==tenantId)return;
   if(action!=='review'&&confirmation!==action)return;
   if(action==='grant'&&(currentReview?.state!=='available'||!currentReview.recipient||!currentReview.sourceDigest))return;
   if(action==='revoke'&&!currentReview?.grant)return;
-  if(action==='verify'&&(currentReview?.state!=='granted'||!currentReview.grant||currentReview.request?.state!=='pending'))return;
+  if((action==='verify'||action==='decline')&&(currentReview?.state!=='granted'||!currentReview.grant||currentReview.request?.state!=='pending'))return;
+  if(action==='decline'&&!declineReason)return;
   const ctl=new AbortController(),identity=captureIdentity(user),scope=context;
   running.current=ctl;setBusy(true);setMessage('');setConfirmation(null);setReview(null);
   const current=()=>!ctl.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===tenantId;
@@ -127,6 +133,7 @@ export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
     recipientId:pair.recipientId,expectedVersion:currentReview!.grant!.version,confirmed:true});}catch{}
    if(action==='verify')try{await api(tenantId,'/admin',ctl.signal,{action,grantId:currentReview!.grant!.id,requestId:currentReview!.request!.id,
     requestDigest:currentReview!.request!.digest,confirmed:true});}catch{}
+   if(action==='decline')try{await api(tenantId,'/admin',ctl.signal,{action,grantId:currentReview!.grant!.id,requestId:currentReview!.request!.id,requestDigest:currentReview!.request!.digest,reason:declineReason,confirmed:true});}catch{}
    // Always recover the original exact read; never repeat a write automatically.
    const result=exactView(await api(tenantId,'/admin'+query,ctl.signal),pair,tenantId);
    if(!current())return;if(!result)throw Error();
@@ -136,6 +143,7 @@ export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
    else if(action==='verify')setMessage(result.request?.id===currentReview!.request!.id&&result.request.digest===currentReview!.request!.digest&&
      result.request.state==='verified_for_staff'&&result.request.verification?.staffIntakeId?
      'Exact request verified into existing staff intake. No appointment changed.':'Staff verification not confirmed. Review this exact request before another action.');
+   else if(action==='decline')setMessage(result.request?.id===currentReview!.request!.id&&result.request.digest===currentReview!.request!.digest&&result.request.state==='declined'&&result.request.decline?.reason===declineReason?'Exact timing request declined. Original appointment unchanged.':'Decline not confirmed. Review before retrying.');
    else setMessage(result.state==='stale'?'The previous authorization expired or changed. Revoke it before regranting.':
     result.state==='granted'?'Current timing authorization verified.':'Review the account and exact booking before granting.');
   }catch{if(current())setMessage('Could not confirm the exact result. Check this selection again before another action.');}
@@ -165,6 +173,9 @@ export function PetOwnerTimingDesk({tenantId,records,ready,reload}:{
     <label><input type="checkbox" checked={confirmation==='verify'} disabled={busy||!ready} onChange={e=>setConfirmation(e.target.checked?'verify':null)}/>
      I independently verified this exact household request and its current booking; record it as pending staff intake.</label>
     <button type="button" style={buttonStyles.primary} disabled={confirmation!=='verify'||busy||!ready} onClick={()=>void run('verify')}>Verify into staff intake</button>
+    <label style={label}>Customer-safe decline reason<select style={field} value={declineReason} disabled={busy||!ready} onChange={e=>{setDeclineReason(e.target.value as DeclineReason|'');setConfirmation(null);}}><option value="">Choose reason</option>{Object.entries(declineReasons).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
+    <label><input type="checkbox" checked={confirmation==='decline'} disabled={busy||!ready||!declineReason} onChange={e=>setConfirmation(e.target.checked?'decline':null)}/> Decline this exact pending request and keep the original appointment unchanged.</label>
+    <button type="button" style={button} disabled={confirmation!=='decline'||!declineReason||busy||!ready} onClick={()=>void run('decline')}>Decline pending timing request</button>
    </>}
    {currentReview.request?.state==='verified_for_staff'&&<button type="button" style={button} disabled={busy} onClick={reload}>Refresh staff intake queue</button>}
    {currentReview.grant&&<>

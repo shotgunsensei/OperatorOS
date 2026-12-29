@@ -99,6 +99,33 @@ export function registerChurchResourceTurnoverRoutes(app:FastifyInstance,canMana
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
   }catch(e){return fail(reply,e);}
  });
+ // Only the already assigned custodian's current operational queue; no new grants,
+ // broader roster disclosure, or changed native turnover authority.
+ app.get(base+'/my-current',opts,async(request,reply)=>{
+  try{return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+   const limit=100;
+   const rows=await tx.select().from(items).where(and(...scope(a.tenantId,resourceTurnoverKind),
+    eq(sql<string>`${items.data}->>'ownerUserId'`,a.userId),eq(sql<string>`${items.data}->>'ownerMembershipId'`,a.membershipId),
+    inArray(items.status,activeResourceTurnoverStatuses))).limit(limit+1);
+   if(rows.length>limit)throw new Refusal(409,'Too many assigned turnovers to load safely. Use the existing resource schedule.');
+   const at=await now(tx),current:{reservationId:string;reservationVersion:number;resourceId:string;resourceVersion:number;status:string;setupAt:number;canCheckout:boolean;canReset:boolean}[]=[];
+   let unavailableCount=0;
+   for(const task of rows){
+    const parsed=taskData.safeParse(task.data);if(!parsed.success){unavailableCount++;continue;}
+    const d=parsed.data;
+    try{
+     const actual=await readSource(tx,a.tenantId,d.reservationId,d);
+     if((await activeTask(tx,a.tenantId,d.reservationId))?.id!==task.id){unavailableCount++;continue;}
+     const v=taskView(task,a,d,actual,at);
+     if(!v.sourceCurrent){unavailableCount++;continue;}
+     current.push({reservationId:d.reservationId,reservationVersion:d.reservationVersion,resourceId:d.resourceId,resourceVersion:d.resourceVersion,
+      status:v.status,setupAt:actual.window.setup,canCheckout:v.canCheckout,canReset:v.canReset});
+    }catch(e){if(e instanceof Refusal){unavailableCount++;continue;}throw e;}
+   }
+   return {tenantId:a.tenantId,manager:a.manager,unavailableCount,current:current.sort((x,y)=>Number(y.canCheckout||y.canReset)-Number(x.canCheckout||x.canReset)||x.setupAt-y.setupAt||x.reservationId.localeCompare(y.reservationId))};
+  });}catch(e){return fail(reply,e);}
+ });
  app.get(base+'/:reservationId',opts,async(request,reply)=>{
   try{const {reservationId}=z.object({reservationId:id}).parse(request.params),p=source.extend({resourceVersion:wire,reservationVersion:wire}).strict().parse(request.query);
    return await db.transaction(async tx=>{

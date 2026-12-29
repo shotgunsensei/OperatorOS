@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
-import { archiveGeneralCallCommandRoute, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
+import { archiveGeneralCallCommandRoute, archiveGeneralCallCommandCleanup, reviewGeneralCallCommandCleanup, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import { requireTenantAdmin, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { inspectCallCommandIngestionAuthority } from '../lib/callcommand-ingestion-authority.js';
@@ -685,6 +686,33 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
 }
 
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
+  app.get(`${base}/call-history`, {preHandler:reads}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
+      outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional()}).strict().safeParse(request.query);
+    if(!parsed.success)return reply.code(400).send({error:'Invalid call history filters.'});
+    const q=parsed.data,tenantId=tenant(request);
+    // Restrict the source to actual general-mode provider records before search and pagination.
+    // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
+    const result=await db.execute(sql`WITH eligible AS (
+      SELECT c.id,c.channel_id,c.created_at,c.direction,c.status,c.phone_masked,c.subject_name,left(c.summary,300) AS summary,
+        c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome
+      FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      WHERE c.tenant_id=${tenantId} AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+      AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+      AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+      AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
+      AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
+      AND (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN c.status='failed' OR c.realtime_status='failed'
+          WHEN 'completed' THEN c.status='completed' WHEN 'unfinished' THEN c.status IN ('queued','ringing','in_progress') ELSE FALSE END)
+      AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',c.subject_name,c.phone_masked,c.summary,c.status,c.realtime_status)),lower(${q.search??''}))>0)
+    ), anchor AS (SELECT created_at,id FROM eligible WHERE id=${q.after??null}), page AS (
+      SELECT * FROM eligible WHERE (${q.after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM anchor))
+      ORDER BY created_at DESC,id DESC LIMIT 51)
+    SELECT * FROM page ORDER BY created_at DESC,id DESC`);
+    const page=result.rows.slice(0,50).map(row=>camel(row as Row));
+    return {calls:page,nextCursor:result.rows.length>50?page.at(-1)?.id??null:null};
+  });
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();
     // Customer history must filter native provider-backed inbound and outbound records before
@@ -944,6 +972,20 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     } catch (error) { return fail(reply, error); }
   });
 
+  app.get(`${base}/route-cleanup`, {preHandler:admins},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{return {configurations:await reviewGeneralCallCommandCleanup(tenant(request))};}catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/route-cleanup`, {preHandler:admins,bodyLimit:8192},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{
+      const value=body(request),selected=value.selection;
+      if(Object.keys(value).sort().join(',')!=='confirmed,selection'||value.confirmed!==true||!Array.isArray(selected)||selected.length<1||selected.length>20||
+        selected.some(x=>!x||typeof x!=='object'||Object.keys(x).sort().join(',')!=='digest,id,kind'||!['profile','flow'].includes(x.kind)||!securityUuid(x.id)||typeof x.digest!=='string'||!/^[0-9a-f]{64}$/.test(x.digest))||
+        new Set(selected.map(x=>x.kind+':'+x.id)).size!==selected.length)throw new CallCommandPhase35Error('Review the exact selected unused configurations.','CALLCOMMAND_ROUTE_CLEANUP_INVALID',400);
+      const archived=await archiveGeneralCallCommandCleanup(tenant(request),selected);
+      for(const row of archived)await activity(request,`callcommand.${row.kind}.archived`,row.kind==='profile'?'receptionist_profile':'call_flow',row.id,'Archived reviewed unused general-purpose configuration, preserving history');
+      return {archived};
+    }catch(error){return fail(reply,error);}
+  });
   for (const [path,kind] of [['profiles','profile'],['flows','flow']] as const) {
     app.post(`${base}/${path}/:id/archive`, { preHandler: admins }, async (request, reply) => {
       try {
@@ -1083,6 +1125,15 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const value = body(request);
         const status = cleanText(value.status,'status',24,true); const allowed = entity === 'leads' ? ['new','contacted','qualified','won','lost','archived'] : ['open','in_progress','completed','canceled'];
         if (status && !allowed.includes(status)) throw new CallCommandPhase35Error('status is invalid');
+        // Investigations have an exact assigned-operator progression path. Generic
+        // task advancement must not silently dispose of an unsuccessful call.
+        if(entity==='tasks'){
+          const investigation=await db.execute(sql`SELECT task.id FROM callcommand_tasks task JOIN callcommand_action_runs run
+            ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+            WHERE task.tenant_id=${tenant(request)} AND task.id=${id(request)} AND run.idempotency_key=task.call_id||':manual-native-failure-followup:v1'
+            AND run.provider='operatoros' AND run.action_type='task' LIMIT 1`);
+          if(investigation.rows[0])throw new CallCommandPhase35Error('Use the original call investigation to record its exact work status.','CALLCOMMAND_INVESTIGATION_REVIEW_REQUIRED',409);
+        }
         const assignmentProvided = Object.prototype.hasOwnProperty.call(value, 'assignedUserId');
         const assigned = !assignmentProvided || value.assignedUserId === null || value.assignedUserId === ''
           ? null
@@ -1586,7 +1637,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const targetPhone = /^tel:\+[1-9][0-9]{7,14}$/.test(value.ReferTransferTarget ?? '')
         ? value.ReferTransferTarget.slice(4) : null;
       const pending = await db.execute(sql`
-        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone FROM callcommand_transfer_logs log
+        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone,channel.product_mode,channel.routing_mode FROM callcommand_transfer_logs log
         JOIN callcommand_transfer_targets target ON target.tenant_id=log.tenant_id AND target.id=log.target_id
           AND target.kind='external' AND target.status='active' AND target.verified_at IS NOT NULL AND target.deleted_at IS NULL
         JOIN callcommand_channels channel ON channel.tenant_id=log.tenant_id AND channel.id=${call.channel_id}
@@ -1599,13 +1650,29 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       `);
       const transfer = pending.rows[0] as Row | undefined;
       if (!transfer) throw new CallCommandPhase35Error('Transfer is not authorized','TARGET_NOT_SERVER_VERIFIED',403);
-      await db.transaction(async tx => {
+      const closedGeneral=transfer.product_mode==='general'&&transfer.routing_mode!=='msp'&&!isWithinBusinessHours(transfer.target_business_hours,new Date(),String(transfer.timezone));
+      const closedNow=await db.transaction(async tx => {
         const receipt = await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_refer',
           eventId:`${sid}:refer:${transfer.id}`,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
         if (!receipt.duplicate) await tx.execute(sql`
-          UPDATE callcommand_transfer_logs SET status='dialing' WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
+          UPDATE callcommand_transfer_logs SET status=${closedGeneral?'failed':'dialing'},completed_at=CASE WHEN ${closedGeneral} THEN NOW() ELSE completed_at END WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
         `);
+        if(closedGeneral&&!receipt.duplicate){
+          await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+            VALUES (${call.tenant_id},${call.id},'provider.twilio.transfer_schedule_closed',${JSON.stringify({carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'outside_schedule'})}::jsonb)`);
+          await tx.execute(sql`UPDATE callcommand_calls SET status='completed',disposition='follow_up_required',realtime_status='completed',
+            completed_at=COALESCE(completed_at,NOW()),ended_at=COALESCE(ended_at,NOW()),updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND id=${call.id}`);
+          await tx.execute(sql`UPDATE callcommand_live_sessions SET state='completed',ended_at=COALESCE(ended_at,NOW()),sequence=sequence+1,updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        }
+        return closedGeneral&&!receipt.duplicate;
       });
+      if(closedNow){
+        closeCallCommandRealtimeSideband(String(call.id));
+        await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'realtime_transfer_finished'});
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The requested team is outside its scheduled hours. Please call during business hours.</Say><Hangup/></Response>');
+      }
       const firstContact=await db.execute(sql`SELECT GREATEST(0,FLOOR(EXTRACT(EPOCH FROM event.created_at+INTERVAL '5 minutes'-NOW())))::integer AS remaining_seconds
         FROM callcommand_msp_call_contexts context JOIN callcommand_msp_call_events event
           ON event.tenant_id=context.tenant_id AND event.call_context_id=context.id AND event.event_type='unverified.voice.admitted'

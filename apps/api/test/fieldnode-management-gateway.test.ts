@@ -438,7 +438,8 @@ test('actual Next configuration has only frozen exact-host management families, 
   try {
     const loaded = requireWeb(fileURLToPath(new URL('../../web/next.config.js', import.meta.url))) as { default: { rewrites(): Promise<{ beforeFiles: Array<any> }> } };
     const rewrites = (await loaded.default.rewrites()).beforeFiles.filter(row => row.source.startsWith('/manage'));
-    assert.equal(rewrites.length, 24);
+    assert.equal(rewrites.length, 25);
+    assert.ok(rewrites.some(row=>row.source==='/manage/device-status'));
     for (const row of rewrites) {
       assert.equal(row.has.length, 1);
       assert.equal(row.has[0].type, 'header');

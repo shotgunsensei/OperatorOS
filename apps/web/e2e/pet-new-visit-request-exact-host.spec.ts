@@ -145,14 +145,14 @@ test('Pet household new request is manually booked with an exact recoverable dis
   expect((await sameOrigin(page,tenant,reports+'/admin/draft'+query({...draftQuery,reviewId:randomUUID()}))).status).toBe(409);
   await desk.getByRole('button',{name:'Open exact reviewed booking draft'}).click();
   await expect(page.getByRole('region',{name:'Reviewed household request draft'})).toContainText(reviewed.review.id);
-  await expect(page.getByLabel('Pet and household')).toHaveValue(pet.id);
-  await expect(page.getByLabel('Visit service category')).toHaveValue('training');
-  await expect(page.getByLabel('Visit date',{exact:true})).toHaveValue(date);
-  await expect(page.getByLabel('Local start time')).toHaveValue('09:30');
+  const formManager=page.getByRole('form',{name:'Book service',exact:true});
+  await expect(formManager.getByLabel('Pet and household',{exact:true})).toHaveValue(pet.id);
+  await expect(formManager.getByLabel('Visit service category',{exact:true})).toHaveValue('training');
+  await expect(formManager.getByLabel('Visit date',{exact:true})).toHaveValue(date);
+  await expect(formManager.getByLabel('Local start time',{exact:true})).toHaveValue('09:30');
   // Ordinary occupancy rules apply even with an exact reviewed request.
   const blocker=await post('service_booking','Synthetic existing appointment',{petId:pet.id,serviceType:'training',packageId:null,date,startTime:'09:30',duration:45,
     staff:'Synthetic conflict staff',location:'Office',instruction:'',followUp:''});
-  const formManager=page.getByRole('form',{name:'Book service'});
   await formManager.getByLabel('Assigned staff member').fill('PRIVATE STAFF ASSIGNMENT');
   await formManager.getByLabel('Service location').fill('PRIVATE STAFF LOCATION');
   const bookData={petId:pet.id,serviceType:'training',packageId:null,date,startTime:'09:30',duration:45,staff:'PRIVATE STAFF ASSIGNMENT',

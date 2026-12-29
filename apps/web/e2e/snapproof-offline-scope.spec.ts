@@ -59,15 +59,16 @@ async function setup(page: Page) {
     w.selectJob = () => {}; w.uploads = []; w.uploadRequests = [];
     w.api = {
       jobs: async () => ({ jobs: [{ id: 'job-a', title: 'Current job', reference: 'A' }] }),
-      job: async () => ({ job: { id: 'job-a' }, files: [] }),
+      job: async () => ({ job: { id: 'job-a',...(w.guideScenario??{}) }, files: [] }),
       uploadJobFile: async (jobId: string, payload: any) => {
         w.uploadRequests.push({ jobId, payload });
         if (w.switchAtPost) { w.serverUser = { id: 'other', currentTenantId: 'tenant-a' }; w.switchAtPost = false; }
         const identity = w.captureIdentityStatus(payload, { userId: w.serverUser.id, tenantId: w.serverUser.currentTenantId });
         if (identity !== 'match') throw { status: identity === 'mismatch' ? 409 : 400, code: 'SNAPPROOF_CAPTURE_IDENTITY_CHANGED' };
+        if(w.guideScenario&&!payload.guideRecovery)throw {status:409,code:'SNAPPROOF_CAPTURE_GUIDE_CHANGED'};
         w.uploads.push({ jobId, payload });
         const file = { id: 'stored-evidence', attachmentId: 'stored-attachment', caseId: jobId,
-          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null };
+          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null,...(payload.guideRecovery?{privacyMetadata:{captureGuide:payload.guideStep,captureGuideRecovery:payload.guideRecovery.originalGuide}}:{}) };
         return { file: w.wrongFileReceipt ? { ...file, caseId: 'job-other' } : file };
       },
     };
@@ -312,4 +313,29 @@ test('mobile capture retains immutable bytes until the receipt matches the exact
   const requests = await page.evaluate(() => (window as any).uploadRequests);
   expect(requests).toHaveLength(2);
   expect(requests[0]).toEqual(requests[1]);
+});
+
+test('phone explicitly recovers only unchanged held guide step and retains original IndexedDB bytes and replay key',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const original=await page.evaluate(async()=>{
+  const w=window as any,step={key:'before',label:'Before',guidance:'Observe original condition'};
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),(x:number)=>x.toString(16).padStart(2,'0')).join('');
+  const old={templateId:'guided-example',templateVersion:1,stepKey:'before',stepDigest:digest};
+  const item=w.capture('held-guide');item.payload.guideStep=old;item.payload.capturedAt=item.createdAt;
+  w.guideScenario={templateId:old.templateId,sourceContext:{templateVersion:2,templateSections:[step]}};
+  await w.queue.queueSnapProofCapture(item,w.scope);
+  let denied=false;try{await w.queue.prepareSnapProofGuideRecovery(item.id,item.jobId,{...w.scope,userId:'other'},old,{...old,templateVersion:2});}catch{denied=true;}
+  if(!denied)throw Error('Foreign queue recovery was accepted');
+  w.renderFixture();return item;
+ });
+ const guide=page.getByTestId('snapproof-capture-guide');await guide.locator('summary').click();
+ const recovery=guide.getByRole('region',{name:'Held guide capture recovery'});
+ await recovery.getByRole('button',{name:'Check held captures for this job'}).click();await expect(recovery).toContainText('Same exact step: Before');
+ await recovery.getByLabel('Review this original capture').check();await expect(recovery.getByRole('button',{name:'Recover reviewed original capture'})).toBeDisabled();
+ await recovery.getByLabel(/I reviewed the original recorded capture/).check();await recovery.getByRole('button',{name:'Recover reviewed original capture'}).click();
+ await expect.poll(()=>page.evaluate(async()=>{const w=window as any;return (await w.queue.listSnapProofCaptures(w.scope)).items.length;})).toBe(0);
+ const uploads=await page.evaluate(()=>(window as any).uploads);
+ expect(uploads).toHaveLength(1);expect(uploads[0].jobId).toBe(original.jobId);expect(uploads[0].payload.contentBase64).toBe(original.payload.contentBase64);
+ expect(uploads[0].payload.clientMutationId).toBe(original.id);expect(uploads[0].payload.guideStep).toEqual({...original.payload.guideStep,templateVersion:2});
+ expect(uploads[0].payload.guideRecovery).toEqual({originalGuide:original.payload.guideStep,confirmed:true});
 });

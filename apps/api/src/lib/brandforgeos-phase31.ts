@@ -52,12 +52,26 @@ export const taskInput = z.object({
   dueAt: z.string().datetime().nullable().optional(), sortOrder: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
 
+export const campaignTaskEdit = z.object({
+  expectedVersion: z.number().int().positive().max(2147483646),
+  title: bounded(240), description: z.string().trim().max(8000),
+  status: z.enum(['todo','in_progress','blocked','done']),
+  priority: z.enum(['low','medium','high','urgent']),
+  dueAt: z.string().datetime().nullable(),
+}).strict();
+
 export const commentInput = z.object({ body: bounded(12_000), parentId: id.nullable().optional() }).strict();
 
 export const landingPageInput = z.object({
   title: bounded(200), slug: z.string().trim().min(1).max(160).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: z.enum(['draft', 'review', 'published', 'archived']).default('draft'),
   content: jsonObject, seo: jsonObject,
+}).strict();
+
+export const landingDraftEdit=z.object({
+  expectedVersion:z.number().int().positive().max(2147483646),
+  title:bounded(200),headline:bounded(300),subheadline:z.string().trim().max(500),body:z.string().trim().max(8000),
+  ctaLabel:z.string().trim().max(160),seoTitle:z.string().trim().max(200),seoDescription:z.string().trim().max(320),
 }).strict();
 
 export const workflowInput = z.object({
@@ -69,6 +83,11 @@ export const templateInput = z.object({
   name: bounded(180), description: optionalText(8_000), category: bounded(80).default('general'),
   templateType: bounded(80).default('campaign'), content: jsonObject,
   tags: z.array(bounded(80)).max(30).default([]),
+}).strict();
+
+export const templateBriefEdit=z.object({
+  expectedVersion:z.number().int().positive().max(2147483646),
+  name:bounded(180),description:z.string().trim().max(8000),category:bounded(80),brief:bounded(16000),
 }).strict();
 
 export const integrationConnectInput = z.object({

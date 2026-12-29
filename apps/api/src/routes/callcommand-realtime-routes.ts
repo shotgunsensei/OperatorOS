@@ -637,7 +637,7 @@ async function loadRuntimeConfiguration(authority: Row) {
       WHERE f.tenant_id=${authority.tenant_id} AND f.id=${authority.active_flow_id} AND f.status='active' LIMIT 1
     `) : Promise.resolve({ rows: [] }),
     db.execute(sql`
-      SELECT id,label FROM callcommand_transfer_targets
+      SELECT id,label,business_hours FROM callcommand_transfer_targets
       WHERE tenant_id=${authority.tenant_id} AND kind='external' AND status='active'
         AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL
       ORDER BY created_at,id LIMIT 20
@@ -657,7 +657,8 @@ async function loadRuntimeConfiguration(authority: Row) {
   ];
   const transferEnabled = authority.live_behavior === 'ai_screen_then_transfer'
     || authority.fallback_behavior === 'transfer';
-  const bindings = buildToolBindings({ actions, transferTargets: targets.rows as Row[], transferEnabled, productMode: String(authority.product_mode) });
+  const availableTargets=(targets.rows as Row[]).filter(target=>authority.product_mode!=='general'||authority.routing_mode==='msp'||isWithinBusinessHours(target.business_hours,new Date(),String(authority.timezone)));
+  const bindings = buildToolBindings({ actions, transferTargets: availableTargets, transferEnabled, productMode: String(authority.product_mode) });
   const transferReference = [...bindings.targetAliases.entries()].map(([alias, targetId]) => ({
     alias,
     label: safeText((targets.rows as Row[]).find(target => String(target.id) === targetId)?.label, 120),
@@ -1065,7 +1066,7 @@ async function executeRealtimeTool(input: {
     const targetId = configuration.targetAliases.get(alias);
     if (!targetId) throw new CallCommandRealtimeError('Transfer target is not allowlisted', 'TARGET_NOT_SERVER_VERIFIED', 403);
     const targetResult = await db.execute(sql`
-      SELECT id,phone_e164,status,verified_at FROM callcommand_transfer_targets
+      SELECT id,phone_e164,status,verified_at,business_hours FROM callcommand_transfer_targets
       WHERE tenant_id=${authority.tenant_id} AND id=${targetId} AND kind='external'
         AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL LIMIT 1
     `);
@@ -1075,6 +1076,8 @@ async function executeRealtimeTool(input: {
       target: target ? { status: String(target.status), serverVerified: Boolean(target.verified_at) } : null,
     });
     if (!authorization.allowed || !target) throw new CallCommandRealtimeError('Transfer is not authorized', authorization.code, 403);
+    if(authority.product_mode==='general'&&authority.routing_mode!=='msp'&&!isWithinBusinessHours(target.business_hours,new Date(),String(authority.timezone)))
+      return {ok:false,action:invocation.name,providerActionConfirmed:false,callerStillActive:true,fallback:'This human destination is outside its scheduled hours. Offer a callback or take a message.'};
     const summary = authority.msp_unverified_call===true ? 'CallCommandAI unverified intake; review the saved structured request.' : safeText(invocation.arguments.summary, 1_500);
     if (!summary) throw new CallCommandRealtimeError('Tool summary is required', 'CALLCOMMAND_REALTIME_TOOL_ARGUMENT_INVALID', 400);
     const reservation = await reserveControlAction(authority, invocation, 'transfer');

@@ -1,10 +1,13 @@
 'use client';
 import Link from 'next/link';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
+import ChurchServiceDay,{serviceDayTarget} from './ChurchServiceDay';
+import ChurchRoleTemplate from './ChurchRoleTemplate';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
 import { ChurchGivingLedgerEntry } from './ChurchGivingLedger';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
+import ChurchRosterTeamChange from './ChurchRosterTeamChange';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
 import { useEffect,useMemo,useState, type FormEvent } from 'react';
@@ -16,7 +19,7 @@ import {currentChurchCue,confirmsChurchCue,confirmsNewChurchCue} from './church-
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
-import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
+import { ChurchRoleBrief, ChurchVolunteerAccountLinks, ChurchServiceRoleBriefs, ChurchServicePrepWorkday } from './ChurchVolunteerSelf';
 import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
@@ -65,7 +68,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [serviceId, setServiceId] = useState('');
   const [roleWorklist,setRoleWorklist]=useState<{tenantId:string;serviceId:string;mode:CoverageWorklist}>({tenantId:'',serviceId:'',mode:'all'});
   const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
-  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
+  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true;candidate?:{id:string;version:number}}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   // A required fresh read temporarily removes every private role desk. Keep
@@ -180,6 +183,15 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   };
   const conflictedSlots=assessment?.review??[];
   const roleMode=roleWorklist.tenantId===tenantId&&roleWorklist.serviceId===selected?.id?roleWorklist.mode:'all';
+  const nextOpenRole=slots.find(slot=>slot.status==='open'&&!slot.data.volunteerId);
+  function startRoleReview(role:IndustryRecord,candidate?:IndustryRecord){
+    if(!canWrite||!canManage||disabled||error||getActiveTenantId()!==tenantId||!selected||selected.tenantId!==tenantId||
+      selected.status!=='planned'||typeof selected.data.recurringCampusId!=='string'||role.tenantId!==tenantId||role.data.serviceId!==selected.id||
+      role.status!=='open'||role.data.volunteerId||candidate&&(candidate.tenantId!==tenantId||candidate.status!=='active'))return;
+    setRoleWorklist({tenantId,serviceId:selected.id,mode:'attention'});
+    setReplacementJump({tenantId,roleId:role.id,roleVersion:role.version,serviceVersion:selected.version,requestId:crypto.randomUUID(),
+      reviewedVacancy:true,...(candidate?{candidate:{id:candidate.id,version:candidate.version}}:{})});
+  }
   const roleAttention=slots.filter(slot=>coverageWorklistMatches(slot.status,!!assessment?.reasons.has(slot.id),'attention')).length;
   const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
   const cues = activeRun?.cues ?? [];
@@ -285,10 +297,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           create={create} update={update} run={handle} onScheduleChanged={reload}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
-          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload}/>}
+          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload} onDueChanged={reload}/>}
         {canWrite&&canManage&&<ChurchQualificationRenewal key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchRosterTeamChange key={tenantId+':roster-team-change'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error} onChanged={reload}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
@@ -344,10 +357,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           {showTemplates ? 'Hide saved templates' : 'Saved templates'}
         </button>
       </div>
-      {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+      {canWrite&&canManage&&<ChurchCampusSchedule key={'campus-schedule:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
         create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
       {canWrite&&canManage&&<ChurchFutureRoleRelease key={'release:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
-      {canWrite&&canManage&&<ChurchCoverageReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
+      {canWrite&&canManage&&<ChurchCoverageReconciliation key={'coverage-reconciliation:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
@@ -443,7 +456,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(null);
           setRoleWorklist({tenantId,serviceId:target.serviceId,mode:'all'});
         }}/>}
-      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
+      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={'service-followup-queue:'+tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
@@ -479,21 +492,33 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             setSavedDefaults(null);setTemplateId(selected.id);setShowCreate(true);
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
+          <ChurchServiceDay key={tenantId+':day:'+selected.id} tenantId={tenantId} service={selected} records={records} canWrite={canWrite}
+            canManage={canManage} coverageReviewCount={conflictedSlots.length} disabled={disabled||!!error} closeService={async(action,row)=>{
+              const exact=records.find(r=>r.tenantId===tenantId&&r.id===row.id&&r.status==='planned'&&r.version===row.version);
+              if(!canWrite||disabled||error||getActiveTenantId()!==tenantId||!exact||exact.id!==selected.id)throw Error('Refresh the exact service before closing.');
+              await update(exact,{status:action},saved=>saved.tenantId===tenantId&&saved.id===exact.id&&saved.kind==='service'&&
+                saved.status===action&&saved.version===exact.version+1);
+              setMode('all');setServiceId(exact.id);setServiceLocation('');setRoleWorklist({tenantId,serviceId:exact.id,mode:'all'});
+            }}/>
+          <div id={serviceDayTarget(selected.id,'readiness')} tabIndex={-1} style={{scrollMarginTop:16}}>
           <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
             disabled={disabled||!!error} create={create} update={update} run={handle} reload={reload}
-            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/>
+            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/></div>
+          <div id={serviceDayTarget(selected.id,'arrival')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
+            disabled={disabled||!!error}/>}</div>
+          <div id={serviceDayTarget(selected.id,'after-action')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
-            records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+            records={records} disabled={disabled||!!error} create={create} run={handle} onChanged={reload}/>}</div>
+          <div id={serviceDayTarget(selected.id,'cues')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
             service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
             disabled={disabled||!!error} reload={reload}/>}
-          {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
-            disabled={disabled||!!error}/>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>
@@ -537,7 +562,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
               {canWrite && selected.status === 'planned' && c.status!=='skipped' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
-            {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
+            {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
             {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>
               <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
               <label>Local time <input name="time" type="time" required /></label>
@@ -545,7 +570,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <label>Instructions <textarea name="instruction" required maxLength={450} /></label>
               <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Add cue to run sheet</button>
             </form>}
-          </details>
+          </details></div>
+          <div id={serviceDayTarget(selected.id,'coverage')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
             <ChurchCoverageReview key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} service={selected}
               disabled={disabled||!!error} openShortlist={(roleId,roleVersion)=>{
@@ -555,6 +581,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 return true;
               }}/>}
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
+          {canWrite&&canManage&&selected.status==='planned'&&selected.data.recurringSeriesId&&<ChurchRoleTemplate key={tenantId+':'+selected.id} tenantId={tenantId} target={selected} records={records} disabled={disabled||!!error} reload={reload}/>}
           {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
           {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} roster, availability or qualification review.</p>}
           {slots.length>0&&<div role="group" aria-label="Coverage role worklist" style={line}>
@@ -563,6 +590,12 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 disabled={disabled||!!error} onClick={()=>setRoleWorklist({tenantId,serviceId:selected.id,mode})}>{label}</button>)}
           </div>}
           {roleMode==='attention'&&!roleAttention&&<p>No loaded roles need attention in this view.</p>}
+          {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&nextOpenRole&&
+            <div style={{...line,marginBlock:space.sm}}><button type="button" style={buttonStyles.primary} disabled={disabled||!!error}
+              onClick={()=>startRoleReview(nextOpenRole)}>Staff next open role: {nextOpenRole.title}</button>
+              <small>Opens the existing exact candidate check for the next unfilled role. No assignment is made automatically.</small></div>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchServiceRoleBriefs key={tenantId+':'+selected.id+':'+selected.version+':role-briefs'} tenantId={tenantId} service={selected} slots={slots} disabled={disabled||!!error}/>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchServicePrepWorkday key={tenantId+':'+selected.id+':'+selected.version+':prep-workday'} tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);
             const roleReasons=assessment?.reasons.get(slot.id)??[];
@@ -601,7 +634,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version&&
                   (replacementJump.reviewedVacancy?slot.tenantId===tenantId&&!slot.data.volunteerId:
                     selectedDeclines.some(role=>role.id===slot.id))?replacementJump.requestId:undefined}
-                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
+                prefillCandidate={replacementJump?.tenantId===tenantId&&replacementJump.roleId===slot.id&&
+                  replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version?replacementJump.candidate:undefined}
+                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});setReplacementJump(null);reload();}}/>}
             {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
               (slot.status==='confirmed'||slot.status==='assigned')&&!!slot.data.volunteerId&&
@@ -624,6 +659,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   const person = chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
                   if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
+                {canManage&&typeof selected.data.recurringCampusId==='string'&&<button type="button" style={buttonStyles.primary}
+                  disabled={disabled||!!error||!chosenVolunteer(assignments[slot.id],slot.data.qualificationCode)} onClick={()=>{
+                    const person=chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
+                    if(person)startRoleReview(slot,person);
+                  }}>Review selected adult before assigning</button>}
               </> : <>
                 {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || !!rosterReview(slot,records,tenantId) || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
                 <form style={form} onSubmit={e => {
@@ -683,11 +723,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {canManage&&<label>Required adult qualification code (optional) <input name="qualificationCode" maxLength={32} placeholder="AUDIO-DESK"/></label>}
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add role slot</button>
             </form>
-            <div style={{ ...line, marginTop: space.md }}>
-              <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(selected, { status: 'completed' }))}>Record service held</button>
-              <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(selected, { status: 'cancelled' }))}>Cancel service</button>
-            </div>
-          </>}
+          </>}</div>
         </section>}
       </div>
     </>}

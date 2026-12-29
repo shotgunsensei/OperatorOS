@@ -8,11 +8,15 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canAcknowledgeDispatch?:boolean;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
   constructor(readonly status:number,message:string){super(message);}
+}
+function confirmsDispatchAcknowledgment(rows:Visit[],original:Visit,projectId:string,claimId:string){
+ const matches=rows.filter(r=>r.id===original.id),row=matches[0],owner=original.data.assigneeId;
+ return matches.length===1&&original.status==='assigned'&&typeof owner==='string'&&row?.status==='assigned'&&row.version===original.version+1&&row.data.projectId===projectId&&row.data.claimId===claimId&&row.data.assigneeId===owner&&row.data.dispatchAcknowledgedBy===owner&&row.data.dispatchAcknowledgedFromVersion===original.version&&typeof row.data.dispatchAcknowledgedAt==='string'&&Number.isFinite(Date.parse(row.data.dispatchAcknowledgedAt))&&row.data.startsAt===original.data.startsAt&&row.data.endsAt===original.data.endsAt&&row.data.workNote===original.data.workNote&&row.data.arrivedAt==null&&row.data.arrivedBy==null;
 }
 function confirmsArrival(rows:Visit[]|undefined,original:Visit,projectId:string,claimId:string){
   if(!Array.isArray(rows))return false;
@@ -65,8 +69,8 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
-export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved}:{
-  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;
+export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId,onWorkPending}:{
+  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;focusVisitId?:string;onWorkPending?:(busy:boolean)=>void;
 }){
   const [visits,setVisits]=useState<Visit[]>();
   const [team,setTeam]=useState<Team[]>([]);
@@ -75,6 +79,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [working,setWorking]=useState(false);
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
+  useEffect(()=>{onWorkPending?.(working||!!unverifiedArrival||!!unverifiedAcceptance);},[working,unverifiedArrival,unverifiedAcceptance,onWorkPending]);
+  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
   const ctrl=useRef<AbortController>();
   const saving=useRef(false);
   const request=useRef<{key:string;id:string}>();
@@ -164,7 +170,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
-      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'||data.action==='decline'))recoverableAttempt=data;
+      if(recoverableVisit&&(data.action==='acknowledge_dispatch'||data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'||data.action==='decline'))recoverableAttempt=data;
       if(recurrence)recoverableAttempt=data;
       const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
@@ -175,7 +181,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       if(recoverableVisit&&recoverableAttempt){
         const rows=saved?.visit?[saved.visit]:[];
         const confirms=recoverableAttempt.action==='hand_back'?confirmsHandback:confirmsSubmittedProof;
-        const exact=recoverableAttempt.action==='arrive'?confirmsArrival(rows,recoverableVisit,projectId,claimId):
+        const exact=recoverableAttempt.action==='acknowledge_dispatch'?confirmsDispatchAcknowledgment(rows,recoverableVisit,projectId,claimId):recoverableAttempt.action==='arrive'?confirmsArrival(rows,recoverableVisit,projectId,claimId):
           recoverableAttempt.action==='accept'?confirmsWarrantyAcceptance(rows,recoverableVisit,recoverableAttempt,projectId,claimId):
           recoverableAttempt.action==='decline'?confirmsWarrantyDecline(rows,recoverableVisit,recoverableAttempt,projectId,claimId):
           confirms(rows,recoverableVisit,recoverableAttempt,projectId,claimId);
@@ -183,7 +189,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
           // A 2xx alone is not a receipt. Re-read the signed visit list without replaying.
           throw new Error('The service reply did not match this visit.');
         }
-        if(recoverableAttempt.action==='arrive'||recoverableAttempt.action==='accept'||recoverableAttempt.action==='decline'){
+        if(recoverableAttempt.action==='acknowledge_dispatch'||recoverableAttempt.action==='arrive'||recoverableAttempt.action==='accept'||recoverableAttempt.action==='decline'){
           const verified=rows[0];
           setVisits(current=>current?.map(row=>row.id===verified.id?verified:row));
           completed(success);
@@ -201,6 +207,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(recurrence&&recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
           try{if(confirmsRecurrence(await refresh(),recoverableVisit,recoverableAttempt,projectId,claimId)){completed('Verified the original recurrence and successor visit. No second submission was sent.');return;}}catch{/* Never repeat ambiguous recurrence. */}
           setVisits(undefined);setError('Could not verify the exact recurrence. Reopen this claim to review the original closure and successor; no second submission was sent.');
+        }else if(recoverableVisit&&recoverableAttempt?.action==='acknowledge_dispatch'&&mayHaveCommitted){
+          try{if(confirmsDispatchAcknowledgment(await refresh(),recoverableVisit,projectId,claimId)){completed('Verified your original dispatch acknowledgment. No arrival or second submission was recorded.');return;}}catch{/* Do not repeat an uncertain dispatch acknowledgment. */}
+          if(!signal.aborted){setVisits(undefined);setError('Could not verify the original dispatch acknowledgment. Reopen this exact visit before continuing.');}
         }else if(recoverableVisit&&recoverableAttempt?.action==='arrive'&&mayHaveCommitted){
           try{if(await checkArrival(recoverableVisit,signal))return;}catch{/* Never resubmit an unverified arrival. */}
           if(!signal.aborted){
@@ -318,7 +327,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
-    {visits?.map(visit=>{
+    {focusVisitId&&visits&&!visits.some(v=>v.id===focusVisitId)&&<p>Exact assigned visit is no longer visible. Refresh your assigned work before another action.</p>}
+    {visits?.filter(v=>!focusVisitId||v.id===focusVisitId).map(visit=>{
       const assignee=team.find(t=>t.id===visit.data.assigneeId);
       const canReopen=visit.id===visits[0]?.id&&visit.canReopen;
       const replaced=visit.data.supersessionKind==='manager_replaced_unstarted';
@@ -328,6 +338,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         <h5>{replaced?'Replaced before arrival':statuses[visit.status]??visit.status}</h5>
         <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
         {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
+        {visit.data.dispatchAcknowledgedAt&&<p><strong>Technician acknowledged dispatch</strong> {stamp(visit.data.dispatchAcknowledgedAt)}. Arrival is separate.</p>}
+        {canWrite&&visit.canAcknowledgeDispatch&&<button type="button" style={buttonStyles.primary} disabled={working} onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'acknowledge_dispatch',expectedVersion:visit.version}),'Acknowledged current dispatch instructions. No arrival recorded.',undefined,undefined,visit)}>Acknowledge my dispatch instructions</button>}
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
         {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
@@ -349,7 +361,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
           <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required/></label>
           <button type="submit" style={buttonStyles.secondary} disabled={working}>Submit repair proof</button>
         </form>}
-        {canWrite&&visit.canAccept&&<details><summary>Record service acceptance</summary>
+        {canWrite&&canManage&&visit.canAccept&&<details><summary>Record service acceptance</summary>
           <form style={formStyle} onSubmit={e=>accept(e,visit)}>
             <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>
             <label>Acknowledgment date <input name="ackDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)}

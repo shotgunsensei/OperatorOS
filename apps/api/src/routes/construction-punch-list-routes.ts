@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,reviewPunchDailyBatch,applyPunchDailyBatch} from '../lib/industry/construction-punch-list.js';
+import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,reviewPunchDailyBatch,applyPunchDailyBatch} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -12,6 +12,8 @@ const create=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),lo
   trade:z.string().trim().min(1).max(120),assigneeId:uuid,beforeEvidenceId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const revision=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const change=z.discriminatedUnion('action',[
+  z.object({action:z.literal('report_blocker'),expectedVersion:revision,reason:z.string().trim().min(4).max(750)}).strict(),
+  z.object({action:z.literal('resolve_blocker'),expectedVersion:revision,expectedBlockerId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reassign'),expectedVersion:revision,expectedAssigneeId:uuid,assigneeId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reopen'),expectedVersion:revision,expectedAcceptanceId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('submit'),expectedVersion:revision,afterEvidenceId:uuid}).strict(),
@@ -50,6 +52,18 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
     const b=z.object({requestId:uuid,items:z.array(item.extend({expectedVersion:revision,afterEvidenceId:uuid}).strict()).min(2).max(20)}).strict().safeParse(r.body);
     if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
     try{const result=await submitPunchWorkerBatch(scope(r,''),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/capture-after-work',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const p=item.safeParse(r.params),b=z.object({requestId:uuid,expectedVersion:revision,observed:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),category:z.enum(['photo_reference','report_reference','correction']),
+      title:z.string().trim().min(2).max(160),reference:z.string().trim().min(1).max(240),observation:z.string().trim().min(1).max(750),confirmedActualReference:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const {confirmedActualReference:_,...input}=b.data;const result=await capturePunchAfterWork(scope(r,p.data.projectId),p.data.id,input);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/capture-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const p=item.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await readPunchCapture(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return failure(reply,e);}
   });
   app.get(base+'/:id/agenda-proof',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=item.safeParse(r.params),q=z.object({version:z.coerce.number().int().positive().max(2147483647)}).strict().safeParse(r.query);
@@ -102,6 +116,7 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
   app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=item.safeParse(r.params),c=change.safeParse(r.body);
     if(!p.success||!c.success||!queries.safeParse(r.query).success)return invalid(reply);
+    if((c.data.action==='report_blocker'||c.data.action==='resolve_blocker')&&(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Assigned punch blocker work not available.'});
     try{return reply.send({record:await changePunch(scope(r,p.data.projectId),p.data.id,c.data)});}
     catch(e){return failure(reply,e);}
   });

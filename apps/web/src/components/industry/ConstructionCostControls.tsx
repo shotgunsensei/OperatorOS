@@ -3,6 +3,7 @@
 import {ConstructionApprovedCrewImpact} from './ConstructionApprovedCrewImpact';
 import {ConstructionApprovedTurnover} from './ConstructionApprovedTurnover';
 
+import {ConstructionActualCostGroup} from './ConstructionActualCostGroup';
 import {ConstructionCostToComplete} from './ConstructionCostToComplete';
 import {ConstructionTradeBidReviews} from './ConstructionTradeBidReviews';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -181,6 +182,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         </section>}
       </details>}
       <h5>Trade commitments and actual costs</h5>
+      {canWrite&&<ConstructionActualCostGroup key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} onSaved={()=>void run(refresh)}/>}
       {canWrite&&<details><summary>Record a trade commitment</summary>
         <form style={form} onSubmit={e=>save(e,f=>({action:'commit_cost',trade:field(f,'trade'),description:field(f,'description'),
           amountCents:cents(f),sourceReference:field(f,'sourceReference'),occurredOn:field(f,'occurredOn')}),'Trade commitment recorded.')}>

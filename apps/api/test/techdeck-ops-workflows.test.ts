@@ -3,7 +3,8 @@ process.env.SESSION_SECRET ||= 'operatoros-techdeck-ops-test-v1';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import {randomUUID} from 'node:crypto';
 import { db } from '../src/db.js';
 import {
   activityFeed,
@@ -217,4 +218,186 @@ test('TechDeck runbooks require tenant-admin approval and never expose an execut
     payload: { expectedVersion: 2 },
   });
   assert.equal(execute.statusCode, 404);
+});
+
+
+test('native TechDeck reviewed dispatch assigns exact eligible technician without changing SLA or status',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const ticket=check(await call('POST','/tickets',ownerA,{title:'Synthetic service dispatch',priority:'high',responseDeadline:'2090-01-01T10:00:00.000Z',resolutionDeadline:'2090-01-01T18:00:00.000Z'}),201);
+ try{
+  const response=await call('GET','/dispatch/assignees',ownerA),roster=check(response,200);
+  assert.equal(response.headers['cache-control'],'private, no-store');assert.equal(roster.tenantId,tenant);
+  assert.ok(roster.assignees.some((r:any)=>r.id===member.id));assert.ok(!roster.assignees.some((r:any)=>[viewer.id,ownerB.id].includes(r.id)));
+  check(await call('GET','/dispatch/assignees',member),403);check(await call('GET','/dispatch/assignees',viewer),403);
+  const foreign=check(await call('GET','/dispatch/assignees',ownerB),200);assert.ok(!foreign.assignees.some((r:any)=>r.id===member.id));
+  const command=randomUUID(),path='/tickets/'+ticket.id+'/dispatch/'+command,input={expectedVersion:ticket.version,expectedAssigneeId:null,assignedToUserId:member.id,reason:'Assign available support technician',reviewed:true};
+  check(await call('PUT',path,member,input),403);check(await call('PUT',path,ownerB,input),404);
+  check(await call('PUT',path,ownerA,{...input,assignedToUserId:viewer.id}),409);
+  check(await call('PUT',path,ownerA,{...input,assignedToUserId:ownerB.id}),409);
+  check(await call('PUT',path,ownerA,{...input,expectedVersion:2}),409);
+  const saved=check(await call('PUT',path,ownerA,input),201);
+  assert.equal(saved.commandId,command);assert.equal(saved.actorId,ownerA.id);assert.equal(saved.version,ticket.version+1);assert.deepEqual(saved.input,input);
+  const current=check(await call('GET','/tickets/'+ticket.id,ownerA),200);
+  assert.equal(current.assignedToUserId,member.id);assert.equal(current.status,ticket.status);assert.equal(current.priority,ticket.priority);
+  assert.equal(current.responseDeadline,ticket.responseDeadline);assert.equal(current.resolutionDeadline,ticket.resolutionDeadline);
+  assert.deepEqual(check(await call('PUT',path,ownerA,input),200),saved);
+  check(await call('PUT',path,ownerA,{...input,reason:'Different decision'}),409);
+  check(await call('PUT','/tickets/'+ticket.id+'/dispatch/'+randomUUID(),ownerA,input),409);
+  const updated=check(await call('PATCH','/tickets/'+ticket.id+'/status',member,{status:'in_progress'}),200);
+  assert.equal(updated.version,ticket.version+2);
+  assert.deepEqual(check(await call('PUT',path,ownerA,input),200),saved);
+  const latest=check(await call('GET','/tickets/'+ticket.id,ownerA),200);assert.equal(latest.status,'in_progress');assert.equal(latest.assignedToUserId,member.id);
+  const audit=(await db.execute(sql`SELECT count(*)::int n FROM activity_feed WHERE tenant_id=${tenant} AND entity_id=${ticket.id} AND metadata->>'dispatchCommandId'=${command}`)).rows[0];
+  assert.equal(audit.n,1);
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_dispatch_v1' AND data->>'ticketId'=${ticket.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${ticket.id}`);
+ }
+});
+
+test('native TechDeck completed work records exact non-billable time and internal note once',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await call('POST','/tickets',ownerA,{title:'Synthetic completed work',priority:'high',assignedToUserId:member.id}),201);
+ const command=randomUUID(),path='/tickets/'+initial.id+'/work-log/'+command;
+ const work={expectedVersion:initial.version,workedAt:new Date(Date.now()-3600000).toISOString(),minutes:25,note:'Inspected synthetic device and validated local outcome.',reviewed:true};
+ try{
+  check(await call('PUT',path,viewer,work),403);check(await call('PUT',path,ownerB,work),404);
+  check(await call('PUT',path,ownerA,work),409);check(await call('PUT',path,member,{...work,expectedVersion:initial.version+1}),409);
+  const saved=check(await call('PUT',path,member,work),201);
+  assert.equal(saved.actorId,member.id);assert.equal(saved.ticketId,initial.id);assert.equal(saved.commandId,command);
+  const rows=(await db.execute(sql`SELECT c.body,e.minutes,e.billable FROM techdeck_ticket_comments c JOIN techdeck_time_entries e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id
+   WHERE c.tenant_id=${tenant} AND c.id=${saved.commentId} AND e.id=${saved.timeEntryId}`)).rows;
+  assert.deepEqual(rows,[{body:work.note,minutes:25,billable:false}]);
+  const current=check(await call('GET','/tickets/'+initial.id,member),200);
+  assert.equal(current.version,initial.version);assert.equal(current.status,initial.status);
+  check(await call('PATCH','/tickets/'+initial.id+'/status',member,{status:'in_progress'}),200);
+  assert.deepEqual(check(await call('PUT',path,member,work),200),saved);
+  check(await call('PUT',path,member,{...work,minutes:26}),409);
+  const copies=(await db.execute(sql`SELECT (SELECT count(*)::int FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS time,
+    (SELECT count(*)::int FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS notes`)).rows[0];
+  assert.deepEqual(copies,{time:1,notes:1});
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_work_log_v1' AND data->>'ticketId'=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
+ }
+});
+
+test('native TechDeck assigned waiting follow-up creates current due work and immutable internal reason',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await call('POST','/tickets',ownerA,{title:'Synthetic waiting follow-up',priority:'high',assignedToUserId:member.id,responseDeadline:'2090-01-01T10:00:00.000Z',resolutionDeadline:'2090-01-01T18:00:00.000Z'}),201);
+ const command=randomUUID(),path='/tickets/'+initial.id+'/followup/'+command;
+ const plan={expectedVersion:initial.version,expectedStatus:'open',dueAt:'2090-01-01T12:00:00.000Z',reason:'Waiting for synthetic device confirmation',reviewed:true};
+ try{
+  check(await call('PUT',path,viewer,plan),403);check(await call('PUT',path,ownerB,plan),404);check(await call('PUT',path,ownerA,plan),409);
+  check(await call('PUT',path,member,{...plan,expectedVersion:initial.version+1}),409);
+  const saved=check(await call('PUT',path,member,plan),201);
+  const waiting=check(await call('GET','/tickets/'+initial.id,member),200);
+  assert.equal(waiting.status,'waiting_on_client');assert.equal(waiting.version,initial.version+1);
+  assert.equal(waiting.responseDeadline,initial.responseDeadline);assert.equal(waiting.resolutionDeadline,initial.resolutionDeadline);
+  const list=check(await call('GET','/followups',member),200);assert.equal(list.entries.find((e:any)=>e.ticketId===initial.id).commandId,command);
+  assert.equal(list.entries.find((e:any)=>e.ticketId===initial.id).needsReview,false);
+  assert.ok(!check(await call('GET','/followups',ownerA),200).entries.some((e:any)=>e.ticketId===initial.id));
+  const revised=check(await call('PUT','/tickets/'+initial.id+'/followup/'+randomUUID(),member,{...plan,expectedVersion:waiting.version,expectedStatus:'waiting_on_client',dueAt:'2090-01-02T12:00:00.000Z'}),201);
+  const latest=check(await call('GET','/followups',member),200).entries.filter((e:any)=>e.ticketId===initial.id);
+  assert.equal(latest.length,1);assert.equal(latest[0].commandId,revised.commandId);
+  assert.deepEqual(check(await call('PUT',path,member,plan),200),saved);
+  const resumeId=randomUUID(),resumePath='/tickets/'+initial.id+'/followup-resume/'+resumeId,resume={expectedVersion:revised.version,planCommandId:revised.commandId,observedResponse:'Synthetic requested device confirmation obtained',nextAction:'Verify device connectivity internally',reviewed:true};
+  check(await call('PUT',resumePath,viewer,resume),403);check(await call('PUT',resumePath,ownerB,resume),404);check(await call('PUT',resumePath,ownerA,resume),409);check(await call('PUT',resumePath,member,{...resume,planCommandId:command}),409);
+  const resumed=check(await call('PUT',resumePath,member,resume),201);assert.equal(resumed.version,revised.version+1);assert.deepEqual(check(await call('GET',resumePath,member),200),resumed);assert.deepEqual(check(await call('PUT',resumePath,member,resume),200),resumed);check(await call('PUT',resumePath,member,{...resume,nextAction:'Changed diagnostic action'}),409);check(await call('GET',resumePath,ownerA),404);
+  const resumedTicket=check(await call('GET','/tickets/'+initial.id,member),200);assert.equal(resumedTicket.status,'in_progress');assert.equal(resumedTicket.responseDeadline,initial.responseDeadline);assert.equal(resumedTicket.resolutionDeadline,initial.resolutionDeadline);
+  assert.ok(!check(await call('GET','/followups',member),200).entries.some((e:any)=>e.ticketId===initial.id));
+  const notes=(await db.execute(sql`SELECT count(*)::int n FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`)).rows[0];
+  assert.equal(notes.n,3);
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_waiting_followup_v1' AND data->>'ticketId'=${initial.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
+ }
+});
+
+test('native TechDeck assigned technician attaches an exact approved runbook without executing it',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const t=check(await call('POST','/tickets',ownerA,{title:'Synthetic runbook association',priority:'high',assignedToUserId:member.id}),201);
+ const draft=check(await call('POST','/documents',member,{title:'Synthetic operator reference',pageType:'runbook',content:'Read only: verify current approved instructions.'}),201);
+ const path='/tickets/'+t.id+'/runbook-references',command=randomUUID(),write=path+'/'+command;
+ const input={ticketVersion:t.version,runbookId:draft.id,runbookVersion:draft.version,reviewed:true};
+ try{
+  const before=check(await call('GET',path,member),200);assert.ok(!before.candidates.some((d:any)=>d.id===draft.id));
+  check(await call('PUT',write,member,input),409);
+  const review=check(await call('POST','/documents/'+draft.id+'/review',member,{expectedVersion:draft.version}),200);
+  const approved=check(await call('POST','/documents/'+draft.id+'/approve',ownerA,{expectedVersion:review.version}),200);
+  input.runbookVersion=approved.version;
+  const current=check(await call('GET',path,member),200);assert.ok(current.candidates.some((d:any)=>d.id===draft.id&&d.version===approved.version));
+  check(await call('PUT',write,viewer,input),403);check(await call('PUT',write,ownerB,input),404);check(await call('PUT',write,ownerA,input),409);
+  const saved=check(await call('PUT',write,member,input),201);
+  assert.equal(saved.ticketId,t.id);assert.equal(saved.input.runbookVersion,approved.version);
+  const link=check(await call('GET',path,member),200).references.find((r:any)=>r.evidenceId===saved.evidenceId);
+  assert.equal(link.current,true);assert.equal(link.runbookId,draft.id);
+  check(await call('PUT',path+'/'+randomUUID(),member,input),409);
+  assert.deepEqual(check(await call('PUT',write,member,input),200),saved);
+  const published=check(await call('POST','/documents/'+draft.id+'/publish',ownerA,{expectedVersion:approved.version}),200);
+  const historical=check(await call('GET',path,member),200).references.find((r:any)=>r.evidenceId===saved.evidenceId);
+  assert.equal(historical.current,false);assert.equal(historical.version,approved.version);
+  assert.equal(check(await call('GET','/tickets/'+t.id,member),200).version,t.version);
+  assert.equal(published.status,'published');
+  const resolutionPath='/tickets/'+t.id+'/runbook-resolution/'+randomUUID();
+  const resolution={ticketVersion:t.version,runbookId:draft.id,runbookVersion:approved.version,
+    referenceEvidenceId:saved.evidenceId,observedOutcome:'Synthetic service responds normally after human review.',verification:'Technician confirmed expected synthetic service response.',reviewed:true};
+  check(await call('PUT',resolutionPath,member,resolution),409);
+  const currentLink=check(await call('PUT',path+'/'+randomUUID(),member,{...input,runbookVersion:published.version}),201);
+  const confirmed={...resolution,runbookVersion:published.version,referenceEvidenceId:currentLink.evidenceId};
+  check(await call('PUT',resolutionPath,viewer,confirmed),403);check(await call('PUT',resolutionPath,ownerB,confirmed),404);check(await call('PUT',resolutionPath,ownerA,confirmed),409);
+  check(await call('PUT',resolutionPath,member,{...confirmed,referenceEvidenceId:randomUUID()}),409);
+  const attemptPath='/tickets/'+t.id+'/runbook-attempt/'+randomUUID(),attempt={...confirmed,outcome:'unresolved',observedOutcome:'Actual synthetic service remains unavailable.',verification:'Technician verified expected service response still missing.',nextStep:'Review current synthetic service event log.'};
+  check(await call('PUT',attemptPath,viewer,attempt),403);check(await call('PUT',attemptPath,ownerB,attempt),404);check(await call('PUT',attemptPath,ownerA,attempt),409);
+  check(await call('PUT',attemptPath,member,{...attempt,referenceEvidenceId:randomUUID()}),409);
+  const attempted=check(await call('PUT',attemptPath,member,attempt),201);assert.equal(attempted.ticketVersion,t.version);assert.equal(attempted.ticketStatus,t.status);assert.equal(attempted.outcome,'unresolved');assert.deepEqual(check(await call('GET',attemptPath,member),200),attempted);assert.deepEqual(check(await call('PUT',attemptPath,member,attempt),200),attempted);check(await call('GET',attemptPath,ownerA),404);check(await call('PUT',attemptPath,member,{...attempt,nextStep:'Different actual next diagnostic step'}),409);
+  const unchanged=check(await call('GET','/tickets/'+t.id,member),200);assert.equal(unchanged.version,t.version);assert.equal(unchanged.status,t.status);assert.equal(unchanged.resolvedAt,t.resolvedAt);
+  const note=await db.execute(sql`SELECT c.body,e.evidence_type FROM techdeck_ticket_comments c JOIN techdeck_evidence e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id WHERE c.tenant_id=${tenant} AND c.id=${attempted.commentId} AND e.id=${attempted.resultEvidenceId}`);assert.equal(note.rows.length,1);assert.equal(note.rows[0].evidence_type,'test_result');assert.match(String(note.rows[0].body),/Review current synthetic service event log/);
+  const resolved=check(await call('PUT',resolutionPath,member,confirmed),201);
+  assert.equal(resolved.version,t.version+1);assert.equal(resolved.referenceEvidenceId,currentLink.evidenceId);
+  const ticket=check(await call('GET','/tickets/'+t.id,member),200);
+  assert.equal(ticket.status,'resolved');assert.equal(ticket.respondedAt,t.respondedAt);assert.equal(ticket.closedAt,null);
+  assert.deepEqual(check(await call('PUT',resolutionPath,member,confirmed),200),resolved);
+  check(await call('PUT',resolutionPath,member,{...confirmed,verification:'Different verification after resolution'}),409);
+  const result=await db.execute(sql`SELECT c.body,e.evidence_type FROM techdeck_ticket_comments c JOIN techdeck_evidence e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id
+    WHERE c.tenant_id=${tenant} AND c.id=${resolved.commentId} AND e.id=${resolved.resultEvidenceId}`);
+  assert.equal(result.rows[0].evidence_type,'test_result');assert.match(String(result.rows[0].body),/Technician confirmed expected synthetic service response/);
+  const recurrencePath='/tickets/'+t.id+'/recurrence/'+randomUUID(), recurrence={expectedVersion:ticket.version,resolvedAt:ticket.resolvedAt,
+   observedIssue:'Synthetic observed service failure returned.',nextAction:'Inspect current service event log.',reviewed:true};
+  check(await call('PUT',recurrencePath,viewer,recurrence),403);check(await call('PUT',recurrencePath,ownerB,recurrence),404);check(await call('PUT',recurrencePath,ownerA,recurrence),409);
+  check(await call('PUT',recurrencePath,member,{...recurrence,expectedVersion:t.version}),409);
+  const resumed=check(await call('PUT',recurrencePath,member,recurrence),201);
+  assert.equal(resumed.previousResolvedAt,ticket.resolvedAt);assert.equal(resumed.version,ticket.version+1);
+  const currentTicket=check(await call('GET','/tickets/'+t.id,member),200);
+  assert.equal(currentTicket.status,'in_progress');assert.equal(currentTicket.resolvedAt,null);assert.equal(currentTicket.respondedAt,ticket.respondedAt);assert.equal(currentTicket.resolutionDeadline,ticket.resolutionDeadline);
+  assert.deepEqual(check(await call('PUT',recurrencePath,member,recurrence),200),resumed);
+  check(await call('PUT',recurrencePath,member,{...recurrence,nextAction:'Different next diagnostic action'}),409);
+  check(await call('PUT','/tickets/'+t.id+'/recurrence/'+randomUUID(),member,recurrence),409);
+  const history=await db.execute(sql`SELECT id,body FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${t.id} AND id IN (${resumed.commentId},${resolved.commentId})`);
+  assert.equal(history.rows.length,2);assert.ok(history.rows.some(r=>r.id===resumed.commentId&&String(r.body).includes(recurrence.nextAction)));
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1','private_techdeck_runbook_attempt_v1','private_techdeck_ticket_recurrence_v1') AND data->>'ticketId'=${t.id}`);
+  await db.execute(sql`DELETE FROM techdeck_evidence WHERE tenant_id=${tenant} AND ticket_id=${t.id}`);
+  await db.execute(sql`DELETE FROM techdeck_documents WHERE tenant_id=${tenant} AND id=${draft.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${t.id}`);
+ }
+});
+
+test('native TechDeck assigned technician reprioritizes actual observed impact with next internal action',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await call('POST','/tickets',ownerA,{title:'Synthetic impact review',priority:'medium',assignedToUserId:member.id,responseDeadline:'2090-01-01T10:00:00.000Z',resolutionDeadline:'2090-01-01T18:00:00.000Z'}),201);
+ const ref=randomUUID(),path='/tickets/'+initial.id+'/priority-review/'+ref,review={expectedVersion:initial.version,expectedPriority:'medium',priority:'high',impact:'Synthetic department cannot access shared work queue',nextAction:'Verify service reachability and local client',reviewed:true};
+ try{check(await call('PUT',path,viewer,review),403);check(await call('PUT',path,ownerB,review),404);check(await call('PUT',path,ownerA,review),409);check(await call('PUT',path,member,{...review,expectedVersion:99}),409);check(await call('PUT',path,member,{...review,expectedPriority:'low'}),409);
+ const result=check(await call('PUT',path,member,review),201);assert.equal(result.version,initial.version+1);assert.equal(result.priority,'high');assert.equal(result.priorPriority,'medium');assert.deepEqual(check(await call('GET',path,member),200),result);assert.deepEqual(check(await call('PUT',path,member,review),200),result);check(await call('PUT',path,member,{...review,impact:'Different impact claim cannot replay'}),409);check(await call('GET',path,ownerA),404);
+ const current=check(await call('GET','/tickets/'+initial.id,member),200);assert.equal(current.priority,'high');assert.equal(current.status,initial.status);assert.equal(current.assignedToUserId,initial.assignedToUserId);assert.equal(current.responseDeadline,initial.responseDeadline);assert.equal(current.resolutionDeadline,initial.resolutionDeadline);const notes=(await db.execute(sql`SELECT body FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`)).rows;assert.equal(notes.length,1);assert.equal(notes[0].body,'Observed business impact: '+review.impact+'\nReviewed priority medium to high; next internal action: '+review.nextAction);
+ }finally{await db.execute(sql`DELETE FROM activity_feed WHERE tenant_id=${tenant} AND entity_type='techdeck_ticket' AND entity_id=${initial.id}`);await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);}
 });

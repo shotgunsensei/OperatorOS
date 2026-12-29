@@ -2,6 +2,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import CashDenominationCounter from './CashDenominationCounter';
+import ConsignmentOwnDrawerHistory from './ConsignmentOwnDrawerHistory';
+import ConsignmentEmptyDrawerVoid from './ConsignmentEmptyDrawerVoid';
 import {getActiveTenantId} from '@/lib/auth';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
@@ -77,6 +79,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   tenantId:string;canEdit:boolean;setActive:(active:{tenantId:string;id:string}|null)=>void;
 }){
   const [shift,setShift]=useState<Open|null>(null),[recent,setRecent]=useState<Close|null>(null);
+  const [voidPending,setVoidPending]=useState(false);
   const [pending,setPending]=useState(false),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
   const [blindCount,setBlindCount]=useState('');
@@ -131,7 +134,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   }
   useEffect(()=>{
     const ctl=new AbortController();
-    setLoaded(false);setError('');setActive(null);setBlindCount('');setCountBasis(null);
+    setLoaded(false);setVoidPending(false);setError('');setActive(null);setBlindCount('');setCountBasis(null);
     void api<Ledger>(tenantId,'',undefined,ctl.signal).then(result=>{
       if(ctl.signal.aborted)return;
       setShift(result.active);setRecent(result.lastClose);
@@ -182,7 +185,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     }
   }
   async function prepareCount(){
-    if(!shift||!loaded||!canEdit||pending||uncertain||check.current||getActiveTenantId()!==tenantId)return;
+    if(!shift||!loaded||!canEdit||pending||voidPending||uncertain||check.current||getActiveTenantId()!==tenantId)return;
     const ctl=new AbortController();check.current=ctl;setPending(true);setGuardedCount(true);setCountBasis(null);setBlindCount('');setCountEpoch(n=>n+1);setError('');setCheckStatus('');
     try{const result=await api<CountBasis>(tenantId,'/'+encodeURIComponent(shift.id)+'/count-basis',undefined,ctl.signal);
       if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
@@ -193,7 +196,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   }
   async function close(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
-    if(!shift||!canEdit||!loaded||pending||uncertain||closing.current||getActiveTenantId()!==tenantId||(guardedCount&&(!countBasis||countBasis.shiftId!==shift.id||countBasis.shiftOn!==shift.shiftOn)))return;
+    if(!shift||!canEdit||!loaded||pending||voidPending||uncertain||closing.current||getActiveTenantId()!==tenantId||(guardedCount&&(!countBasis||countBasis.shiftId!==shift.id||countBasis.shiftOn!==shift.shiftOn)))return;
     const form=new FormData(event.currentTarget);
     setPending(true);
     let attempt:CloseAttempt|undefined;
@@ -224,7 +227,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   return <details style={panel}>
     <summary>My cash drawer shift</summary>
     <p>Record-only: use one physical drawer with no cash drops, refunds, or other movements in this scope. Only cash checkout receipts you explicitly link to this shift count.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={pending||!!uncertain} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
+    <button type="button" style={buttonStyles.secondary} disabled={pending||voidPending||!!uncertain} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
     {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={pending} onClick={verifyClose}>Check original sealed count</button>}
     {error&&<p role="alert">{error}</p>}
     {checkStatus&&<p role="status">{checkStatus}</p>}
@@ -232,20 +235,22 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     {loaded&&!shift&&<form onSubmit={open} aria-label="Open cash shift" style={panel}>
       <label>Opening float counted (USD) <input name="float" inputMode="decimal" required maxLength={14}/></label>
       <label><input type="checkbox" name="verified" required/> I counted this drawer opening float.</label>
-      <button style={buttonStyles.primary} disabled={pending||!canEdit}>Open counted cash shift</button>
+      <button style={buttonStyles.primary} disabled={pending||voidPending||!canEdit}>Open counted cash shift</button>
     </form>}
+    {loaded&&shift&&<ConsignmentEmptyDrawerVoid key={tenantId+':'+shift.id} tenantId={tenantId} shift={shift} canEdit={canEdit&&!pending&&!uncertain&&!voidPending} onUncertain={()=>{setVoidPending(true);setActive(null);setCountBasis(null);setBlindCount('');}} onResolved={()=>{setVoidPending(false);setRefresh(n=>n+1);}}/>}
     {loaded&&shift&&<form key={countEpoch} onSubmit={close} aria-label="Blind close cash shift" style={panel}>
       <p>Open shift · {shift.shiftOn} UTC · Opening float {money(shift.openingCents)}</p>
       {shift.shiftOn!==utcDay()&&<p>Earlier UTC shift. Close it before recording cash for today.</p>}
-      <button type="button" style={buttonStyles.secondary} disabled={pending||!canEdit} onClick={()=>void prepareCount()}>{countBasis?'Prepare a new exact blind count':'Prepare exact blind count'}</button>
+      <button type="button" style={buttonStyles.secondary} disabled={pending||voidPending||!canEdit} onClick={()=>void prepareCount()}>{countBasis?'Prepare a new exact blind count':'Prepare exact blind count'}</button>
       <small>Recommended: pin the linked receipt set before physically counting. If it changes, this prepared count cannot seal.</small>
-      <CashDenominationCounter key={tenantId+':'+shift.id+':'+refresh} disabled={pending||!canEdit} onUse={setBlindCount}/>
+      <CashDenominationCounter key={tenantId+':'+shift.id+':'+refresh} disabled={pending||voidPending||!canEdit} onUse={setBlindCount}/>
       <label>Independently counted drawer (USD) <input name="counted" inputMode="decimal" required maxLength={14}
         value={blindCount} onChange={event=>setBlindCount(event.target.value)}/></label>
       <label>Count note <textarea name="note" minLength={5} maxLength={180} required/></label>
       <label><input type="checkbox" name="verified" required/> I counted the drawer independently. No refunds, drops or other cash movements are represented as linked sales.</label>
-      <button style={buttonStyles.primary} disabled={pending||!canEdit||(guardedCount&&!countBasis)}>Seal blind cash count</button>
+      <button style={buttonStyles.primary} disabled={pending||voidPending||!canEdit||(guardedCount&&!countBasis)}>Seal blind cash count</button>
     </form>}
+    {loaded&&<ConsignmentOwnDrawerHistory key={'historical:'+tenantId} tenantId={tenantId} disabled={pending||!!uncertain||voidPending||!canEdit}/>}
     {loaded&&recent&&<section aria-label="Last sealed cash close" style={panel}>
       <strong>Sealed cash close · {recent.shiftOn} UTC</strong>
       <span>Opening float: {money(recent.openingCents)}</span>

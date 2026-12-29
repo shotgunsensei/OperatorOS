@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -35,6 +35,12 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
     return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(request),projectId};
   };
   const daily='/v1/modules/'+slug+'/my-subcontractor-work';
+  app.get('/v1/modules/'+slug+'/subcontractor-completion-reviews',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+   if(!manager(r)||actor.tenantContext.viaPlatformRole)return reply.code(403).send({error:'Independent work-order review requires the current tenant manager.'});
+   if(!empty.safeParse(r.query).success)return invalid(reply);
+   try{return await listSubcontractorCompletionReviews(actor.tenantContext.tenantId,actor.user.id);}catch(e){return failure(reply,e);}
+  });
   app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
    if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned directions unavailable.'});
@@ -44,7 +50,7 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
   app.post(daily+'/batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
    if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned directions unavailable.'});
-   const b=z.object({requestId:uuid,items:z.array(order.extend({editionSha256:z.string().regex(/^[a-f0-9]{64}$/),command:response}).strict()).min(2).max(10)}).strict().safeParse(r.body);
+   const b=z.object({requestId:uuid,items:z.array(order.extend({editionSha256:z.string().regex(/^[a-f0-9]{64}$/),command:response}).strict()).min(1).max(10)}).strict().safeParse(r.body);
    if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);
    try{const result=await respondToWorkOrderBatch(actor.tenantContext.tenantId,actor.user.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });

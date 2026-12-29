@@ -46,7 +46,7 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   const site = 'http://operatoros-taskbar.test/';
   const css = bundle.outputFiles.find(file => file.path.endsWith('.css'))!.text;
   const js = bundle.outputFiles.find(file => file.path.endsWith('.js'))!.text;
-  await page.route('**/*', route => route.request().url() === site ? route.fulfill({ contentType:'text/html', body:'<main></main>' }) : route.abort());
+  await page.route('**/*', route => {const url=new URL(route.request().url());if(route.request().url()===site)return route.fulfill({contentType:'text/html',body:'<main></main>'});if(url.origin===new URL(site).origin&&/^\/app-brand\/[a-z0-9-]+\.webp$/.test(url.pathname))return route.fulfill({path:resolve(web,'public',url.pathname.slice(1))});return route.abort();});
   const boot = async () => { await page.goto(site); await page.addStyleTag({content:css}); await page.addScriptTag({content:'globalThis.process={env:{NODE_ENV:"production"}};'+js}); };
   await page.setViewportSize({width:1440,height:900});
   await boot();
@@ -95,6 +95,21 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   await page.screenshot({path:test.info().outputPath('operatoros-mobile-start-taskbar-pins.png')});
   await church.click();
   await expect(taskbar.getByRole('link',{name:/Church/})).toHaveCount(0);
+  await start.press('Escape');
+  const view=page.getByRole('button',{name:'Artwork view'});await view.click();await expect(view).toHaveAttribute('aria-pressed','true');
+  const gallery=page.getByRole('region',{name:'Desktop applications'});
+  await expect(gallery.getByText('Your visual app library')).toBeVisible();
+  const pulseGallery=gallery.getByRole('link',{name:'PulseDesk',exact:true});await expect(pulseGallery).toHaveAttribute('href','/open/pulse');
+  const pulseArt=pulseGallery.getByTestId('catalog-app-artwork-pulsedesk');await expect(pulseArt).toHaveAttribute('src','/app-brand/pulsedesk-thumbnail.webp');
+  await expect.poll(()=>pulseArt.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await page.getByRole('button',{name:'Industry apps',exact:true}).click();
+  const native=gallery.getByRole('link',{name:'Church Ops'});await expect(native).toHaveAttribute('href','/app/apps/church-ops');await expect(native.getByTestId('catalog-app-artwork-church-ops')).toBeVisible();
+  await expect(pulseGallery).toHaveCount(0);await page.getByRole('button',{name:'All apps',exact:true}).click();
+  await page.getByRole('button',{name:'Toggle PulseDesk access'}).click();await expect(pulseGallery).toHaveCount(0);
+  await page.getByRole('button',{name:'Toggle PulseDesk access'}).click();await expect(pulseGallery).toBeVisible();
+  await page.getByRole('button',{name:'Switch test workspace'}).click();await expect(view).toHaveAttribute('aria-pressed','false');
+  await page.getByRole('button',{name:'Switch test workspace'}).click();await expect(view).toHaveAttribute('aria-pressed','true');
+  expect(await page.locator('html').evaluate(root=>root.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 

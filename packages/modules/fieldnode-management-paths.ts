@@ -27,12 +27,15 @@ export function fieldNodeAllowedConsolePath(path: string): boolean {
     && !['/api/v1/auth/bootstrap', '/api/v1/auth/login', '/api/v1/auth/logout'].includes(clean);
 }
 
+export type FieldNodeFleetView = 'all' | 'attention' | 'pairing' | 'connected';
+const fleetViews:Readonly<Record<string,FieldNodeFleetView>>=Object.freeze({'/manage/device-status':'all','/manage/device-status/attention':'attention','/manage/device-status/pairing':'pairing','/manage/device-status/connected':'connected'});
 export interface FieldNodeManagementPath {
-  readonly kind: 'html' | 'asset' | 'portal' | 'console' | 'serial';
+  readonly kind: 'html' | 'fleet_status' | 'asset' | 'portal' | 'console' | 'serial';
   readonly upstreamPath: string;
   readonly bodyLimit: number;
   readonly nodeId?: string;
   readonly bodyless?: boolean;
+  readonly fleetView?: FieldNodeFleetView;
 }
 
 /** Input is the original encoded URI, not a URL-normalized pathname. */
@@ -41,6 +44,8 @@ export function fieldNodeManagementPath(method: string, raw: string, websocket =
   if (raw === '/manage' || raw === '/manage/') {
     return !websocket && ['GET', 'HEAD'].includes(method) ? { kind: 'html', upstreamPath: '/manage', bodyLimit: 0 } : null;
   }
+  // Central read-only document; only the existing authorized consumer node-list GET crosses upstream.
+  if(Object.hasOwn(fleetViews,raw))return !websocket&&method==='GET'?{kind:'fleet_status',upstreamPath:'/portal/nodes',bodyLimit:0,fleetView:fleetViews[raw]}:null;
   if (FIELDNODE_MANAGED_ASSETS.some(file => raw === `/manage/assets/${file}`)) {
     return !websocket && ['GET', 'HEAD'].includes(method) ? { kind: 'asset', upstreamPath: raw.slice(7), bodyLimit: 0 } : null;
   }

@@ -12,7 +12,7 @@ const base='/api/modules/church-ops/industry-operations/free-events';
 type Event={id:string;title:string;date:string;time:string;location:string;version:number;status:'open'|'closed';
   registrationStatus:'confirmed'|'waitlisted'|null;registrationId:string|null;registrationVersion?:number|null;seatCount?:number|null;capacity?:number;household?:boolean};
 type Registration={id:string;version:number;status:'confirmed'|'waitlisted';userId:string;seatCount?:number};
-type Command={eventId:string;eventVersion:number;requestId:string}&({action:'register'|'cancel'}|{action:'register-cohort';seatCount:number;adultLeadAttested:true;confirmed:true}|{action:'cancel-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;confirmed:true}|{action:'reduce-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;newSeatCount:number;adultLeadAttested:true;confirmed:true});
+type Command={eventId:string;eventVersion:number;requestId:string}&({action:'register'|'cancel'}|{action:'register-cohort';seatCount:number;adultLeadAttested:true;confirmed:true}|{action:'cancel-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;confirmed:true}|{action:'reduce-cohort'|'increase-cohort';registrationId:string;registrationVersion:number;expectedStatus:'confirmed'|'waitlisted';seatCount:number;newSeatCount:number;adultLeadAttested:true;confirmed:true});
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
 async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   if(getActiveTenantId()!==tenant)throw new Error('Select this organization again.');
@@ -33,8 +33,12 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
   const [queue,setQueue]=useState<{eventId:string;eventVersion:number;rows:Registration[]}|null>(null);
   const [confirm,setConfirm]=useState('');
   const [capacityReview,setCapacityReview]=useState<{id:string;version:number;requestId:string}|null>(null);
+  const [draftReview,setDraftReview]=useState<{id:string;version:number;tenantId:string;action:'edit'|'open'}|null>(null);
   const [closeReview,setCloseReview]=useState<{tenantId:string;id:string;version:number;status:'draft'|'open'}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
+  const [templateId,setTemplateId]=useState('');
+  const [templateDraft,setTemplateDraft]=useState<{sourceId:string;sourceVersion:number;tenantId:string;title:string;date:string;time:string;location:string;capacity:string}|null>(null);
+  const [templateError,setTemplateError]=useState('');
   const busy=useRef(false);
   const events=records.filter(row=>row.kind==='church_free_event');
   const refresh=async(eventId:string)=>{
@@ -60,6 +64,47 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       onCapacityReceipt({eventId:row.id,...saved});setCapacityReview(null);reload();
     });
   }
+  function saveDraft(event:FormEvent<HTMLFormElement>,row:IndustryRecord) {
+    event.preventDefault();
+    if(draftReview?.action!=='edit'||draftReview.id!==row.id||draftReview.version!==row.version||
+      draftReview.tenantId!==tenantId||row.tenantId!==tenantId||row.status!=='draft'||getActiveTenantId()!==tenantId)return;
+    const fields=new FormData(event.currentTarget),title=String(fields.get('title')).trim(),data={
+      date:String(fields.get('date')),time:String(fields.get('time')),location:String(fields.get('location')).trim(),capacity:String(fields.get('capacity')),
+    };
+    void transact(async()=>{
+      await update(row,{title,data},saved=>saved.id===row.id&&saved.tenantId===tenantId&&saved.kind===row.kind&&
+        saved.version===row.version+1&&saved.status==='draft'&&saved.title===title&&Object.entries(data).every(([key,value])=>String(saved.data[key])===value));
+      setDraftReview(null);
+    });
+  }
+  const closedTemplates=events.filter(row=>row.tenantId===tenantId&&row.status==='closed').sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date)));
+  function prepareTemplate() {
+    if(disabled||queueWorking||getActiveTenantId()!==tenantId)return;
+    const source=closedTemplates.find(row=>row.id===templateId);
+    if(!source)return;
+    setTemplateError('');
+    setTemplateDraft({sourceId:source.id,sourceVersion:source.version,tenantId,title:source.title,date:'',
+      time:String(source.data.time),location:String(source.data.location),capacity:String(source.data.capacity)});
+  }
+  function saveTemplate(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const draft=templateDraft;
+    if(!draft||disabled||queueWorking||draft.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+    const source=closedTemplates.find(row=>row.id===draft.sourceId&&row.version===draft.sourceVersion);
+    if(!source){setTemplateError('The source event changed. Choose the current closed event again.');return;}
+    const title=draft.title.trim(),data={date:draft.date,time:draft.time,location:draft.location.trim(),capacity:draft.capacity};
+    if(data.date<=String(source.data.date)){setTemplateError('Choose a new date after the original event.');return;}
+    if(events.some(row=>row.tenantId===tenantId&&row.status!=='closed'&&row.title.trim().toLowerCase()===title.toLowerCase()&&
+      String(row.data.date)===data.date&&String(row.data.time)===data.time&&String(row.data.location).trim().toLowerCase()===data.location.toLowerCase())){
+      setTemplateError('A matching current event is already in this workspace. Review it instead of creating another draft.');return;
+    }
+    setTemplateError('');
+    void transact(async()=>{
+      await create({kind:'church_free_event',status:'draft',title,data},saved=>saved.tenantId===tenantId&&saved.id!==source.id&&
+        saved.kind==='church_free_event'&&saved.status==='draft'&&saved.title===title&&Object.entries(data).every(([key,value])=>String(saved.data[key])===value));
+      setTemplateDraft(null);setTemplateId('');
+    });
+  }
   function createEvent(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget,values=new FormData(form);
@@ -79,12 +124,60 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       <label>Seat capacity <input name="capacity" type="number" min={1} max={200} required/></label>
       <button type="submit" disabled={disabled}>Save private event draft</button>
     </form>
+    {closedTemplates.length>0&&<section aria-label="Prepare a repeat free event" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+      <h4>Plan the next repeat event</h4>
+      <p>Reuse a previous event's title, time, location and seat limit as editable starting points. Registrations, waitlists, attendance, readiness records and approvals do not carry forward.</p>
+      {!templateDraft?<><label>Previous closed event <select value={templateId} disabled={disabled||queueWorking} onChange={event=>setTemplateId(event.target.value)}>
+        <option value="">Choose a closed event</option>
+        {closedTemplates.map(row=><option key={row.id} value={row.id}>{row.title} — {String(row.data.date)} — {String(row.data.location)}</option>)}
+      </select></label><button type="button" disabled={disabled||queueWorking||!templateId} onClick={prepareTemplate}>Prepare next event draft</button></>:
+      <form aria-label="Review new repeat event draft" onSubmit={saveTemplate} style={{display:'grid',gap:8,minWidth:0}}>
+        <p>Confirm the new date, available location and appropriate seat limit. This creates only a new private draft; opening registration remains separate.</p>
+        <label>Repeat event title <input required maxLength={160} value={templateDraft.title} onChange={event=>setTemplateDraft({...templateDraft,title:event.target.value})}/></label>
+        <label>New event date <input type="date" required value={templateDraft.date} onChange={event=>setTemplateDraft({...templateDraft,date:event.target.value})}/></label>
+        <label>Repeat event local time <input type="time" required value={templateDraft.time} onChange={event=>setTemplateDraft({...templateDraft,time:event.target.value})}/></label>
+        <label>Repeat event location <input required maxLength={120} value={templateDraft.location} onChange={event=>setTemplateDraft({...templateDraft,location:event.target.value})}/></label>
+        <label>Reviewed seat limit <input type="number" required min={1} max={200} value={templateDraft.capacity} onChange={event=>setTemplateDraft({...templateDraft,capacity:event.target.value})}/></label>
+        <label><input type="checkbox" required/> I reviewed the new schedule and seat limit.</label>
+        <button type="submit" disabled={disabled||queueWorking}>Create reviewed private repeat draft</button>
+        <button type="button" disabled={queueWorking} onClick={()=>{setTemplateDraft(null);setTemplateError('');}}>Cancel repeat event draft</button>
+      </form>}
+      {templateError&&<p role="alert">{templateError}</p>}
+    </section>}
     {events.map(row=>{
       const reviewing=closeReview?.id===row.id&&closeReview.tenantId===tenantId;
       const closeCurrent=reviewing&&row.tenantId===tenantId&&row.version===closeReview.version&&row.status===closeReview.status;
       return <article key={row.id} aria-label={row.title}>
       <h4>{row.title}</h4><p>{String(row.data.date)} at {String(row.data.time)} · {String(row.data.location)} · {String(row.data.capacity)} seats · {row.status}</p>
-      {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
+      {row.status==='draft'&&draftReview?.id!==row.id&&<div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        <button type="button" disabled={disabled||queueWorking||!!draftReview||!!closeReview} onClick={()=>setDraftReview({id:row.id,version:row.version,tenantId,action:'edit'})}>Edit private event draft</button>
+        <button type="button" disabled={disabled||queueWorking||!!draftReview||!!closeReview} onClick={()=>setDraftReview({id:row.id,version:row.version,tenantId,action:'open'})}>Open to signed-in organization members</button>
+      </div>}
+      {draftReview?.id===row.id&&<section aria-label="Prepare private event" style={{display:'grid',gap:8,overflowWrap:'anywhere',minWidth:0}}>
+        {draftReview.version!==row.version||draftReview.tenantId!==tenantId||row.status!=='draft'?
+          <p role="status">This draft changed. Cancel and review the current event before making changes.</p>:
+          draftReview.action==='edit'?<form aria-label="Edit private event schedule" onSubmit={event=>saveDraft(event,row)} style={{display:'grid',gap:8}}>
+            <p>Correct the schedule and seat limit before sharing the event. This draft stays private.</p>
+            <label>Event title <input name="title" required maxLength={160} defaultValue={row.title}/></label>
+            <label>Event date <input name="date" type="date" required defaultValue={String(row.data.date)}/></label>
+            <label>Local event time <input name="time" type="time" required defaultValue={String(row.data.time)}/></label>
+            <label>Event location <input name="location" required maxLength={120} defaultValue={String(row.data.location)}/></label>
+            <label>Seat capacity <input name="capacity" type="number" min={1} max={200} required defaultValue={String(row.data.capacity)}/></label>
+            <button type="submit" disabled={disabled||queueWorking}>Save current private draft</button>
+          </form>:<div aria-label="Review exact event publication" role="group">
+            <p>Open {row.title} on {String(row.data.date)} at {String(row.data.time)}, {String(row.data.location)}, with {String(row.data.capacity)} seats?</p>
+            <p>Signed-in members of this organization will be able to register. The schedule will be locked. Nothing is sent.</p>
+            <button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(async()=>{
+              if(getActiveTenantId()!==tenantId||row.tenantId!==tenantId)return;
+              await update(row,{status:'open'},saved=>saved.id===row.id&&saved.tenantId===tenantId&&saved.kind===row.kind&&
+                saved.version===row.version+1&&saved.status==='open'&&saved.title===row.title&&
+                Object.entries(row.data).every(([key,value])=>String(saved.data[key])===String(value)));
+              setDraftReview(null);
+            })}>Confirm open registration</button>
+          </div>}
+        <button type="button" disabled={queueWorking} onClick={()=>setDraftReview(null)}>Cancel draft review</button>
+      </section>}
+
       {row.status==='open'&&Number(row.data.capacity)<200&&capacityReview?.id!==row.id&&
         <button type="button" disabled={disabled||queueWorking} onClick={()=>setCapacityReview({
           id:row.id,version:row.version,requestId:crypto.randomUUID(),
@@ -102,9 +195,10 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
         <button type="submit" disabled={disabled||queueWorking||capacityReview.version!==row.version}>Confirm registration limit increase</button>
         <button type="button" disabled={queueWorking} onClick={()=>setCapacityReview(null)}>Keep current limit</button>
       </form>}
+      {row.status==='open'&&<ChurchQueueReconciliation key={'fifo:'+tenantId+':'+row.id+':'+row.version} tenantId={tenantId} event={row} disabled={disabled||queueWorking} onChanged={()=>{setQueue(null);reload();}}/>}
       {row.status!=='draft'&&<ChurchEventCapacityReduction key={'reduce:'+tenantId+':'+row.id} tenantId={tenantId} event={row} disabled={disabled||queueWorking} reload={reload}/>}
       {(row.status==='draft'||row.status==='open')&&row.tenantId===tenantId&&!reviewing&&
-        <button type="button" disabled={disabled||queueWorking} onClick={()=>{
+        <button type="button" disabled={disabled||queueWorking||!!draftReview} onClick={()=>{
           if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version)||row.version<1||
             (row.status!=='draft'&&row.status!=='open'))return;
           setCloseReview({tenantId,id:row.id,version:row.version,status:row.status});
@@ -158,7 +252,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
 export default function ChurchFreeEventMember() {
   const [events,setEvents]=useState<Event[]|null>(null),[tenant,setTenant]=useState('');
   const [cohortAvailable,setCohortAvailable]=useState(false),[cohort,setCohort]=useState<Event|null>(null),[partySize,setPartySize]=useState(2),[adult,setAdult]=useState(false);
-  const [resize,setResize]=useState<Event|null>(null),[newSize,setNewSize]=useState(1);
+  const [resize,setResize]=useState<Event|null>(null),[newSize,setNewSize]=useState(1),[increaseSeats,setIncreaseSeats]=useState(false);
   const [pending,setPending]=useState<Command|null>(null),[result,setResult]=useState(''),[error,setError]=useState('');
   const [working,setWorking]=useState(false),busy=useRef(false);
   useEffect(()=>{
@@ -187,11 +281,11 @@ export default function ChurchFreeEventMember() {
     if(!pending)return;
     try {
       let receipt:{receiptId:string;status:string;seatCount?:number};
-      const household=pending.action==='register-cohort'||pending.action==='cancel-cohort'||pending.action==='reduce-cohort';
-      const expectedSeats=pending.action==='reduce-cohort'?pending.newSeatCount:household?pending.seatCount:undefined;
+      const household=pending.action==='register-cohort'||pending.action==='cancel-cohort'||(pending.action==='reduce-cohort'||pending.action==='increase-cohort');
+      const expectedSeats=(pending.action==='reduce-cohort'||pending.action==='increase-cohort')?pending.newSeatCount:household?pending.seatCount:undefined;
       try{receipt=await request(tenant,'/request',pending);}catch(e){if(!household||e instanceof Failure&&[400,403,404,409].includes(e.status))throw e;
        const saved=await request<{receiptId:string;status:string;requestId:string;eventId:string;eventVersion:number;action:string;seatCount:number;previousSeatCount?:number;registrationId?:string;registrationVersion?:number;expectedStatus?:string;resultRegistrationVersion?:number}>(tenant,'/household-receipt/'+pending.requestId);
-       if(saved.requestId!==pending.requestId||saved.eventId!==pending.eventId||saved.eventVersion!==pending.eventVersion||saved.action!==pending.action||saved.seatCount!==expectedSeats||pending.action==='reduce-cohort'&&(saved.previousSeatCount!==pending.seatCount||saved.registrationId!==pending.registrationId||saved.registrationVersion!==pending.registrationVersion||saved.expectedStatus!==pending.expectedStatus||![pending.registrationVersion+1,pending.registrationVersion+2].includes(saved.resultRegistrationVersion??0)))throw Error('Original reservation receipt not confirmed.');receipt=saved;
+       if(saved.requestId!==pending.requestId||saved.eventId!==pending.eventId||saved.eventVersion!==pending.eventVersion||saved.action!==pending.action||saved.seatCount!==expectedSeats||(pending.action==='reduce-cohort'||pending.action==='increase-cohort')&&(saved.previousSeatCount!==pending.seatCount||saved.registrationId!==pending.registrationId||saved.registrationVersion!==pending.registrationVersion||saved.expectedStatus!==pending.expectedStatus||![pending.registrationVersion+1,pending.registrationVersion+2].includes(saved.resultRegistrationVersion??0)))throw Error('Original reservation receipt not confirmed.');receipt=saved;
       }
       if(household&&receipt.seatCount!==expectedSeats)throw Error('Exact household seat count was not verified.');
       if(!receipt.receiptId)throw new Error('The response was not confirmed.');
@@ -219,15 +313,18 @@ export default function ChurchFreeEventMember() {
       }}>{row.registrationStatus?'Review cancellation':'Request a free seat'}</button>}
       {cohortAvailable&&row.status==='open'&&!row.registrationStatus&&(row.capacity??1)>=2&&<button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setCohort(row);setPartySize(2);setAdult(false);}}>Request household seats</button>}
       {cohortAvailable&&row.status==='open'&&row.registrationStatus&&(row.seatCount??1)>1&&row.registrationId&&row.registrationVersion&&
-      <button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setResize(row);setNewSize(Math.max(1,(row.seatCount??2)-1));setAdult(false);}}>Reduce household seats</button>}
+      <button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setResize(row);setIncreaseSeats(false);setNewSize(Math.max(1,(row.seatCount??2)-1));setAdult(false);}}>Reduce household seats</button>}
+      {cohortAvailable&&row.status==='open'&&row.registrationStatus==='confirmed'&&row.household&&(row.seatCount??1)<Math.min(6,row.capacity??1)&&row.registrationId&&row.registrationVersion&&
+      <button type="button" disabled={working||!!pending||!!cohort||!!resize} onClick={()=>{setResize(row);setIncreaseSeats(true);setNewSize((row.seatCount??1)+1);setAdult(false);}}>Request extra household seats</button>}
+
     </article>)}
-    {resize&&!pending&&<section aria-label="Review reduced household seats" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
-      <h3>{resize.title}: reduce {resize.seatCount} household seats</h3><p>Keep one seat for yourself and release only the extra seats you no longer need. Your original queue position is preserved. The existing whole-party FIFO queue may fill available seats; no increase or companion identity is allowed.</p>
-      <label>Smaller total including you <select style={{minHeight:44,width:'100%'}} value={newSize} onChange={e=>{setNewSize(Number(e.target.value));setAdult(false);}}>{Array.from({length:(resize.seatCount??2)-1},(_,i)=>i+1).map(n=><option key={n} value={n}>{n}</option>)}</select></label>
-      <label><input type="checkbox" checked={adult} onChange={e=>setAdult(e.target.checked)}/> I am the adult lead and confirm these seats are no longer needed.</label>
+    {resize&&!pending&&<section aria-label={increaseSeats?"Review extra household seats":"Review reduced household seats"} style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
+      <h3>{resize.title}: {increaseSeats?'increase':'reduce'} {resize.seatCount} household seats</h3><p>{increaseSeats?'Extra places can be confirmed only if enough unclaimed seats remain and nobody is waiting. Your original confirmed places stay unchanged if refused. No companion identity is collected.':'Keep one seat for yourself and release only extra seats you no longer need. Your original queue position is preserved. The whole-party FIFO queue may fill available seats; no companion identity is collected.'}</p>
+      <label>{increaseSeats?'Larger total including you':'Smaller total including you'} <select style={{minHeight:44,width:'100%'}} value={newSize} onChange={e=>{setNewSize(Number(e.target.value));setAdult(false);}}>{(increaseSeats?Array.from({length:Math.min(6,resize.capacity??1)-(resize.seatCount??1)},(_,i)=>(resize.seatCount??1)+i+1):Array.from({length:(resize.seatCount??2)-1},(_,i)=>i+1)).map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+      <label><input type="checkbox" checked={adult} onChange={e=>setAdult(e.target.checked)}/> {increaseSeats?'I am the adult lead and confirm these extra places are needed.':'I am the adult lead and confirm these seats are no longer needed.'}</label>
       <button type="button" disabled={!adult||working} onClick={()=>{if(!resize.registrationId||!resize.registrationVersion||!resize.registrationStatus||!resize.seatCount)return;
-        setPending({eventId:resize.id,eventVersion:resize.version,requestId:crypto.randomUUID(),action:'reduce-cohort',registrationId:resize.registrationId,registrationVersion:resize.registrationVersion,expectedStatus:resize.registrationStatus,seatCount:resize.seatCount,newSeatCount:newSize,adultLeadAttested:true,confirmed:true});
-      }}>Review exact reduced household</button>
+        setPending({eventId:resize.id,eventVersion:resize.version,requestId:crypto.randomUUID(),action:increaseSeats?'increase-cohort':'reduce-cohort',registrationId:resize.registrationId,registrationVersion:resize.registrationVersion,expectedStatus:resize.registrationStatus,seatCount:resize.seatCount,newSeatCount:newSize,adultLeadAttested:true,confirmed:true});
+      }}>{increaseSeats?'Review exact extra household seats':'Review exact reduced household'}</button>
       <button type="button" disabled={working} onClick={()=>{setResize(null);setAdult(false);}}>Keep current household seats</button>
     </section>}
     {cohort&&!pending&&<section aria-label="Review household reservation" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:12,border:'1px solid currentColor'}}>
@@ -238,9 +335,31 @@ export default function ChurchFreeEventMember() {
       <button type="button" style={{minHeight:44}} onClick={()=>{setCohort(null);setAdult(false);}}>Cancel household review</button>
     </section>}
     {pending&&<section aria-label="Confirm event request">
-      <p>{pending.action==='register-cohort'?`Request all ${pending.seatCount} household seats together. No individual companion data is collected.`:pending.action==='cancel-cohort'?`Cancel the entire ${pending.seatCount}-seat household request? This releases all confirmed places if any.`:pending.action==='reduce-cohort'?`Reduce your household from ${pending.seatCount} to ${pending.newSeatCount} seats? This may promote the oldest eligible whole party.`:pending.action==='register'?'Request one seat for your account. You may be waitlisted.':'This cancels your seat or waitlist place.'}</p>
-      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same request':pending.action==='reduce-cohort'?'Confirm fewer seats':pending.action==='register'||pending.action==='register-cohort'?'Confirm request':'Confirm cancellation'}</button>
+      <p>{pending.action==='register-cohort'?`Request all ${pending.seatCount} household seats together. No individual companion data is collected.`:pending.action==='cancel-cohort'?`Cancel the entire ${pending.seatCount}-seat household request? This releases all confirmed places if any.`:pending.action==='increase-cohort'?`Request ${pending.newSeatCount} total household seats instead of ${pending.seatCount}? Existing confirmed seats stay unchanged unless extra places are available and nobody is waiting.`:pending.action==='reduce-cohort'?`Reduce your household from ${pending.seatCount} to ${pending.newSeatCount} seats? This may promote the oldest eligible whole party.`:pending.action==='register'?'Request one seat for your account. You may be waitlisted.':'This cancels your seat or waitlist place.'}</p>
+      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same request':pending.action==='increase-cohort'?'Confirm extra seats':pending.action==='reduce-cohort'?'Confirm fewer seats':pending.action==='register'||pending.action==='register-cohort'?'Confirm request':'Confirm cancellation'}</button>
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
     </section>}
   </main>;
+}
+
+type QueueReview={eventId:string;eventVersion:number;capacity:number;reservedSeats:number;availableSeats:number;partySizes:number[];promotedSeats:number;digest:string};
+function ChurchQueueReconciliation({tenantId,event,disabled,onChanged}:{tenantId:string;event:IndustryRecord;disabled:boolean;onChanged:()=>void}){
+ const [review,setReview]=useState<QueueReview|null>(null),[pending,setPending]=useState<{eventVersion:number;requestId:string;digest:string;confirmed:true}|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const gate=useRef(false),path='/'+event.id+'/coordinator/reconcile-queue';
+ async function run(fn:()=>Promise<void>){if(gate.current||disabled)return;gate.current=true;setBusy(true);setNote('');try{await fn();}catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setReview(null);}setNote(e instanceof Error?e.message:'Queue action unconfirmed.');}finally{gate.current=false;setBusy(false);}}
+ async function preview(){setReview(null);const r=await request<QueueReview>(tenantId,path+'/review',{eventVersion:event.version});
+   if(r.eventId!==event.id||r.eventVersion!==event.version||r.capacity!==Number(event.data.capacity)||!Number.isInteger(r.reservedSeats)||r.reservedSeats<0||r.availableSeats!==r.capacity-r.reservedSeats||
+      !Array.isArray(r.partySizes)||r.partySizes.some(n=>!Number.isInteger(n)||n<1||n>6)||r.promotedSeats!==r.partySizes.reduce((n,s)=>n+s,0)||r.promotedSeats>r.availableSeats||!/^[0-9a-f]{64}$/.test(r.digest))throw Error('Exact queue review unavailable.');setReview(r);}
+ async function confirm(command:NonNullable<typeof pending>){
+   const result=await request<Omit<QueueReview,'digest'>&{requestId:string;promotedParties:number}>(tenantId,path+'/confirm',command);
+   if(!review||result.requestId!==command.requestId||result.eventId!==event.id||result.eventVersion!==event.version||result.capacity!==review.capacity||result.reservedSeats!==review.reservedSeats||
+    result.promotedParties!==review.partySizes.length||result.promotedSeats!==review.promotedSeats||JSON.stringify(result.partySizes)!==JSON.stringify(review.partySizes))throw Error('Original queue result unconfirmed. Retry only this same request.');
+   setPending(null);setReview(null);setNote('Confirmed '+result.promotedParties+' eligible parties ('+result.promotedSeats+' seats). No message sent.');onChanged();
+ }
+ return <details><summary>Fill available places from the current waitlist</summary><p>Recheck eligibility after staffing or membership changes. The existing FIFO rule picks whole eligible parties; you cannot choose people, split a household, or increase the seat limit.</p>
+ <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(preview)}>Review current eligible FIFO places</button>
+ {review&&<section aria-label="Reviewed FIFO promotion"><p>{review.availableSeats} available places. {review.partySizes.length?review.partySizes.length+' eligible parties fit ('+review.promotedSeats+' seats).':'No eligible whole party currently fits.'}</p>
+ {review.partySizes.length>0&&!pending&&<button type="button" disabled={disabled||busy} onClick={()=>{const command={eventVersion:event.version,requestId:crypto.randomUUID(),digest:review.digest,confirmed:true as const};setPending(command);void run(()=>confirm(command));}}>Confirm reviewed FIFO promotion</button>}</section>}
+ {pending&&<><button type="button" disabled={disabled||busy} onClick={()=>void run(()=>confirm(pending))}>Retry same FIFO reconciliation</button><button type="button" disabled={disabled||busy} onClick={()=>{setPending(null);setReview(null);onChanged();}}>Close uncertain action and reload</button></>}
+ {note&&<p role="status">{note}</p>}</details>;
 }

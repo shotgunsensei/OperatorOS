@@ -362,6 +362,8 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await expect(witnessReceipt.getByText('Consignor payable reversed: $6.61')).toBeVisible();
     await witnessReceipt.getByText('Complete quarantine custody record',{exact:true}).click();
     await witnessReceipt.getByRole('button',{name:'Load quarantine custody'}).click();
+    await witnessReceipt.getByLabel('Scan actual returned tag').fill(skuA);
+    await witnessReceipt.getByLabel('Verified original consignor reference').fill('SYN-RETURN-CONSIGNOR-'+suffix);
     await witnessReceipt.getByLabel('Actual handoff date (UTC)').fill(date);
     await witnessReceipt.getByLabel('Opaque custody evidence UUID').fill(custodyReference);
     await witnessReceipt.getByRole('checkbox',{name:/witnessed handoff/}).check();
@@ -372,7 +374,7 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await expect(witnessReceipt.getByText(/Physical handoff to original consignor recorded/)).toContainText(custodyReference);
     const saved=await native(handoffId,'consignment-quarantine-custody-private');
     expect(saved).toMatchObject({created_by_user_id:witness.id,data:{returnId:originalReturn,stockId:returnedId,checkoutId,
-      originalConsignorId:consignorId,reference:custodyReference}});
+      originalConsignorId:consignorId,reference:custodyReference,physicalTag:skuA,consignorReference:'SYN-RETURN-CONSIGNOR-'+suffix}});
     expect(await native(returnedId)).toEqual(quarantined);
     expect(await native(originalReturn)).toEqual(financialReturn);
     expect(await native(checkoutId)).toEqual(original);

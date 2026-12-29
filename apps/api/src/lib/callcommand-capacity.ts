@@ -153,10 +153,40 @@ export function compileCallCommandInstructions(
   ].join('\n');
   const compiled = `${authority}\n\nBUSINESS CONFIG JSON:\n${JSON.stringify(safeProfile)}\n\nKNOWLEDGE JSON:\n${JSON.stringify(safeKnowledge)}\n\n${finalPolicy}`;
   if (compiled.length <= limit) return compiled;
-  const prefix = `${authority}\n\nBOUNDED BUSINESS REFERENCE:\n`;
-  const suffix = `\n\n${finalPolicy}`;
-  const available = Math.max(0, limit - prefix.length - suffix.length);
-  return `${prefix}${JSON.stringify({ ...safeProfile, tenantAdvancedGuidance: '' }).slice(0, available)}${suffix}`;
+  // Under pressure, do not slice a JSON string or silently discard every
+  // knowledge record. Keep complete structured fields and whole short facts;
+  // reserve space for the actual operator's prioritized business references.
+  const render=(config:Record<string,unknown>,facts:typeof safeKnowledge)=>
+    `${authority}\n\nBUSINESS CONFIG JSON:\n${JSON.stringify(config)}\n\nKNOWLEDGE JSON:\n${JSON.stringify(facts)}\n\n${finalPolicy}`;
+  const room=limit-render({},[]).length;
+  const order: (keyof typeof safeProfile)[]=['name','businessName','department','primaryLanguage','recordingPolicy','transcriptionPolicy','fallbackBehavior',
+    'dataPermissions','purpose','greeting','personality','businessHours','additionalLanguages','holidaySchedule',
+    'businessDescription','voicemailGreeting','afterHoursInstructions','script','tenantAdvancedGuidance'];
+  // The bounded fallback carries no advanced prompt; server authority stays
+  // identical and at both ends regardless of the tenant's content.
+  function compactProfile(budget:number){
+    const out:Record<string,unknown>={};
+    for(const key of order){
+      if(key==='tenantAdvancedGuidance')continue;
+      const value=safeProfile[key];
+      if(value===''||Array.isArray(value)&&value.length===0||value&&typeof value==='object'&&!Object.keys(value).length)continue;
+      if(JSON.stringify({...out,[key]:value}).length-2<=budget){out[key]=value;continue;}
+      // Never cut an object, array, policy or factual text fragment. An unknown
+      // fact is safer than half an instruction. Shorter later fields may fit.
+    }
+    return out;
+  }
+  const reserve=safeKnowledge.length?Math.floor(room*0.4):0;
+  let config=compactProfile(room-reserve);
+  const selected:typeof safeKnowledge=[];
+  for(const fact of safeKnowledge){
+    if(!fact.title||!fact.content)continue;
+    if(render(config,[...selected,fact]).length<=limit)selected.push(fact);
+  }
+  // Reclaim unused knowledge allotment for complete remaining profile fields.
+  const remaining=limit-render({},selected).length;
+  config=compactProfile(remaining);
+  return render(config,selected);
 }
 
 export interface ToolAuthorizationInput {

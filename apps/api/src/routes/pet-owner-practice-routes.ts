@@ -25,13 +25,15 @@ const command=z.discriminatedUnion('action',[
 const ack=exact.extend({grantId:id,sourceDigest:digest,confirmed:z.literal(true)}).strict();
 const stored=exact.extend({sourceDigest:digest,recipientId:id,membershipId:id,accessId:id,issuedAt:z.string().refine(instant),expiresAt:z.string().refine(instant),revokedBy:id.optional(),revokedAt:z.string().refine(instant).optional()}).strict();
 const receipt=exact.extend({grantId:id,sourceDigest:digest,membershipId:id,recordedAt:z.string().refine(instant)}).strict();
-const feedbackKind='industry_v1:private_owner_homework_feedback',feedbackReviewKind='industry_v1:private_owner_homework_feedback_review';
+const feedbackKind='industry_v1:private_owner_homework_feedback',feedbackReviewKind='industry_v1:private_owner_homework_feedback_review',feedbackCorrectionKind='industry_v1:private_owner_homework_feedback_correction';
 const feedbackPin=exact.extend({purpose:z.literal('homework'),grantId:id,sourceDigest:digest}).strict();
 const dailyChoice=z.enum(['practiced','not_yet','need_help']);
 const feedbackRecord=feedbackPin.extend({ackId:id,membershipId:id,day:z.string().refine(date),choice:dailyChoice,recordedAt:z.string().refine(instant)}).strict();
-const reviewRecord=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),disposition:z.enum(['reviewed','follow_up_needed']),recordedAt:z.string().refine(instant)}).strict();
+const correctionRecord=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),originalChoice:dailyChoice,choice:dailyChoice,ackId:id,membershipId:id,recordedAt:z.string().refine(instant)}).strict();
+const feedbackCorrect=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),originalChoice:dailyChoice,choice:dailyChoice,confirmed:z.literal(true)}).strict();
+const reviewRecord=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),correctionId:id.optional(),disposition:z.enum(['reviewed','follow_up_needed']),recordedAt:z.string().refine(instant)}).strict();
 const feedbackWrite=feedbackPin.extend({day:z.string().refine(date),choice:dailyChoice,confirmed:z.literal(true)}).strict();
-const feedbackReview=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),disposition:z.enum(['reviewed','follow_up_needed']),confirmed:z.literal(true)}).strict();
+const feedbackReview=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),correctionId:id.optional(),disposition:z.enum(['reviewed','follow_up_needed']),confirmed:z.literal(true)}).strict();
 
 type Original={row:{id:string};d:{recipientId:string;membershipId:string;accessId:string;reportDigest:string;visitId:string;visitVersion:number;petId:string;householdId:string;releasedAt:string}};
 type Snapshot={content:{label:string;date:string;edition:number;instructions:string;publicVideo:string}|{label:string;date:string;successes:number;attempts:number};sourceDigest:string};
@@ -145,6 +147,15 @@ export function registerPetOwnerPractice(app:FastifyInstance,path:string,o:Optio
     Object.entries(pin).some(([k,v])=>r.data[k as keyof FeedbackPin]!==v)||r.data.ackId!==g.ownerReceipt.id||r.data.membershipId!==g.data.membershipId||
     r.data.recordedAt<g.ownerReceipt.recordedAt||r.data.recordedAt>=g.data.expiresAt||r.data.day!==r.data.recordedAt.slice(0,10)||days.has(r.data.day))throw o.conflict();
    days.add(r.data.day);
+   const corrections=await tx.select().from(items).where(and(eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,feedbackCorrectionKind),sql`${items.data}->>'feedbackId'=${row.id}`)).limit(2);
+   if(corrections.length>1)throw o.conflict();
+   let correction:null|{id:string;originalChoice:z.infer<typeof dailyChoice>;choice:z.infer<typeof dailyChoice>;recordedAt:string}=null;
+   if(corrections.length){
+    const cr=corrections[0],d=correctionRecord.safeParse(cr.data);
+    if(!d.success||cr.deletedAt||cr.status!=='recorded'||cr.version!==1||cr.createdByUserId!==original.d.recipientId||
+      Object.entries(pin).some(([k,v])=>d.data[k as keyof FeedbackPin]!==v)||d.data.feedbackId!==row.id||d.data.feedbackDay!==r.data.day||d.data.originalChoice!==r.data.choice||d.data.choice===r.data.choice||d.data.ackId!==g.ownerReceipt.id||d.data.membershipId!==g.data.membershipId||d.data.recordedAt<r.data.recordedAt||d.data.recordedAt>=g.data.expiresAt||d.data.recordedAt.slice(0,10)!==r.data.day)throw o.conflict();
+    correction={id:cr.id,originalChoice:d.data.originalChoice,choice:d.data.choice,recordedAt:d.data.recordedAt};
+   }
    const reviews=await tx.select().from(items).where(and(eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,feedbackReviewKind),
     sql`${items.data}->>'feedbackId'=${row.id}`)).limit(2);
    if(reviews.length>1)throw o.conflict();
@@ -152,10 +163,10 @@ export function registerPetOwnerPractice(app:FastifyInstance,path:string,o:Optio
    if(reviews.length){
     const rr=reviews[0],d=reviewRecord.safeParse(rr.data);
     if(!d.success||rr.deletedAt||rr.status!=='recorded'||rr.version!==1||!id.safeParse(rr.createdByUserId).success||rr.createdByUserId===original.d.recipientId||
-      Object.entries(pin).some(([k,v])=>d.data[k as keyof FeedbackPin]!==v)||d.data.feedbackId!==row.id||d.data.feedbackDay!==r.data.day||d.data.recordedAt<r.data.recordedAt||d.data.recordedAt>=g.data.expiresAt)throw o.conflict();
+      Object.entries(pin).some(([k,v])=>d.data[k as keyof FeedbackPin]!==v)||d.data.feedbackId!==row.id||d.data.feedbackDay!==r.data.day||d.data.correctionId!==(correction?.id??undefined)||d.data.recordedAt<(correction?.recordedAt??r.data.recordedAt)||d.data.recordedAt>=g.data.expiresAt)throw o.conflict();
     review={id:rr.id,disposition:d.data.disposition,recordedAt:d.data.recordedAt};
    }
-   entries.push({id:row.id,day:r.data.day,choice:r.data.choice,recordedAt:r.data.recordedAt,review});
+   entries.push({id:row.id,day:r.data.day,choice:correction?.choice??r.data.choice,recordedAt:r.data.recordedAt,...(correction?{correction}:{}),review});
   }
   return {g,original,now,result:{...pin,today,entries:entries.sort((a,b)=>a.day.localeCompare(b.day)),expiresAt:g.data.expiresAt}};
  }
@@ -167,20 +178,31 @@ export function registerPetOwnerPractice(app:FastifyInstance,path:string,o:Optio
  }
  app.post(path+'/practice-feedback',o.viewer,async(req,reply)=>{try{const actor=await o.viewerActor(req),i=feedbackWrite.parse(req.body),{day,choice,confirmed,...p}=i;void confirmed;
   return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);const state=await feedbackState(tx,actor,p,false);
-   const existing=state.result.entries.find(e=>e.day===day);if(existing){if(existing.choice!==choice)throw o.conflict();return state.result;}
+   const existing=state.result.entries.find(e=>e.day===day);if(existing){if((existing.correction?.originalChoice??existing.choice)!==choice)throw o.conflict();return state.result;}
    if(day!==state.result.today||state.now>=Date.parse(state.g.data.expiresAt))throw o.conflict();
    await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:feedbackKind,status:'recorded',createdByUserId:actor.userId,title:'Private household daily practice self-report',
     data:feedbackRecord.parse({...p,day,choice,ackId:state.g.ownerReceipt!.id,membershipId:state.g.data.membershipId,recordedAt:new Date(state.now).toISOString()})});
    return (await feedbackState(tx,actor,p,false)).result;
   });
  }catch(e){return o.failure(reply,req,e);}});
- app.post(path+'/admin/practice-feedback',o.manager,async(req,reply)=>{try{const actor=o.managerActor(req),i=feedbackReview.parse(req.body),{feedbackId,feedbackDay,disposition,confirmed,...p}=i;void confirmed;
+ app.post(path+'/practice-feedback/correct',o.viewer,async(req,reply)=>{try{const actor=await o.viewerActor(req),i=feedbackCorrect.parse(req.body),{feedbackId,feedbackDay,originalChoice,choice,confirmed,...p}=i;void confirmed;
+  return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);const state=await feedbackState(tx,actor,p,false);
+   const e=state.result.entries.find(e=>e.id===feedbackId&&e.day===feedbackDay);if(!e)throw o.missing();
+   if(e.correction){if(e.correction.originalChoice!==originalChoice||e.correction.choice!==choice)throw o.conflict();return state.result;}
+   if(e.review||e.day!==state.result.today||e.choice!==originalChoice||choice===originalChoice||state.now>=Date.parse(state.g.data.expiresAt))throw o.conflict();
+   await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:feedbackCorrectionKind,status:'recorded',createdByUserId:actor.userId,title:'Private daily practice self-report correction',
+     data:correctionRecord.parse({...p,feedbackId,feedbackDay,originalChoice,choice,ackId:state.g.ownerReceipt!.id,membershipId:state.g.data.membershipId,recordedAt:new Date(state.now).toISOString()})});
+   return (await feedbackState(tx,actor,p,false)).result;
+  });
+ }catch(e){return o.failure(reply,req,e);}});
+ app.post(path+'/admin/practice-feedback',o.manager,async(req,reply)=>{try{const actor=o.managerActor(req),i=feedbackReview.parse(req.body),{feedbackId,feedbackDay,correctionId,disposition,confirmed,...p}=i;void confirmed;
   return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);await o.verifyCurrentManager(tx,actor.tenantId,actor.userId);const state=await feedbackState(tx,actor,p,true);
    const e=state.result.entries.find(e=>e.id===feedbackId&&e.day===feedbackDay);if(!e||actor.userId===state.original.d.recipientId)throw o.missing();
+   if(correctionId!==(e.correction?.id??undefined))throw o.conflict();
    if(e.review){if(e.review.disposition!==disposition)throw o.conflict();return state.result;}
    if(state.now>=Date.parse(state.g.data.expiresAt))throw o.missing();
    await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:feedbackReviewKind,status:'recorded',title:'Private daily practice review',createdByUserId:actor.userId,
-    data:reviewRecord.parse({...p,feedbackId,feedbackDay,disposition,recordedAt:new Date(state.now).toISOString()})});
+    data:reviewRecord.parse({...p,feedbackId,feedbackDay,...(correctionId?{correctionId}:{}),disposition,recordedAt:new Date(state.now).toISOString()})});
    return (await feedbackState(tx,actor,p,true)).result;
   });
  }catch(e){return o.failure(reply,req,e);}});

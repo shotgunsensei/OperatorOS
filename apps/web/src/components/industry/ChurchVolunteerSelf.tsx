@@ -7,7 +7,7 @@ import { MySubstitutionOffers,MyReplacementRequest } from './ChurchSubstitutionO
 import ChurchSelfAvailability from './ChurchSelfAvailability';
 import ChurchVolunteerPrivateCalendar from './ChurchVolunteerPrivateCalendar';
 import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
-import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand} from './church-volunteer-response-reference';
+import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand,readVolunteerBatchReference,saveVolunteerBatchReference,clearVolunteerBatchReference,exactVolunteerBatchReceipt,type VolunteerBatchCommand} from './church-volunteer-response-reference';
 import {assignmentDates,assignmentMatches,exactReviewAssignment} from './church-volunteer-date-review';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
@@ -33,7 +33,25 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
   const [message,setMessage]=useState(''),[working,setWorking]=useState(false);
   const [pair,setPair]=useState<LinkPair>({userId:'',volunteerId:''}),[review,setReview]=useState<LinkReview|null>(null);
   const busy=useRef(false);
-  function edit(next:LinkPair){setPair(next);setReview(null);setMessage('');}
+  const [email,setEmail]=useState(''),[verified,setVerified]=useState<{userId:string;volunteerId:string;membershipId:string;rosterVersion:number;name:string}|null>(null);
+  function edit(next:LinkPair){setPair(next);setReview(null);setVerified(null);setMessage('');}
+  async function lookup(){
+    const selected=roster.find(row=>row.id===pair.volunteerId&&row.tenantId===tenantId&&row.status==='active');
+    if(disabled||busy.current||!selected||!email.trim()||getActiveTenantId()!==tenantId)return;
+    busy.current=true;setWorking(true);setMessage('');setReview(null);setVerified(null);
+    setPair({volunteerId:selected.id,userId:''});
+    try{
+      const result=await request<NonNullable<typeof verified>>(tenantId,'/link-lookup',{email:email.trim(),volunteerId:selected.id,rosterVersion:selected.version});
+      if(result.volunteerId!==selected.id||result.rosterVersion!==selected.version||
+        !/^[0-9a-f-]{36}$/i.test(result.userId)||!/^[0-9a-f-]{36}$/i.test(result.membershipId)||typeof result.name!=='string'||!result.name)
+        throw Error('The exact existing account could not be verified.');
+      const exact={userId:result.userId,volunteerId:selected.id};
+      setVerified(result);setPair(exact);
+      await load(exact);
+      setMessage('Review the verified existing account and roster entry before linking. No link was created.');
+    }catch(e){setPair({volunteerId:selected.id,userId:''});setVerified(null);setReview(null);setMessage(e instanceof Error?e.message:'Could not verify the account.');}
+    finally{setEmail('');busy.current=false;setWorking(false);}
+  }
   async function load(exact:LinkPair){
     const result=exactLinkReview(exact,await request<unknown>(tenantId,'/link?'+new URLSearchParams(exact)));
     if(!result)throw new Error('This review did not match the selected pair. Check again.');
@@ -48,7 +66,13 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
     busy.current=true;setWorking(true);setMessage('');setReview(null);
     try {
       if(action==='link'||action==='revoke'){
-        try{await request(tenantId,'/link',{action,...exact});}catch{/* Reopen exact pair even if response was lost. */}
+        try{await request(tenantId,'/link',{action,...exact,...(action==='link'&&verified&&verified.userId===exact.userId&&verified.volunteerId===exact.volunteerId?
+          {verifiedPair:{membershipId:verified.membershipId,rosterVersion:verified.rosterVersion}}:{})});}
+        catch(e){
+          if(e instanceof Failure&&e.status===409&&verified){setVerified(null);setPair({volunteerId:exact.volunteerId,userId:''});
+            throw Error(e.message);}
+          /* Reopen exact pair even if response was lost. */
+        }
       }
       const result=await load(exact);
       setMessage(result.state==='linked'?'This exact link is currently active. Assignment access also depends on active membership and roster status.':
@@ -61,16 +85,24 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
   const exact={...pair,userId:pair.userId.trim()};
   return <details>
     <summary>Link a volunteer to an existing account</summary>
-    <p>Select the roster entry and exact existing member ID, then review the pair before linking or revoking. This does not grant full Church Ops access.</p>
+    <p>Select an active roster entry and verify the existing organization account by its exact email, or use its member ID if known. Review the pair before linking or revoking. This does not create accounts, send invitations, or grant full Church Ops access.</p>
     <form onSubmit={change}>
       <fieldset disabled={disabled||working}>
       <label>Roster entry <select name="volunteerId" required value={pair.volunteerId} onChange={e=>edit({...pair,volunteerId:e.target.value})}>
         <option value="">Choose an exact roster entry</option>
         {roster.map(row=><option key={row.id} value={row.id}>{row.title} · {String(row.data.team)} · {row.status} · {row.id.slice(0,8)}</option>)}
       </select></label>
+      <div style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+        <label>Exact existing account email <input type="email" maxLength={254} autoComplete="off" value={email} onChange={e=>{setEmail(e.target.value);setVerified(null);setReview(null);setPair(p=>({...p,userId:''}));}}/></label>
+        <button type="button" disabled={!roster.some(row=>row.id===pair.volunteerId&&row.tenantId===tenantId&&row.status==='active')||!email.trim()} onClick={()=>void lookup()}>Find exact existing account</button>
+        {verified&&<section aria-label="Verified roster account"><p>Verified account: <strong>{verified.name}</strong></p>
+          <p>Selected roster: {roster.find(row=>row.id===verified.volunteerId)?.title}</p>
+          <p>{review?.state==='available'?'Ready for explicit link review.':review?.state==='linked'?'This exact account is already linked.':review?.state==='conflict'?'Conflicting existing link. No change allowed.':'Pair unavailable.'}</p>
+        </section>}
+      </div>
       <label>Existing tenant member user ID <input name="userId" required maxLength={36} autoComplete="off" value={pair.userId} onChange={e=>edit({...pair,userId:e.target.value})}/></label>
       <button type="submit" value="check">Check exact pair</button>
-      <button type="submit" value="link" disabled={!linkActionAllowed(exact,review,'link')}>Link exact account</button>
+      <button type="submit" value="link" disabled={!linkActionAllowed(exact,review,'link')||!!verified&&!roster.some(r=>r.id===verified.volunteerId&&r.version===verified.rosterVersion&&r.status==='active')}>Link exact account</button>
       <button type="submit" value="revoke" disabled={!linkActionAllowed(exact,review,'revoke')}>Revoke exact link</button>
       </fieldset>
     </form>
@@ -157,6 +189,71 @@ export function ChurchRoleMaterialRequest({tenantId,coverageId,coverageVersion,s
     {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
   </details>;
 }
+export function ChurchServiceRoleBriefs({tenantId,service,slots,disabled}:{tenantId:string;service:IndustryRecord;slots:IndustryRecord[];disabled:boolean}){
+ const eligible=slots.filter(s=>s.tenantId===tenantId&&s.status==='confirmed'&&s.data.serviceId===service.id);
+ const [selected,setSelected]=useState<string[]>([]),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [review,setReview]=useState<{digest:string;roles:{coverageId:string;coverageVersion:number;title:string}[]}|null>(null);
+ const active=useRef(false);
+ const plan={serviceId:service.id,serviceVersion:service.version,steps,roles:eligible.filter(r=>selected.includes(r.id)).map(r=>({coverageId:r.id,coverageVersion:r.version})),adultRoleAttested:true};
+ const edit=()=>{setReview(null);setAdult(false);setNote('');};
+ async function run(confirm=false){if(active.current||disabled||!adult||plan.roles.length<2||!steps.length||confirm&&!review)return;
+  active.current=true;setBusy(true);setNote('');
+  try{
+   const r=await request<{serviceId:string;serviceVersion:number;roles:{coverageId:string;coverageVersion:number;title:string;briefId?:string}[];steps:Step[];digest?:string}>(tenantId,'/brief-batch/'+(confirm?'confirm':'review'),confirm?{plan,digest:review!.digest,confirmed:true}:plan);
+   if(r.serviceId!==service.id||r.serviceVersion!==service.version||JSON.stringify(r.steps)!==JSON.stringify(steps)||r.roles.length!==plan.roles.length||plan.roles.some(x=>!r.roles.some(y=>y.coverageId===x.coverageId&&y.coverageVersion===x.coverageVersion)))throw Error('Exact service role brief response unavailable.');
+   if(!confirm){if(!r.digest||!/^[a-f0-9]{64}$/.test(r.digest))throw Error('Exact review unavailable.');setReview({digest:r.digest,roles:r.roles});return;}
+   const checked=await Promise.all(r.roles.map(async role=>{
+     const v=await request<Brief>(tenantId,'/brief-admin/'+encodeURIComponent(role.coverageId));
+     return !!role.briefId&&v.briefId===role.briefId&&v.coverageId===role.coverageId&&v.coverageVersion===role.coverageVersion&&v.serviceVersion===service.version&&JSON.stringify(v.steps)===JSON.stringify(steps);
+   }));
+   if(checked.some(v=>!v))throw Error('Publication could not be verified. Load individual role briefs before acting.');
+   setReview(null);setSelected([]);setSteps([]);setAdult(false);setNote('Published and verified '+checked.length+' private role briefs. No message sent.');
+  }catch(e){setReview(null);setNote(e instanceof Error?e.message:'Publication unconfirmed; load each individual role brief before retrying.');}
+  finally{active.current=false;setBusy(false);}
+ }
+ if(eligible.length<2)return null;
+ return <details style={{marginBlock:10}}><summary>Prepare several accepted volunteers together</summary>
+ <p>Choose 2 to 12 confirmed roles on this exact service and share the same fixed operational checklist. Each must have its own current signed adult acceptance. Existing published briefs are not overwritten. Nothing is sent.</p>
+ <fieldset disabled={busy||disabled}><legend>Confirmed roles</legend>{eligible.map(row=><label key={row.id} style={{display:'block'}}><input type="checkbox" checked={selected.includes(row.id)} disabled={!selected.includes(row.id)&&selected.length>=12} onChange={e=>{setSelected(e.target.checked?[...selected,row.id]:selected.filter(id=>id!==row.id));edit();}}/>{row.title}</label>)}</fieldset>
+ <fieldset disabled={busy||disabled}><legend>Shared operational checklist</legend>{(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}><input type="checkbox" checked={steps.includes(step)} onChange={e=>{setSteps(e.target.checked?[...steps,step]:steps.filter(v=>v!==step));edit();}}/>{label}</label>)}</fieldset>
+ <label><input type="checkbox" checked={adult} disabled={busy||disabled} onChange={e=>{setAdult(e.target.checked);setReview(null);}}/> I verified every selected role is an adult operational assignment.</label>
+ <button type="button" disabled={busy||disabled||!adult||plan.roles.length<2||!steps.length} onClick={()=>void run()}>Review selected role briefs</button>
+ {review&&<section aria-label="Review exact selected role briefs"><strong>{service.title}</strong><ul>{review.roles.map(row=><li key={row.coverageId}>{row.title}</li>)}</ul><button type="button" disabled={busy||disabled} onClick={()=>void run(true)}>Publish reviewed private role briefs</button></section>}
+ {note&&<p role="status">{note}</p>}</details>;
+}
+
+type ServiceHelp={coverageId:string;coverageVersion:number;roleTitle:string;briefId:string;step:Step;previousId:string;recordedAt:string;mayAssist:boolean};
+export function ChurchServicePrepWorkday({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
+ const [desk,setDesk]=useState<{checked:number;unavailable:number;work:ServiceHelp[]}|null>(null),[selected,setSelected]=useState<ServiceHelp|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const active=useRef(false);
+ const path='/service-preparation/'+encodeURIComponent(service.id)+'?serviceVersion='+service.version;
+ async function load(){const v=await request<{serviceId:string;serviceVersion:number;checked:number;unavailable:number;work:ServiceHelp[]}>(tenantId,path);
+   if(v.serviceId!==service.id||v.serviceVersion!==service.version||!Number.isSafeInteger(v.checked)||!Number.isSafeInteger(v.unavailable)||!Array.isArray(v.work)||v.work.length>400||v.work.some(r=>!Object.hasOwn(stepLabels,r.step)||typeof r.previousId!=='string'||typeof r.briefId!=='string'||!Number.isSafeInteger(r.coverageVersion)||typeof r.mayAssist!=='boolean'))throw Error('Exact service preparation work unavailable.');
+   setDesk(v);setSelected(null);setConfirmed(false);
+ }
+ async function run(save=false){if(active.current||disabled||save&&(!selected||!confirmed||!selected.mayAssist))return;active.current=true;setBusy(true);setNote('');
+   try{if(!save){await load();return;}
+    const row=selected!,requestId=crypto.randomUUID();
+    const v=await request<{progress:{id:string;requestId:string;previousId:string;state:string;step:Step}}>(tenantId,'/role-preparation-admin/'+encodeURIComponent(row.coverageId),{coverageVersion:row.coverageVersion,serviceVersion:service.version,briefId:row.briefId,step:row.step,previousId:row.previousId,requestId,state:'assistance-ready',confirmed:true});
+    if(v.progress?.requestId!==requestId||v.progress.previousId!==row.previousId||v.progress.step!==row.step||v.progress.state!=='assistance-ready'||typeof v.progress.id!=='string')throw Error('Exact assistance response not verified. Reload workday before another action.');
+    setSelected(null);setConfirmed(false);await load();setNote('Assistance offer recorded. The assigned adult must still confirm readiness.');
+   }catch(e){setDesk(null);setSelected(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Workday unavailable. Reload the exact service before acting.');}
+   finally{active.current=false;setBusy(false);}
+ }
+ return <details style={{marginBlock:10}}><summary>Resolve volunteer preparation help for this service</summary>
+  <p>Review real outstanding requests from currently linked adults who acknowledged their assigned brief. Confirm a resource or assistance is ready only after checking it. This is not volunteer readiness, safety clearance or a message.</p>
+  <button type="button" disabled={busy||disabled} onClick={()=>void run()}>Load actual service preparation requests</button>
+  {desk&&<><p>{desk.checked} verified preparation desks; {desk.unavailable} unavailable or not acknowledged. {desk.work.length} currently need help.</p>
+  {desk.work.map(row=><article key={row.previousId} style={{paddingBlock:8,borderTop:'1px solid currentColor'}}><strong>{row.roleTitle}</strong><p>{stepLabels[row.step]}</p>
+   <button type="button" disabled={busy||disabled||!row.mayAssist} onClick={()=>{setSelected(row);setConfirmed(false);}}>Review assistance for {row.roleTitle}: {stepLabels[row.step]}</button>
+   {!row.mayAssist&&<small>Own assignment requires another coordinator to record assistance.</small>}</article>)}
+  {selected&&<section aria-label="Review exact preparation assistance"><strong>{selected.roleTitle}: {stepLabels[selected.step]}</strong>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I verified assistance is available for this exact step; the assigned adult still determines readiness.</label>
+   <button type="button" disabled={busy||disabled||!confirmed} onClick={()=>void run(true)}>Record assistance ready</button><button type="button" disabled={busy||disabled} onClick={()=>{setSelected(null);setConfirmed(false);}}>Cancel review</button></section>}</>}
+  {note&&<p role="status">{note}</p>}
+ </details>;
+}
+
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');
@@ -231,6 +328,9 @@ export default function ChurchVolunteerSelf() {
   const [assignmentLocation,setAssignmentLocation]=useState('');
   const [assignmentDate,setAssignmentDate]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
+  const [batchPending,setBatchPending]=useState<VolunteerBatchCommand|null>(null),[batchUnavailable,setBatchUnavailable]=useState(false),[batchNotVerified,setBatchNotVerified]=useState(false);
+  const [batchChoices,setBatchChoices]=useState<Record<string,Response>>({}),[batchOpen,setBatchOpen]=useState(false),[batchReviewed,setBatchReviewed]=useState(false);
+  function restoreBatch(tenant:string){try{const saved=readVolunteerBatchReference(tenant);setBatchPending(saved);setBatchUnavailable(false);return !!saved;}catch{setBatchUnavailable(true);return true;}}
   const [recovery,setRecovery]=useState<Pending|null>(null),[recoveryUnavailable,setRecoveryUnavailable]=useState(false),[notVerified,setNotVerified]=useState(false);
   const [reviewRow,setReviewRow]=useState<Assignment|null>(null);
   const reviewRef=useRef<HTMLElement>(null);
@@ -249,11 +349,11 @@ export default function ChurchVolunteerSelf() {
     catch{setRecovery(command);return false;}
   }
   useEffect(()=>{
-    const tenant=getActiveTenantId();if(tenant&&restoreReference(tenant))setScope(tenant);
+    const tenant=getActiveTenantId();if(tenant){const original=restoreReference(tenant),batch=restoreBatch(tenant);if(original||batch)setScope(tenant);}
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setBrief(null);setAssignments(null);setScope('');setPending(null);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);setResult('');setError('Organization changed. Load assignments again.');
-      setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
+      setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');setBatchPending(null);setBatchUnavailable(false);setBatchNotVerified(false);setBatchChoices({});setBatchReviewed(false);setBatchOpen(false);
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -271,7 +371,7 @@ export default function ChurchVolunteerSelf() {
     const tenant=getActiveTenantId();
     if(!tenant)throw new Error('Sign in and select your organization first.');
     if(scope&&scope!==tenant){setResult('');setPending(null);setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');}
-    setScope(tenant);if(!pending||scope!==tenant)restoreReference(tenant,scope!==tenant||!recovery);
+    setScope(tenant);if(!pending||scope!==tenant)restoreReference(tenant,scope!==tenant||!recovery);restoreBatch(tenant);setBatchChoices({});setBatchReviewed(false);setBatchOpen(false);
     const result=await request<{assignments:Assignment[]}>(tenant,'');
     if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
     setAssignments(result.assignments);
@@ -394,12 +494,25 @@ export default function ChurchVolunteerSelf() {
     catch{setRecoveryUnavailable(true);setError('Could not clear the local response reference.');}
   }
   function startReview(row:Assignment,response:Response,trigger:HTMLButtonElement){
-    if(busy.current||pending||recovery||recoveryUnavailable||getActiveTenantId()!==scope)return;
+    if(busy.current||pending||recovery||recoveryUnavailable||batchPending||batchUnavailable||batchOpen||getActiveTenantId()!==scope)return;
     setResult('');setError('');setBrief(null);setBriefChecked(false);
     reviewTrigger.current=trigger;setReviewRow(row);
     setPending({coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response,requestId:crypto.randomUUID()});
   }
-  const responseLocked=!!pending||!!recovery||recoveryUnavailable;
+  async function finishBatch(command:VolunteerBatchCommand,recoverOnly=false){
+    if(getActiveTenantId()!==scope||!scope)return;
+    if(!recoverOnly){try{saveVolunteerBatchReference(scope,command);setBatchPending(command);}catch{setBatchUnavailable(true);throw Error('Could not preserve the original batch reference. No response was sent.');}}
+    let value:unknown;try{value=await request<unknown>(scope,recoverOnly?'/batch-response-receipts/'+encodeURIComponent(command.batchId):'/respond-batch',recoverOnly?undefined:command);}catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status))setBatchNotVerified(true);throw e;}
+    const verified=exactVolunteerBatchReceipt(value,command);if(!verified)throw Error('The exact batch could not be verified. Check its original saved result before acting again.');
+    clearVolunteerBatchReference(scope,command);setBatchPending(null);setBatchNotVerified(false);setBatchOpen(false);setBatchChoices({});setBatchReviewed(false);
+    setResult('Original batch recorded: '+command.responses.filter(r=>r.response==='accept').length+' accepted, '+command.responses.filter(r=>r.response==='decline').length+' declined. Historical response receipt '+verified.receiptId+'.');
+    try{await reload();}catch{setAssignments(null);throw Error('The original batch was verified, but current assignments could not be refreshed.');}
+  }
+  function submitBatch(){if(!batchReviewed||batchPending||batchUnavailable||recovery||pending||!assignments)return;
+    const responses=assignments.filter(r=>batchChoices[r.coverageId]).map(r=>({coverageId:r.coverageId,coverageVersion:r.coverageVersion,serviceVersion:r.serviceVersion,response:batchChoices[r.coverageId],requestId:crypto.randomUUID()}));
+    if(responses.length<2||responses.length>12||responses.length!==Object.keys(batchChoices).length)return;
+    void run(()=>finishBatch({batchId:crypto.randomUUID(),confirmed:true,responses}));}
+  const responseLocked=!!pending||!!recovery||recoveryUnavailable||!!batchPending||batchUnavailable||batchOpen;
   const locations=[...new Set((assignments??[]).map(row=>row.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const dates=assignmentDates(assignments??[]);
   const visibleAssignments=assignments?.filter(row=>assignmentMatches(row,assignmentView,assignmentLocation,assignmentDate));
@@ -439,6 +552,8 @@ export default function ChurchVolunteerSelf() {
       {(notVerified||recoveryUnavailable)&&<button type="button" style={{minHeight:44}} disabled={working||!assignments} onClick={discardLocalReference}>Clear local response reference after checking schedule</button>}
     </section>}
 
+    {(batchPending||batchUnavailable)&&<section aria-label="Original batch recovery" style={{padding:12,border:'1px solid currentColor',marginBlock:8}}><h2>Original response batch awaiting verification</h2><p>Check the original saved result only. No assignment response is automatically sent again.</p>{batchPending&&<button type="button" disabled={working} onClick={()=>void run(()=>finishBatch(batchPending,true))}>Check original saved batch</button>}{batchUnavailable&&<p>The local batch reference could not be read. Review your schedule and ask the coordinator to verify before taking another response action.</p>}{batchPending&&batchNotVerified&&<button type="button" disabled={working||!assignments} onClick={()=>{if(!scope||getActiveTenantId()!==scope||!window.confirm('Have you reloaded and reviewed the current assignments? This clears only the original local batch reference, not the saved staffing records.'))return;try{clearVolunteerBatchReference(scope,batchPending);setBatchPending(null);setBatchNotVerified(false);setBatchOpen(false);}catch{setBatchUnavailable(true);}}}>Clear local batch reference after reviewing schedule</button>}</section>}
+    {assignments&&assignments.length>=2&&!pending&&!recovery&&!recoveryUnavailable&&!batchPending&&!batchUnavailable&&<section aria-label="Review multiple assignments" style={{padding:12,border:'1px solid currentColor',marginBlock:8}}><button type="button" disabled={working} onClick={()=>{setBatchOpen(!batchOpen);setBatchChoices({});setBatchReviewed(false);}}>{batchOpen?'Cancel multiple assignment review':'Review several assignments together'}</button>{batchOpen&&<><p>Choose a response separately for each exact assignment. Leave others unchanged. All selected responses commit together only if every current scheduling check passes.</p>{assignments.map(row=><fieldset key={row.coverageId} disabled={working} style={{minWidth:0}}><legend>{row.service}: {row.role}</legend><p>{row.date} at {row.time} / {row.location}</p><label>Response for {row.role}<select value={batchChoices[row.coverageId]??''} disabled={!batchChoices[row.coverageId]&&Object.keys(batchChoices).length>=12} onChange={e=>{const choice=e.target.value;setBatchChoices(prev=>{const next={...prev};if(choice==='accept'||choice==='decline')next[row.coverageId]=choice;else delete next[row.coverageId];return next;});setBatchReviewed(false);}}><option value="">Leave unchanged</option>{row.status==='assigned'&&<option value="accept">Accept</option>}<option value="decline">Decline and reopen role</option></select></label></fieldset>)}<label><input type="checkbox" checked={batchReviewed} disabled={working||Object.keys(batchChoices).length<2} onChange={e=>setBatchReviewed(e.target.checked)}/> I reviewed each selected assignment date, location and response. Declines release the selected roles.</label><button type="button" disabled={working||!batchReviewed||Object.keys(batchChoices).length<2} onClick={submitBatch}>Save selected assignment responses</button></>}</section>}
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
     {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation||assignmentDate)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
       <legend>Find my assignments</legend>
@@ -485,8 +600,8 @@ export default function ChurchVolunteerSelf() {
         {brief.acknowledgment&&<RolePreparationDesk key={scope+':'+brief.briefId} tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion} briefId={brief.briefId} managerView={false} disabled={working||responseLocked}/>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
-      <button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
-      <MyReplacementRequest key={row.coverageId+":"+row.coverageVersion} assignment={row} disabled={working||!!pending}/>
+      <button type="button" disabled={working||responseLocked} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
+      <MyReplacementRequest key={row.coverageId+":"+row.coverageVersion} assignment={row} disabled={working||responseLocked}/>
       {responseReview(row)}
     </article>)}
     {pending&&reviewRow&&!visibleAssignments?.some(row=>exactReviewAssignment(row,pending))&&responseReview(reviewRow)}

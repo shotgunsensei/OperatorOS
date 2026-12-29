@@ -320,7 +320,7 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const changed=author&&evidence?await replacements(db,actor.tenantId,r):[];
         const result={...(appealDisposition?{appealDisposition}:{}),...(recusals.length?{recusals}:{}),...(changed.length?{investigatorReplacements:changed.map(({sourceDigest:_source,...d})=>d)}:{}),...(writable&&author&&r.investigator_id&&r.investigator_id!==actor.userId&&r.reviewer_id?{canReplaceInvestigator:true as const}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id,
           ...(r.reviewer_id===actor.userId&&!r.resolved_at&&await officer(db,actor.tenantId,actor.userId)&&await activeUnit(db,actor.tenantId,r.unit_id,false)?{canRecuse:true as const}:{}),
-          canAdd:writable&&(author||investigator),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
+          canAdd:writable&&(author||investigator),...(writable&&investigator&&r.reviewer_id&&!author?{canFieldRound:true as const}:{}),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
         const prior=links.incoming&&matchesSuccessor(r,links.incoming)?await issue(db,actor.tenantId,links.incoming.priorIssueId,'plain'):null;
@@ -436,6 +436,45 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         return {id,unitId:r.unit_id,revision:receipt.returnedRevision,reviewerRecused:true as const};
       });
     },
+    fieldRound(actor:PropertyActor,entries:{issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string}[],recover=false){
+      return managed(actor,async db=>{
+        if(!await officer(db,actor.tenantId,actor.userId))throw noManager();
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.issueId)).size!==entries.length||
+          new Set(entries.map(e=>e.evidenceId)).size!==entries.length||new Set(entries.map(e=>e.sourceRef.toLowerCase())).size!==entries.length)throw conflict();
+        const locked=new Map<string,Row>(),historyById=new Map<string,Evidence[]>(),retained=new Map<string,Evidence>();
+        for(const entry of [...entries].sort((a,b)=>a.issueId.localeCompare(b.issueId))){
+          const r=await issue(db,actor.tenantId,entry.issueId,'write');
+          if(!r||r.investigator_id!==actor.userId||r.author_id===actor.userId||!r.reviewer_id||r.unit_id!==entry.unitId)throw missing();
+          if(r.resolved_at)throw conflict();
+          const before=await history(db,actor.tenantId,r.issue_id),prior=before.find(e=>e.evidence_id===entry.evidenceId);
+          if(prior){
+            // Reconstruct the exact pre-observation digest; no inference from a newer case or different observation.
+            if(prior.author_id!==actor.userId||prior.kind!==entry.kind||prior.source_ref!==entry.sourceRef||prior.notes!==entry.notes||
+               r.revision!==entry.revision+1||before.at(-1)?.evidence_id!==prior.evidence_id||
+               digest({...r,revision:entry.revision},before.slice(0,-1))!==entry.digest)throw conflict();
+            retained.set(r.issue_id,prior);
+          }else if(r.revision!==entry.revision||before.length>=50||digest(r,before)!==entry.digest)throw conflict();
+          locked.set(r.issue_id,r);historyById.set(r.issue_id,before);
+        }
+        for(const unitId of [...new Set(entries.map(e=>e.unitId))].sort())await unit(db,actor.tenantId,unitId);
+        for(const r of locked.values())if(!r.reviewer_id||!await reviewerEligible(db,actor.tenantId,r,r.reviewer_id))throw conflict();
+        const receipt=(r:Row,e:Evidence)=>({issueId:r.issue_id,unitId:r.unit_id,revision:r.revision,evidenceId:e.evidence_id,order:e.ordinal,kind:e.kind,sourceRef:e.source_ref,notes:e.notes});
+        if(retained.size||recover){
+          if(retained.size!==entries.length)throw conflict();
+          return {created:false,receipts:entries.map(e=>receipt(locked.get(e.issueId)!,retained.get(e.issueId)!))};
+        }
+        const receipts=[];
+        for(const entry of entries){
+          const r=locked.get(entry.issueId)!,before=historyById.get(entry.issueId)!;
+          const inserted=await db.query<Evidence>(`INSERT INTO hoa_internal_issue_evidence(tenant_id,issue_id,evidence_id,author_id,ordinal,kind,source_ref,notes)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${evidenceFields}`,[actor.tenantId,r.issue_id,entry.evidenceId,actor.userId,before.length+1,entry.kind,entry.sourceRef,entry.notes]);
+          const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 AND revision=$3 RETURNING ${fields}`,[actor.tenantId,r.issue_id,entry.revision]);
+          if(updated.rows.length!==1)throw conflict();
+          receipts.push(receipt(updated.rows[0],inserted.rows[0]));
+        }
+        return {created:true,receipts};
+      });
+    },
     addEvidence(actor:PropertyActor,id:string,key:string,input:{kind:Evidence['kind'];sourceRef:string;notes:string;revision?:number}){
       return managed(actor,async db=>{
         const r=await issue(db,actor.tenantId,id,'write');
@@ -485,6 +524,41 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           ON CONFLICT(id) DO NOTHING RETURNING id`,[appealKey(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,appealKind,JSON.stringify(marker)]);
         if(inserted.rowCount!==1)throw conflict();
         return {issue:full(updated.rows[0],records),appealDisposition:marker};
+      });
+    },
+    reviewRound(actor:PropertyActor,entries:{issueId:string;unitId:string;revision:number;digest:string;outcome:NonNullable<Row['outcome']>;reason:string}[],recover=false){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.issueId)).size!==entries.length)throw conflict();
+        const locked=new Map<string,Row>();
+        for(const entry of [...entries].sort((a,b)=>a.issueId.localeCompare(b.issueId))){
+          const r=await issue(db,actor.tenantId,entry.issueId,'write');
+          if(!r||r.reviewer_id!==actor.userId||r.unit_id!==entry.unitId)throw missing();
+          if(r.revision!==entry.revision)throw conflict();locked.set(r.issue_id,r);
+        }
+        for(const unitId of [...new Set(entries.map(e=>e.unitId))].sort())await unit(db,actor.tenantId,unitId);
+        for(const entry of entries){
+          const r=locked.get(entry.issueId)!,records=await history(db,actor.tenantId,r.issue_id);
+          if(!await reviewerEligible(db,actor.tenantId,r,actor.userId)||digest(r,records)!==entry.digest||
+            !records.length||records.some(e=>e.kind==='appeal_record')||
+            (entry.outcome==='cure_recorded'&&!records.some(e=>e.kind==='cure_check')))throw conflict();
+          if(r.resolved_at&&(r.outcome!==entry.outcome||r.resolution_reason!==entry.reason||
+            r.resolution_hash!==hash([entry.digest,entry.outcome,entry.reason])))throw conflict();
+        }
+        const prior=entries.filter(entry=>!!locked.get(entry.issueId)!.resolved_at);
+        const receipt=(r:Row)=>({issueId:r.issue_id,unitId:r.unit_id,revision:r.revision,outcome:r.outcome,resolutionHash:r.resolution_hash,resolvedAt:r.resolved_at});
+        if(prior.length||recover){
+          if(prior.length!==entries.length)throw conflict();
+          const first=locked.get(entries[0].issueId)!.resolved_at!;
+          if([...locked.values()].some(r=>r.resolved_at?.getTime()!==first.getTime()))throw conflict();
+          return {created:false,receipts:entries.map(e=>receipt(locked.get(e.issueId)!))};
+        }
+        const receipts=[];
+        for(const entry of entries){
+          const result=await db.query<Row>(`UPDATE hoa_internal_issues SET outcome=$3,resolution_reason=$4,resolution_hash=$5,resolved_at=now()
+            WHERE tenant_id=$1 AND issue_id=$2 AND resolved_at IS NULL RETURNING ${fields}`,[actor.tenantId,entry.issueId,entry.outcome,entry.reason,hash([entry.digest,entry.outcome,entry.reason])]);
+          if(result.rows.length!==1)throw conflict();receipts.push(receipt(result.rows[0]));
+        }
+        return {created:true,receipts};
       });
     },
     resolve(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Row['outcome']>,reason:string){

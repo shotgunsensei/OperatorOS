@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput,type FoodCateringWithdrawalInput} from '@/lib/auth';
 import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
 import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
@@ -81,6 +81,31 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       if(r.id!==command||r.inquiryId!==id||r.reason!==reason||r.reference!==reference||r.serviceAt!==serviceAt||r.headcount!==headcount)throw Error('Original inquiry disposition could not be confirmed.');
     },async()=>{await open(id);await reload();});
   }
+  function reviseInquiry(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected||selected.quote||selected.closure||disabled)return;
+    try{
+      const form=new FormData(event.currentTarget),{id,reference,serviceAt,headcount}=selected.inquiry;
+      const replacement={reference:val(form,'reference').toUpperCase(),serviceAt:utc(val(form,'serviceAt')),headcount:whole(val(form,'headcount'),1,5000)};
+      if(!/^[A-Z0-9][A-Z0-9-]{1,39}$/.test(replacement.reference)||replacement.reference===reference)throw Error('Use a distinct new internal reference.');
+      if(replacement.serviceAt===serviceAt&&replacement.headcount===headcount)throw Error('Change the service time or headcount.');
+      if(form.get('confirmed')!=='on')return;
+      const command=crypto.randomUUID(),replacementId=crypto.randomUUID(),input={original:{reference,serviceAt,headcount},replacement,replacementId,confirmed:true as const};
+      save(async()=>{const out=await api.reviseCateringInquiry(tenant,id,command,input);
+        if(out.closure.id!==command||out.closure.inquiryId!==id||out.closure.reason!=='inquiry_revised'||out.closure.replacementId!==replacementId||
+          out.replacement.id!==replacementId||out.replacement.reference!==replacement.reference||out.replacement.serviceAt!==replacement.serviceAt||out.replacement.headcount!==replacement.headcount)throw Error('Exact replacement inquiry could not be confirmed.');
+      },async()=>{await open(replacementId);await reload();});
+    }catch(e){setError(e instanceof Error?e.message:'Check the replacement inquiry fields.');}
+  }
+  function withdrawQuote(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected?.quote||selected.withdrawal||disabled)return;
+    const form=new FormData(event.currentTarget),reason=val(form,'reason') as FoodCateringWithdrawalInput['reason'];
+    if(!['customer_withdrew','service_changed','capacity_unavailable','quote_not_proceeding'].includes(reason)||form.get('confirmed')!=='on')return;
+    const id=selected.inquiry.id,quote=selected.quote,command=crypto.randomUUID();
+    const input:FoodCateringWithdrawalInput={expectedSubtotalCents:quote.subtotalCents,expectedApprovedAt:quote.approvedAt,reason,confirmedNoCommitment:true};
+    save(async()=>{const r=await api.withdrawCateringQuote(tenant,id,quote.requestId,command,input);
+      if(r.commandId!==command||r.inquiryId!==id||r.quoteId!==quote.requestId||r.expectedSubtotalCents!==quote.subtotalCents||r.expectedApprovedAt!==quote.approvedAt||r.reason!==reason)throw Error('Exact quote withdrawal could not be confirmed.');
+    },async()=>{await open(id);await reload();});
+  }
   function approve(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!selected||selected.closure||disabled)return;
     try{
@@ -111,13 +136,22 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload())}>{page?'Refresh inquiries':'Load inquiries'}</button>
     {page?.entries.length===0&&<p>No private catering inquiries yet.</p>}
     {page?.entries.map(entry=><button key={entry.id} type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(entry.id))}>
-      {entry.reference} · {entry.closed?'Closed inquiry':entry.approved?'Approved quote':'Inquiry'}
+      {entry.reference} · {entry.closed?'Closed inquiry':entry.withdrawn?'Withdrawn quote':entry.approved?'Approved quote':'Inquiry'}
     </button>)}
     {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload(page.nextCursor??undefined))}>Older inquiries</button>}
     {selected&&<article key={selected.inquiry.id} style={panel}>
       <h3>{selected.inquiry.reference}</h3>
       <p>{selected.inquiry.headcount} guests · Service {time(selected.inquiry.serviceAt)}</p>
-      {selected.closure&&<section aria-label="Closed catering inquiry"><h4>Closed without quote</h4><p>{closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p></section>}
+      {selected.closure&&<section aria-label="Closed catering inquiry"><h4>{selected.closure.reason==='inquiry_revised'?'Superseded inquiry':'Closed without quote'}</h4><p>{selected.closure.reason==='inquiry_revised'?'Revised service details':closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p>{selected.closure.replacementId&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(selected.closure!.replacementId!))}>Open exact replacement inquiry</button>}</section>}
+      {!selected.quote&&!selected.closure&&<details><summary>Revise service date or guest count</summary>
+        <form aria-label="Replace unquoted catering inquiry" style={panel} onSubmit={reviseInquiry}>
+          <p>Keep the original inquiry as an immutable record and open a replacement ready for quoting. Nothing is booked or communicated.</p>
+          <label style={label}>New internal reference<input style={field} name="reference" required maxLength={40} disabled={disabled}/></label>
+          <label style={label}>Revised service date (UTC)<input style={field} name="serviceAt" type="datetime-local" required defaultValue={selected.inquiry.serviceAt.slice(0,16)} disabled={disabled}/></label>
+          <label style={label}>Revised headcount<input style={field} name="headcount" required inputMode="numeric" defaultValue={selected.inquiry.headcount} disabled={disabled}/></label>
+          <label><input name="confirmed" required type="checkbox" disabled={disabled}/> Replace this exact inquiry without a quote.</label>
+          <button style={button} disabled={disabled}>Record revised catering inquiry</button>
+        </form></details>}
       {!selected.quote&&!selected.closure&&<details><summary>Close unquoted inquiry</summary><form aria-label="Close unquoted inquiry" style={panel} onSubmit={closeInquiry}>
         <p>Close this exact inquiry without creating a quote or booking. No message, payment, or refund is sent.</p>
         <label style={label}>Reason<select style={field} name="reason" required disabled={disabled}><option value="">Select reason</option>{Object.entries(closeReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
@@ -138,8 +172,18 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <label><input name="approve" type="checkbox" required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
         <button style={button} disabled={disabled}>Approve quote and freeze prep brief</button>
       </form>}
-      {selected.quote&&<section aria-label="Approved catering quote">
+      {selected.quote&&selected.withdrawal&&<section aria-label="Withdrawn catering quote" style={panel}><h4>Quote withdrawn internally</h4>
+        <p>Original quote {selected.quote.requestId} - {money(selected.quote.subtotalCents)} - approved {time(selected.quote.approvedAt)} remains retained. Withdrawal recorded {time(selected.withdrawal.recordedAt)}.</p>
+        <p>Do not issue this quote or prepare it. Previously printed or sent copies are not recalled, and no refund or cancellation message was sent.</p></section>}
+      {selected.quote&&!selected.withdrawal&&<section aria-label="Approved catering quote">
         <h4>Approved catering quote</h4>
+        <details><summary>Withdraw an uncommitted quote</summary><form aria-label="Withdraw uncommitted catering quote" style={panel} onSubmit={withdrawQuote}>
+          <p>Only before downstream acceptance, cost, deposit planning or prep work. The original approved amount is retained. This does not cancel an external reservation, refund, or notify anyone.</p>
+          <label style={label}>Withdrawal reason<select style={field} name="reason" required disabled={disabled}><option value="">Choose reason</option><option value="customer_withdrew">Customer withdrew</option><option value="service_changed">Service details changed</option><option value="capacity_unavailable">Capacity unavailable</option><option value="quote_not_proceeding">Not proceeding</option></select></label>
+          <label><input type="checkbox" name="confirmed" required disabled={disabled}/> I confirm no external commitment or payment was received, and no prep work should proceed.</label>
+          <button style={button} disabled={disabled}>Record internal quote withdrawal</button>
+        </form></details>
+
         <FoodTruckCateringQuoteDocument key={JSON.stringify([selected.inquiry,selected.quote])} tenant={tenant} source={selected} disabled={disabled}/>
         {selected.costPlanAvailable&&<FoodTruckCateringCostPlan key={'cost-'+selected.quote.requestId} tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
         {selected.depositPlanAvailable&&<FoodTruckCateringDepositPlan key={'deposit-'+selected.quote.requestId} tenant={tenant}

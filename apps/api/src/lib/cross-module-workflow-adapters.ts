@@ -617,6 +617,44 @@ async function recordCallTradeFlowLinkage(
   return { disposition, appliedSourceVersion, linkageNoteId };
 }
 
+/**
+ * One native support ticket per exact call and destination. Serialize across
+ * analysis revisions and actors, and use the retained original fabric relation
+ * rather than attempting to identify a customer by name or mutable ticket text.
+ */
+async function existingCallSupportTicket(context:FabricDeliveryContext,destination:'pulsedesk_ticket'|'techdeck_ticket'):Promise<FabricAdapterResult|null>{
+  const type=destination==='pulsedesk_ticket'?'pulsedesk_request':'techdeck_ticket';
+  const workflow=destination==='pulsedesk_ticket'?'callcommand.analysis_to_pulsedesk':'callcommand.analysis_to_techdeck';
+  await context.executor.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-ticket:'+context.tenantId+':'+context.aggregateId+':'+type},0))`);
+  const rows=await context.executor.execute(sql`
+    SELECT d.resource_id,d.status,d.archived_at
+    FROM shared_resource_links l
+    JOIN shared_resource_references s ON s.tenant_id=l.tenant_id AND s.id=l.source_reference_id
+    JOIN shared_resource_references d ON d.tenant_id=l.tenant_id AND d.id=l.destination_reference_id
+    JOIN shared_workflow_runs r ON r.tenant_id=l.tenant_id AND r.id=l.workflow_run_id
+    JOIN shared_domain_events e ON e.tenant_id=l.tenant_id AND e.id=l.event_id AND e.workflow_run_id=r.id
+    WHERE l.tenant_id=${context.tenantId} AND l.relationship='call_generated_ticket'
+      AND s.module_id=${context.sourceModuleId} AND s.resource_type='callcommand_call' AND s.resource_id=${context.aggregateId}
+      AND d.module_id=${context.destinationModuleId} AND d.resource_type=${type}
+      AND r.source_module_id=s.module_id AND r.destination_module_id=d.module_id AND r.source_reference_id=s.id AND r.destination_reference_id=d.id
+      AND r.workflow_key=${workflow} AND r.status='completed'
+      AND e.aggregate_id=${context.aggregateId} AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
+    LIMIT 2`);
+  if(rows.rows.length>1)fabricError('FABRIC_DESTINATION_CONFLICT','More than one original linked ticket exists. Review the existing tickets before creating work.');
+  const prior=rows.rows[0];
+  if(!prior)return null;
+  const id=String(prior.resource_id);
+  const native=destination==='pulsedesk_ticket'?
+    await context.executor.execute(sql`SELECT id,archived_at AS removed FROM pulsedesk_requests WHERE tenant_id=${context.tenantId} AND id=${id} FOR UPDATE`):
+    await context.executor.execute(sql`SELECT id,deleted_at AS removed FROM techdeck_tickets WHERE tenant_id=${context.tenantId} AND id=${id} FOR UPDATE`);
+  if(prior.status!=='active'||prior.archived_at||native.rows.length!==1||native.rows[0].removed)
+    fabricError('FABRIC_DESTINATION_ARCHIVED','The original linked support ticket is unavailable or archived. Review that record before creating more work.');
+  return {summary:'The existing '+(destination==='pulsedesk_ticket'?'PulseDesk request':'TechDeck ticket')+' is already linked to this call. No duplicate was created; technician edits are unchanged.',
+    references:[{resourceKind:'ticket',resourceType:type,resourceId:id,
+      deepLink:'/modules/'+(destination==='pulsedesk_ticket'?'pulsedesk':'techdeck')+'/tickets/'+id,relationship:'call_generated_ticket',
+      metadata:destination==='pulsedesk_ticket'?{operationsOnlyApproved:true,disposition:'already_linked'}:{disposition:'already_linked'}}]};
+}
+
 async function callAnalysisToDestination(
   context: FabricDeliveryContext,
   allowedDestinations: readonly CallWorkflowDestination[],
@@ -743,6 +781,7 @@ async function callAnalysisToDestination(
         'PulseDesk handoff requires confirmation that the call summary is operations-only and contains no patient or clinical data',
       );
     }
+    const existing=await existingCallSupportTicket(context,destinationType);if(existing)return existing;
     const sequence = await context.executor.execute(sql`
       INSERT INTO pulsedesk_request_sequences(tenant_id,last_number) VALUES (${context.tenantId},1)
       ON CONFLICT (tenant_id) DO UPDATE SET last_number=pulsedesk_request_sequences.last_number+1,updated_at=NOW()
@@ -758,6 +797,7 @@ async function callAnalysisToDestination(
     return { summary: 'Created a PulseDesk operations request from the reviewed call', references: [{ resourceKind: 'ticket', resourceType: 'pulsedesk_request', resourceId: id, deepLink: `/modules/pulsedesk/tickets/${id}`, relationship: 'call_generated_ticket', metadata: { operationsOnlyApproved: true } }] };
   }
   if (destinationType === 'techdeck_ticket') {
+    const existing=await existingCallSupportTicket(context,destinationType);if(existing)return existing;
     const sequence = await context.executor.execute(sql`
       INSERT INTO techdeck_ticket_sequences(tenant_id,last_number) VALUES (${context.tenantId},1)
       ON CONFLICT (tenant_id) DO UPDATE SET last_number=techdeck_ticket_sequences.last_number+1,updated_at=NOW()

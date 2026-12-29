@@ -1,3 +1,12 @@
+import {registerTradeFlowKitExecutionHandoff} from './tradeflowkit-execution-handoff.js';
+import {registerTradeFlowKitJobRevenueDesk} from './tradeflowkit-job-revenue-desk.js';
+import {registerTradeFlowKitMyWork} from './tradeflowkit-my-work-routes.js';
+import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
+import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup-outcome-routes.js';
+import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
+import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
+import {registerTradeFlowKitFieldStart} from './tradeflowkit-field-start.js';
+import {registerTradeFlowKitDispatchRoutes} from './tradeflowkit-dispatch-routes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -477,6 +486,15 @@ async function audit(executor: Executor, input: {
 }
 
 export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<void> {
+  registerTradeFlowKitDispatchRoutes(app);
+  registerTradeFlowKitDispatchDay(app);
+  registerTradeFlowKitCloseoutRoutes(app);
+  registerTradeFlowKitFieldStart(app);
+  registerTradeFlowKitQuoteFollowupRoutes(app);
+  registerTradeFlowKitFollowupOutcomeRoutes(app);
+  registerTradeFlowKitMyWork(app);
+  registerTradeFlowKitJobRevenueDesk(app);
+  registerTradeFlowKitExecutionHandoff(app);
   app.get('/v1/modules/tradeflowkit/operations', { preHandler: [...readGuards] }, async (request, reply) => {
     let query;
     try { query = pageQuery(request.query); } catch (error) { if (inputFailure(reply, error)) return; throw error; }

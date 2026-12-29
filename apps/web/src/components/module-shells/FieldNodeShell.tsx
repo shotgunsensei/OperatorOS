@@ -22,13 +22,16 @@ export default function FieldNodeShell() {
       </header>
       <div className={styles.status} role="status">
         <LockKeyhole size={21} aria-hidden="true" />
-        <div><strong>Remote management is not connected yet</strong><p>Devices appear here only after an approved pairing service verifies ownership for your organization.</p></div>
+        <div><strong>This workspace has not verified remote management</strong><p>Check the registered portal status before treating any device as paired or connected. No appliance state is confirmed on this screen.</p></div>
       </div>
       <div className={styles.facts}>
         <article><ShieldCheck size={21} aria-hidden="true" /><h2>Free with your account</h2><p>The FieldNode application is available to free and paid OperatorOS accounts.</p></article>
         <article><LockKeyhole size={21} aria-hidden="true" /><h2>Ownership comes first</h2><p>A paid plan or software license does not replace device pairing and access grants.</p></article>
         <article><MonitorCog size={21} aria-hidden="true" /><h2>Keep local access</h2><p>Continue using your appliance&apos;s local console while remote pairing is unavailable.</p></article>
       </div>
+      <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage/device-status">Check registered device status <ArrowUpRight size={17} aria-hidden="true" /></Link>
+      <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage/device-status/attention">Review devices needing attention <ArrowUpRight size={17} aria-hidden="true" /></Link>
+      <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage">Open verified pairing and management <ArrowUpRight size={17} aria-hidden="true" /></Link>
       <Link className={styles.introduction} href={introduction}>About FieldNode and hardware purchasing <ArrowUpRight size={17} aria-hidden="true" /></Link>
     </section>
   );

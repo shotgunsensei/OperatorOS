@@ -67,7 +67,7 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
     assert.equal(restricted.statusCode,200,restricted.body);
@@ -299,6 +299,34 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal((await call('PUT',changePath+'/evidence/'+randomUUID(),replacement,{kind:'cure_check',sourceRef:'REPLACEMENT-CURE',notes:'The replacement officer observed the corrected issue.'})).statusCode,201);
     const newBasis=(await call('GET',changePath,reviewer)).json().current;
     assert.equal((await call('PUT',changePath+'/resolve',reviewer,{revision:newBasis.revision,digest:newBasis.digest,outcome:'cure_recorded',reason:'Independent review confirmed actual cure.',internalOnlyConfirmed:true})).statusCode,200);
+    const newRound='/'+randomUUID();
+    assert.equal((await call('PUT',newRound,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',newRound+'/route',manager,route)).statusCode,200);
+    const roundPaths=['/'+directly.id,newRound],roundRows=[];
+    for(const path of roundPaths){const read=(await call('GET',path,alternate)).json();assert.equal(read.canFieldRound,true);roundRows.push(read.current);}
+    const entries=roundRows.map((row,i)=>({issueId:row.id,unitId:row.unitId,revision:row.revision,digest:row.digest,evidenceId:randomUUID(),kind:i===0?'observation':'cure_check',sourceRef:'FIELD-ROUND-'+i,notes:'Separately observed physical issue '+i}));
+    const round={entries,eachObservedConfirmed:true},roundPath='/field-observation-round';
+    assert.equal((await call('PUT',roundPath,manager,round)).statusCode,404);
+    assert.equal((await call('PUT',roundPath,reviewer,round)).statusCode,404);
+    assert.equal((await call('POST',roundPath+'/recover',alternate,round)).statusCode,409);
+    assert.equal((await call('PUT',roundPath,alternate,{...round,entries:[entries[0],{...entries[1],digest:'0'.repeat(64)}]})).statusCode,409);
+    for(const path of roundPaths)assert.equal((await call('GET',path,alternate)).json().current.evidence.length,0);
+    const savedRound=await Promise.all([call('PUT',roundPath,alternate,round),call('PUT',roundPath,alternate,round)]);
+    assert.deepEqual(savedRound.map(r=>r.statusCode).sort(),[200,201],savedRound.map(r=>r.body).join('\n'));
+    assert.deepEqual(savedRound[0].json(),savedRound[1].json());assert.deepEqual((await call('POST',roundPath+'/recover',alternate,round)).json(),savedRound[0].json());
+    const reviewRows=[];
+    for(const path of roundPaths){const reviewed=(await call('GET',path,reviewer)).json();assert.equal(reviewed.canResolve,true);assert.equal(reviewed.current.outcome,null);assert.equal(reviewed.current.evidence.length,1);reviewRows.push(reviewed.current);}
+    const reviewedEntries=reviewRows.map((r,i)=>({issueId:r.id,unitId:r.unitId,revision:r.revision,digest:r.digest,outcome:i===0?'insufficient_evidence':'cure_recorded',reason:'Separate independent review '+i}));
+    const reviewRound={entries:reviewedEntries,eachIndependentlyReviewed:true},reviewPath='/independent-review-round';
+    assert.equal((await call('PUT',reviewPath,alternate,reviewRound)).statusCode,404);
+    assert.equal((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).statusCode,409);
+    assert.equal((await call('PUT',reviewPath,reviewer,{...reviewRound,entries:[{...reviewedEntries[0],outcome:'cure_recorded'},reviewedEntries[1]]})).statusCode,409);
+    for(const path of roundPaths)assert.equal((await call('GET',path,reviewer)).json().current.outcome,null);
+    const settled=await Promise.all([call('PUT',reviewPath,reviewer,reviewRound),call('PUT',reviewPath,reviewer,reviewRound)]);
+    assert.deepEqual(settled.map(r=>r.statusCode).sort(),[200,201],settled.map(r=>r.body).join('\n'));assert.deepEqual(settled[0].json(),settled[1].json());
+    assert.deepEqual((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).json(),settled[0].json());
+    for(const [i,path] of roundPaths.entries()){const result=(await call('GET',path,reviewer)).json();assert.equal(result.current.outcome,reviewedEntries[i].outcome);assert.equal(result.current.evidence.length,1);}
+
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();

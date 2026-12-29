@@ -37,6 +37,7 @@ type VerificationView={label:string;detail:string;send:boolean;check:boolean;exp
  * time can only make a challenge unusable, not assert delivery or approval. */
 export function transferVerificationView(value:TargetVerification,now=Date.now()):VerificationView {
   const view=(label:string,detail:string,send=false,check=false,expiresAt:number|null=null,good=false)=>({label,detail,send,check,expiresAt,good});
+  if(value.kind==='external'&&value.status==='archived')return view('Retired','This destination is not eligible for future transfers. Historical verification is retained.');
   if(value.kind!=='external'||value.status!=='active')return view('No SMS verification','Only active external phone destinations use SMS verification.');
   const v=value.verification;
   if(v?.status==='verified')return view('Verified','The provider previously confirmed this saved destination.',false,false,null,true);

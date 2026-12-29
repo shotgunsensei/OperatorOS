@@ -83,7 +83,7 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     assert.equal(complete.alias,null);
     assert.ok(complete.acknowledgedAt);
     assert.ok(complete.completedAt);
-    const anonymous=check(await intake({...details,reference:'VC-G7H8J9',alias:'',contact:'opted-out'}),201);
+    const anonymous=check(await intake({...details,reference:'VC-G7H8J9',alias:'',contact:'opted-out',visitDate:new Date(Date.now()-2*86400000).toISOString().slice(0,10),due:new Date(Date.now()+86400000).toISOString().slice(0,10)}),201);
     const route='/'+anonymous.id+'/reassign';
     const transfer={expectedVersion:anonymous.version,expectedOwnerUserId:assignee.id,nextOwnerUserId:other.id,
       requestId:randomUUID(),reason:'owner-unavailable',confirmed:true};
@@ -146,7 +146,25 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     check(await api(assignee,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:reopened.version}),200);
     assert.deepEqual(check(await api(owner,handoff+'?requestId='+savedHandoff.requestId),200).receipt,savedHandoff);
     assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===savedHandoff.id),false);
+    const priorDue=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    const duePath='/coordinator/'+anonymous.id+'/due-date',due=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+    const revise={expectedVersion:priorDue.version,expectedOwnerUserId:assignee.id,expectedDue:priorDue.due,due,
+      requestId:randomUUID(),reason:'staffing-capacity',confirmed:true};
+    check(await api(assignee,duePath,revise),403);
+    check(await api(outsider,duePath,revise),403);
+    check(await api(owner,duePath,{...revise,expectedVersion:priorDue.version-1}),409);
+    check(await api(owner,duePath,{...revise,due:'2000-01-01'}),409);
+    const dueReceipt=check(await api(owner,duePath,revise),201).receipt;
+    assert.equal(dueReceipt.previousDue,priorDue.due);assert.equal(dueReceipt.due,due);
+    assert.deepEqual(check(await api(owner,duePath+'?requestId='+revise.requestId),200).receipt,dueReceipt);
+    assert.deepEqual(check(await api(owner,duePath,revise),200).receipt,dueReceipt);
+    check(await api(owner,duePath,{...revise,reason:'planning-correction'}),409);
+    check(await api(assignee,duePath+'?requestId='+revise.requestId),403);
+    assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===dueReceipt.id),false);
     const assigned=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(assigned.due,due);assert.equal(assigned.version,priorDue.version+1);
+    assert.equal(assigned.acknowledgedAt,priorDue.acknowledgedAt);assert.equal(assigned.contact,priorDue.contact);
+    assert.equal(assigned.reference,priorDue.reference);assert.equal(assigned.status,priorDue.status);
     const blockPath='/'+anonymous.id+'/blocker',resolvePath='/coordinator/'+anonymous.id+'/resolve-blocker';
     const block={expectedVersion:assigned.version,requestId:randomUUID(),reason:'internal-material-unavailable',confirmed:true};
     check(await api(other,blockPath,block),404);
@@ -221,6 +239,31 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     assert.deepEqual(check(await api(owner,'/coordinator'+movedEndpoint+'?requestId='+managerCommand.requestId),200),managerResult);
     check(await api(other,movedEndpoint),404);assert.equal(check(await api(other),200).tasks.find((r:any)=>r.id===reassignable.id).contact,'opted-out');
     assert.deepEqual(check(await api(owner,'/coordinator'+movedEndpoint,managerCommand),200),managerResult);
+    const batchPath='/coordinator/intake-batch';
+    const batchPlan={ownerUserId:other.id,visitDate:'2027-12-05',due:'2027-12-06',references:['VC-BAT001','VC-BAT002'],adultReferencesReviewed:true};
+    check(await api(assignee,batchPath+'/review',batchPlan),403);
+    check(await api(outsider,batchPath+'/review',batchPlan),403);
+    check(await api(owner,batchPath+'/review',{...batchPlan,ownerUserId:inactive.id}),404);
+    check(await api(owner,batchPath+'/review',{...batchPlan,references:['VC-BAT001','vc-bat001']}),400);
+    check(await api(owner,batchPath+'/review',{...batchPlan,alias:'not accepted'}),400);
+    check(await api(owner,batchPath+'/review',{...batchPlan,references:['VC-A1B2C3','VC-BAT002']}),409);
+    const bulkReview=check(await api(owner,batchPath+'/review',batchPlan),200);
+    assert.deepEqual(bulkReview.facts.references,batchPlan.references);assert.doesNotMatch(JSON.stringify(bulkReview),/@|Original alias|Synthetic/);
+    const bulkCommand={plan:batchPlan,digest:bulkReview.digest,requestId:randomUUID(),confirmed:true};
+    check(await api(owner,batchPath+'/confirm',{...bulkCommand,digest:'0'.repeat(64)}),409);
+    const batches=await Promise.all([api(owner,batchPath+'/confirm',bulkCommand),api(owner,batchPath+'/confirm',bulkCommand)]);
+    const bulk=check(batches[0],200);assert.deepEqual(check(batches[1],200),bulk);
+    assert.equal(bulk.intakes.length,2);assert.equal(new Set(bulk.intakes.map((r:any)=>r.id)).size,2);
+    check(await api(owner,batchPath+'/confirm',{...bulkCommand,requestId:randomUUID()}),409);
+    const owned=check(await api(other),200).tasks.filter((r:any)=>bulk.intakes.some((i:any)=>i.id===r.id));
+    assert.equal(owned.length,2);for(const row of owned){assert.equal(row.status,'assigned');assert.equal(row.alias,'');assert.equal(row.contact,'not-recorded');assert.equal(row.due,batchPlan.due);}
+    assert.ok(!check(await api(assignee),200).tasks.some((row:any)=>bulk.intakes.some((r:any)=>r.id===row.id)));
+    check(await api(assignee,'/'+bulk.intakes[0].id+'/action',{action:'acknowledge',expectedVersion:1}),404);
+    const batchAck=check(await api(other,'/'+bulk.intakes[0].id+'/action',{action:'acknowledge',expectedVersion:1}),200).task;
+    assert.equal(batchAck.status,'acknowledged');
+    const batchDone=check(await api(other,'/'+bulk.intakes[0].id+'/action',{action:'complete',expectedVersion:batchAck.version}),200).task;
+    assert.equal(batchDone.status,'completed');
+
 
   } finally {
     await app.close();

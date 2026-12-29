@@ -1168,6 +1168,24 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await status.getByPlaceholder('Public summary').fill('Public Phase 26 service status.');
     await status.getByRole('button', { name: 'Publish page' }).click();
     await expect(status).toContainText(statusTitle, { timeout: 30_000 });
+    await status.getByRole('button',{name:'Manage exact status page: '+statusTitle}).click();
+    const work=status.getByRole('region',{name:'Exact service status work'});
+    await work.getByRole('button',{name:'Load exact status page work'}).click();
+    await expect(work.getByText(statusTitle+' - Public page')).toBeVisible();
+    await work.getByText('Add a real service component',{exact:true}).click();
+    await work.getByLabel('Component name').fill('Synthetic help desk');
+    await work.getByLabel('Component description').fill('Synthetic service component for the signed test.');
+    await work.getByLabel('Actual initial status').selectOption('maintenance');
+    await work.getByLabel('I verified this component and approve this public record.').check();
+    await work.getByRole('button',{name:'Add observed component'}).click();
+    await expect(work.getByText('Exact component record confirmed.')).toBeVisible();
+    const statusForm=work.locator('form').filter({has:page.getByLabel('Observed status for Synthetic help desk')});
+    await statusForm.getByLabel('Observed status for Synthetic help desk').selectOption('degraded');
+    await statusForm.getByLabel('I verified the actual status and approve this public change.').check();
+    await statusForm.getByRole('button',{name:'Save observed status'}).click();
+    await expect(work.getByText('Exact current component status confirmed: degraded.',{exact:false})).toBeVisible();
+    await expect(work.getByText('Synthetic help desk: degraded',{exact:true})).toBeVisible();
+
 
     literal = await openLiteralRoute('/api-tokens', ['techdeck-api-tokens']);
     const tokens = page.locator('#techdeck-api-tokens');

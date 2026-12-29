@@ -12,7 +12,7 @@ type Fields=Record<string,string|number|boolean|null>;
 type Evidence={id:string;title:string;data:Fields};
 type Review={id:string;status:'returned'|'accepted'|'reopened';attempt:number;reviewNote:string;afterReference:string;reviewedAt:string};
 type Handoff={id:string;recordedAt:string;oldAssigneeId:string;newAssigneeId:string;reason:string};
-type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReassign?:boolean;needsFreshProof?:boolean;reopenAcceptanceId?:string|null;reviewHistory?:Review[];handoffs?:Handoff[]};
+type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReportBlocker?:boolean;canResolveBlocker?:boolean;canReassign?:boolean;needsFreshProof?:boolean;reopenAcceptanceId?:string|null;reviewHistory?:Review[];handoffs?:Handoff[]};
 type Team={id:string;name:string};
 type Intake={title:string;location:string;trade:string;assigneeId:string;beforeEvidenceId:string;instructions:string;requestId:string};
 const trades=['Electrical','Plumbing','HVAC','Drywall','Paint','Trim','Flooring','General'];
@@ -308,6 +308,21 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
               {team.filter(person=>person.id!==row.data.assigneeId).map(person=><option key={person.id} value={person.id}>{workerLabel(person)}</option>)}</select></label>
             <label>Why this assignment is changing <textarea name="reason" minLength={4} maxLength={750} disabled={working||intakePending||changePending} required/></label>
             <button style={buttonStyles.secondary} disabled={working||intakePending||changePending} type="submit">Confirm exact new assignment</button>
+          </form>
+        </details>}
+        {row.data.openBlockerId&&<div style={{...desk,overflowWrap:'anywhere'}}><strong>Work blocked - manager action needed</strong><p>{String(row.data.blockerReason)}</p>
+          <small>Work stays assigned and cannot be submitted as complete until the exact blocker is resolved.</small></div>}
+        {!row.data.openBlockerId&&row.data.lastBlockerResolutionId&&<p>Last blocker resolved: {String(row.data.blockerResolution)}</p>}
+        {canWrite&&row.canReportBlocker&&<details><summary>Report work blocked</summary>
+          <form key={row.version} style={form} onSubmit={e=>void save(e,row,f=>({action:'report_blocker',expectedVersion:row.version,reason:val(f,'blocker')}),'Punch work blocked. A manager must resolve it before submission.')}>
+            <label>What is preventing this work? <textarea name="blocker" minLength={4} maxLength={750} required disabled={working||intakePending||changePending}/></label>
+            <button style={buttonStyles.secondary} type="submit" disabled={working||intakePending||changePending}>Report exact work blocker</button>
+          </form>
+        </details>}
+        {canWrite&&row.canResolveBlocker&&<details><summary>Resolve reported work blocker</summary>
+          <form key={row.version} style={form} onSubmit={e=>void save(e,row,f=>({action:'resolve_blocker',expectedVersion:row.version,expectedBlockerId:String(row.data.openBlockerId),reason:val(f,'resolution')}),'Work blocker resolved. The worker must still submit separate after-work evidence.')}>
+            <label>How was the blocker actually resolved? <textarea name="resolution" minLength={4} maxLength={750} required disabled={working||intakePending||changePending}/></label>
+            <button style={buttonStyles.primary} type="submit" disabled={working||intakePending||changePending}>Resolve exact work blocker</button>
           </form>
         </details>}
         {row.status==='accepted'&&<p>Accepted notes: {String(row.data.acceptance)}</p>}

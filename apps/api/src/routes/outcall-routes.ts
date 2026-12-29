@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
 import {
   requireTenantModuleAccess,
@@ -520,6 +521,11 @@ registerSharedWebhookHandler(OUTCALL_SMS_WEBHOOK, async (event) => {
   const provider=await outCallReadyState();
   if(provider.name!=='test') assertOutCallDestinationAllowed(unprotect(String(row.phone_ciphertext)));
   await db.transaction(async (tx) => {
+    // Serialize a newly accepted callback with profile edits. The earlier
+    // trigger read is not authority to use a profile that has since been removed.
+    const profile=await tx.execute(sql`SELECT id FROM outcall_profiles
+      WHERE tenant_id=${event.tenantId} AND user_id=${userId} AND id=${String(row.profile_id)} AND active=TRUE AND deleted_at IS NULL FOR SHARE`);
+    if(!profile.rows[0])throw Object.assign(new Error('OutCall profile is unavailable'),{code:'OUTCALL_PROFILE_NOT_FOUND'});
     const created = await tx.execute(sql`
       INSERT INTO outcall_call_requests (
         tenant_id,user_id,profile_id,destination_fingerprint,destination_masked,
@@ -650,6 +656,104 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     if(!call)return reply.code(404).send({error:'Original callback not found',code:'OUTCALL_CALL_NOT_FOUND'});
     return {call,replayed:true};
   });
+
+  // Outstanding work is not limited to the most recent 100 history records.
+  // The exact owner can find old schedules and uncertain deliveries without a provider call.
+  app.get('/v1/modules/outcall/calls/work-queue',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request);
+    if(Object.keys(request.query as object).length)return reply.code(400).send({code:'OUTCALL_QUEUE_INVALID',error:'The queue uses your current signed owner scope.'});
+    const result=await db.execute(sql`
+      SELECT c.id,c.status,c.scheduled_at,c.started_at,c.updated_at,c.failure_code,p.name AS current_profile_name
+      FROM outcall_call_requests c LEFT JOIN outcall_profiles p
+        ON p.id=c.profile_id AND p.tenant_id=c.tenant_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
+      WHERE c.tenant_id=${tenantId} AND c.user_id=${userId}
+        AND (c.status IN ('scheduled','processing') OR c.failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN')
+      ORDER BY CASE WHEN c.failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' THEN 0 WHEN c.status='processing' THEN 1 ELSE 2 END,
+        c.scheduled_at,c.id LIMIT 101
+    `);
+    const checkedAt=new Date().toISOString();
+    const rows=result.rows.slice(0,100).map(raw=>{
+      const r=camel(raw as Row);
+      const category=r.failureCode==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':r.status==='processing'?'processing':
+        Date.parse(String(r.scheduledAt))<=Date.parse(checkedAt)?'due':'upcoming';
+      return {id:r.id,status:r.status,category,scheduledAt:r.scheduledAt,startedAt:r.startedAt??null,updatedAt:r.updatedAt,
+        currentProfileName:r.currentProfileName??null};
+    });
+    return {tenantId,userId,checkedAt,rows,hasMore:result.rows.length>100,providerContacted:false};
+  });
+
+  // Owner-only current delivery evidence. This is a read of retained platform state, never a provider probe.
+  app.get('/v1/modules/outcall/calls/:id/outcome', {preHandler:readGuards}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)
+      return reply.code(400).send({code:'OUTCALL_OUTCOME_INVALID',error:'Choose an exact saved call request.'});
+    const result=await db.execute(sql`
+      SELECT id,status,provider,scheduled_at,started_at,completed_at,canceled_at,updated_at,failure_code
+      FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} LIMIT 1
+    `);
+    if(!result.rows[0])return reply.code(404).send({code:'OUTCALL_CALL_NOT_FOUND',error:'Call not found'});
+    const r=camel(result.rows[0] as Row);
+    const category=r.failureCode==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':
+      r.status==='scheduled'?'scheduled':r.status==='processing'?'processing':r.status==='canceled'&&r.canceledAt?'canceled':
+      r.status==='completed'&&r.completedAt&&r.provider==='test'?'test_completed':r.status==='completed'&&r.completedAt&&r.provider==='twilio'?'service_completed':
+      r.status==='failed'&&['OUTCALL_ACCESS_REVOKED','OUTCALL_CALL_CONFIGURATION_INVALID','OUTCALL_PROVIDER_NOT_READY','OUTCALL_DESTINATION_INTEGRITY_FAILED'].includes(r.failureCode)?'setup_failed':
+      r.status==='failed'?'failed':'unconfirmed';
+    // Include the exact owner for asynchronous UI scope validation. No destination, SID, key, profile or raw error code.
+    return {tenantId,userId,call:{id:r.id,status:r.status,category,scheduledAt:r.scheduledAt,startedAt:r.startedAt??null,
+      completedAt:r.completedAt??null,canceledAt:r.canceledAt??null,updatedAt:r.updatedAt},checkedAt:new Date().toISOString(),providerContacted:false};
+  });
+
+  // Optional personal delivery observation, separate from retained carrier
+  // status, queue resolution, credits and provider events. No device action.
+  const observationType='owner_delivery_observation';
+  const choices=z.enum(['received_personally','not_received','unsure']);
+  const observedCategory=z.enum(['service_completed','unconfirmed','failed']);
+  const stamp=z.string().max(45).refine(v=>Number.isFinite(Date.parse(v))&&(/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?$/.test(v)||z.string().datetime({offset:true}).safeParse(v).success));
+  const observed=z.object({choice:choices,observedCategory,observedUpdatedAt:stamp,confirmed:z.literal(true)}).strict();
+  const observationRow=observed.omit({confirmed:true}).strict();
+  function exactTimestamp(v:unknown){const wire=v instanceof Date?v.toISOString():v;return stamp.safeParse(wire).success?String(wire):null;}
+  function observedAt(v:unknown){const d=v instanceof Date?v:typeof v==='string'?new Date(v):null;return d&&Number.isFinite(d.getTime())?d.toISOString():null;}
+  async function observation(request:FastifyRequest,reply:FastifyReply,write:boolean){
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    const input=write?observed.safeParse(request.body):null;
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length||input&&!input.success)
+      return reply.code(400).send({code:'OUTCALL_OBSERVATION_INVALID',error:'Review the exact callback and confirm a personal observation.'});
+    const result=await db.transaction(async tx=>{
+      const selected=await tx.execute(sql`SELECT id,status,provider,source,started_at,completed_at,updated_at,failure_code FROM outcall_call_requests
+        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} FOR UPDATE`);
+      if(selected.rows.length!==1)return {state:'missing' as const};
+      const row=selected.rows[0] as Row,updatedAt=exactTimestamp(row.updated_at);
+      const category=row.failure_code==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':row.status==='completed'&&row.completed_at?'service_completed':row.status==='failed'&&!['OUTCALL_ACCESS_REVOKED','OUTCALL_CALL_CONFIGURATION_INVALID','OUTCALL_PROVIDER_NOT_READY','OUTCALL_DESTINATION_INTEGRITY_FAILED'].includes(row.failure_code)?'failed':null;
+      const eligible=!!updatedAt&&row.provider==='twilio'&&row.source!=='test'&&!!row.started_at&&['processing','completed','failed'].includes(row.status)&&category!==null;
+      const currentCategory=eligible?category:null;
+      const base={tenantId,userId,callId:id,currentCategory,currentUpdatedAt:updatedAt,providerContacted:false as const};
+      const events=await tx.execute(sql`SELECT id,safe_payload,created_at AT TIME ZONE current_setting('TimeZone') AS created_at,provider_event_id FROM outcall_events
+        WHERE tenant_id=${tenantId} AND call_request_id=${id} AND event_type=${observationType} LIMIT 2`);
+      if(events.rows.length>1||!updatedAt)return {state:'changed' as const};
+      if(events.rows.length){
+        const event=events.rows[0] as Row,v=observationRow.safeParse(event.safe_payload),recordedAt=observedAt(event.created_at);
+        if(event.provider_event_id!==null||!v.success||!recordedAt||!z.string().uuid().safeParse(event.id).success)return {state:'changed' as const};
+        const previous=v.data,exact=currentCategory===previous.observedCategory&&updatedAt===previous.observedUpdatedAt;
+        if(input?.success&&(!exact||input.data.choice!==previous.choice||input.data.observedCategory!==previous.observedCategory||input.data.observedUpdatedAt!==previous.observedUpdatedAt))return {state:'changed' as const};
+        return {state:'ok' as const,body:{...base,canRecord:false,observation:{...previous,id:String(event.id),recordedAt,matchesCurrentEvidence:exact}}};
+      }
+      if(!input)return {state:'ok' as const,body:{...base,canRecord:eligible,observation:null}};
+      if(!input.success||!eligible||input.data.observedCategory!==currentCategory||input.data.observedUpdatedAt!==updatedAt)return {state:'changed' as const};
+      const data=observationRow.parse({choice:input.data.choice,observedCategory:input.data.observedCategory,observedUpdatedAt:input.data.observedUpdatedAt});
+      const inserted=await tx.execute(sql`INSERT INTO outcall_events(tenant_id,call_request_id,event_type,safe_payload) VALUES(${tenantId},${id},${observationType},${JSON.stringify(data)}::jsonb) RETURNING id,created_at AT TIME ZONE current_setting('TimeZone') AS created_at`);
+      const saved=inserted.rows[0] as Row,recordedAt=observedAt(saved.created_at);
+      if(!recordedAt)throw Error('Observation receipt timestamp unavailable.');
+      return {state:'ok' as const,body:{...base,canRecord:false,observation:{...data,id:String(saved.id),recordedAt,matchesCurrentEvidence:true}}};
+    });
+    if(result.state==='missing')return reply.code(404).send({code:'OUTCALL_CALL_NOT_FOUND',error:'Call not found'});
+    if(result.state==='changed')return reply.code(409).send({code:'OUTCALL_OBSERVATION_CHANGED',error:'Current callback evidence or observation changed. Reopen the saved request.'});
+    return result.body;
+  }
+  app.get('/v1/modules/outcall/calls/:id/owner-observation',{preHandler:readGuards},(req,reply)=>observation(req,reply,false));
+  app.post('/v1/modules/outcall/calls/:id/owner-observation',{preHandler:writeGuards,bodyLimit:1024},(req,reply)=>observation(req,reply,true));
 
   app.get('/v1/modules/outcall/calls/:id', { preHandler: readGuards }, async (request, reply) => {
     const { tenantId, userId } = context(request);
@@ -852,7 +956,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
         const profile = await tx.execute(sql`
           SELECT id FROM outcall_profiles
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${input.profileId}
-            AND active=TRUE AND deleted_at IS NULL LIMIT 1
+            AND active=TRUE AND deleted_at IS NULL LIMIT 1 FOR SHARE
         `);
         if (!profile.rows[0]) return { state: 'profile' as const };
         if(provider.name!=='test') assertOutCallDestinationAllowed(unprotect(String(current.phone_ciphertext)));
@@ -911,20 +1015,55 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     }
   });
 
+  app.get('/v1/modules/outcall/profiles/:id/edit-review',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)return reply.code(400).send({error:'Choose one exact profile.'});
+    const result=await db.transaction(async tx=>{
+      const [profile]=(await tx.execute(sql`SELECT id,name,message,voice,language,version,active FROM outcall_profiles
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL FOR SHARE`)).rows;
+      if(!profile)return null;
+      const pending=await tx.execute(sql`SELECT id,status,scheduled_at FROM outcall_call_requests
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
+       AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN')
+       ORDER BY scheduled_at,id LIMIT 21`);
+      const [triggers]=(await tx.execute(sql`SELECT count(*)::int AS total FROM outcall_triggers
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id} AND enabled=TRUE AND deleted_at IS NULL`)).rows;
+      return {tenantId,userId,profile:camel(profile as Row),outstanding:pending.rows.slice(0,20).map(row=>camel(row as Row)),hasMore:pending.rows.length>20,
+       linkedActiveTriggers:Number(triggers?.total??0),canEdit:profile.active===true&&!pending.rows.length,providerContacted:false};
+    });
+    if(!result)return reply.code(404).send({error:'Rescue profile not found',code:'OUTCALL_PROFILE_NOT_FOUND'});
+    return result;
+  });
+
   app.put('/v1/modules/outcall/profiles/:id', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = parseProfile(request.body);
       const { tenantId, userId } = context(request);
       const id = String((request.params as any).id);
-      const result = await db.execute(sql`
-        UPDATE outcall_profiles SET name=${input.name},message=${input.message},voice=${input.voice},
-          language=${input.language},version=version+1,updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL
-        RETURNING *
-      `);
-      if (!result.rows[0]) return reply.code(404).send({ error: 'Rescue profile not found', code: 'OUTCALL_PROFILE_NOT_FOUND' });
-      await activity(request, 'outcall_profile', id, 'profile.updated', 'OutCall rescue profile updated.');
-      return { profile: camel(result.rows[0] as Row) };
+      const body=request.body as {expectedVersion?:unknown;voice?:unknown;language?:unknown};
+      const expected=body.expectedVersion;
+      if(expected!==undefined&&(!Number.isSafeInteger(expected)||Number(expected)<1))return reply.code(400).send({error:'Review the exact current profile version.'});
+      const result=await db.transaction(async tx=>{
+        const [profile]=(await tx.execute(sql`SELECT id,version,voice,language FROM outcall_profiles
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND active=TRUE AND deleted_at IS NULL FOR UPDATE`)).rows;
+        if(!profile)return {state:'missing' as const};
+        if(expected!==undefined&&Number(profile.version)!==expected)return {state:'changed' as const};
+        const pending=await tx.execute(sql`SELECT id FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
+          AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN') LIMIT 1`);
+        if(pending.rows.length)return {state:'pending' as const};
+        const [saved]=(await tx.execute(sql`
+          UPDATE outcall_profiles SET name=${input.name},message=${input.message},voice=${body.voice===undefined?String(profile.voice):input.voice},
+            language=${body.language===undefined?String(profile.language):input.language},version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND version=${Number(profile.version)} AND active=TRUE AND deleted_at IS NULL RETURNING *
+        `)).rows;
+        return saved?{state:'saved' as const,profile:saved as Row}:{state:'changed' as const};
+      });
+      if(result.state==='missing')return reply.code(404).send({error:'Rescue profile not found',code:'OUTCALL_PROFILE_NOT_FOUND'});
+      if(result.state==='changed')return reply.code(409).send({error:'The profile changed. Review the current version.',code:'OUTCALL_PROFILE_CHANGED'});
+      if(result.state==='pending')return reply.code(409).send({error:'Review or cancel outstanding callback requests before changing this profile.',code:'OUTCALL_PROFILE_IN_USE'});
+      await activity(request,'outcall_profile',id,'profile.updated','OutCall rescue profile updated.');
+      return {profile:camel(result.profile),tenantId,userId};
     } catch (error) {
       if (validation(reply, error)) return;
       if (String((error as any)?.code) === '23505') {
@@ -938,10 +1077,13 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     const { tenantId, userId } = context(request);
     const id = String((request.params as any).id);
     const result = await db.transaction(async (tx) => {
+      const [owned]=(await tx.execute(sql`SELECT id FROM outcall_profiles WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id}
+        AND deleted_at IS NULL FOR UPDATE`)).rows;
+      if(!owned)return {state:'missing' as const};
       const pending = await tx.execute(sql`
         SELECT id FROM outcall_call_requests
         WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
-          AND status IN ('scheduled','processing') LIMIT 1
+          AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN') LIMIT 1
       `);
       if (pending.rows[0]) return { state: 'pending' as const };
       const profile = await tx.execute(sql`
@@ -1135,14 +1277,46 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     }
   });
 
+  // The exact detail screen reviews one current, owner-bound request. The
+  // token includes provider-start markers without revealing them to the client.
+  const cancellationSnapshot=(row:Row,tenantId:string,userId:string)=>{
+    const canCancel=row.status==='scheduled'&&!row.started_at&&!row.provider_call_sid&&row.failure_code!=='OUTCALL_PROVIDER_OUTCOME_UNKNOWN';
+    const facts={id:String(row.id),status:String(row.status),scheduledAt:new Date(row.scheduled_at).toISOString(),updatedAt:new Date(row.updated_at).toISOString(),
+      destinationMasked:String(row.destination_masked),profileId:String(row.profile_id),canceledAt:row.canceled_at?new Date(row.canceled_at).toISOString():null};
+    const token=createHash('sha256').update(JSON.stringify({tenantId,userId,...facts,startedAt:row.started_at??null,
+      providerCallSid:row.provider_call_sid??null,failureCode:row.failure_code??null})).digest('hex');
+    return {tenantId,userId,call:facts,canCancel,reviewToken:token,providerContacted:false};
+  };
+  app.get('/v1/modules/outcall/calls/:id/cancel-review',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)return reply.code(400).send({error:'Choose one exact request.'});
+    const result=await db.execute(sql`SELECT id,status,scheduled_at,updated_at,destination_masked,profile_id,canceled_at,started_at,provider_call_sid,failure_code
+      FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} LIMIT 1`);
+    if(!result.rows[0])return reply.code(404).send({error:'Call not found',code:'OUTCALL_CALL_NOT_FOUND'});
+    return cancellationSnapshot(result.rows[0] as Row,tenantId,userId);
+  });
+
   app.post('/v1/modules/outcall/calls/:id/cancel', { preHandler: writeGuards }, async (request, reply) => {
     const { tenantId, userId } = context(request);
     const id = String((request.params as any).id);
+    reply.header('Cache-Control','private, no-store');
+    const body=request.body as {reviewToken?:unknown;confirmedCancellation?:unknown}|undefined;
+    const reviewed=body!==undefined;
+    if(reviewed&&(!body||Object.keys(body).length!==2||typeof body.reviewToken!=='string'||!/^[a-f0-9]{64}$/.test(body.reviewToken)||body.confirmedCancellation!==true))
+      return reply.code(400).send({error:'Review the exact pending request before canceling.'});
     const result = await db.transaction(async (tx) => {
+      if(reviewed){
+        const current=await tx.execute(sql`SELECT id,status,scheduled_at,updated_at,destination_masked,profile_id,canceled_at,started_at,provider_call_sid,failure_code
+          FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} FOR UPDATE`);
+        if(!current.rows[0])return null;
+        const snapshot=cancellationSnapshot(current.rows[0] as Row,tenantId,userId);
+        if(!snapshot.canCancel||snapshot.reviewToken!==body?.reviewToken)return null;
+      }
       const call = await tx.execute(sql`
         UPDATE outcall_call_requests
         SET status='canceled',canceled_at=NOW(),updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND status='scheduled'
+        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND status='scheduled' AND started_at IS NULL AND provider_call_sid IS NULL AND failure_code IS DISTINCT FROM 'OUTCALL_PROVIDER_OUTCOME_UNKNOWN'
         RETURNING *
       `);
       if (!call.rows[0]) return null;
@@ -1159,7 +1333,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: 'Only a pending call can be canceled', code: 'OUTCALL_CANCEL_CONFLICT' });
     }
     await activity(request, 'outcall_call', id, 'call.canceled', 'Pending OutCall request canceled.');
-    return { call: camel(result) };
+    return reviewed?cancellationSnapshot(result,tenantId,userId):{ call: camel(result) };
   });
 
   app.post('/v1/modules/outcall/webhooks/twilio/voice/status', async (request, reply) => {

@@ -21,6 +21,11 @@ function dateOnly(){
 }
 const create=z.object({unitId:uuid,assetLabel:z.string().trim().min(2).max(100),
   checkScope:z.string().trim().min(8).max(1000),intervalDays:z.number().int().min(1).max(366),firstDue:dateOnly()}).strict();
+const cohort=z.object({unitId:uuid,plans:z.array(create.omit({unitId:true}).extend({id:uuid}).strict()).min(2).max(12),
+  separateSchedulesConfirmed:z.literal(true)}).strict().refine(value=>new Set(value.plans.map(plan=>plan.id)).size===value.plans.length&&
+    new Set(value.plans.map(plan=>JSON.stringify([plan.assetLabel,plan.checkScope,plan.intervalDays,plan.firstDue]))).size===value.plans.length);
+const fieldCohort=z.object({inspectionsPerformedConfirmed:z.literal(true),items:z.array(create.extend({id:uuid,dueOn:dateOnly(),observation:z.string().trim().min(8).max(1500)}).strict()).min(2).max(8)}).strict()
+  .refine(value=>new Set(value.items.map(item=>item.id)).size===value.items.length);
 const completion=z.object({observation:z.string().trim().min(8).max(1500)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
@@ -56,6 +61,16 @@ export function registerPropertyPreventiveRoutes(app:FastifyInstance,service=pro
   });
   app.get(base+'/:planId/completions',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.history(actor(request),path.parse(request.params).planId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/field-inspection-cohort',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const input=fieldCohort.parse(request.body);const result=await service.completeFieldCohort(actor(request),input.items);
+      return reply.code(result.created?201:200).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/schedule-cohort',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const input=cohort.parse(request.body);const result=await service.createCohort(actor(request),input.unitId,input.plans);
+      return reply.code(result.created?201:200).send(result);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:planId',write,async(request,reply)=>{

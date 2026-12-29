@@ -202,10 +202,37 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     assert.equal(expectStatus(await call(owner,'GET',triage+'/'+visit.id),200).receipts.length,1);
     assert.equal(expectStatus(await call(other,'GET',triage+'/'+visit.id),200).receipts.length,0);
     expectStatus(await call(staff,'GET',triage+'/'+visit.id),404);
+    const {action:_,...followFields}=plan;
+    const follow='/exception-desk/followthrough',take={...followFields,requestId:randomUUID(),followDue:new Date(Date.now()+86400000).toISOString().slice(0,10)};
+    expectStatus(await call(staff,'POST',follow,take),404);expectStatus(await call(other,'POST',follow,take),409);
+    const owned=expectStatus(await call(owner,'POST',follow,take),201);assert.equal(owned.sourceVersion,visit.version);assert.equal(owned.version,1);assert.equal(owned.status,'open');assert.equal(owned.ownedByMe,true);
+    assert.deepEqual(expectStatus(await call(owner,'POST',follow,take),200),owned);expectStatus(await call(owner,'POST',follow,{...take,requestId:randomUUID()}),409);
+    expectStatus(await call(staff,'GET',follow),404);assert.deepEqual(expectStatus(await call(other,'GET',follow),200).work,[]);
+    assert.equal(expectStatus(await call(owner,'GET',follow),200).work[0].id,owned.id);
     expectStatus(await patch(owner,visit,'passed',{result:'Confirmed completed on site'}),200);
+    const finish={action:'complete',expectedVersion:owned.version,outcome:'Reviewed actual internal attendance notes'};
+    expectStatus(await call(staff,'PATCH',follow+'/'+owned.id,finish),404);expectStatus(await call(other,'PATCH',follow+'/'+owned.id,finish),404);
+    const completed=expectStatus(await call(owner,'PATCH',follow+'/'+owned.id,finish),200);assert.equal(completed.status,'completed');assert.equal(completed.version,2);assert.equal(completed.outcome,finish.outcome);
+    assert.deepEqual(expectStatus(await call(owner,'PATCH',follow+'/'+owned.id,finish),200),completed);expectStatus(await call(owner,'PATCH',follow+'/'+owned.id,{...finish,outcome:'Different result'}),409);
+    const finalFollow=expectStatus(await call(owner,'GET',follow),200);assert.deepEqual(finalFollow.work,[]);assert.equal(finalFollow.history[0].id,owned.id);
+    assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:any)=>r.id===visit.id).status,'passed');
+
     assert.deepEqual(expectStatus(await call(owner,'GET',endpoint+'&kind=inspection'),200).rows,[]);
     expectStatus(await call(owner,'POST',triage,{...plan,requestId:randomUUID()}),409);
     assert.equal(expectStatus(await call(owner,'GET',triage),200).receipts[0].id,receipt.id);
+    const freshCapturePath=otherWorker.baseCorrection+'/'+otherWorker.c.id+'/capture-and-submit';
+    const capture={requestId:randomUUID(),expectedVersion:otherWorker.c.version,inspectionId:otherWorker.check.id,failureId:otherWorker.failure.id,title:'Actual fresh repair reference',category:'correction',observed:'2026-12-10',reference:'ACTUAL-REFERENCE-NEW',observation:'Recorded actual synthetic corrective work',confirmedActualReference:true};
+    expectStatus(await call(owner,'POST',freshCapturePath,capture),404);expectStatus(await call(staff,'POST',freshCapturePath,capture),404);expectStatus(await call(other,'POST',freshCapturePath,capture),404);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,expectedVersion:capture.expectedVersion+1}),409);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,observed:'2026-12-01'}),409);
+    assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>r.data.reference===capture.reference).length,0);
+    const actualCapture=expectStatus(await call(unassigned,'POST',freshCapturePath,capture),201).receipt;
+    assert.equal(actualCapture.status,'submitted');assert.equal(actualCapture.version,capture.expectedVersion+1);assert.equal(actualCapture.reference,capture.reference);assert.equal(actualCapture.evidenceVersion,1);
+    assert.deepEqual(expectStatus(await call(unassigned,'POST',freshCapturePath,capture),200).receipt,actualCapture);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,reference:'DIFFERENT-REFERENCE'}),409);
+    const savedCapture=expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>r.data.reference===capture.reference);assert.equal(savedCapture.length,1);assert.equal(savedCapture[0].id,actualCapture.evidenceId);assert.equal(savedCapture[0].kind,'inspection_evidence');
+    const readCapture=expectStatus(await call(unassigned,'GET',otherWorker.baseCorrection),200).records.find((r:any)=>r.id===otherWorker.c.id);assert.equal(readCapture.status,'submitted');assert.equal(readCapture.data.evidenceId,actualCapture.evidenceId);assert.equal(readCapture.data.privateFile,undefined);
+
 
 
   }finally{

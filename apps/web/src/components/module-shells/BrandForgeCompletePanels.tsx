@@ -1,5 +1,6 @@
 'use client';
 
+import BrandForgeTemplateWorkbench from './BrandForgeTemplateWorkbench';
 import React, { FormEvent, useState } from 'react';
 import {
   Activity,
@@ -180,7 +181,7 @@ export function BrandForgeCompletePanel({
   saving,
   mutate,
   canWrite,
-  canAdmin,
+  canAdmin,tenantId,onTemplateChanged,
 }: {
   tab: BrandForgeCompleteTab;
   data: Data;
@@ -188,12 +189,12 @@ export function BrandForgeCompletePanel({
   saving: boolean;
   mutate: Mutate;
   canWrite: boolean;
-  canAdmin: boolean;
+  canAdmin: boolean;tenantId?:string;onTemplateChanged?:(row:Data)=>void;
 }) {
   if (tab === 'offers') return <Offers data={data} saving={saving} mutate={mutate} canWrite={canWrite} />;
   if (tab === 'strategy')
     return <Workflows data={data} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />;
-  if (tab === 'templates') return <Templates data={data} saving={saving} mutate={mutate} canWrite={canWrite} />;
+  if (tab === 'templates') return <Templates data={data} saving={saving} mutate={mutate} canWrite={canWrite} tenantId={tenantId} onTemplateChanged={onTemplateChanged}/>;
   if (tab === 'integrations') return <Integrations data={data} saving={saving} mutate={mutate} canAdmin={canAdmin} />;
   if (tab === 'reports')
     return <Reports data={data} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />;
@@ -371,7 +372,7 @@ function Workflows({
   );
 }
 
-function Templates({ data, saving, mutate, canWrite }: { data: Data; saving: boolean; mutate: Mutate; canWrite: boolean }) {
+function Templates({ data, saving, mutate, canWrite,tenantId,onTemplateChanged }: { data: Data; saving: boolean; mutate: Mutate; canWrite: boolean;tenantId?:string;onTemplateChanged?:(row:Data)=>void }) {
   const [name, setName] = useState('');
   const [category, setCategory] = useState('campaign');
   const [content, setContent] = useState('');
@@ -415,6 +416,7 @@ function Templates({ data, saving, mutate, canWrite }: { data: Data; saving: boo
           Create template
         </button>
       </form>
+      {tenantId&&<BrandForgeTemplateWorkbench key={tenantId} tenantId={tenantId} rows={data.templates??[]} canWrite={canWrite} disabled={saving} onChanged={row=>onTemplateChanged?.(row)}/>}
       <Grid>
         {data.templates?.length ? (
           data.templates.map((item: Data) => (

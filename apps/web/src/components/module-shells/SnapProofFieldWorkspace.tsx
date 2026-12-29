@@ -10,12 +10,16 @@ import {
   queueSnapProofCapture,
   reconcileSnapProofCaptures,
   sameSnapProofCaptureScope,
+  exactSnapProofGuidePin, recoverableSnapProofGuidePin, prepareSnapProofGuideRecovery,
   type SnapProofCaptureScope,
 } from '@/lib/snapproof-offline-queue';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
-import { matchesSnapProofGuide } from './snapproof-guide-search';
+import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
+import {SnapProofReportReview} from './SnapProofReportReview';
+import {SnapProofShareReview} from './SnapProofShareReview';
+import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
   | 'customers'
@@ -258,7 +262,7 @@ export default function SnapProofFieldWorkspace({
       setHeldCaptures(queue.held);
       const canWrite = currentWrite.current;
       if (!canWrite || !navigator.onLine) return;
-      let receiptMismatch = false;
+      let receiptMismatch = false,guideChanged=false;
       const result = await reconcileSnapProofCaptures(binding.scope, async () => {
         if (!binding.current() || !currentWrite.current || !navigator.onLine) return false;
         // Catch a changed cookie/account in another tab as well as React state.
@@ -272,14 +276,19 @@ export default function SnapProofFieldWorkspace({
       }, async item => {
         const response = await moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
           ...item.payload,
+          ...(item.guideRecovery?{guideStep:item.guideRecovery.reviewed,guideRecovery:{originalGuide:item.guideRecovery.original,confirmed:true}}:{}),
           expectedCaptureIdentity: item.scope,
-        });
+        }).catch(reason=>{if(reason?.code==='SNAPPROOF_CAPTURE_GUIDE_CHANGED')guideChanged=true;throw reason;});
         const file = response?.file;
         // Both creation and idempotent replay return the stored evidence row.
         // Tenant authorization is server-side; the response omits tenantId.
         if (typeof file?.id !== 'string' || !file.id || typeof file.attachmentId !== 'string' || !file.attachmentId ||
           file.caseId !== item.jobId || file.createdByUserId !== binding.scope.userId ||
           file.clientMutationId !== item.id || file.clientMutationId !== item.payload.clientMutationId ||
+          (item.payload.guideStep&&!(item.guideRecovery?
+            (matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.reviewed)&&matchingCaptureGuide(file.privacyMetadata?.captureGuideRecovery,item.guideRecovery.original))||
+            (response.replayed===true&&matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.original)&&!file.privacyMetadata?.captureGuideRecovery):
+            matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.payload.guideStep)))||
           file.deletedAt !== null || typeof file.attachmentSha256 !== 'string' ||
           !/^[0-9a-f]{64}$/i.test(file.attachmentSha256)) {
           receiptMismatch = true;
@@ -290,7 +299,8 @@ export default function SnapProofFieldWorkspace({
       setQueued(result.remaining);
       setHeldCaptures(result.held);
       if (result.completed) { await load(); await loadDetail(); }
-      if (receiptMismatch && binding.current()) {
+      if(guideChanged&&binding.current())setError('A queued capture belongs to an earlier guide step. Its original file is held on this device and has not been relinked. Review the current job before a new capture.');
+      else if (receiptMismatch && binding.current()) {
         setError('Upload not confirmed. Your original capture is still saved on this device. Use Retry to check the same capture.');
       }
     } catch (reason) {
@@ -396,6 +406,10 @@ export default function SnapProofFieldWorkspace({
           saving={saving}
           mutate={mutate}
           canWrite={canWrite}
+          canManage={canManage}
+          bindCapture={bindCapture}
+          onOpenCapture={onOpenCapture}
+          onGuideComplete={async()=>{await load({keepWorkspace:true});await loadDetail();}}
         />
       )}{' '}
       {tab === 'capture' && (
@@ -407,6 +421,7 @@ export default function SnapProofFieldWorkspace({
           onSelect={onSelectJob}
           saving={saving}
           bindCapture={bindCapture}
+          bindDownload={(jobId)=>{const binding=bindCapture();return ()=>Boolean(binding?.current()&&reportView.current.tab==='capture'&&reportView.current.selectedJobId===jobId);}}
           reconcile={reconcile}
           mutate={mutate}
           canWrite={canWrite && Boolean(captureScope)}
@@ -414,6 +429,7 @@ export default function SnapProofFieldWorkspace({
       )}{' '}
       {tab === 'work' && (
         <Work
+          key={`${captureScope?.tenantId??''}:${captureScope?.userId??''}:${selectedJobId??''}`}
           jobs={jobs}
           detail={detail}
           selectedJobId={selectedJobId}
@@ -421,6 +437,8 @@ export default function SnapProofFieldWorkspace({
           saving={saving}
           mutate={mutate}
           canWrite={canWrite}
+          canManage={canManage}
+          bindCapture={bindCapture}
         />
       )}{' '}
       {tab === 'costs' && (
@@ -444,6 +462,7 @@ export default function SnapProofFieldWorkspace({
           mutate={(task) => void mutate(task, { keepWorkspace: true })}
           onOpenCapture={onOpenCapture && captureScope ? (id) => { if (bindCapture()?.current()) onOpenCapture(id); } : undefined}
           canWrite={canWrite}
+          canManage={canManage}
         />
       )}{' '}
       {tab === 'team' && <Team rows={team} />} {tab === 'activity' && <Activity rows={events} />}{' '}
@@ -477,9 +496,10 @@ export default function SnapProofFieldWorkspace({
           detail={detail}
           exports={exports}
           saving={saving}
-          mutate={mutate}
+          mutate={(task)=>void mutate(task,{keepWorkspace:true})}
           setLastShare={setLastShare}
           canWrite={canWrite}
+          canManage={canManage}
           selectedReportId={selectedReportId}
         />
       )}
@@ -716,7 +736,7 @@ function Jobs({
   onSelect,
   saving,
   mutate,
-  canWrite,
+  canWrite,canManage,bindCapture,onOpenCapture,onGuideComplete,
 }: {
   customers: Row[];
   jobs: Row[];
@@ -727,6 +747,7 @@ function Jobs({
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
+  canManage:boolean;bindCapture:()=>CaptureBinding|null;onOpenCapture?:(id:string)=>void;onGuideComplete:()=>Promise<void>;
 }) {
   const [title, setTitle] = useState('');
   const [customerId, setCustomer] = useState('');
@@ -816,7 +837,7 @@ function Jobs({
             </button>
           ))}
         </div>
-        {selected ? (
+        {selected&&selected.id===selectedJobId ? (
           <article style={card}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
               <div>
@@ -848,6 +869,7 @@ function Jobs({
                 <Status value={selected.proofStatus} />
               </span>
             </div>
+            {canManage&&canWrite&&selected.templateId&&['draft','in_progress','completed'].includes(selected.status)&&<GuideCloseout key={selected.id} job={selected} saving={saving} bindCapture={bindCapture} onOpenCapture={onOpenCapture} onComplete={onGuideComplete}/>}
             {canWrite && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 15 }}>
               {selected.status === 'draft' && (
                 <button
@@ -870,7 +892,7 @@ function Jobs({
                     )
                   }
                 >
-                  Mark field work complete
+                  {canManage&&selected.templateId?'Mark work complete without guide review':'Mark field work complete'}
                 </button>
               )}
               {selected.status === 'completed' && (
@@ -905,6 +927,50 @@ function Jobs({
   );
 }
 
+type GuideReadinessView={jobId:string;version:number;jobStatus:string;proofStatus:string;templateId:string;templateVersion:number;templateName:string;steps:{stepKey:string;label:string;cleanCount:number;otherCount:number}[];missing:number;reviewDigest:string;canComplete:boolean};
+type GuideCompletionIntent={commandId:string;expectedVersion:number;reviewDigest:string;confirmed:true;expectedActorId:string;expectedTenantId:string};
+function GuideCloseout({job,saving,bindCapture,onOpenCapture,onComplete}:{job:Row;saving:boolean;bindCapture:()=>CaptureBinding|null;onOpenCapture?:(id:string)=>void;onComplete:()=>Promise<void>}){
+ const {user,captureIdentity}=useAuth(),[review,setReview]=useState<GuideReadinessView|null>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ const scope=JSON.stringify([job.id,job.version,job.templateId,user?.id,getActiveTenantId()]),latest=useRef(scope);latest.current=scope;
+ const intent=useRef<GuideCompletionIntent|null>(null),mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ useEffect(()=>{const clear=()=>{setReview(null);setChecked(false);setNotice('');intent.current=null;};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ const visible=(binding:CaptureBinding,identity:()=>boolean)=>mounted.current&&binding.current()&&identity()&&latest.current===scope&&document.visibilityState==='visible'&&navigator.onLine;
+ async function open(){
+  const binding=bindCapture();if(!user||!binding?.current()||busy||saving||intent.current||!navigator.onLine)return;
+  const identity=captureIdentity(user);setBusy(true);setReview(null);setChecked(false);setNotice('');
+  try{const v=await moduleShellApi.snapproofos.guideReadiness(job.id) as GuideReadinessView;
+   if(!visible(binding,identity))return;
+   if(v.jobId!==job.id||v.version!==job.version||v.templateId!==job.templateId||!Number.isSafeInteger(v.templateVersion)||!Array.isArray(v.steps)||v.steps.length<1||v.steps.length>40||new Set(v.steps.map(x=>x.stepKey)).size!==v.steps.length||v.steps.some(x=>typeof x.label!=='string'||!Number.isSafeInteger(x.cleanCount)||x.cleanCount<0||!Number.isSafeInteger(x.otherCount)||x.otherCount<0)||v.missing!==v.steps.filter(x=>x.cleanCount===0).length||!/^[a-f0-9]{64}$/.test(v.reviewDigest)||typeof v.canComplete!=='boolean'||v.canComplete&&(v.missing!==0||v.jobStatus!=='in_progress'||!['draft','collecting'].includes(v.proofStatus)))throw Error();
+   setReview(v);
+  }catch{if(visible(binding,identity))setNotice('Current guide review unavailable. Reload the exact job before completing work.');}finally{if(mounted.current)setBusy(false);}
+ }
+ async function complete(recover=false){
+  const binding=bindCapture();if(!user||!binding?.current()||busy||saving||!navigator.onLine)return;
+  if(!recover){if(!review?.canComplete||!checked||intent.current)return;intent.current={commandId:crypto.randomUUID(),expectedVersion:review.version,reviewDigest:review.reviewDigest,confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};}
+  const p=intent.current;if(!p||p.expectedActorId!==binding.scope.userId||p.expectedTenantId!==binding.scope.tenantId)return;
+  const identity=captureIdentity(user);setBusy(true);setNotice('');setChecked(false);
+  try{const r=await moduleShellApi.snapproofos.completeReviewedGuide(job.id,p);
+   if(!visible(binding,identity))return;
+   if(r.jobId!==job.id||r.commandId!==p.commandId||r.expectedVersion!==p.expectedVersion||r.completedVersion!==p.expectedVersion+1||r.reviewDigest!==p.reviewDigest||typeof r.receiptId!=='string'||r.currentStatus!=='completed')throw Error();
+   intent.current=null;setReview(null);setNotice('Reviewed field work marked complete. Proof review and approval remain separate.');await onComplete();
+  }catch(reason){if(visible(binding,identity)){if((reason as Row)?.code==='SNAPPROOF_GUIDE_REVIEW_CHANGED'){intent.current=null;setReview(null);setNotice('Current job or evidence changed. Reopen guide review before completing.');}else setNotice('Completion not confirmed. Recover the same reviewed command before another action.');}}finally{if(mounted.current)setBusy(false);}
+ }
+ return <section aria-label="Reviewed guide closeout" style={{...card,display:'grid',gap:8,marginTop:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <h4 style={{margin:0}}>Reviewed guide closeout</h4><p>Check captured files for this exact attached guide. Clean scanning is not verification of the work itself. Only mark field work complete after personally reviewing the actual work and evidence.</p>
+  <button type="button" style={{...quiet,minHeight:44}} disabled={busy||saving||!!intent.current} onClick={()=>void open()}>Review current capture coverage</button>
+  {review&&<><strong>{review.templateName} · revision {review.templateVersion}</strong><p>{review.missing} of {review.steps.length} steps have no linked clean-scanned file. No proof approval is inferred.</p>
+   {review.steps.map(x=><div key={x.stepKey} style={{...card,padding:8}}><strong>{x.label}</strong><div>{x.cleanCount} clean-scanned linked files · {x.otherCount} other linked files</div></div>)}
+   {review.missing>0&&onOpenCapture&&<button type="button" style={{...quiet,minHeight:44}} disabled={busy||saving} onClick={()=>{if(bindCapture()?.current())onOpenCapture(job.id);}}>Open exact job in Mobile Capture</button>}
+   {review.canComplete&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> I personally reviewed the actual work and recorded evidence for all listed steps.</label><button type="button" style={{...button,minHeight:44}} disabled={!checked||busy||saving||!!intent.current} onClick={()=>void complete()}>Mark reviewed field work complete</button></>}
+  </>}
+  {intent.current&&!busy&&<button type="button" style={quiet} disabled={saving} onClick={()=>void complete(true)}>Recover exact guide completion</button>}{notice&&<p role="status">{notice}</p>}
+ </section>;
+}
+type CaptureStep={key:string;label:string;guidance:string};
+type CaptureGuidePin={templateId:string;templateVersion:number;stepKey:string;stepDigest:string};
+const captureStepDigest=async(step:CaptureStep)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),x=>x.toString(16).padStart(2,'0')).join('');
+const matchingCaptureGuide=(actual:unknown,expected:unknown)=>{const a=actual as CaptureGuidePin,e=expected as CaptureGuidePin;return !!a&&!!e&&a.templateId===e.templateId&&a.templateVersion===e.templateVersion&&a.stepKey===e.stepKey&&a.stepDigest===e.stepDigest;};
 function Capture({
   jobs,
   detail,
@@ -912,6 +978,7 @@ function Capture({
   onSelect,
   saving,
   bindCapture,
+  bindDownload,
   reconcile,
   mutate,
   canWrite,
@@ -922,6 +989,7 @@ function Capture({
   onSelect: (id: string) => void;
   saving: boolean;
   bindCapture: () => CaptureBinding | null;
+  bindDownload:(jobId:string)=>()=>boolean;
   reconcile: () => Promise<void>;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
@@ -932,10 +1000,63 @@ function Capture({
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const captureJobId = jobs.find(job => job.id === selectedJobId)?.id as string | undefined;
-  const guide = captureJobId && detail?.job?.id === captureJobId ? detail.job.sourceContext?.templateSections : null;
+  const exactJob=captureJobId&&detail?.job?.id===captureJobId?detail.job:null;
+  const guide=exactJob?.sourceContext?.templateSections;
+  const templateId=exactJob?.templateId,templateVersion=Number(exactJob?.sourceContext?.templateVersion??1);
+  const steps:CaptureStep[]=Array.isArray(guide)?guide.filter((x:Row)=>x&&typeof x.key==='string'&&/^[a-z0-9_-]+$/i.test(x.key)&&typeof x.label==='string'&&typeof x.guidance==='string'):[];
+  const guideScope=JSON.stringify([captureJobId,templateId,templateVersion,steps]),currentGuide=useRef(guideScope);currentGuide.current=guideScope;
+  const [pins,setPins]=useState<{scope:string;values:CaptureGuidePin[]} | null>(null),[selectedStep,setSelectedStep]=useState<{scope:string;key:string}|null>(null);
+  const fileInput=useRef<HTMLInputElement>(null),[draftJobId,setDraftJobId]=useState<string|undefined>();
+  const stepKey=selectedStep?.key??'';
+  useEffect(()=>{let active=true;setPins(null);
+    const [,templateId,templateVersion,steps]=JSON.parse(guideScope) as [unknown,unknown,number,CaptureStep[]];
+    if(typeof templateId==='string'&&Number.isSafeInteger(templateVersion)&&templateVersion>=1&&steps.length&&steps.length<=40&&new Set(steps.map(x=>x.key)).size===steps.length)
+      void Promise.all(steps.map(async step=>({templateId,templateVersion,stepKey:step.key,stepDigest:await captureStepDigest(step)}))).then(values=>{if(active&&currentGuide.current===guideScope)setPins({scope:guideScope,values});}).catch(()=>{});
+    return()=>{active=false;};
+  },[guideScope]); // Exact serialized job guide snapshot pins the asynchronously derived hashes.
+  const currentPins=pins?.scope===guideScope?pins.values:[];
+  const currentPin=selectedStep?.scope===guideScope?currentPins.find(pin=>pin.stepKey===stepKey):undefined;
+  const currentFiles=exactJob&&Array.isArray(detail?.files)?detail!.files:[];
+  // Actual stored evidence, not an approval or a completed inspection claim.
+  const coverage=currentPins.map(pin=>({pin,step:steps.find(step=>step.key===pin.stepKey)!,files:currentFiles.filter((f:Row)=>f.caseId===captureJobId&&f.deletedAt==null&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin))}));
+  const cleanCoverage=coverage.filter(row=>row.files.some((f:Row)=>f.scanStatus==='clean')).length;
+  const nextMissing=coverage.find(row=>row.files.length===0);
+  const [draftPreview,setDraftPreview]=useState<{file:File;jobId:string;url:string}|null>(null);
+  useEffect(()=>{
+    if(!file||!captureJobId||draftJobId!==captureJobId||!exactJob||!['image/jpeg','image/png','image/webp'].includes(file.type)||!bindCapture()?.current()){setDraftPreview(null);return;}
+    const url=URL.createObjectURL(file);setDraftPreview({file,jobId:captureJobId,url});
+    return()=>URL.revokeObjectURL(url);
+  },[file,captureJobId,draftJobId,Boolean(exactJob),bindCapture]);
+  const previewUrl=draftPreview?.file===file&&draftPreview?.jobId===captureJobId&&bindCapture()?.current()?draftPreview?.url:undefined;
+  function chooseStep(step:CaptureStep){
+    if(capturing||saving||!currentPins.some(pin=>pin.stepKey===step.key))return;
+    if(file||caption.trim()||(title.trim()&&selectedStep?.key!==step.key)){setCaptureError('Finish or clear the current capture draft before changing its guide step.');return;}
+    setSelectedStep({scope:guideScope,key:step.key});if(!title.trim())setTitle(step.label);setCaptureError(null);
+    fileInput.current?.focus();fileInput.current?.scrollIntoView({block:'center',behavior:'smooth'});
+  }
+  type HeldGuide={id:string;title:string;createdAt:string;filename:string;mime:string;bytes:number;original:CaptureGuidePin;reviewed?:CaptureGuidePin};
+  const [heldReview,setHeldReview]=useState<{scope:string;items:HeldGuide[]}|null>(null),[heldSelection,setHeldSelection]=useState(''),[heldConfirm,setHeldConfirm]=useState(false),[heldBusy,setHeldBusy]=useState(false);
+  const heldItems=heldReview?.scope===guideScope?heldReview.items:[];
+  async function reviewHeld(){
+    const binding=bindCapture();if(!canWrite||!captureJobId||!exactJob||!binding?.current()||heldBusy)return;
+    setHeldBusy(true);setHeldConfirm(false);setHeldSelection('');setHeldReview(null);setCaptureError(null);
+    try{const q=await listSnapProofCaptures(binding.scope);if(!binding.current()||currentGuide.current!==guideScope)return;
+      const items:HeldGuide[]=q.items.filter(x=>x.jobId===captureJobId&&typeof x.payload.title==='string'&&x.payload.guideStep).map(x=>({id:x.id,title:String(x.payload.title),createdAt:x.createdAt,filename:String(x.payload.originalName??'Original file'),mime:String(x.payload.declaredMimeType??'Unknown type'),bytes:typeof x.payload.contentBase64==='string'?Math.floor(x.payload.contentBase64.length*3/4)-(x.payload.contentBase64.endsWith('==')?2:x.payload.contentBase64.endsWith('=')?1:0):0,original:x.payload.guideStep as CaptureGuidePin,reviewed:x.guideRecovery?.reviewed}));
+      setHeldReview({scope:guideScope,items});
+    }catch{if(binding.current())setCaptureError('Could not review the owned capture queue. Original files remain held.');}finally{setHeldBusy(false);}
+  }
+  async function recoverHeld(){
+    const binding=bindCapture(),item=heldItems.find(x=>x.id===heldSelection),reviewed=item&&currentPins.find(pin=>recoverableSnapProofGuidePin(item.original,pin));
+    if(!canWrite||!navigator.onLine||!captureJobId||!binding?.current()||currentGuide.current!==guideScope||!heldConfirm||heldBusy||!item||!reviewed||item.reviewed&&!exactSnapProofGuidePin(item.reviewed,reviewed))return;
+    setHeldBusy(true);setHeldConfirm(false);setCaptureError(null);
+    try{await prepareSnapProofGuideRecovery(item.id,captureJobId,binding.scope,item.original,reviewed);
+      if(!binding.current()||currentGuide.current!==guideScope)return;
+      setHeldReview(null);setHeldSelection('');await reconcile();
+    }catch{if(binding.current())setCaptureError('Exact held capture recovery could not be confirmed. Original file and replay key remain on this device.');}finally{setHeldBusy(false);}
+  }
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || capturing || !file || !captureJobId) return;
+    if (!canWrite || capturing || !file || !captureJobId || !exactJob || draftJobId!==captureJobId || (stepKey&&!currentPin)) return;
     const binding = bindCapture();
     if (!binding?.current()) return;
     setCaptureError(null);
@@ -956,8 +1077,10 @@ function Capture({
         declaredMimeType: file.type,
         contentBase64: await base64(file),
         clientMutationId,
+        ...(currentPin?{guideStep:currentPin}:{}),
         privacyMetadata: { capture: 'field', exifPolicy: 'strip-app1-before-storage' },
       };
+      if(currentGuide.current!==guideScope||!binding.current())throw Error('The job or attached guide changed. Keep the original file and review the current job before capturing.');
       // Save immutable bytes with the identity captured before FileReader awaits.
       // A later login must neither adopt this capture nor upload it as itself.
       await queueSnapProofCapture({
@@ -970,6 +1093,7 @@ function Capture({
       setTitle('');
       setCaption('');
       setFile(null);
+      setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';
       await reconcile();
     } catch (reason) {
       if (binding.current()) setCaptureError(errorText(reason));
@@ -984,42 +1108,82 @@ function Capture({
     >
       {captureError && <div role="alert">{captureError}</div>}
       {selectedJobId && !captureJobId && <p role="status">This job is unavailable. Choose a job from this workspace before capturing.</p>}
+      {coverage.length>0&&<section aria-label="Exact guide capture coverage" style={{...card,display:'grid',gap:12,marginBottom:16,minWidth:0}}>
+        <div style={{display:'flex',alignItems:'center',gap:12}}><span aria-hidden="true" style={{display:'grid',placeItems:'center',width:48,height:48,flexShrink:0,borderRadius:10,background:colors.redSoft,color:'#fda4af'}}><Camera size={26}/></span><div style={{minWidth:0}}><strong>{cleanCoverage} of {coverage.length} steps have a linked clean-scanned file</strong><p style={{margin:'4px 0',color:colors.muted,fontSize:13}}>Current attached guide revision {templateVersion}; file coverage, not approval.</p></div></div>
+        <div role="progressbar" aria-label="Clean-scanned guide file coverage" aria-valuemin={0} aria-valuemax={coverage.length} aria-valuenow={cleanCoverage} style={{display:'grid',gridTemplateColumns:`repeat(${coverage.length},minmax(0,1fr))`,gap:3,height:10}}>{coverage.map(row=><span key={row.pin.stepKey} style={{borderRadius:3,background:row.files.some((f:Row)=>f.scanStatus==='clean')?colors.green:row.files.length?'#d97706':colors.line}}/>)}</div>
+        <div style={{display:'flex',flexWrap:'wrap',gap:12,fontSize:13,color:colors.muted}}><span><span aria-hidden="true" style={{color:colors.green}}>●</span> Clean file</span><span><span aria-hidden="true" style={{color:'#f59e0b'}}>●</span> Not clean-scanned</span><span><span aria-hidden="true" style={{color:colors.line}}>●</span> No linked file</span></div>
+        {canWrite&&nextMissing&&<button type="button" style={{...button,minHeight:44,justifyContent:'flex-start',textAlign:'left'}} disabled={capturing||saving||Boolean(file)||Boolean(caption.trim())||Boolean(title.trim()&&selectedStep?.key!==nextMissing.step.key)} onClick={()=>chooseStep(nextMissing.step)}><Camera size={18}/>Capture next missing step: {nextMissing.step.label}</button>}
+        {!nextMissing&&<p style={{margin:0,color:colors.muted}}>Every exact step has a linked file. Confirm scan status and review evidence separately.</p>}
+      </section>}
       {Array.isArray(guide) && (
         <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
           <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
           <TemplateSteps sections={guide} />
+          {currentPins.length>0&&<section aria-label="Capture step evidence" style={{display:'grid',gap:8,minWidth:0}}>
+            <p>Choose a step to associate the next real file. A linked clean-scanned file is not proof that the instruction was completed or approved.</p>
+            {steps.map(step=>{const pin=currentPins.find(x=>x.stepKey===step.key),linked=pin?currentFiles.filter((f:Row)=>f.caseId===captureJobId&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin)):[];return <div key={step.key} style={{...card,display:'grid',gap:6,minWidth:0,overflowWrap:'anywhere'}}>
+              <strong>{step.label}</strong>
+              <span>{linked.length?linked.filter((f:Row)=>f.scanStatus==='clean').length+' clean-scanned, '+linked.filter((f:Row)=>f.scanStatus!=='clean').length+' not clean-scanned':'No linked file for this exact step'}</span>
+              {linked.map((f:Row)=><span key={f.id}>{f.title} — {String(f.scanStatus||'not verified')}</span>)}
+              {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>chooseStep(step)}>Capture for {step.label}</button>}
+            </div>;})}
+          </section>}
+          {canWrite&&currentPins.length>0&&<section aria-label="Held guide capture recovery" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+            <h4 style={{margin:0}}>Recover a capture after guide revision</h4>
+            <p>Only this job's original captured file, the same guide, and an exactly unchanged step may be reviewed against a newer revision. No automatic reassignment or proof approval.</p>
+            <button type="button" style={{...quiet,minHeight:44}} disabled={heldBusy||capturing||saving} onClick={()=>void reviewHeld()}>Check held captures for this job</button>
+            {heldReview?.scope===guideScope&&<p>{heldItems.length} locally held guided captures for this job.</p>}
+            {heldItems.map(x=>{const target=currentPins.find(pin=>recoverableSnapProofGuidePin(x.original,pin)),sameExisting=!x.reviewed||target&&exactSnapProofGuidePin(x.reviewed,target);return <article key={x.id} style={{...card,display:'grid',gap:5}}>
+              <strong>{x.title}</strong><span>Originally captured {x.createdAt}; guide revision {x.original.templateVersion}</span><span>{x.filename} · {x.mime} · {x.bytes} bytes retained locally</span>
+              {target&&sameExisting?<><span>Same exact step: {steps.find(s=>s.key===target.stepKey)?.label} — current revision {target.templateVersion}</span>
+              <label><input type="radio" name="heldCapture" checked={heldSelection===x.id} onChange={()=>{setHeldSelection(x.id);setHeldConfirm(false);}}/> Review this original capture</label></>:<p>Not eligible for reassignment here. Keep the original capture; changed instructions or another pending recovery need separate review.</p>}
+            </article>;})}
+            {heldSelection&&<><label><input type="checkbox" checked={heldConfirm} onChange={e=>setHeldConfirm(e.target.checked)}/> I reviewed the original recorded capture and confirm it belongs to this unchanged step in the newer revision.</label>
+            <button type="button" style={{...button,minHeight:44}} disabled={!heldConfirm||heldBusy||!navigator.onLine||capturing||saving} onClick={()=>void recoverHeld()}>Recover reviewed original capture</button></>}
+          </section>}
         </details>
       )}
       {canWrite && <Form onSubmit={(event) => void submit(event)}>
         <Select
           name="Job"
           value={captureJobId || ''}
-          set={onSelect}
+          set={id=>{if(capturing||file||title.trim()||caption.trim()){setCaptureError('Finish or clear the current capture draft before choosing another job.');return;}onSelect(id);}}
           required
           rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
         />
+        {selectedStep&&!currentPin&&<p role="alert">The selected guide step changed. Keep the original file and review the current step or explicitly remove the association.</p>}
+        {file&&draftJobId!==captureJobId&&<p role="alert">The current file belongs to a different job. Clear the draft before choosing a new file.</p>}
+        {selectedStep&&<p role="status">Selected capture step: {steps.find(x=>x.key===stepKey)?.label} <button type="button" style={quiet} disabled={capturing} onClick={()=>setSelectedStep(null)}>Remove step association</button></p>}
         <Text name="Title" value={title} set={setTitle} required />
         <Text name="Caption" value={caption} set={setCaption} />
         <Label name="Camera, file, or voice note">
           <input
             aria-label="Camera, file, or voice note"
+            ref={fileInput}
             type="file"
             capture="environment"
             accept="image/*,.pdf,.txt,.csv,audio/wav,audio/mpeg,audio/mp4"
             required
-            onChange={(event) => setFile(event.target.files?.[0] || null)}
+            onChange={(event) => {setFile(event.target.files?.[0] || null);setDraftJobId(captureJobId);}}
             style={input}
           />
         </Label>
-        <Submit saving={saving || capturing} disabled={!captureJobId} label="Secure capture" />
+        {file&&draftJobId===captureJobId&&exactJob&&<section aria-label="Review local capture draft" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+          <strong><ClipboardCheck size={16} aria-hidden="true"/> Review your original file</strong>
+          {previewUrl&&<img src={previewUrl} alt="Local draft photo preview" style={{display:'block',maxWidth:'100%',width:'100%',maxHeight:260,objectFit:'contain',background:'#111317',borderRadius:6}}/>}
+          <span>{file.name} / {Math.ceil(file.size/1024)} KB</span><span>{exactJob.title} {currentPin?'/ '+steps.find(step=>step.key===currentPin.stepKey)?.label:'/ No guide step selected'}</span>
+          <small style={{color:colors.muted}}>Original device file only. Not uploaded, scanned, or independently approved yet. Secure capture preserves the original replay identity.</small>
+        </section>}
+        <Submit saving={saving || capturing} disabled={!captureJobId||!exactJob||!!stepKey&&!currentPin||!!file&&draftJobId!==captureJobId} label="Secure capture" />
+        <button type="button" style={quiet} disabled={capturing} onClick={()=>{setTitle('');setCaption('');setFile(null);setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';setCaptureError(null);}}>Clear capture draft</button>
       </Form>}
       <State>
         Files remain private. Clean scan state is required before retrieval; infected content is
         quarantined and pending scans do not download.
       </State>
       <div style={{ ...grid, marginTop: 16 }}>
-        {detail?.files?.length ? (
-          detail.files.map((item: Row) => (
+        {currentFiles.length ? (
+          currentFiles.map((item: Row) => (
             <article key={item.id} style={card}>
               <Status value={item.scanStatus || item.status} />
               <h3>{item.title}</h3>
@@ -1028,18 +1192,7 @@ function Capture({
                 Order {item.sortOrder} · {Math.ceil(Number(item.sizeBytes || 0) / 1024)} KB
               </small>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-                <button
-                  style={quiet}
-                  disabled={item.scanStatus !== 'clean'}
-                  onClick={() =>
-                    void moduleShellApi.snapproofos
-                      .downloadJobFile(item.id)
-                      .then((blob) => saveBlob(blob, item.originalName || item.title))
-                  }
-                >
-                  <Download size={14} />
-                  Download
-                </button>
+                <SnapProofEvidenceDownload file={item} jobId={captureJobId!} bindOwner={()=>bindDownload(captureJobId!)} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/>
                 {canWrite && <button
                   style={quiet}
                   disabled={saving}
@@ -1067,16 +1220,20 @@ function Work({
   onSelect,
   saving,
   mutate,
-  canWrite,
+  canWrite,canManage,bindCapture,
 }: {
   jobs: Row[];
   detail: Row | null;
   selectedJobId: string | null;
   onSelect: (id: string) => void;
   saving: boolean;
-  mutate: (task: () => Promise<unknown>) => void;
-  canWrite: boolean;
+  mutate: (task: () => Promise<unknown>,options?:{keepWorkspace?:boolean}) => void;
+  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;
 }) {
+  const [evidenceId,setEvidenceId]=useState(''),[findingIntent,setFindingIntent]=useState<Record<string,unknown>|null>(null);
+  const exactJob=detail?.job?.id===selectedJobId?detail?.job:null;
+  const cleanFiles:Row[]=exactJob&&Array.isArray(detail?.files)?detail!.files.filter((f:Row)=>f.caseId===selectedJobId&&f.scanStatus==='clean'&&['captured','in_review','verified'].includes(f.status)&&Number.isSafeInteger(f.version)&&typeof f.attachmentSha256==='string'&&/^[a-f0-9]{64}$/.test(f.attachmentSha256)):[];
+  const selectedEvidence=cleanFiles.find(f=>f.id===evidenceId);
   const [issue, setIssue] = useState('');
   const [cause, setCause] = useState('');
   const [resolution, setResolution] = useState('');
@@ -1084,16 +1241,26 @@ function Work({
   const [note, setNote] = useState('');
   const [visibility, setVisibility] = useState('internal');
   const [voice, setVoice] = useState<File | null>(null);
+  const [noteGuide,setNoteGuide]=useState(''),[noteObserved,setNoteObserved]=useState(''),[noteAction,setNoteAction]=useState(''),[noteNext,setNoteNext]=useState('');
+  const [noteUnknown,setNoteUnknown]=useState(false),[noteReceipt,setNoteReceipt]=useState(''),[noteConfirmed,setNoteConfirmed]=useState(false);
+  const noteLock=useRef(false),noteFile=useRef<HTMLInputElement>(null);
+  const noteGuides:Record<string,[string,string,string]>={arrival:['Actual site condition','Actual arrival/access action','Next step or person to contact'],progress:['Work actually observed','Action actually completed','Remaining task or handoff'],blocker:['Actual blocker','Action already attempted','Next safe step or owner'],closeout:['Actual completed work','Evidence reference or check performed','Remaining limitation or handoff']};
+  function composeNote(){const labels=noteGuides[noteGuide];if(!labels||!noteObserved.trim()||!noteAction.trim()||note.trim()||noteUnknown||saving)return;
+   const body=[labels[0]+': '+noteObserved.trim(),labels[1]+': '+noteAction.trim(),...(noteNext.trim()?[labels[2]+': '+noteNext.trim()]:[])].join('\n');
+   if(body.length>5000)return;setNote(body);setVisibility('internal');setNoteConfirmed(false);setNoteReceipt('');setNoteGuide('');setNoteObserved('');setNoteAction('');setNoteNext('');
+  }
+
   const finding = (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
+    const binding=bindCapture();if (!canWrite || !selectedJobId||!exactJob||!binding?.current()||evidenceId&&!selectedEvidence) return;
+    const p=findingIntent??{commandId:crypto.randomUUID(),expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId,issue,cause,resolution:resolution||null,severity,...(selectedEvidence?{evidenceId:selectedEvidence.id,expectedEvidenceVersion:selectedEvidence.version,expectedEvidenceSha256:selectedEvidence.attachmentSha256}:{})};
+    setFindingIntent(p);
     void mutate(async () => {
-      await moduleShellApi.snapproofos.createJobFinding(selectedJobId, {
-        issue,
-        cause,
-        resolution: resolution || null,
-        severity,
-      });
+      if(!binding.current())throw Error('Current account changed.');
+      const v=await moduleShellApi.snapproofos.createJobFinding(selectedJobId,p);
+      if(!binding.current())return;
+      if(v.finding?.id!==p.commandId||v.finding?.caseId!==selectedJobId||v.finding?.issue!==p.issue||v.finding?.evidenceId!==(p.evidenceId??null))throw Error('Exact finding not confirmed. Retry the same reviewed finding.');
+      setFindingIntent(null);setEvidenceId('');
       setIssue('');
       setCause('');
       setResolution('');
@@ -1101,18 +1268,23 @@ function Work({
   };
   const addNote = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
+    const binding=bindCapture(),jobId=selectedJobId,body=note.trim(),type=voice?'voice_transcript':visibility,file=voice;
+    if (!canWrite||!jobId||!exactJob||!binding?.current()||saving||noteLock.current||noteUnknown||!noteConfirmed||!body||body.length>5000) return;
+    noteLock.current=true;setNoteReceipt('');
     void mutate(async () => {
-      await moduleShellApi.snapproofos.createJobNote(selectedJobId, {
-        body: note,
-        noteType: voice ? 'voice_transcript' : visibility,
-        audioName: voice?.name,
-        declaredMimeType: voice?.type,
-        contentBase64: voice ? await base64(voice) : undefined,
-      });
-      setNote('');
-      setVoice(null);
-    });
+      try {
+       const content=file?await base64(file):undefined;
+       if(!binding.current())throw Error('Current workspace changed. No note was sent.');
+       setNoteUnknown(true);
+       const result=await moduleShellApi.snapproofos.createJobNote(jobId,{body,noteType:type,audioName:file?.name,declaredMimeType:file?.type,contentBase64:content});
+       if(!binding.current())return;
+       const row=result.note;
+       if(!row?.id||row.caseId!==jobId||row.createdByUserId!==binding.scope.userId||row.tenantId!==binding.scope.tenantId||row.body!==body||row.noteType!==type||row.customerVisible!==(type==='customer_facing')||Boolean(row.audioAttachmentId)!==Boolean(file))
+        throw Error('Saved note not confirmed. Review current job notes before preparing another note.');
+       setNoteReceipt('Exact note saved: '+row.id+'. '+(type==='customer_facing'?'Marked customer-facing for future report generation; nothing was sent.':'Private team note; nothing was sent.'));
+       setNoteUnknown(false);setNoteConfirmed(false);setNote('');setVoice(null);if(noteFile.current)noteFile.current.value='';
+      }finally{noteLock.current=false;}
+    },{keepWorkspace:true});
   };
   return (
     <Section
@@ -1122,12 +1294,15 @@ function Work({
       <Select
         name="Job"
         value={selectedJobId || ''}
-        set={onSelect}
+        set={id=>{if(findingIntent||issue.trim()||cause.trim()||resolution.trim()||note.trim()||voice||noteGuide||noteUnknown||noteLock.current)return;setEvidenceId('');onSelect(id);}}
         required
         rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
       />
       <div style={{ height: 12 }} />
-      {canWrite && <><Form onSubmit={finding}>
+      {canWrite&&exactJob&&<><Form onSubmit={finding}>
+        <fieldset disabled={saving||!!findingIntent} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+        <Select name="Link clean-scanned captured evidence (optional)" value={evidenceId} set={setEvidenceId} rows={cleanFiles.map(f=>[f.id,`${f.title} · ${f.originalName||'Captured file'}`])}/>
+        {selectedEvidence&&<p>Exact current file revision {selectedEvidence.version}. Clean scanning does not prove the issue itself.</p>}
         <Text name="Issue" value={issue} set={setIssue} required />
         <Text name="Cause" value={cause} set={setCause} required />
         <Text name="Resolution" value={resolution} set={setResolution} />
@@ -1138,14 +1313,24 @@ function Work({
           required
           rows={['low', 'medium', 'high', 'critical'].map((value) => [value, value])}
         />
-        <Submit saving={saving} label="Add finding" />
+        </fieldset>
+        <Submit saving={saving} disabled={!!evidenceId&&!selectedEvidence} label={findingIntent?'Recover exact finding':'Add finding'} />
+        {findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setFindingIntent(null);setEvidenceId('');setIssue('');setCause('');setResolution('');}}>Clear uncertain draft and review current findings</button>}
       </Form>
       <Form onSubmit={addNote}>
-        <Text name="Note" value={note} set={setNote} required />
+        <div style={{...card,display:'grid',gap:8,minWidth:0}} aria-label="Guided field note" role="region">
+          <strong>Capture a field update</strong><p style={{margin:0,color:colors.muted}}>Build an internal note from actual observations. No follow-up, customer message, or job completion is sent automatically.</p>
+          <fieldset disabled={saving||noteUnknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}><Select name="Field note quick pick" value={noteGuide} set={v=>{setNoteGuide(v);setNoteObserved('');setNoteAction('');setNoteNext('');}} rows={ [['arrival','Arrival / access'],['progress','Work progress'],['blocker','Field blocker'],['closeout','Work closeout']] }/>
+          {noteGuide&&noteGuides[noteGuide]&&<><Text name={noteGuides[noteGuide][0]} value={noteObserved} set={setNoteObserved}/>
+           <Text name={noteGuides[noteGuide][1]} value={noteAction} set={setNoteAction}/><Text name={noteGuides[noteGuide][2]} value={noteNext} set={setNoteNext}/>
+           <button type="button" style={quiet} disabled={saving||noteUnknown||!!note.trim()||!noteObserved.trim()||!noteAction.trim()||noteObserved.length+noteAction.length+noteNext.length>4700} onClick={composeNote}>Build editable internal note</button>{noteObserved.length+noteAction.length+noteNext.length>4700&&<p>Shorten the combined observations to 4,700 characters before composing.</p>}</>}</fieldset>
+        </div>
+        <fieldset disabled={saving||noteUnknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+        <Label name="Note"><textarea aria-label="Note" style={{...input,minHeight:100,resize:'vertical'}} maxLength={5000} value={note} required onChange={e=>{setNote(e.target.value);setNoteConfirmed(false);setNoteReceipt('');}}/></Label>
         <Select
           name="Audience"
           value={visibility}
-          set={setVisibility}
+          set={v=>{setVisibility(v);setNoteConfirmed(false);}}
           required
           rows={[
             ['internal', 'Internal team'],
@@ -1154,19 +1339,27 @@ function Work({
         />
         <Label name="Optional voice note">
           <input
+            ref={noteFile}
             aria-label="Optional voice note"
             type="file"
             accept="audio/wav,audio/mpeg,audio/mp4"
-            onChange={(event) => setVoice(event.target.files?.[0] || null)}
+            onChange={(event) => {setVoice(event.target.files?.[0] || null);setNoteConfirmed(false);}}
             style={input}
           />
         </Label>
-        <Submit saving={saving} label="Add note" />
+        <p>{voice?'Voice transcript is internal and will not be included as a customer-facing note.':visibility==='customer_facing'?'This note may be included in future customer report snapshots.':'This note stays internal to the team.'}</p>
+        <label><input type="checkbox" checked={noteConfirmed} onChange={e=>setNoteConfirmed(e.target.checked)}/> I reviewed this exact note and its audience.</label>
+        </fieldset>
+        <Submit saving={saving} disabled={noteUnknown||!note.trim()||!noteConfirmed} label="Add note" />
+        {noteReceipt&&<p role="status">{noteReceipt}</p>}
+        {noteUnknown&&<><p role="alert">Note submission is unconfirmed. Refresh and inspect current job notes before creating any separate note. No automatic retry.</p>
+          <button type="button" style={quiet} disabled={saving} onClick={()=>void mutate(async()=>{},{keepWorkspace:true})}>Refresh current saved notes</button>
+          <button type="button" style={quiet} disabled={saving} onClick={()=>{setNoteUnknown(false);setNoteConfirmed(false);setNote('');setVoice(null);if(noteFile.current)noteFile.current.value='';}}>I checked the saved notes; discard this uncertain draft</button></>}
       </Form></>}
       <div style={grid}>
-        {detail?.findings?.map((item: Row) => (
+        {exactJob&&detail?.findings?.map((item: Row) => (
           <article key={item.id} style={card}>
-            <Status value={item.severity} />
+            <Status value={item.severity} /> <Status value={item.status} />
             <h3>{item.issue || item.title}</h3>
             <p>
               <strong>Cause:</strong> {item.cause || item.description}
@@ -1174,9 +1367,12 @@ function Work({
             <p>
               <strong>Resolution:</strong> {item.resolution || 'Pending'}
             </p>
+            {item.status==='resolved'&&item.resolutionEvidence?.evidenceId&&<p>Corrective evidence recorded: {detail?.files?.find((x:Row)=>x.id===item.resolutionEvidence.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'} · revision {item.resolutionEvidence.evidenceVersion}</p>}
+            {item.evidenceId&&<p>Original linked evidence: {detail?.files?.find((x:Row)=>x.id===item.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'}</p>}
+            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} saving={saving} mutate={mutate}/>}
           </article>
         ))}
-        {detail?.notes?.map((item: Row) => (
+        {exactJob&&detail?.notes?.map((item: Row) => (
           <article key={item.id} style={card}>
             <Status value={item.noteType} />
             <p>{item.body}</p>
@@ -1198,6 +1394,29 @@ function Work({
       </div>
     </Section>
   );
+}
+
+function FindingResolutionReview({jobId,finding,files,bindCapture,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+ const [evidenceId,setEvidenceId]=useState(''),[resolution,setResolution]=useState(''),[confirmed,setConfirmed]=useState(false),[intent,setIntent]=useState<Record<string,unknown>|null>(null);
+ const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId);
+ function save(){
+  const binding=bindCapture();if(!binding?.current()||saving||!e||!resolution.trim()||!confirmed&&!intent)return;
+  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setIntent(p);
+  mutate(async()=>{if(!binding.current())throw Error('Current account changed');const v=await moduleShellApi.snapproofos.reviewFindingResolution(finding.id,p);
+   if(!binding.current())return;if(v.commandId!==p.commandId||!v.receiptId||v.finding?.id!==finding.id||v.finding?.caseId!==jobId||v.finding?.status!=='resolved'||v.finding?.version!==finding.version+1||v.finding?.resolution!==p.resolution)throw Error('Resolution not confirmed. Recover original reviewed action.');
+   setIntent(null);setConfirmed(false);
+  });
+ }
+ return <details aria-label="Review actual finding resolution" style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
+  <p>Choose separate clean-scanned corrective evidence and describe the actual reviewed correction. Resolution text may appear in a client report; do not include private notes. This does not approve the job or report.</p>
+  {!choices.length?<p>No separate clean-scanned corrective file available.</p>:<fieldset disabled={saving||!!intent} style={{border:0,padding:0,display:'grid',gap:8,minWidth:0}}>
+   <Select name="Corrective evidence" value={evidenceId} set={value=>{setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   <label>Actual reviewed correction<textarea style={{...input,width:'100%'}} value={resolution} maxLength={10000} onChange={ev=>{setResolution(ev.target.value);setConfirmed(false);}}/></label>
+   <label><input type="checkbox" checked={confirmed} onChange={ev=>setConfirmed(ev.target.checked)}/> I reviewed the actual correction and selected evidence.</label>
+  </fieldset>}
+  <button type="button" style={{...button,minHeight:44}} disabled={saving||!e||!resolution.trim()||!confirmed&&!intent} onClick={save}>{intent?'Recover reviewed resolution':'Record reviewed finding resolution'}</button>
+  {intent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setIntent(null);setConfirmed(false);}}>Clear uncertain resolution draft</button>}
+ </details>;
 }
 
 function Costs({
@@ -1318,6 +1537,7 @@ function Templates({
   mutate,
   onOpenCapture,
   canWrite,
+  canManage,
   ownsWorkspace,
 }: {
   jobs: Row[];
@@ -1326,24 +1546,28 @@ function Templates({
   mutate: (task: () => Promise<unknown>) => void;
   onOpenCapture?: (id: string) => void;
   canWrite: boolean;
+  canManage: boolean;
   ownsWorkspace: () => boolean;
 }) {
   const [templateId, setTemplateId] = useState('');
   const [guideSearch, setGuideSearch] = useState('');
+  const [guideFamily,setGuideFamily]=useState<SnapProofGuideFamily>('all');
   const [jobId, setJobId] = useState('');
   const [reviewKey, setReviewKey] = useState('');
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
-  const visibleTemplates = templates.filter(item => matchesSnapProofGuide(item, guideSearch));
+  const visibleTemplates = templates.filter(item => matchesSnapProofGuide(item, guideSearch)&&matchesSnapProofGuideFamily(item,guideFamily));
   const template = visibleTemplates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
-  const attached = Boolean(template && target?.templateId === template.id);
+  const templateVersion=template&&Number.isSafeInteger(template.version)&&template.version>0?Number(template.version):undefined;
+  const sameTemplate=Boolean(template&&target?.templateId===template.id);
+  const attached=Boolean(sameTemplate&&(template?.isSystem||templateVersion===undefined||target?.sourceContext?.templateVersion===templateVersion||templateVersion===1&&target?.sourceContext?.templateVersion===undefined));
   const replacing = Boolean(template && target?.templateId && !attached);
   const existingGuide = replacing ? templates.find(item => item.id === target?.templateId) : null;
   const targetVersion: unknown = target?.version;
   const version = typeof targetVersion === 'number' && Number.isSafeInteger(targetVersion) && targetVersion > 0 ? targetVersion : undefined;
-  const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id, template?.name, template?.defaultJobType, template?.sections]);
+  const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id,templateVersion, template?.name, template?.defaultJobType, template?.sections]);
   const reviewing = replacing && reviewKey === selectionKey;
   useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
   useEffect(() => {
@@ -1356,7 +1580,7 @@ function Templates({
     const id = target.id;
     const guide = template.id;
     setReviewKey('');
-    mutate(() => moduleShellApi.snapproofos.applyTemplate(id, guide, expectedVersion));
+    mutate(() => moduleShellApi.snapproofos.applyTemplate(id, guide, expectedVersion,templateVersion));
   }
 
   const icons = { wrench: Wrench, house: House, shield: ShieldCheck, clipboard: ClipboardCheck, camera: Camera };
@@ -1366,7 +1590,12 @@ function Templates({
       description="Choose the proof your crew should collect, then attach the guide to a job."
     >
       <SnapProofTemplateHelp />
+      {canManage && canWrite && <CaptureGuideEditor selected={template} saving={saving} mutate={mutate} ownsWorkspace={ownsWorkspace} />}
       <h3>1. Choose a capture guide</h3>
+      <div role="group" aria-label="Capture guide category" style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        {Object.entries(snapProofGuideFamilies).map(([key,label])=><button type="button" key={key} aria-pressed={guideFamily===key} style={{...quiet,minHeight:44,borderColor:guideFamily===key?colors.green:colors.line,maxWidth:'100%'}} disabled={saving}
+          onClick={()=>{setGuideFamily(key as SnapProofGuideFamily);setReviewKey('');if(template&&!matchesSnapProofGuideFamily(template,key as SnapProofGuideFamily)){setTemplateId('');setJobId('');}}}>{label}</button>)}
+      </div>
       <label style={{ display: 'grid', gap: 6 }}>
         Search capture guides
         <input style={input} value={guideSearch} disabled={saving} placeholder="Search by job type or capture step"
@@ -1397,6 +1626,7 @@ function Templates({
               <Icon size={20} aria-hidden="true" style={{ flexShrink: 0, color: active ? colors.green : colors.muted }} />
               <span>
                 <strong style={{ display: 'block' }}>{item.name}</strong>
+                {!item.isSystem&&Number.isSafeInteger(item.version)&&<small>Organization guide · revision {item.version}</small>}
                 <span style={{ display: 'block', marginTop: 6, fontWeight: 500, color: colors.muted }}>
                   {item.description || 'Reusable field workflow'}
                 </span>
@@ -1426,7 +1656,7 @@ function Templates({
                       <section aria-labelledby="snapproof-replace-guide-heading" style={{ ...card, marginTop: 12 }}>
                         <h4 id="snapproof-replace-guide-heading" ref={reviewHeading} tabIndex={-1}>Review guide replacement</h4>
                         <p><strong>{target.reference} · {target.title}</strong></p>
-                        <p>Replace {existingGuide?.name || 'the current guide'} with <strong>{template.name}</strong>{template.defaultJobType ? <> (job type: {String(template.defaultJobType).replaceAll('_', ' ')})</> : null}. Existing evidence stays in place.</p>
+                        <p>Replace {target.sourceContext?.templateName||existingGuide?.name || 'the current guide'}{sameTemplate?' (previous revision)':''} with <strong>{template.name}</strong>{template.defaultJobType ? <> (job type: {String(template.defaultJobType).replaceAll('_', ' ')})</> : null}. Existing evidence stays in place.</p>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                           <button type="button" style={button} disabled={saving} onClick={() => apply(version)}>Replace guide on this job</button>
                           <button type="button" style={quiet} onClick={() => { setReviewKey(''); reviewButton.current?.focus(); }}>Keep existing guide</button>
@@ -1456,6 +1686,56 @@ function Templates({
       )}
     </Section>
   );
+}
+type GuideStep = { key: string; label: string; guidance: string };
+type GuideDraft = { templateId: string; expectedVersion?:number; name: string; description: string; defaultJobType: string; icon: string; sections: GuideStep[] };
+function CaptureGuideEditor({ selected, saving, mutate, ownsWorkspace }: { selected?: Row; saving: boolean; mutate: (task: () => Promise<unknown>) => void; ownsWorkspace: () => boolean }) {
+  const [draft, setDraft] = useState<GuideDraft | null>(null), [review, setReview] = useState(false), [attempted, setAttempted] = useState(false), [notice,setNotice] = useState('');
+  const start = (source?: Row,edit=false) => {
+    const raw=Array.isArray(source?.sections)?source.sections:[];
+    const sections=raw.filter((x:unknown):x is GuideStep=>!!x&&typeof x==='object'&&'key' in x&&typeof x.key==='string'&&'label' in x&&typeof x.label==='string'&&'guidance' in x&&typeof x.guidance==='string').map((x:GuideStep,n:number)=>({key:edit?x.key:'step-'+(n+1),label:x.label,guidance:x.guidance}));
+    if(edit&&(!source||source.isSystem||!Number.isSafeInteger(source.version)||source.version<1||!sections.length||sections.length!==raw.length||sections.length>40)){setNotice('Exact editable guide could not be verified. Reload or create a new guide.');return;}
+    setDraft({templateId:edit?source!.id:crypto.randomUUID(),...(edit?{expectedVersion:source!.version}:{}),name:source ? edit?String(source.name):String(source.name).slice(0,144)+' - Custom' : '',description:source?.description || '',defaultJobType:source?.defaultJobType || 'field_service',icon:source?.icon || 'clipboard',sections:sections.length ? sections : [{key:'step-1',label:'',guidance:''}]});setReview(false);setAttempted(false);setNotice('');
+  };
+  function change(next: GuideDraft) { if(!attempted){setDraft(next);setReview(false);} }
+  const valid = !!draft?.name.trim() && !!draft.sections.length && draft.sections.every(s=>s.label.trim()&&s.guidance.trim());
+  function save() {
+    if (!draft || !valid || !review || saving || !ownsWorkspace()) return;
+    const exact = {...draft,name:draft.name.trim(),description:draft.description.trim(),defaultJobType:draft.defaultJobType.trim(),sections:draft.sections.map(s=>({...s,label:s.label.trim(),guidance:s.guidance.trim()}))};
+    setAttempted(true);setNotice('Checking the exact saved guide.');
+    mutate(async()=>{
+      if(!ownsWorkspace())throw Error('Workspace changed.');
+      try { if(exact.expectedVersion!==undefined)await moduleShellApi.snapproofos.updateTemplate(exact.templateId,{expectedVersion:exact.expectedVersion,name:exact.name,description:exact.description,defaultJobType:exact.defaultJobType,sections:exact.sections});else await moduleShellApi.snapproofos.createTemplate(exact); } catch { /* Recover by exact ID, never generate a second ID. */ }
+      if(!ownsWorkspace())throw Error('Workspace changed.');
+      const {templates}=await moduleShellApi.snapproofos.templates();
+      if(!ownsWorkspace())return;
+      const verified=templates.find(t=>t.id===exact.templateId&&!t.isSystem&&(exact.expectedVersion===undefined||t.version===exact.expectedVersion+1)&&t.name===exact.name&&(t.description||'')===exact.description&&t.defaultJobType===exact.defaultJobType&&(exact.expectedVersion!==undefined||t.icon===exact.icon)&&JSON.stringify(t.sections?.map((s:GuideStep)=>({key:s.key,label:s.label,guidance:s.guidance})))===JSON.stringify(exact.sections));
+      if(!verified){setNotice(exact.expectedVersion!==undefined?'Revision not confirmed. Recover the same reviewed revision or cancel and reload the guide before a new edit.':'Save not confirmed. Retry the same reviewed guide; no new command is created.');throw Error('Custom guide not confirmed.');}
+      setDraft(null);setReview(false);setAttempted(false);setNotice(exact.expectedVersion!==undefined?'Current organization guide revision verified. Previously attached jobs keep their own capture instructions until explicitly replaced.':'Reusable guide saved to this organization. Choose it from the capture guides below and attach it to a job.');
+    });
+  }
+  return <section style={{...card,display:'grid',gap:10,minWidth:0}} aria-label="Organization capture guide editor">
+    <h3 style={{margin:0}}>Your organization's capture guides</h3>
+    <p style={{color:colors.muted,margin:0}}>Create reusable instructions for your crew. Keep customer data, passwords, actual evidence and private job details out of templates.</p>
+    {!draft && <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" style={quiet} disabled={saving} onClick={()=>start()}>Build a custom capture guide</button>{selected&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected)}>Customize selected guide</button>}{selected&&!selected.isSystem&&Number.isSafeInteger(selected.version)&&selected.version>0&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected,true)}>Edit organization guide</button>}</div>}
+    {draft&&<>
+      {draft.expectedVersion!==undefined&&<p>Editing revision {draft.expectedVersion}. Existing job snapshots and evidence will not change.</p>}
+      <fieldset disabled={saving||attempted} style={{display:'grid',gap:10,minWidth:0,border:0,padding:0}}>
+        <label>Guide name<input style={input} maxLength={160} value={draft.name} onChange={e=>change({...draft,name:e.target.value})}/></label>
+        <label>Guide description<textarea style={{...input,width:'100%'}} maxLength={5000} value={draft.description} onChange={e=>change({...draft,description:e.target.value})}/></label>
+        <label>Job type<input style={input} maxLength={80} value={draft.defaultJobType} onChange={e=>change({...draft,defaultJobType:e.target.value})}/></label>
+        {draft.sections.map((step,n)=><fieldset key={step.key} style={{...card,display:'grid',gap:8,minWidth:0}}><legend>Capture step {n+1}</legend><label>Step {n+1} title<input style={input} maxLength={160} value={step.label} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,label:e.target.value}:s)})}/></label><label>Step {n+1} instructions<textarea style={{...input,width:'100%'}} maxLength={2000} value={step.guidance} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,guidance:e.target.value}:s)})}/></label>
+          <button type="button" style={quiet} disabled={n===0} onClick={()=>{const steps=[...draft.sections];[steps[n-1],steps[n]]=[steps[n],steps[n-1]];change({...draft,sections:steps});}}>Move step {n+1} up</button>
+          <button type="button" style={quiet} disabled={n===draft.sections.length-1} onClick={()=>{const steps=[...draft.sections];[steps[n],steps[n+1]]=[steps[n+1],steps[n]];change({...draft,sections:steps});}}>Move step {n+1} down</button>
+          <button type="button" style={quiet} disabled={draft.sections.length===1} onClick={()=>change({...draft,sections:draft.sections.filter(s=>s.key!==step.key)})}>Remove step {n+1}</button></fieldset>)}
+        <button type="button" style={quiet} disabled={draft.sections.length>=40} onClick={()=>change({...draft,sections:[...draft.sections,{key:crypto.randomUUID(),label:'',guidance:''}]})}>Add capture step</button>
+      </fieldset>
+      {!review&&<button type="button" style={button} disabled={!valid||!draft.defaultJobType.trim()||saving} onClick={()=>setReview(true)}>Review reusable guide</button>}
+      {review&&<section aria-label="Review custom capture guide" style={card}><strong>{draft.name}</strong><TemplateSteps sections={draft.sections}/><button type="button" style={button} disabled={saving} onClick={save}>{attempted?'Retry exact guide save':draft.expectedVersion!==undefined?'Save reviewed guide revision':'Save organization capture guide'}</button></section>}
+      {(!attempted||draft.expectedVersion!==undefined)&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setDraft(null);setReview(false);}}>Cancel guide editor</button>}
+    </>}
+    {notice&&<p role="status">{notice}</p>}
+  </section>;
 }
 function TemplateSteps({ sections }: { sections: unknown }) {
   const steps = Array.isArray(sections) ? sections.filter(
@@ -1599,6 +1879,27 @@ function Branding({
   );
 }
 
+function ReportExportRecovery({jobId,report,bindDownload,downloadStored,blocked,onSeparate,busy}:{jobId:string;report:Row;bindDownload:(jobId:string)=>()=>boolean;downloadStored:(row:Row)=>Promise<boolean>;blocked:ExportFormat[];onSeparate:(format:ExportFormat)=>void;busy:boolean}){
+ const [rows,setRows]=useState<Row[]>(),[truncated,setTruncated]=useState(false),[working,setWorking]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const active=useRef<AbortController>();useEffect(()=>()=>active.current?.abort(),[jobId,report.id,report.version]);
+ async function find(){if(active.current||busy||!Number.isSafeInteger(report.version)||report.version<1)return;const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
+  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');
+  try{const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/exports?expectedVersion='+report.version,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenant}});const result=await response.json();
+   if(c.signal.aborted||!owns())return;
+   if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')||result.reportId!==report.id||result.jobId!==jobId||result.reportVersion!==report.version||!Array.isArray(result.exports)||result.exports.length>100||typeof result.truncated!=='boolean'||result.exports.some((r:Row)=>r.caseId!==jobId||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||!exactExportReceipt(r,report.id,r.format)))throw Error('Exact saved report exports could not be confirmed. No new file was created.');
+   setRows(result.exports);setTruncated(result.truncated);setNotice('Existing stored exports checked. Nothing new was created.');
+  }catch(e){if(!c.signal.aborted&&owns())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
+ }
+ return <section aria-label="Recover stored approved report exports" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',marginTop:12}}>
+  <strong>Recover an existing approved PDF or DOCX</strong><p style={{margin:0,color:colors.muted,fontSize:13}}>Read only, exact report revision. If generation was interrupted, choose an already saved file by its recorded time and fingerprint instead of creating a duplicate.</p>
+  {!!blocked.length&&<p style={{color:'#fcd34d'}}>A prior {blocked.join(' or ').toUpperCase()} request was not confirmed. Check stored exports before generating another.</p>}
+  <button type="button" style={quiet} disabled={busy||working} onClick={()=>void find()}>Find stored files for this report</button>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {rows&&<><p>{rows.length} exact stored exports.{truncated?' First 100 shown.':''}</p>{rows.map(r=><div key={r.id} style={{...card,display:'grid',gap:6,minWidth:0}}><strong>{r.filename}</strong><span>{new Date(r.createdAt).toLocaleString()} / {r.byteLength} bytes</span><small style={{fontFamily:'monospace'}}>SHA-256: {r.exportHash}</small><button type="button" style={quiet} disabled={busy||working} onClick={()=>void downloadStored(r)}>Recover stored {r.format.toUpperCase()} file</button></div>)}
+  {blocked.map(format=><button key={format} type="button" style={quiet} disabled={busy||working} onClick={()=>onSeparate(format)}>Allow a separate new {format.toUpperCase()} export</button>)}
+  </>}
+ </section>;
+}
+
 function Reports({
   bindDownload,
   detail,
@@ -1607,6 +1908,7 @@ function Reports({
   mutate,
   setLastShare,
   canWrite,
+  canManage,
   selectedReportId,
 }: {
   bindDownload:(jobId:string,needsWrite?:boolean)=>()=>boolean;
@@ -1616,6 +1918,7 @@ function Reports({
   mutate: (task: () => Promise<unknown>) => void;
   setLastShare: (url: string | null) => void;
   canWrite: boolean;
+  canManage: boolean;
   selectedReportId?: string | null;
 }) {
   const reports = detail?.reports || [];
@@ -1627,22 +1930,33 @@ function Reports({
     /^[0-9a-f-]{36}$/i.test(sourceContext.jobId)
       ? sourceContext.jobId
       : null;
-  const create = () => {
-    if (!canWrite || !job) return;
-    void mutate(() =>
-      moduleShellApi.snapproofos.generateReport({
-        jobId: job.id,
-        title: `${job.reference} Client Field Report`,
-        reportType: 'full_report',
-        tone: 'client_friendly',
-      }),
-    );
+  const [draftTitle,setDraftTitle]=useState(()=>job?`${job.reference} Client Field Report`:'');
+  const [draftType,setDraftType]=useState('full_report'),[draftTone,setDraftTone]=useState('client_friendly');
+  const [draftReceipt,setDraftReceipt]=useState<{id:string;title:string;hash:string}>(),[draftUnknown,setDraftUnknown]=useState(false);
+  const draftLock=useRef(false);
+  const reportTypes=[['full_report','Full field report'],['client_summary','Client summary'],['technical_summary','Technical summary'],['estimate','Estimate record'],['change_order','Change order record'],['executive_summary','Executive summary']];
+  const tones=[['client_friendly','Client friendly'],['technical','Technical'],['executive','Executive'],['concise','Concise'],['detailed','Detailed']];
+  const create = (event:FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canWrite || !job || saving || draftLock.current || draftUnknown || draftReceipt || !draftTitle.trim() || draftTitle.trim().length>200) return;
+    const owns=bindDownload(job.id,true);if(!owns())return;
+    const title=draftTitle.trim(),reportType=draftType,tone=draftTone;
+    draftLock.current=true;
+    void mutate(async()=>{
+      try{
+        const result=await moduleShellApi.snapproofos.generateReport({jobId:job.id,title,reportType,tone}),report=result?.report;
+        if(!owns())return;
+        if(!report?.id||report.caseId!==job.id||report.status!=='draft'||report.title!==title||report.reportType!==reportType||report.tone!==tone||!Number.isSafeInteger(report.version)||report.version<1||!(/^[a-f0-9]{64}$/.test(report.contentHash)))throw Error('The exact stored draft could not be confirmed. Review existing reports before creating another.');
+        setDraftReceipt({id:report.id,title,hash:report.contentHash});
+      }catch(reason){if(owns())setDraftUnknown(true);throw reason;}
+      finally{draftLock.current=false;}
+    });
   };
   const downloadLock=useRef(false);
-  const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState('');
+  const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState(''),[recoveryRequired,setRecoveryRequired]=useState<Record<string,ExportFormat[]>>({});
   const exportReport = (reportId: string, format: ExportFormat) => {
     if (!canWrite) return;
-    if (!job||downloadLock.current||saving) return;
+    if (!job||downloadLock.current||saving||recoveryRequired[reportId]?.includes(format)) return;
     const owns=bindDownload(job.id,true);
     if(!owns())return;
     downloadLock.current=true;
@@ -1653,16 +1967,16 @@ function Reports({
         if(!exactExportReceipt(result?.export,reportId,format))
           throw new Error('The export receipt did not match this approved report. Check export history before creating another file.');
         await saveExactExport(result.export,owns);
-      }finally{downloadLock.current=false;}
+      }catch(reason){if(owns())setRecoveryRequired(old=>({...old,[reportId]:[...new Set([...(old[reportId]??[]),format])]}));throw reason;}finally{downloadLock.current=false;}
     });
   };
-  async function downloadStored(row:Row){
-    if(!job||row.caseId!==job.id||downloadLock.current||saving||!exactExportReceipt(row,row.reportId,row.format))return;
+  async function downloadStored(row:Row):Promise<boolean>{
+    if(!job||row.caseId!==job.id||downloadLock.current||saving||!exactExportReceipt(row,row.reportId,row.format))return false;
     const owns=bindDownload(job.id);
-    if(!owns())return;
+    if(!owns())return false;
     downloadLock.current=true;setReadingExport(true);setDownloadError('');
-    try{await saveExactExport(row,owns);}
-    catch(reason){setDownloadError(errorText(reason));}
+    try{await saveExactExport(row,owns);if(owns())setRecoveryRequired(old=>({...old,[row.reportId]:(old[row.reportId]??[]).filter(format=>format!==row.format)}));return true;}
+    catch(reason){setDownloadError(errorText(reason));return false;}
     finally{downloadLock.current=false;setReadingExport(false);}
   }
   const share = (reportId: string) => {
@@ -1681,9 +1995,18 @@ function Reports({
         title="Reports, exports, and secure shares"
         description="Move each customer report from draft to approval, download a checked PDF or DOCX file, and create a share link that expires and can be revoked."
       >
-        <button style={button} onClick={create} disabled={!canWrite || saving || !job}>
-          Generate draft report
-        </button>
+        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+          <strong>Compose your field report</strong><p style={{margin:0,color:colors.muted}}>Job {job.reference}: {job.title}. Choose the report identity and tone. The saved draft captures current server records; the type and tone labels do not remove records or verify evidence. Approval remains separate.</p>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,130px),1fr))',gap:8}}>
+            {[['Findings',detail?.findings],['Evidence records',detail?.files],['Customer-visible notes',Array.isArray(detail?.notes)?detail.notes.filter((n:Row)=>n.customerVisible||n.noteType==='customer_facing'):undefined],['Parts',detail?.parts],['Labor',detail?.labor]].map(([name,rows])=><div key={String(name)} style={{background:colors.panel,padding:10,borderRadius:6}}><strong>{Array.isArray(rows)?rows.length:'Unknown'}</strong><div style={{color:colors.muted,fontSize:12}}>{String(name)}</div></div>)}
+          </div>
+          <label>Draft report title<input style={input} required maxLength={200} value={draftTitle} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftTitle(e.target.value)}/></label>
+          <label>Report type<select style={input} value={draftType} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftType(e.target.value)}>{reportTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+          <label>Report tone<select style={input} value={draftTone} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftTone(e.target.value)}>{tones.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+          <button style={button} disabled={saving||draftUnknown||!!draftReceipt||!draftTitle.trim()}>Generate draft report</button>
+          {draftReceipt&&<><p role="status">Saved exact private draft: {draftReceipt.title}. Fingerprint {draftReceipt.hash}. No report was approved or sent.</p><button type="button" style={quiet} onClick={()=>document.getElementById('snapproof-field-report-'+draftReceipt.id)?.scrollIntoView({block:'center'})}>Go to saved draft</button><button type="button" style={quiet} disabled={saving} onClick={()=>setDraftReceipt(undefined)}>Compose another separate draft</button></>}
+          {draftUnknown&&<><p role="alert">Draft creation is unconfirmed. Check the saved reports below or reload the job; do not create another copy until you have checked.</p><button type="button" style={quiet} disabled={saving} onClick={()=>{void mutate(async()=>{});}}>Check saved report list</button><button type="button" style={quiet} disabled={saving} onClick={()=>setDraftUnknown(false)}>I checked the current list; prepare a separate draft</button></>}
+        </form>}
         <div style={{ ...grid, marginTop: 12 }}>
           {reports.map((item: Row) => {
             const highlighted = item.id === selectedReportId;
@@ -1698,6 +2021,7 @@ function Reports({
             >
               <Status value={item.status} />
               <h3>{item.title}</h3>
+              <p style={{color:colors.muted,fontSize:13}}>{reportTypes.find(([value])=>value===item.reportType)?.[1]??'Recorded report'} / {tones.find(([value])=>value===item.tone)?.[1]??'Recorded tone'}</p>
               {verifiedExports.length ? (
                 <div style={{ color: colors.green, fontSize: 12 }}>
                   File verified · {verifiedExports.length} checked export{verifiedExports.length === 1 ? '' : 's'} available
@@ -1711,10 +2035,12 @@ function Reports({
                       : 'Report draft saved · no verified export yet'}
                 </div>
               )}
+              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
               <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 12 }}>
                 {canWrite && ['draft', 'rejected'].includes(item.status) && (
                   <button
                     style={quiet}
+                    disabled={saving}
                     onClick={() =>
                       void mutate(() => moduleShellApi.snapproofos.submitReport(item.id))
                     }
@@ -1724,21 +2050,23 @@ function Reports({
                 )}
                 {canWrite && item.status === 'approved' && (
                   <>
-                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'pdf')}>
+                    <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('pdf')} onClick={() => exportReport(item.id, 'pdf')}>
                       <Download size={14} />
                       Create / download PDF
                     </button>
-                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'docx')}>
+                    <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('docx')} onClick={() => exportReport(item.id, 'docx')}>
                       <Download size={14} />
                       DOCX
                     </button>
-                    <button style={quiet} onClick={() => share(item.id)}>
+                    <button style={quiet} disabled={saving} onClick={() => share(item.id)}>
                       <Link2 size={14} />
                       Share
                     </button>
                   </>
                 )}
               </div>
+              {job&&<SnapProofShareReview jobId={String(job.id)} reportId={String(item.id)} canWrite={canWrite} saving={saving} bind={bindDownload}/>}
+              {item.status==='approved'&&job&&<ReportExportRecovery key={'recover:'+item.id+':'+item.version} jobId={job.id} report={item} bindDownload={bindDownload} downloadStored={downloadStored} blocked={recoveryRequired[item.id]??[]} busy={saving||readingExport} onSeparate={format=>setRecoveryRequired(old=>({...old,[item.id]:(old[item.id]??[]).filter(x=>x!==format)}))}/>}
               {item.status === 'approved' && (() => {
                 const hasVerifiedPdf = verifiedExports.some(exported => exported.format === 'pdf');
                 if (!tradeFlowJobId) {

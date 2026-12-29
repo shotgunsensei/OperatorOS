@@ -5,6 +5,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type F
 import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import FoodTruckKitchenDelay from './FoodTruckKitchenDelay';
 import FoodTruckKitchenReadyBatch from './FoodTruckKitchenReadyBatch';
 import {readReadyBatch,type KitchenReadyBatchMarker} from './food-kitchen-ready-batch';
 import FoodTruckExpo from './FoodTruckExpo';
@@ -30,10 +31,11 @@ const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
 const errorCode=(error:unknown)=>error&&typeof error==='object'&&'code' in error?error.code:null;
 const responseText=(error:unknown,fallback:string)=>error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'?error.error:fallback;
 
-export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canManage:boolean}) {
+export default function FoodTruckKitchen({tenant,canManage,initialLane}:{tenant:string;canManage:boolean;initialLane?:FoodKitchenLane}) {
   const [lobby,setLobby]=useState<Awaited<ReturnType<typeof api.kitchenLanes>>|null>(null);
   const [after,setAfter]=useState<string>();
-  const [selected,setSelected]=useState('');
+  const [selected,setSelected]=useState(initialLane?key(initialLane):'');
+  const [exactStation,setExactStation]=useState(initialLane?.stationId);
   const [recovery,setRecovery]=useState<KitchenActionRecovery>({loaded:false,marker:null,blocked:false});
   const [recoveryTenant,setRecoveryTenant]=useState('');
   const [actionInProgress,setActionInProgress]=useState(false);
@@ -42,29 +44,31 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     const saved=readKitchenActionMarker(tenant);
     setRecovery(saved);setRecoveryTenant(tenant);setActionInProgress(false);setLobby(null);setAfter(undefined);
     const batch=readReadyBatch(tenant);setBatchMarker(batch.marker);setBatchStorageBlocked(batch.blocked);
-    setSelected(saved.marker?markerLane(saved.marker):batch.marker?batch.marker.station+':'+batch.marker.lane:'');
-  },[tenant]);
+    setSelected(saved.marker?markerLane(saved.marker):batch.marker?batch.marker.station+':'+batch.marker.lane:initialLane?key(initialLane):'');
+    setExactStation(initialLane?(saved.marker?markerLane(saved.marker).split(':')[0]:batch.marker?.station??initialLane.stationId):undefined);
+  },[tenant,initialLane]);
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState('');
   useEffect(()=>{
     const c=new AbortController();
-    void api.kitchenLanes(tenant,after,c.signal).then(result=>{
+    void (exactStation?api.exactStationKitchenLanes(tenant,exactStation,c.signal):api.kitchenLanes(tenant,after,c.signal)).then(result=>{
+      if(exactStation&&(result.nextCursor||result.lanes.some(l=>l.stationId!==exactStation)))throw Error('The requested station lanes could not be verified.');
       if(!c.signal.aborted)setLobby(result);
     }).catch(e=>{if(!c.signal.aborted){setLobby(null);setError(responseText(e,'Could not load available prep lanes.'));}});
     return ()=>c.abort();
-  },[tenant,after,revision]);
+  },[tenant,after,revision,exactStation]);
   const active=lobby?.lanes.find(row=>key(row)===selected);
   const marker=recovery.marker?.tenant===tenant?recovery.marker:null;
   const laneLocked=!!marker||!!batchMarker||actionInProgress;
   const load=(cursor?:string)=>{
     if(laneLocked&&active)return;
-    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):batchMarker?batchMarker.station+':'+batchMarker.lane:'');setError('');setRevision(v=>v+1);
+    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):batchMarker?batchMarker.station+':'+batchMarker.lane:exactStation?selected:'');setError('');setRevision(v=>v+1);
   };
   return <section aria-label="Kitchen" style={panel}>
     <header><h2 style={{margin:0}}>Kitchen</h2><p>Only paid tickets appear here. Choose a prep lane to see its work.</p></header>
     {error&&<p role="alert">{error}</p>}
     {!lobby&&!error&&<p role="status">Loading prep lanes…</p>}
-    {lobby?.lanes.length===0&&<p>No prep lanes are available to your account on this page.</p>}
+    {lobby?.lanes.length===0&&<p>{exactStation?'No authorized prep lanes remain for this exact station.':'No prep lanes are available to your account on this page.'}</p>}
     {lobby&&lobby.lanes.length>0&&<label>Prep lane<select style={input} value={active?selected:''} disabled={laneLocked} onChange={e=>setSelected(e.currentTarget.value)}>
       <option value="">Choose a prep lane</option>
       {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
@@ -74,6 +78,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     {recovery.blocked&&<p role="alert">Saved prep action storage is unavailable or unreadable. Prep changes are blocked in this browser; do not clear or repeat an uncertain physical action.</p>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load()}>Refresh prep lanes</button>
+      {exactStation&&<button type="button" style={button} disabled={laneLocked||recovery.blocked||batchStorageBlocked} onClick={()=>{setExactStation(undefined);setSelected('');setAfter(undefined);setLobby(null);setRevision(v=>v+1);}}>All accessible prep lanes</button>}
       {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
     {canManage&&lobby&&!laneLocked&&!recovery.blocked&&!batchStorageBlocked&&<FoodTruckExpo key={tenant} tenant={tenant} stations={Array.from(new Map(lobby.lanes.map(l=>[l.stationId,{stationId:l.stationId,label:l.label}])).values())}/>}
@@ -99,6 +104,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   const [allergyOnly,setAllergyOnly]=useState(false);
   const [waitBand,setWaitBand]=useState<PrepWaitBand>(0),[queueClock,setQueueClock]=useState<number|null>(null);
   const [ticketQuery,setTicketQuery]=useState('');
+  const [wholeLaneSearch,setWholeLaneSearch]=useState('');
   const [itemQuery,setItemQuery]=useState('');
   const itemFilter=useRef<HTMLInputElement>(null);
   const [after,setAfter]=useState<FoodKitchenCursor|null>(null);
@@ -143,7 +149,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   // leave quantities, queue order and allergy instructions untouched.
   const visibleTickets=search?(match&&!excludedByAllergy&&!excludedByWait?[match]:[]):
     itemSearch?(currentView?agePage.filter(ticket=>ticket.lines.some(line=>matchesPrepLine(line,itemTerms))):[]):agePage;
-  const searchMessage=!validSearch?'Enter all six characters of the prep ticket number.':
+  const searchMessage=wholeLaneSearch?(matches.length>1?'Multiple matching tickets in this lane. Clear search and review their full ticket details; no action can be taken from an ambiguous number.':!match?'No exact ticket number in this lane and selected status.':excludedByAllergy||excludedByWait?'The exact ticket is hidden by the current filters.':'One exact ticket in this lane and selected status.'):!validSearch?'Enter all six characters of the prep ticket number.':
     matches.length>1?'More than one ticket has this number on this page. Clear the search and review each ticket.':
     !match?'No exact ticket number on this page.':
     excludedByAllergy?'The matching ticket is hidden by the allergy-note filter.':excludedByWait?'The matching ticket is hidden by the waiting-time filter.':'One exact ticket on this page.';
@@ -162,7 +168,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
       fresh.current=false;
       const next=++generation.current;
       focusRequest.current=null;automaticFocus.current=false;setFocusTarget(null);setView(null);setViewGeneration(null);
-      setError('');setAfter(null);setTicketQuery('');setItemQuery('');setWaitBand(0);setQueueClock(null);setOffline(disconnected);setRefresh(next);
+      setError('');setAfter(null);setTicketQuery('');setWholeLaneSearch('');setItemQuery('');setWaitBand(0);setQueueClock(null);setOffline(disconnected);setRefresh(next);
     };
     const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
@@ -175,7 +181,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     let timer:ReturnType<typeof setTimeout>;
     const poll=async()=>{
       try {
-        const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal);
+        const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal,wholeLaneSearch||undefined);
         if(!controller.signal.aborted&&generation.current===refresh){
           fresh.current=true;setViewGeneration(refresh);setView(response);setQueueClock(Date.now());setError('');
           if(focusRequest.current===refresh){
@@ -195,14 +201,14 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     };
     void poll();
     return ()=>{controller.abort();clearTimeout(timer);};
-  },[tenant,active.stationId,active.lane,state,after,refresh,offline]);
+  },[tenant,active.stationId,active.lane,state,after,refresh,offline,wholeLaneSearch]);
   const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false,autoFocus=false)=>{
     fresh.current=false;
     const next=++generation.current;
     focusRequest.current=focusNext?next:null;automaticFocus.current=autoFocus;
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
-  const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setItemQuery('');setWaitBand(0);setState(next);go(null);}};
+  const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setWholeLaneSearch('');setItemQuery('');setWaitBand(0);setState(next);go(null);}};
   const updateSaved=(marker:KitchenActionMarker|null,blocked=false)=>{
     setPending(marker);onRecoveryChange({loaded:true,marker,blocked});
   };
@@ -326,17 +332,18 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
       <label style={{display:'grid',gap:4}}>Find ticket on this page
         <input value={ticketQuery} onChange={event=>{setTicketQuery(event.target.value);setItemQuery('');}}
           autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={12}
-          placeholder="e.g. AB1234" style={input} disabled={busy||!!pending||readyBatchBlocked}/>
+          placeholder="e.g. AB1234" style={input} disabled={busy||!!pending||readyBatchBlocked||!!wholeLaneSearch}/>
       </label>
-      <small>Use the six characters in the prep ticket heading, not the pickup code. Only this lane and page are searched.</small>
+      <small>Use the six characters in the prep ticket heading, not the pickup code. Only this page is searched as you type. Search the entire authorized lane and selected ticket status to locate a ticket on another page.</small>
+      {search&&validSearch&&!wholeLaneSearch&&<button type="button" style={button} disabled={busy||!!pending||readyBatchBlocked} onClick={()=>{setWholeLaneSearch(search);setAllergyOnly(false);setWaitBand(0);setItemQuery('');go(null);}}>Find exact ticket across this lane</button>}
       {search&&<><p role="status" style={{margin:0}}>{searchMessage}</p>
-        <button type="button" style={button} onClick={()=>setTicketQuery('')} disabled={busy||!!pending||readyBatchBlocked}>Clear ticket search</button></>}
+        <button type="button" style={button} onClick={()=>{setTicketQuery('');if(wholeLaneSearch){setWholeLaneSearch('');go(null);}}} disabled={busy||!!pending||readyBatchBlocked}>Clear ticket search</button></>}
     </section>}
     {state==='active'&&currentView&&view&&<details>
       <summary style={{cursor:'pointer',paddingBlock:12}}>Filter by prep item{itemSearch?' (on)':''}</summary>
       <label style={{display:'grid',gap:4}}>Prep item or variant
         <input ref={itemFilter} value={itemQuery} onChange={event=>{setItemQuery(event.target.value);setTicketQuery('');}}
-          autoComplete="off" maxLength={80} placeholder="e.g. grilled wrap" style={input} disabled={busy||!!pending||readyBatchBlocked}/>
+          autoComplete="off" maxLength={80} placeholder="e.g. grilled wrap" style={input} disabled={busy||!!pending||readyBatchBlocked||!!wholeLaneSearch}/>
       </label>
       <small>All words must match the same item and variant on this page. Matching lines are marked, but the full ticket stays visible.</small>
       {itemSearch&&<><p role="status">{visibleTickets.length===0?'No active tickets match this item on this page.':
@@ -395,6 +402,9 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
+      {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={exactIdentity(ticket)}
+        tenant={tenant} active={active} ticket={ticket} canManage={canManage} currentView={currentView} isCurrent={isCurrent}
+        refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}

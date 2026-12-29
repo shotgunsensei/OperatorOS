@@ -14,7 +14,7 @@ type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;
 type Reopen={id:string;expectedVersion:number;reason:string;replaceUnstarted?:{expectedAssigneeId:string;expectedClaimVersion:number}; recurrence?:{expectedClaimVersion:number;reportReference:string;reportDate:string}};
 export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope','scheduled_window_missed'] as const;
 type HandbackReason=typeof handbackReasons[number];
-type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
+type Update={action:'acknowledge_dispatch';expectedVersion:number}|{action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
   {action:'accept';expectedVersion:number;ackReference:string;ackDate:string}|{action:'decline';expectedVersion:number;expectedClaimVersion:number;ackReference:string;ackDate:string;declineReason:string};
 export class WarrantyServiceError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
@@ -47,6 +47,7 @@ function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistor
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
     // The authenticated manager identity binds acceptance readback to the original reviewer.
     reviewActorId:s.manager?s.actorId:null,
+    canAcknowledgeDispatch:row.status==='assigned'&&row.data.assigneeId===s.actorId&&row.data.dispatchAcknowledgedAt==null&&row.data.dispatchAcknowledgedBy==null,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
     canReportMissedWindow:row.data.assigneeId===s.actorId&&missedWindow(row.status,row.data,Date.now()),
     canHandBack:['assigned','arrived'].includes(row.status)&&row.data.assigneeId===s.actorId,
@@ -87,6 +88,40 @@ export async function listWarrantyService(s:Scope){
       return view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId);
     });
   });
+}
+// Personal field service is restricted to the actual current worker, including manager accounts with their own visit.
+export async function listMyWarrantyService(tenantId:string,actorId:string){
+ const root={tenantId,actorId,manager:false,projectId:'',claimId:''};
+ const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+   .where(and(eq(tenantUsers.tenantId,tenantId),eq(tenantUsers.userId,actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+  if(!member||member.role==='viewer')throw missing();
+  const rows=await tx.execute<{projectId:string;projectTitle:string;claimId:string;visitId:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",v.id AS "visitId"
+   FROM module_workflow_items c JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   JOIN LATERAL(SELECT x.id,x.status,x.data FROM module_workflow_items x WHERE x.tenant_id=c.tenant_id AND x.module_slug=c.module_slug
+     AND x.item_type=${type} AND x.deleted_at IS NULL AND x.data->>'projectId'=p.id::text AND x.data->>'claimId'=c.id::text
+     ORDER BY x.created_at DESC,x.id DESC LIMIT 1)v ON v.status IN ('assigned','arrived','proof_submitted','handed_back')
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.deleted_at IS NULL
+     AND c.status IN ('reported','scheduled') AND v.data->>'assigneeId'=${actorId}
+   ORDER BY v.data->>'startsAt',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const candidate of rows.rows.slice(0,100)){
+   const s={...root,projectId:candidate.projectId,claimId:candidate.claimId};
+   try{
+    const source=await claim(tx,s),row=await visit(tx,s,candidate.visitId),start=utcInstant(row.data.startsAt),end=utcInstant(row.data.endsAt);
+    if(!['reported','scheduled'].includes(source.status)||!['assigned','arrived','proof_submitted','handed_back'].includes(row.status)||row.data.assigneeId!==actorId||!(start<end)||typeof row.data.workNote!=='string'){unverified++;continue;}
+    const own=view(row,s);
+    work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,claimId:s.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,visitId:row.id,visitVersion:row.version,status:row.status,
+     startsAt:row.data.startsAt,endsAt:row.data.endsAt,workNote:row.data.workNote,canAcknowledgeDispatch:own.canAcknowledgeDispatch,dispatchAcknowledgedAt:row.data.dispatchAcknowledgedAt??null,canArrive:own.canArrive&&start-2*3600000<=Date.now(),
+     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit});
+   }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
+  }
+  return {work,truncated:rows.rows.length>100,unverified};
+ });
 }
 export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
   if(!s.manager)throw new WarrantyServiceError(403,'A manager dispatches or reopens warranty visits.');
@@ -196,6 +231,12 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     if(c.action==='hand_back'&&row.status==='handed_back'&&row.data.assigneeId===s.actorId&&row.data.handbackBy===s.actorId&&
       row.data.handbackFromVersion===c.expectedVersion&&row.data.handbackReasonCode===c.reasonCode&&row.data.handbackDetail===c.detail)
       return view(row,s);
+    if(c.action==='acknowledge_dispatch'){
+      if(row.data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the named technician can acknowledge dispatch.');
+      if(row.data.dispatchAcknowledgedBy===s.actorId&&row.data.dispatchAcknowledgedFromVersion===c.expectedVersion&&typeof row.data.dispatchAcknowledgedAt==='string')return view(row,s);
+      const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+      if(latest?.id!==row.id||!['reported','scheduled'].includes(source.status)||row.status!=='assigned'||row.data.dispatchAcknowledgedAt!=null||row.data.dispatchAcknowledgedBy!=null)throw blocked('Review your exact active dispatch before acknowledging it.');
+    }
     if(row.version!==c.expectedVersion)throw blocked('The service visit changed. Reload before retrying.');
     const data={...row.data};
     if(c.action==='hand_back'){
@@ -205,7 +246,9 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
       if(!member||member.role==='viewer')throw missing();
     }
     const time=new Date();
-    if(c.action==='arrive'){
+    if(c.action==='acknowledge_dispatch'){
+      Object.assign(data,{dispatchAcknowledgedAt:time.toISOString(),dispatchAcknowledgedBy:s.actorId,dispatchAcknowledgedFromVersion:row.version});
+    }else if(c.action==='arrive'){
       if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can record their arrival.');
       if(row.status!=='assigned')throw blocked('This service visit is not awaiting arrival.');
       if(time.getTime()<Date.parse(String(data.startsAt))-2*3600000)throw blocked('An arrival can be recorded no earlier than two hours before the scheduled start.');
@@ -233,12 +276,12 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
           declinedBy:s.actorId,declinedAt:time.toISOString(),declineFromVersion:row.version,declineClaimVersion:source.version});
       }else Object.assign(data,{ackReference:c.ackReference,ackDate:c.ackDate,acceptedBy:s.actorId,acceptedAt:time.toISOString()});
     }
-    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':c.action==='hand_back'?'handed_back':c.action==='decline'?'declined':'accepted';
+    const status=c.action==='acknowledge_dispatch'?'assigned':c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':c.action==='hand_back'?'handed_back':c.action==='decline'?'declined':'accepted';
     if(!activeStates.includes(row.status))throw blocked('Closed service proof cannot be rewritten.');
     const [updated]=await tx.update(items).set({data,status,version:row.version+1,updatedAt:time})
       .where(and(visitScope(s),eq(items.id,id),eq(items.version,row.version))).returning();
     if(!updated)throw blocked('The service visit changed. Reload before retrying.');
-    await audit(tx,s,updated,status);
+    await audit(tx,s,updated,c.action==='acknowledge_dispatch'?'dispatch_acknowledged':status);
     return view(updated,s);
   });
 }
@@ -336,6 +379,35 @@ export async function listDailyWarrantyResolution(tenantId:string,actorId:string
   const work=[];let unverified=0;
   for(const x of candidate.rows.slice(0,100)){try{work.push({...await dailyResolutionSource(tx,{...s,projectId:x.projectId,claimId:x.claimId},x.visitId),projectTitle:x.projectTitle});}
    catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}}
+  return {work,truncated:candidate.rows.length>100,unverified};
+ });
+}
+// Actual manager work before callback resolution: exact latest submitted proof or handback.
+export async function listDailyWarrantyReview(tenantId:string,actorId:string,manager:boolean){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const candidate=await tx.execute<{projectId:string;projectTitle:string;claimId:string;visitId:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",v.id AS "visitId" FROM module_workflow_items c
+   JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   JOIN LATERAL(SELECT x.id,x.status,x.data FROM module_workflow_items x WHERE x.tenant_id=c.tenant_id AND x.module_slug=c.module_slug
+    AND x.item_type=${type} AND x.deleted_at IS NULL AND x.data->>'projectId'=p.id::text AND x.data->>'claimId'=c.id::text ORDER BY x.created_at DESC,x.id DESC LIMIT 1)v ON v.status IN ('proof_submitted','handed_back')
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.deleted_at IS NULL AND c.status IN ('reported','scheduled')
+    AND v.data->>'assigneeId'<>${actorId}
+   ORDER BY c.data->>'due',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const x of candidate.rows.slice(0,100)){
+   try{
+    const scope={...s,projectId:x.projectId,claimId:x.claimId},source=await claim(tx,scope),v=await visit(tx,scope,x.visitId);
+    const proof=v.status==='proof_submitted',when=proof?v.data.proofSubmittedAt:v.data.handbackAt;
+    const actor=proof?v.data.proofSubmittedBy:v.data.handbackBy;
+    if(!['reported','scheduled'].includes(source.status)||(!proof&&v.status!=='handed_back')||v.data.assigneeId===actorId||actor!==v.data.assigneeId||!Number.isFinite(utcInstant(when))||
+      (proof?(typeof v.data.proofReference!=='string'||!v.data.proofReference||typeof v.data.repairSummary!=='string'||!v.data.repairSummary):
+      (typeof v.data.handbackDetail!=='string'||!v.data.handbackDetail))){unverified++;continue;}
+    work.push({projectId:x.projectId,projectTitle:x.projectTitle,claimId:x.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,
+      visitId:v.id,visitVersion:v.version,status:v.status,recordedAt:when,due:source.data.due});
+   }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
+  }
   return {work,truncated:candidate.rows.length>100,unverified};
  });
 }

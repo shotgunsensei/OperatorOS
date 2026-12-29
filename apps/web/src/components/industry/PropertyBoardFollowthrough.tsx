@@ -1,6 +1,10 @@
 'use client';
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyBoardProgress from './PropertyBoardProgress';
+import PropertyBoardCorrectionCohort from './PropertyBoardCorrectionCohort';
+import PropertyBoardReturnCohort from './PropertyBoardReturnCohort';
+import PropertyBoardCompletionCohort from './PropertyBoardCompletionCohort';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
 import {signedAssignmentDefaults,fillSignedAssignmentBlanks,eligibleAssignmentOfficers,type AssignmentFields} from './hoa-signed-assignment-defaults';
 import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
@@ -19,11 +23,11 @@ type RecordView={id:string;meetingId:string;revision:number;itemId:string;source
 type CompletionStatus='none'|'submitted'|'returned'|'internally-reviewed'|'unavailable';
 type Officer={id:string;name:string};
 type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;acknowledgmentDigest?:string;
-  reviewerChoices?:Officer[];evidenceReference?:string;completionSummary?:string;evidenceDigest?:string;
+  reviewerChoices?:Officer[];replacementChoices?:Officer[];evidenceReference?:string;completionSummary?:string;evidenceDigest?:string;
   returnReason?:string;returnDigest?:string;correctionCount?:number;returnLimitReached?:boolean};
 type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
-  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
+  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion;progressAccess?:boolean};
 type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
 type DeskView='actions'|'assigned-reviews';
 type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
@@ -39,6 +43,7 @@ type Draft={path:string}&(
   {kind:'ack-cohort';witnesses:(AssignmentWitness&{notes:string})[];body:{items:{followId:string;sourceDigest:string;notes:string}[];assignmentsReviewedConfirmed:true}}|
   {kind:'acknowledge';witness:AssignmentWitness;notes:string;body:unknown}|
   {kind:'complete';followId:string;recorderId:string;body:CompletionInput}|
+  {kind:'replace';followId:string;recorderId:string;acknowledgmentDigest:string;evidenceReference:string;completionSummary:string;body:{sourceDigest:string;evidenceDigest:string;reviewerId:string;reason:string;replacementConfirmed:true}}|
   {kind:'verify';followId:string;expectedEvidenceDigest:string;body:{sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true}}|
   {kind:'return';followId:string;body:{sourceDigest:string;evidenceDigest:string;reason:string;evidenceReturnConfirmed:true}});
 async function expectedCompletionDigest(tenantId:string,draft:Extract<Draft,{kind:'complete'}>){
@@ -46,6 +51,12 @@ async function expectedCompletionDigest(tenantId:string,draft:Extract<Draft,{kin
   // Match the narrow native receipt without asking it to expose private evidence.
   const input=JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,draft.followId,sourceDigest,acknowledgmentDigest,
     draft.recorderId,reviewerId.toLowerCase(),evidenceReference.trim(),completionSummary.trim()]);
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function expectedReplacementDigest(tenantId:string,draft:Extract<Draft,{kind:'replace'}>){
+  const input=JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,draft.followId,draft.body.sourceDigest,draft.acknowledgmentDigest,
+    draft.recorderId,draft.body.reviewerId.toLowerCase(),draft.evidenceReference,draft.completionSummary]);
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
 }
@@ -80,9 +91,9 @@ const trackedCompletion:Record<CompletionStatus,string>={
  'internally-reviewed':'Completion evidence independently reviewed for internal tracking.',
  unavailable:'Completion evidence could not be verified.',
 };
-const actionLabels:Record<Draft['kind'],string>={assign:'assignment',handoff:'signed action handoff','review-cohort':'selected evidence reviews','ack-cohort':'selected officer acknowledgments',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review',return:'evidence return'};
+const actionLabels:Record<Draft['kind'],string>={assign:'assignment',handoff:'signed action handoff','review-cohort':'selected evidence reviews','ack-cohort':'selected officer acknowledgments',acknowledge:'acknowledgment',complete:'completion evidence',replace:'reviewer replacement',verify:'completion review',return:'evidence return'};
 const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer and due date recorded.',handoff:'Selected signed actions assigned in one internal handoff.','review-cohort':'Selected evidence independently reviewed for internal tracking.','ack-cohort':'Selected assigned actions acknowledged in one operation. No work was marked complete.',acknowledge:'Officer acknowledgment recorded.',
- complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.',
+ complete:'Completion evidence recorded for independent review.',replace:'Existing completion evidence assigned to a new eligible independent reviewer.',verify:'Independent internal review recorded.',
  return:'Evidence returned to the assigned officer for correction.'};
 const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
 const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
@@ -165,13 +176,13 @@ function Desk({tenantId}:{tenantId:string}){
     setQueue(null);setSearch('');setView(next);refresh(next);
   }
   function save(draft:Draft){
-    if((draft.kind==='complete'||draft.kind==='return')&&!globalThis.crypto?.subtle){
+    if((draft.kind==='complete'||draft.kind==='return'||draft.kind==='replace')&&!globalThis.crypto?.subtle){
       setError('A secure connection is required to confirm completion evidence. Nothing was submitted.');return;
     }
     pending.current=draft;
     void run(async signal=>{
       try{
-        const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?await expectedReturnDigest(tenantId,draft):null;
+        const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?await expectedReturnDigest(tenantId,draft):draft.kind==='replace'?await expectedReplacementDigest(tenantId,draft):null;
         if(signal.aborted)return;
         const response=await request<RecordView&{entries?:RecordView[];receipts?:ReviewReceipt[];evidenceDigest?:string;status?:CompletionStatus;returnDigest?:string;returnedAt?:string}>(tenantId,draft.path,signal,draft.body);
         if(draft.kind==='handoff'&&!sameHandoff(response.entries,draft.witnesses))throw Error('Unconfirmed signed action handoff');
@@ -183,8 +194,9 @@ function Desk({tenantId}:{tenantId:string}){
               typeof response.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(response.acknowledgedAt)))))
             throw Error('Unconfirmed follow-through receipt');
         }
-        if(draft.kind==='complete'||draft.kind==='verify'||draft.kind==='return'){
+        if(draft.kind==='complete'||draft.kind==='verify'||draft.kind==='return'||draft.kind==='replace'){
           if(typeof response.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(response.evidenceDigest)||
+            (draft.kind==='replace'&&(response.evidenceDigest!==expected||response.status!=='submitted'))||
             (draft.kind==='verify'&&(response.evidenceDigest!==draft.expectedEvidenceDigest||response.status!=='internally-reviewed'))||
             (draft.kind==='complete'&&(response.evidenceDigest!==expected||
               (response.status!=='submitted'&&response.status!=='returned'&&response.status!=='internally-reviewed')))||
@@ -221,14 +233,14 @@ function Desk({tenantId}:{tenantId:string}){
       await load(view,signal);
     });
   }
-  function checkCompletion(draft:Extract<Draft,{kind:'complete'|'verify'|'return'}>){
+  function checkCompletion(draft:Extract<Draft,{kind:'complete'|'verify'|'return'|'replace'}>){
     if(active.current||pending.current!==draft)return;
     void run(async signal=>{
       const sourceDigest=draft.body.sourceDigest;
-      const evidenceDigest=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?draft.body.evidenceDigest:draft.expectedEvidenceDigest;
+      const evidenceDigest=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?draft.body.evidenceDigest:draft.kind==='replace'?await expectedReplacementDigest(tenantId,draft):draft.expectedEvidenceDigest;
       const returnDigest=draft.kind==='return'?await expectedReturnDigest(tenantId,draft):undefined;
       if(signal.aborted)return;
-      const params=new URLSearchParams({kind:draft.kind,sourceDigest,evidenceDigest,...(returnDigest?{returnDigest}:{})});
+      const params=new URLSearchParams({kind:draft.kind==='replace'?'complete':draft.kind,sourceDigest,evidenceDigest,...(returnDigest?{returnDigest}:{})});
       try{
         const receipt=await request<{followId:string;sourceDigest:string;evidenceDigest:string;status:string;returnDigest?:string;returnedAt?:string}>(tenantId,
           '/'+encodeURIComponent(draft.followId)+'/completion/receipt?'+params,signal);
@@ -319,7 +331,7 @@ function Desk({tenantId}:{tenantId:string}){
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    {retry&&(retry.kind==='complete'||retry.kind==='verify'||retry.kind==='return')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+    {retry&&(retry.kind==='complete'||retry.kind==='verify'||retry.kind==='return'||retry.kind==='replace')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
       disabled={busy} onClick={()=>checkCompletion(retry)}>Check saved {actionLabels[retry.kind]} without resubmitting</button>}
     {retry?.kind==='handoff'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>checkGrouped(retry)}>Check saved signed handoff without resubmitting</button>}
     {retry?.kind==='ack-cohort'&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>checkGrouped(retry)}>Check saved officer acknowledgments without resubmitting</button>}
@@ -339,9 +351,12 @@ function Desk({tenantId}:{tenantId:string}){
       <small>Internal working copy of all loaded open actions, irrespective of the filters below. Excludes completion evidence, signed action wording and superseded records. Reloads the exact current list before download.</small>
       {checklist?.partial&&<p role="status">Only part of the current action queue is loaded.</p>}
     </div>}
+    {view==='actions'&&queue&&<PropertyBoardCompletionCohort tenantId={tenantId} actions={queue.current} disabled={locked} onChanged={()=>void run(signal=>load('actions',signal))}/>}
+    {view==='actions'&&queue&&<PropertyBoardCorrectionCohort tenantId={tenantId} actions={queue.current} disabled={locked} onChanged={()=>void run(signal=>load('actions',signal))}/>}
     {view==='actions'&&queue&&<OfficerAcknowledgments queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='actions'&&queue&&<SignedHandoff queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='assigned-reviews'&&queue&&<SelectedEvidenceReviews queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
+    {view==='assigned-reviews'&&queue&&<PropertyBoardReturnCohort tenantId={tenantId} actions={queue.current} disabled={locked} onChanged={()=>void run(signal=>load('assigned-reviews',signal))}/>}
     {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
       <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
@@ -406,6 +421,8 @@ function Desk({tenantId}:{tenantId:string}){
         <p style={{...wrap,marginBlock:space.xs}}>Signed action digest: {action.sourceDigest}</p>
       </details>
       {action.followthrough?<>
+        {action.progressAccess&&<PropertyBoardProgress key={action.followthrough.id+':'+action.sourceDigest} tenantId={tenantId} followId={action.followthrough.id} sourceDigest={action.sourceDigest} disabled={locked}/>}
+
         {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
         {action.canAcknowledge&&<form style={field} onSubmit={event=>ack(event,action)}>
           <label style={field}>Acknowledgment notes<textarea name="ack" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
@@ -523,6 +540,7 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
   const [attest,setAttest]=useState(false);
   const [review,setReview]=useState(false);
   const [returnConfirmed,setReturnConfirmed]=useState(false);
+  const [replaceConfirmed,setReplaceConfirmed]=useState(false);
   const follow=action.followthrough;
   if(!follow)return null;
   const path='/'+encodeURIComponent(follow.id)+'/completion';
@@ -555,6 +573,20 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
       <label><input type="checkbox" required disabled={locked} checked={attest} onChange={event=>setAttest(event.target.checked)}/>
         {' '}I performed the signed follow-through and recorded the evidence above.</label>
       <button style={buttonStyles.primary} disabled={locked||!attest}>{returned?'Submit corrected completion for review':'Record completion for review'}</button>
+    </form>}
+    {!!completion.replacementChoices?.length&&follow.officerId&&completion.evidenceDigest&&completion.acknowledgmentDigest&&completion.evidenceReference&&completion.completionSummary&&<form style={field} aria-label="Replace unavailable board evidence reviewer" onSubmit={event=>{
+      event.preventDefault();if(locked||!replaceConfirmed||!follow.officerId||!completion.evidenceDigest||!completion.acknowledgmentDigest||!completion.evidenceReference||!completion.completionSummary)return;
+      const fields=new FormData(event.currentTarget),reviewerId=String(fields.get('newReviewer')??'');
+      if(!completion.replacementChoices?.some(person=>person.id===reviewerId))return;
+      onSave({path:path+'/replace-reviewer',kind:'replace',followId:follow.id,recorderId:follow.officerId,acknowledgmentDigest:completion.acknowledgmentDigest,evidenceReference:completion.evidenceReference,completionSummary:completion.completionSummary,
+        body:{sourceDigest:action.sourceDigest,evidenceDigest:completion.evidenceDigest,reviewerId,reason:String(fields.get('replacementReason')??'').trim(),replacementConfirmed:true}});
+    }}>
+      <h3 style={{margin:0}}>Independent reviewer no longer eligible</h3>
+      <p>The recorded work and previous assignment stay on record. Select a different existing eligible officer to independently review the same evidence. This does not change the signed action or approve completion.</p>
+      <label style={field}>Replacement independent reviewer<select name="newReviewer" required disabled={locked}><option value="">Choose an eligible officer</option>{completion.replacementChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+      <label style={field}>Reason for reviewer replacement<textarea name="replacementReason" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label>
+      <label><input type="checkbox" required checked={replaceConfirmed} disabled={locked} onChange={event=>setReplaceConfirmed(event.target.checked)}/> I confirmed the original evidence is unchanged and requires independent review.</label>
+      <button style={buttonStyles.primary} disabled={locked||!replaceConfirmed}>Assign replacement reviewer</button>
     </form>}
     {canVerify&&<form style={field} onSubmit={event=>{
       event.preventDefault();if(!review||locked||!completion.evidenceDigest)return;

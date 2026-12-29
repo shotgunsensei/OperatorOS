@@ -1,4 +1,6 @@
 'use client';
+import TradeFlowKitMyWork from './TradeFlowKitMyWork';
+import TradeFlowKitJobRevenueDesk from './TradeFlowKitJobRevenueDesk';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Archive, Bookmark, CheckCircle2, Circle, Clock3, Download, ListChecks, Loader2, Pencil, Plus, RefreshCw, Save, Search, Settings2, Share2, Trash2, Wrench, X } from 'lucide-react';
@@ -16,6 +18,10 @@ import { buildTradeFlowKitWorkday } from '@/lib/core-suite-workday';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
 import TradeFlowKitNewJob from './TradeFlowKitNewJob';
+import TradeFlowKitDispatchDay from './TradeFlowKitDispatchDay';
+import TradeFlowKitDispatchDesk from './TradeFlowKitDispatchDesk';
+import TradeFlowKitCloseoutDesk from './TradeFlowKitCloseoutDesk';
+import TradeFlowKitFieldStart from './TradeFlowKitFieldStart';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
@@ -495,6 +501,8 @@ export default function TradeFlowKitOperations({
       )}
 
       {view === "dashboard" && !loading && !readError && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
+      {view==='dashboard'&&<TradeFlowKitMyWork key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
+      {(view==='dashboard'||view==='jobs'&&!exactDetail)&&<TradeFlowKitDispatchDay key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
       {view !== "dashboard" && view !== "jobs" && !loading && !readError && operationTotals}
 
       <section className="tfk-accounting-exports" data-testid="tradeflowkit-accounting-exports" aria-labelledby="tradeflowkit-accounting-exports-title">
@@ -558,6 +566,10 @@ export default function TradeFlowKitOperations({
             <div className="tfk-task-board">
               {selectedJob && <>
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
+                {exactDetail&&<TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
+                {exactDetail&&<TradeFlowKitJobRevenueDesk key={JSON.stringify(['TradeFlowKitJobRevenueDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>}
+                {exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
+                {exactDetail&&<TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
                   <h4>Workflow stage</h4>
                   {jobWorkflows?.scope!==scope?<p role="status">Loading workflow stages…</p>:jobWorkflows.error?<div role="status">{jobWorkflows.error} <button type="button" onClick={()=>void load()} disabled={pending}>Retry workflow stages</button></div>:

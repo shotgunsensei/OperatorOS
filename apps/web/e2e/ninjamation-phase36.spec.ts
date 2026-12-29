@@ -93,10 +93,22 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     // Refresh confirms the canonical draft route, not just a transient selected panel.
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('#ninjamation-editor')).toContainText(name);
+    await page.getByLabel('Review note (optional)',{exact:true}).fill('Prepared synthetic inert source for review.');
     await page.getByTestId('button-ninjamation-submit-review').click();
     await expect(page.getByTestId('button-ninjamation-approve')).toBeEnabled();
     await expect(page.getByTestId('button-ninjamation-download')).toHaveCount(0);
-    await page.getByTestId('button-ninjamation-approve').click();
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Prepared synthetic inert source for review.');
+    const guided=page.getByRole('region',{name:'Guided source review'});
+    await guided.getByRole('button',{name:'Start guided review'}).click();
+    await expect(guided.getByRole('button',{name:'Record approval with guided note'})).toBeDisabled();
+    await guided.getByLabel('Review focus').selectOption('scope');
+    await guided.getByLabel('Actual review observation').fill('Reviewed synthetic immutable bytes.');
+    await guided.getByLabel('Limits or required follow-up (optional)').fill('No endpoint execution attempted.');
+    await guided.getByRole('button',{name:'Record approval with guided note'}).click();
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Reviewed synthetic immutable bytes.');
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('No endpoint execution attempted.');
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Intended platform or permission scope');
+
     await expect(page.getByTestId('button-ninjamation-download')).toBeEnabled();
     const downloadEvent = page.waitForEvent('download');
     await page.getByTestId('button-ninjamation-download').click();

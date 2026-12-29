@@ -10,6 +10,7 @@ type ExactMissedReview={unitId:string;dueOn:string;asOf:string;reviewDue:string|
 type QueueItem={plan_id:string;unit_id:string;unit_label:string;asset_label:string;due_on:string;review_due:string|null};
 type CohortRow={planId:string;unitId:string;dueOn:string};
 type CohortPin=CohortRow&{sourceDigest:string};
+type CompletionPin=CohortRow&{reviewDue:string|null;sourceDigest:string;observation:string};
 type CohortInput={asOf:string;reviewDue:string;reason:string;rows:CohortPin[]};
 type CohortPlan={unit_id:string|null;unit_version:number;unit_label:string;asset_label:string;check_scope:string;
   interval_days:number;first_due:string;next_due:string;today:string};
@@ -146,6 +147,53 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
   },
   scheduleCohort(actor:PropertyActor,input:CohortInput){return managed(actor,db=>cohortReceipts(db,actor,input,false));},
   recoverCohort(actor:PropertyActor,input:CohortInput){return managed(actor,db=>cohortReceipts(db,actor,input,true));},
+  reviewCompletionRound(actor:PropertyActor,asOf:string,rows:(CohortRow&{reviewDue:string|null})[]){
+   return managed(actor,async db=>{
+    const reviewed=[];
+    for(const row of orderCohort(rows)){
+      const source=await cohortSource(db,actor,row,asOf);
+      if(source.plan.today!==asOf||source.plan.next_due!==row.dueOn||(source.prior?.review_due??null)!==row.reviewDue||row.reviewDue&&row.reviewDue>asOf)throw conflict();
+      const linked=await db.query(`SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date
+        UNION ALL SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,row.planId,row.dueOn]);
+      if(linked.rows.length)throw conflict();
+      reviewed.push({...row,sourceDigest:source.sourceDigest,assetLabel:source.plan.asset_label,unitLabel:source.plan.unit_label,checkScope:source.plan.check_scope,intervalDays:source.plan.interval_days});
+    }
+    return {asOf,rows:reviewed};
+   });
+  },
+  completeRound(actor:PropertyActor,asOf:string,rows:CompletionPin[],recover=false){
+   return managed(actor,async db=>{
+    const checked=[];
+    for(const row of orderCohort(rows)){
+      const source=await cohortSource(db,actor,row,asOf);
+      if(source.sourceDigest!==row.sourceDigest||(source.prior?.review_due??null)!==row.reviewDue||row.reviewDue&&row.reviewDue>asOf)throw conflict();
+      const linked=await db.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date',[actor.tenantId,row.planId,row.dueOn]);
+      if(linked.rows.length)throw conflict();
+      const existing=(await db.query<{completed_at:Date;completed_by:string|null;observation:string;completed_on:string}>(`SELECT completed_at,completed_by,observation,
+        ((completed_at AT TIME ZONE 'UTC')::date)::text AS completed_on FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,row.planId,row.dueOn])).rows[0];
+      const next=(await db.query<{next:string}>(`SELECT ($1::date+$2::integer)::text AS next`,[row.dueOn,source.plan.interval_days])).rows[0].next;
+      if(existing){if(existing.completed_by!==actor.userId||existing.observation!==row.observation||existing.completed_on!==asOf||source.plan.next_due!==next)throw conflict();}
+      else if(source.plan.today!==asOf||source.plan.next_due!==row.dueOn)throw conflict();
+      checked.push({row,source,existing,next});
+    }
+    const prior=checked.filter(r=>r.existing);
+    const receipt=(row:CompletionPin,nextDue:string,completedAt:Date)=>({planId:row.planId,unitId:row.unitId,dueOn:row.dueOn,reviewDue:row.reviewDue,sourceDigest:row.sourceDigest,
+      observation:row.observation,completedAt,nextDue});
+    if(prior.length||recover){
+      if(prior.length!==checked.length||new Set(prior.map(r=>r.existing!.completed_at.getTime())).size!==1)throw conflict();
+      return {created:false,receipts:checked.map(r=>receipt(r.row,r.next,r.existing!.completed_at))};
+    }
+    const receipts=[];
+    for(const {row,next} of checked){
+      const saved=await db.query<{completed_at:Date}>(`INSERT INTO hoa_preventive_completions(tenant_id,plan_id,due_on,completed_by,observation)
+        VALUES($1,$2,$3::date,$4,$5) RETURNING completed_at`,[actor.tenantId,row.planId,row.dueOn,actor.userId,row.observation]);
+      const updated=await db.query<{next_due:string}>(`UPDATE hoa_preventive_plans SET next_due=next_due+interval_days WHERE tenant_id=$1 AND plan_id=$2 AND next_due=$3::date RETURNING next_due::text`,[actor.tenantId,row.planId,row.dueOn]);
+      if(!saved.rows[0]||updated.rows[0]?.next_due!==next)throw conflict();
+      receipts.push(receipt(row,next,saved.rows[0].completed_at));
+    }
+    return {created:true,receipts};
+   });
+  },
   queue(actor:PropertyActor){
    return managed(actor,async db=>{
     const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);

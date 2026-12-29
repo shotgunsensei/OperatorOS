@@ -22,7 +22,7 @@ for(const malformed of [false,true])test(malformed?'Phone manager rejects a shor
       data:{volunteerId:'two',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-18',proofRef:'QF-NEW001'}},
   ];
   let mode:string='manager';
-  let reviewed=0,assigned=0,suggested=0;
+  let reviewed=0,assigned=0,suggested=0,quickReviewed=0;
   const basis={serviceId:'service',serviceVersion:1,coverageId:'slot',coverageVersion:1},digest='a'.repeat(64);
   const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
@@ -51,6 +51,12 @@ for(const malformed of [false,true])test(malformed?'Phone manager rejects a shor
     if(url.pathname===path+'/coverage-shortlist/review'){
       expect(route.request().headers()['x-tenant-id']).toBe(tenantId);
       expect(manager).toBe(true);
+      const payload=route.request().postDataJSON();
+      if(payload.candidates.length===1){
+        expect(payload).toEqual({...basis,candidates:[{candidateId:'two',candidateVersion:1}]});
+        quickReviewed++;
+        return route.fulfill({json:{candidates:[{candidateId:'two',candidateVersion:1,eligible:true,name:'Riley Example',digest}]}});
+      }
       expect(route.request().postDataJSON()).toEqual({...basis,candidates:[
         {candidateId:'one',candidateVersion:1},{candidateId:'two',candidateVersion:1},
       ]});
@@ -113,7 +119,14 @@ for(const malformed of [false,true])test(malformed?'Phone manager rejects a shor
   await expect(checks).toContainText('Taylor Éxample · Not eligible for this exact service window.');
   await expect(checks.getByRole('button',{name:'Choose Taylor Éxample'})).toHaveCount(0);
   if(!malformed){await page.getByRole('button',{name:'Suggest eligible adults'}).click();await expect(checks).not.toContainText('Taylor');expect(suggested).toBe(2);}
-  await checks.getByRole('button',{name:'Choose Riley Example'}).click();
+  if(!malformed){
+    await page.getByLabel('Assign Sound desk',{exact:true}).selectOption('two');
+    await page.getByRole('button',{name:'Review selected adult before assigning'}).click();
+    await expect(options.getByRole('checkbox',{name:'Riley Example',exact:true})).toBeChecked();
+    await expect(page.getByRole('button',{name:'Check shortlist for this service'})).toBeFocused();
+    expect(assigned).toBe(0);
+    await page.getByRole('button',{name:'Check shortlist for this service'}).click();
+  }else await checks.getByRole('button',{name:'Choose Riley Example'}).click();
   const review=page.getByRole('region',{name:'Review exact staffing assignment'});
   await expect(review).toContainText('role still needs the volunteer’s confirmation');
   await expect(review.getByRole('button',{name:'Assign reviewed volunteer'})).toBeDisabled();
@@ -121,7 +134,7 @@ for(const malformed of [false,true])test(malformed?'Phone manager rejects a shor
   await review.getByRole('button',{name:'Assign reviewed volunteer'}).click();
   await expect(page.getByRole('status').filter({hasText:'shortlist-verified-receipt'})).toContainText('awaiting volunteer confirmation');
   expect(reviewed).toBe(malformed?2:1);
-  expect(assigned).toBe(1);
+  expect(assigned).toBe(1);expect(quickReviewed).toBe(malformed?0:1);
   mode='staff';
   await page.reload();
   await page.addScriptTag({content:js.text});

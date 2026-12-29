@@ -8,6 +8,8 @@ import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {enqueueOutboxMessage} from '../lib/shared-notification-outbox.js';
 import {enqueueOutboundWebhook,validateOutboundWebhookUrl} from '../lib/shared-outbound-webhooks.js';
 import {sanitizeSharedMetadata} from '../lib/shared-service-safety.js';
+import {CALLCOMMAND_LIVE_BEHAVIORS,CALLCOMMAND_AFTER_HOURS,isWithinBusinessHours,validateFlowGraph} from '../lib/callcommand-phase35.js';
+import {withCallCommandRoutingLock} from '../lib/callcommand-routing-controls.js';
 import {securityIdentityForCall,securityIdentityText} from '../lib/callcommand-security-confirmation-service.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -47,8 +49,435 @@ function parsePreview(raw:unknown,confirm:boolean){if(!exact(raw,confirm?['text'
  if(confirm&&(raw.confirmed!==true||typeof raw.previewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.previewDigest)))return null;return {text:raw.text,sourceVersion:raw.sourceVersion,previewDigest:confirm?String(raw.previewDigest):'',...(raw.includeIdentity===true?{includeIdentity:true}:{})};}
 function historic(row:Row|undefined,actor:string,id:string){if(!row||row.status!=='recorded'||row.createdByUserId!==actor||row.data.callId!==id||!uuid(row.data.deliveryId)||!external(row.data.destination)||typeof row.data.previewDigest!=='string'||!['queued','suppressed'].includes(String(row.data.outcome)))return null;return {receiptId:row.id,callId:id,deliveryId:row.data.deliveryId,destination:row.data.destination,outcome:row.data.outcome,previewDigest:row.data.previewDigest};}
 export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){const read=[requireTenantModuleAccess(slug)],admin=[...read,requireTenantModuleWriteAccess,requireTenantAdmin];
+
+ // Account-level live readiness is not evidence for the exact business number.
+ // Read only persisted native call/trace and current route configuration, with no
+ // provider probe, caller identifiers, transcript, destination address or secret.
+ app.get(root+'/lines/:id/evidence',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');
+  const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'General phone line not available.'});
+  const r=await db.execute(sql`SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,
+    p.version AS profile_version,p.status AS profile_status,p.deleted_at AS profile_deleted_at,p.product_mode AS profile_mode,
+    f.active_version AS flow_version,f.status AS flow_status,f.deleted_at AS flow_deleted_at,f.product_mode AS flow_mode
+    FROM callcommand_channels ch
+    LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    LEFT JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id
+    WHERE ch.tenant_id=${tenant} AND ch.id=${params.id} AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 1`);
+  const line=r.rows[0];if(!line)return reply.code(404).send({error:'General phone line not available.'});
+  const profileId=uuid(line.profile_id)?String(line.profile_id):null,flowId=uuid(line.active_flow_id)?String(line.active_flow_id):null;
+  const profileReady=!!profileId&&line.profile_status==='active'&&line.profile_mode==='general'&&!line.profile_deleted_at;
+  const flowVersion=version(line.flow_version)?Number(line.flow_version):null;
+  const flowReady=!!flowId&&!!flowVersion&&line.flow_status==='active'&&line.flow_mode==='general'&&!line.flow_deleted_at&&await flow(db,tenant,flowId,flowVersion);
+  const route=flowReady&&flowId&&flowVersion?await config(db,tenant,flowId,flowVersion):undefined,choice=configView(route);
+  const destination=destinations.includes(choice.destination as Destination)?choice.destination:null;
+  let destinationState=flowReady?'manual':'no-published-flow';
+  if(flowReady&&destination==='email')destinationState=validEmail(choice.email)?'review-required':'configuration-incomplete';
+  else if(flowReady&&destination==='webhook')destinationState=(await endpointOptions(db,tenant)).some(e=>e.id===choice.endpointId&&e.version===choice.endpointVersion)?'review-required':'configuration-incomplete';
+  else if(flowReady&&destination&&destination!=='none'){const access=await resolveTenantModuleAccess(actor,tenant,destination);
+    destinationState=access.hasAccess&&['user','manager'].includes(String(access.accessLevel))?'review-required':'native-write-access-unavailable';}
+  else if(flowReady&&!destination)destinationState='configuration-incomplete';
+  const callResult=await db.execute(sql`SELECT c.id,c.profile_id,c.flow_id,c.flow_version,c.status,c.created_at,c.completed_at,c.ended_at,
+    c.realtime_status,c.realtime_connected_at,c.realtime_error_code,c.terminal_reconciled_at,c.provider_outcome,
+    EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
+    FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
+    AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+    ORDER BY c.created_at DESC,c.id DESC LIMIT 1`);
+  const c=callResult.rows[0];
+  const safe=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v)?v:null;
+  const ts=(v:unknown)=>{if(!v)return null;const t=new Date(String(v));return Number.isFinite(t.getTime())?t.toISOString():null;};
+  const knownErrors=['CALLCOMMAND_REALTIME_ACCEPT_DECLINED','CALLCOMMAND_REALTIME_ACCEPT_FAILED','CALLCOMMAND_REALTIME_ACCEPT_OUTCOME_UNKNOWN','CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE',
+    'CALLCOMMAND_REALTIME_POLICY_UNSATISFIED','CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE','CALLCOMMAND_REALTIME_CUSTODIAN_MISSING','CALLCOMMAND_REALTIME_NOT_CONFIGURED',
+    'CALLCOMMAND_REALTIME_RECORDING_UNAVAILABLE','CALLCOMMAND_REALTIME_SETUP_FAILED','CALLCOMMAND_REALTIME_OWNER_EXPIRED','CALLCOMMAND_REALTIME_TIMEOUT',
+    'CALLCOMMAND_REALTIME_PROVIDER_ERROR','CALLCOMMAND_REALTIME_SOCKET_CLOSED','CALLCOMMAND_REALTIME_RECOVERY_EXHAUSTED','CALLCOMMAND_REALTIME_RECOVERY_OPEN_FAILED',
+    'CALLCOMMAND_REALTIME_PROCESS_STOPPED','CALLCOMMAND_REALTIME_CALLBACK_FAILED','CALLCOMMAND_REALTIME_CALL_CONFLICT','CALLCOMMAND_REALTIME_WEBHOOK_CONFLICT',
+    'CALLCOMMAND_COMMERCIAL_LINE_NOT_READY','CALLCOMMAND_SIP_FAILED','CALLCOMMAND_SIP_BUSY','CALLCOMMAND_SIP_NO_ANSWER','CALLCOMMAND_SIP_CANCELED','CALLCOMMAND_SIP_AI_UNCONFIRMED'];
+  // Recheck the original line and current flow revision before presenting the evidence.
+  const current=await db.execute(sql`SELECT ch.version,ch.profile_id,ch.active_flow_id,p.version AS profile_version,p.status AS profile_status,f.active_version,f.status AS flow_status FROM callcommand_channels ch
+    LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    LEFT JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id
+    WHERE ch.tenant_id=${tenant} AND ch.id=${params.id} AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 1`);
+  const latest=current.rows[0];if(!latest||latest.version!==line.version||latest.profile_id!==line.profile_id||latest.active_flow_id!==line.active_flow_id||latest.active_version!==line.flow_version||latest.profile_version!==line.profile_version||latest.profile_status!==line.profile_status||latest.flow_status!==line.flow_status)
+    return reply.code(409).send({error:'The saved phone line assignment changed; reload and check again.'});
+  const latestRoute=flowReady&&flowId&&flowVersion?await config(db,tenant,flowId,flowVersion):undefined;
+  if(latestRoute?.id!==route?.id||latestRoute?.version!==route?.version)return reply.code(409).send({error:'The preferred destination changed; reload and check again.'});
+  return {lineId:params.id,lineVersion:Number(line.version),profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
+    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
+    checkedAt:new Date().toISOString(),lastInbound:c&&uuid(c.id)?{callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
+      status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
+      realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
+      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),terminalReconciledAt:ts(c.terminal_reconciled_at),
+      providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
+      profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
+      workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'
+    }:null};
+ });
+ // Finish missing native saved defaults without buying, activating or changing
+ // provider routing. A valid existing assigned component is never replaced.
+ const starterKind='line_starter_receipt_v1';
+ async function starterView(tx:Tx,tenant:string,id:string,write=false){
+   const line=(await tx.execute(sql`SELECT id,name,version,profile_id,active_flow_id,status,lifecycle_state,live_behavior,after_hours_behavior,
+     recording_enabled,require_recording_consent FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${id}
+     AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING')
+     LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+   if(!line||!version(line.version))return null;
+   const profile=line.profile_id?(await tx.execute(sql`SELECT id,name,version FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${line.profile_id}
+     AND product_mode='general' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows[0]:null;
+   const workflow=line.active_flow_id?(await tx.execute(sql`SELECT id,name,active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${line.active_flow_id}
+     AND product_mode='general' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows[0]:null;
+   if(line.profile_id&&!profile||line.active_flow_id&&(!workflow||!version(workflow.active_version)||!await flow(tx,tenant,String(line.active_flow_id),Number(workflow.active_version))))return null;
+   const basis={lineId:id,lineName:String(line.name),lineVersion:Number(line.version),profile:profile?{id:String(profile.id),name:String(profile.name),version:Number(profile.version)}:null,
+     workflow:workflow?{id:String(workflow.id),name:String(workflow.name),version:Number(workflow.active_version)}:null,liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),status:String(line.status),
+     lifecycleState:String(line.lifecycle_state),recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true};
+   return {...basis,digest:digest(basis)};
+ }
+ app.get(root+'/lines/:id/starter',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line unavailable.'});
+   try{const v=await withCallCommandRoutingLock(tenant,tx=>starterView(tx,tenant,params.id));return v??reply.code(404).send({error:'Saved line or assigned components unavailable. Review existing settings separately.'});}
+   catch{return reply.code(409).send({error:'Another routing change is in progress.'});}
+ });
+ app.post(root+'/lines/:id/starter',{preHandler:admin,bodyLimit:4096},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   const text=(v:unknown,max:number,min=0):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+   if(!uuid(params.id)||!exact(raw,['digest','requestId','businessName','greeting','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||!text(raw.businessName,120)||!text(raw.greeting,1000))return reply.code(400).send({error:'Review this exact saved line and starter receptionist.'});
+   try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+     const current=await starterView(tx,tenant,params.id,true);if(!current)return null;
+     const commandHash=digest(raw),prior=await tx.select().from(items).where(and(...scope(tenant,starterKind),sql`${items.data}->>'requestId'=${raw.requestId}`)).limit(2);
+     if(prior.length){
+       if(prior.length!==1||prior[0].createdByUserId!==actor||prior[0].data.lineId!==params.id||prior[0].data.commandHash!==commandHash||prior[0].data.savedDigest!==current.digest)return null;
+       return current;
+     }
+     if(current.digest!==raw.digest||current.profile&&current.workflow||current.profile&&(raw.businessName!==''||raw.greeting!=='')||!current.profile&&(!text(raw.businessName,120,1)||!text(raw.greeting,1000,1)))return null;
+     const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id} AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);if(open.rows[0])return null;
+     let profileId=current.profile?.id,flowId=current.workflow?.id;
+     if(!profileId){
+       const made=await tx.execute(sql`INSERT INTO callcommand_profiles(tenant_id,created_by_user_id,name,mode,greeting,intake_fields,status,script,tone,
+         escalation_rules,product_mode,is_default,business_name,voice_id,personality,agent_purpose,business_description,business_hours_config,primary_language,
+         fallback_behavior,recording_policy,transcription_policy,retention_days)
+         VALUES (${tenant},${actor},${String(raw.businessName).slice(0,100)+' receptionist'},'receptionist',${raw.greeting},'[]'::jsonb,'active','','professional','[]'::jsonb,
+           'general',FALSE,${raw.businessName},'alloy','professional','Answer calls, collect caller details and route requests safely.','','{"always":true}'::jsonb,'en-US','voicemail','consent_required','consent_required',30) RETURNING id`);
+       profileId=String(made.rows[0].id);
+     }
+     if(!flowId){
+       const graph=validateFlowGraph({start:'general-reception',nodes:[{key:'general-reception',type:'action',config:{actionType:'task',title:'Follow up with caller'}}]}).graph;
+       const made=await tx.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,description,product_mode,status,active_version,start_node_key,version)
+         VALUES (${tenant},${actor},${'Reception for '+current.lineName.slice(0,100)},'Basic internal follow-up for this saved line.','general','active',1,'general-reception',1) RETURNING id`);
+       flowId=String(made.rows[0].id);
+       await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
+         VALUES (${tenant},${flowId},1,${JSON.stringify(graph)}::jsonb,'{"valid":true,"source":"saved_line_starter"}'::jsonb,${actor})`);
+     }
+     const changed=await tx.execute(sql`UPDATE callcommand_channels SET profile_id=${profileId},active_flow_id=${flowId},version=version+1,updated_at=NOW()
+       WHERE tenant_id=${tenant} AND id=${params.id} AND version=${current.lineVersion} RETURNING id`);
+     if(!changed.rows[0])throw Error('Exact line changed.');
+     const saved=await starterView(tx,tenant,params.id);if(!saved||saved.profile?.id!==profileId||saved.workflow?.id!==flowId||saved.lineVersion!==current.lineVersion+1)throw Error('Exact starter readback unavailable.');
+     await tx.insert(items).values({tenantId:tenant,moduleSlug:lane,itemType:starterKind,title:'Reviewed saved line starter',status:'recorded',createdByUserId:actor,data:{lineId:params.id,requestId:String(raw.requestId),commandHash,savedDigest:saved.digest}});
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.starter.saved',entityType:'channel',entityId:params.id,metadata:{lineVersion:saved.lineVersion,createdProfile:!current.profile,createdWorkflow:!current.workflow}});
+     return saved;
+   });return result??reply.code(409).send({error:'Line, default assignment or unfinished call changed. Review its current setup.'});}
+   catch{return reply.code(409).send({error:'Exact starter configuration unconfirmed. Reload the saved line before another request.'});}
+ });
+ // Exact configuration-only receptionist editor for a saved general phone line.
+ const voices=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
+ const fallbacks=['voicemail','transfer','callback','end_call'];
+ async function receptionist(tx:Tx,tenant:string,lineId:string,write=false){
+   const r=await tx.execute(sql`SELECT ch.id,ch.version,ch.profile_id,p.version AS profile_version,p.name AS profile_name,p.greeting,p.voice_id,p.fallback_behavior,p.after_hours_instructions,p.voicemail_greeting,p.business_name,p.department_name,p.agent_purpose,p.business_description
+     FROM callcommand_channels ch JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+     WHERE ch.tenant_id=${tenant} AND ch.id=${lineId} AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.status<>'archived' AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND ch.deleted_at IS NULL
+     AND p.product_mode='general' AND p.status='active' AND p.deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE OF ch,p`:sql``}`);
+   const p=r.rows[0];if(!p||!uuid(p.profile_id)||!version(p.version)||!version(p.profile_version)||!voices.includes(String(p.voice_id))||!fallbacks.includes(String(p.fallback_behavior)))return null;
+   const boundLimit=100;
+   const lines=await tx.execute(sql`SELECT id,version,name,product_mode,routing_mode FROM callcommand_channels WHERE tenant_id=${tenant} AND profile_id=${p.profile_id}
+     AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED' ORDER BY id LIMIT ${boundLimit+1} ${write?sql`FOR UPDATE`:sql``}`);
+   if(lines.rows.length>boundLimit||lines.rows.some(x=>x.product_mode!=='general'||x.routing_mode==='msp'||!uuid(x.id)||!version(x.version)))return null;
+   const basis={lineId,lineVersion:Number(p.version),profileId:String(p.profile_id),profileVersion:Number(p.profile_version),
+     profileName:String(p.profile_name),businessContext:{businessName:String(p.business_name??''),department:String(p.department_name??''),purpose:String(p.agent_purpose??''),description:String(p.business_description??'')},greeting:String(p.greeting??''),voiceId:String(p.voice_id),fallbackBehavior:String(p.fallback_behavior),
+     afterHoursInstructions:String(p.after_hours_instructions??''),voicemailGreeting:String(p.voicemail_greeting??''),
+     affectedLines:lines.rows.map(x=>({id:String(x.id),version:Number(x.version),name:String(x.name??'Business number')}))};
+   if(!basis.affectedLines.some(x=>x.id===lineId))return null;return {...basis,digest:digest(basis)};
+ }
+ app.get(root+'/lines/:id/receptionist',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact assigned receptionist unavailable.'});
+  try{const current=await withCallCommandRoutingLock(tenant,tx=>receptionist(tx,tenant,params.id));return current??reply.code(404).send({error:'Exact assigned receptionist unavailable.'});}
+  catch{return reply.code(409).send({error:'Another routing change is in progress. Refresh and review again.'});}
+ });
+ app.patch(root+'/lines/:id/receptionist',{preHandler:admin,bodyLimit:16384},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  const safeText=(value:unknown,max:number,min=0):value is string=>typeof value==='string'&&value===value.trim()&&value.length>=min&&value.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
+  const fields=['digest','confirmed','greeting','voiceId','fallbackBehavior','afterHoursInstructions','voicemailGreeting'];
+  if(!uuid(params.id)||!(exact(raw,fields)||exact(raw,[...fields,'businessContext']))||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !safeText(raw.greeting,1000,1)||typeof raw.voiceId!=='string'||!voices.includes(raw.voiceId)||typeof raw.fallbackBehavior!=='string'||!fallbacks.includes(raw.fallbackBehavior)||!safeText(raw.afterHoursInstructions,4000)||!safeText(raw.voicemailGreeting,2000))return reply.code(400).send({error:'Review the exact receptionist settings and affected phone lines.'});
+  const business=raw.businessContext;
+  if(Object.hasOwn(raw,'businessContext')&&(!exact(business,['businessName','department','purpose','description'])||
+    !safeText(business.businessName,160)||!safeText(business.department,120)||!safeText(business.purpose,1500)||!safeText(business.description,2000)))
+    return reply.code(400).send({error:'Keep public business context within the receptionist runtime limits.'});
+  const context=business as {businessName:string;department:string;purpose:string;description:string}|undefined;
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await receptionist(tx,tenant,params.id,true);if(!before||before.digest!==raw.digest)return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND (profile_id=${before.profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND deleted_at IS NULL)) AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    const result=await tx.execute(sql`UPDATE callcommand_profiles SET greeting=${raw.greeting as string},voice_id=${String(raw.voiceId)},fallback_behavior=${String(raw.fallbackBehavior)},after_hours_instructions=${raw.afterHoursInstructions as string},voicemail_greeting=${raw.voicemailGreeting as string}${context?sql`,business_name=${context.businessName},department_name=${context.department},agent_purpose=${context.purpose},business_description=${context.description}`:sql``},version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion} AND status='active' AND deleted_at IS NULL RETURNING id`);
+    if(!result.rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.receptionist.behavior.updated',entityType:'receptionist_profile',entityId:before.profileId,metadata:{lineId:params.id,profileVersion:before.profileVersion+1}});
+    return receptionist(tx,tenant,params.id);
+  });return saved??reply.code(409).send({error:'The receptionist, affected lines or unfinished live calls changed. Reload before editing.'});}
+  catch{return reply.code(409).send({error:'The exact receptionist change could not be confirmed. Refresh before retrying.'});}
+ });
+ // Manage actual FAQ records consumed by the Realtime instruction compiler.
+ // Only selected line's exact assigned profile and all affected lines, no caller
+ // data, arbitrary prompt, tool permission or provider activation.
+ async function faqView(tx:Tx,tenant:string,lineId:string,write=false){
+  const profile=await receptionist(tx,tenant,lineId,write);if(!profile)return null;
+  const bound=100;
+  const rows=await tx.execute(sql`SELECT id,version,knowledge_type,title,content,enabled,priority FROM callcommand_agent_knowledge
+    WHERE tenant_id=${tenant} AND profile_id=${profile.profileId} AND deleted_at IS NULL ORDER BY priority,id LIMIT ${bound+1} ${write?sql`FOR UPDATE`:sql``}`);
+  if(rows.rows.length>bound)return null;
+  const faqs=rows.rows.filter(r=>r.knowledge_type==='faq').map(r=>({id:String(r.id),version:Number(r.version),question:String(r.title),answer:String(r.content),enabled:r.enabled===true,priority:Number(r.priority)}));
+  const basis={lineId,lineVersion:profile.lineVersion,profileId:profile.profileId,profileVersion:profile.profileVersion,
+    profileName:profile.profileName,affectedLines:profile.affectedLines,faqs,knowledgeCount:rows.rows.length,enabledKnowledgeCount:rows.rows.filter(r=>r.enabled===true).length};
+  return {...basis,digest:digest([profile.digest,basis,rows.rows.map(r=>[r.id,r.version,r.enabled,r.priority])])};
+ }
+ app.get(root+'/lines/:id/public-faq',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved receptionist unavailable.'});
+  const v=await withCallCommandRoutingLock(tenant,tx=>faqView(tx,tenant,params.id));return v??reply.code(404).send({error:'Exact saved receptionist or bounded knowledge unavailable.'});
+ });
+ app.post(root+'/lines/:id/public-faq',{preHandler:admin,bodyLimit:4000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body as Record<string,unknown>;
+  const create=exact(raw,['digest','action','question','answer','confirmed'])&&raw.action==='create',archive=exact(raw,['digest','action','faqId','faqVersion','confirmed'])&&raw.action==='disable',replace=exact(raw,['digest','action','faqId','faqVersion','question','answer','confirmed'])&&raw.action==='replace';
+  const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=3&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+  if(!uuid(params.id)||(!create&&!archive&&!replace)||!raw||typeof raw!=='object'||!('digest' in raw)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !('confirmed' in raw)||raw.confirmed!==true||(create||replace)&&(!text(raw.question,160)||!text(raw.answer,500))||(archive||replace)&&(!uuid(raw.faqId)||!version(raw.faqVersion)))return reply.code(400).send({error:'Review a short public business FAQ or exact current FAQ retirement.'});
+  try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await faqView(tx,tenant,params.id,true);if(!before||before.digest!==raw.digest)return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      WHERE c.tenant_id=${tenant} AND (c.profile_id=${before.profileId} OR ch.profile_id=${before.profileId}) AND c.provider='twilio' AND c.status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    let faqId:string,previousId:string|null=null;
+    const prior=archive||replace?before.faqs.find(r=>r.id===raw.faqId&&r.version===raw.faqVersion&&r.enabled):undefined;
+    if((archive||replace)&&!prior)return null;
+    if(create||replace){
+      if(before.knowledgeCount>=100||create&&before.enabledKnowledgeCount>=50||before.faqs.some(r=>r.enabled&&r.id!==prior?.id&&r.question.toLowerCase()===String(raw.question).toLowerCase())||
+        replace&&prior?.question===raw.question&&prior?.answer===raw.answer)return null;
+    }
+    if(prior){
+      const disabled=await tx.execute(sql`UPDATE callcommand_agent_knowledge SET enabled=FALSE,version=version+1,updated_by_user_id=${actor},updated_at=NOW()
+        WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND id=${prior.id} AND version=${prior.version} AND enabled=TRUE RETURNING id`);
+      if(!disabled.rows[0])return null;previousId=prior.id;
+    }
+    if(create||replace){
+      const saved=await tx.execute(sql`INSERT INTO callcommand_agent_knowledge(tenant_id,profile_id,created_by_user_id,updated_by_user_id,knowledge_type,title,content,enabled,priority,source_label)
+        VALUES(${tenant},${before.profileId},${actor},${actor},'faq',${String(raw.question)},${String(raw.answer)},TRUE,${prior?.priority??100},'Reviewed public business FAQ') RETURNING id`);
+      if(!saved.rows[0])throw Error('New FAQ not recorded.');faqId=String(saved.rows[0].id);
+    }else faqId=prior!.id;
+    await tx.execute(sql`UPDATE callcommand_profiles SET version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion}`);
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:create?'callcommand.public_faq.created':replace?'callcommand.public_faq.replaced':'callcommand.public_faq.disabled',entityType:'agent_knowledge',entityId:faqId,metadata:{profileId:before.profileId,lineVersion:before.lineVersion,previousId}});
+    const view=await faqView(tx,tenant,params.id);if(!view)throw Error('Saved FAQ readback unavailable.');return {faqId,view,previousId};
+  });return result??reply.code(409).send({error:'Saved receptionist, FAQ, affected lines or open calls changed; review again. Duplicate questions are not added.'});}
+  catch{return reply.code(409).send({error:'Exact FAQ update unconfirmed; reload saved FAQs before trying again.'});}
+ });
+ // Exact existing-line answering path; editing it is not provider activation.
+ // No new forwarding number, recording preference, SMS, or billing is changed.
+ const editableLive=['ai_receptionist','ai_screen_then_transfer'] as const;
+ const editableAfter=['voicemail','ai_intake','hangup'] as const;
+ const days=['mon','tue','wed','thu','fri','sat','sun'] as const;
+ type Schedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
+ function schedule(value:unknown):Schedule|null{
+  if(!exact(value,['always','timezone','weekly'])||typeof value.always!=='boolean'||typeof value.timezone!=='string'||value.timezone.length>100||!exact(value.weekly,[...days]))return null;
+  try{new Intl.DateTimeFormat('en-US',{timeZone:value.timezone});}catch{return null;}
+  const weekly:Schedule['weekly']={};
+  for(const day of days){
+   const intervals=value.weekly[day];if(!Array.isArray(intervals)||intervals.length>4)return null;
+   let previous='';weekly[day]=[];
+   for(const interval of intervals){
+    if(!exact(interval,['open','close'])||typeof interval.open!=='string'||typeof interval.close!=='string'||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(interval.open)||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(interval.close)||interval.open>=interval.close||interval.open<previous)return null;
+    previous=interval.close;weekly[day].push({open:interval.open,close:interval.close});
+   }
+  }
+  if(value.always&&days.some(day=>weekly[day].length))return null;
+  return {always:value.always,timezone:value.timezone,weekly};
+ }
+ function savedSchedule(hours:Record<string,unknown>|null,timezone:string):Schedule|null{
+  if(!hours||Object.keys(hours).some(k=>!['always','timezone','weekly'].includes(k))||hours.always!==undefined&&typeof hours.always!=='boolean'||hours.timezone!==undefined&&typeof hours.timezone!=='string')return null;
+  const weekly=hours.weekly??{};
+  if(!weekly||typeof weekly!=='object'||Array.isArray(weekly)||Object.keys(weekly).some(k=>!days.includes(k as typeof days[number])))return null;
+  const filled=Object.fromEntries(days.map(day=>[day,(weekly as Record<string,unknown>)[day]??[]]));
+  return schedule({always:hours.always===true,timezone:hours.timezone??timezone,weekly:filled});
+ }
+ async function answeringPolicy(tx:Tx,tenant:string,lineId:string,write=false){
+  const r=await tx.execute(sql`
+   SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,ch.timezone,ch.business_hours,ch.live_behavior,ch.after_hours_behavior,
+    ch.recording_enabled,ch.require_recording_consent,p.version AS profile_version,p.fallback_behavior,f.active_version AS flow_version
+   FROM callcommand_channels ch
+   JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id AND p.status='active' AND p.product_mode='general' AND p.deleted_at IS NULL
+   JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND f.status='active' AND f.product_mode='general' AND f.deleted_at IS NULL
+   WHERE ch.tenant_id=${tenant} AND ch.id=${lineId} AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.status<>'archived'
+    AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND ch.deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE OF ch,p,f`:sql``}`);
+  const line=r.rows[0];
+  if(!line||!version(line.version)||!version(line.profile_version)||!version(line.flow_version)||!uuid(line.profile_id)||!uuid(line.active_flow_id)||
+    !CALLCOMMAND_LIVE_BEHAVIORS.includes(line.live_behavior as typeof CALLCOMMAND_LIVE_BEHAVIORS[number])||
+    !CALLCOMMAND_AFTER_HOURS.includes(line.after_hours_behavior as typeof CALLCOMMAND_AFTER_HOURS[number])||
+    !await flow(tx,tenant,String(line.active_flow_id),Number(line.flow_version)))return null;
+  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
+    AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL ORDER BY created_at,id LIMIT 20 ${write?sql`FOR SHARE`:sql``}`);
+  const hours=line.business_hours as Record<string,unknown>|null;
+  const basis={lineId,lineVersion:Number(line.version),profileId:String(line.profile_id),profileVersion:Number(line.profile_version),
+    flowId:String(line.active_flow_id),flowVersion:Number(line.flow_version),timezone:String(line.timezone),businessHours:hours,
+    liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),fallbackBehavior:String(line.fallback_behavior),
+    recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,
+    verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
+  const {businessHours:_ordinaryHours,...visible}=basis;
+  return {...visible,digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,new Date(),basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
+ }
+ app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
+  try{const view=await withCallCommandRoutingLock(tenant,tx=>answeringPolicy(tx,tenant,params.id));return view??reply.code(404).send({error:'Assign a current receptionist and published workflow first.'});}
+  catch{return reply.code(409).send({error:'The saved answering policy could not be verified. Refresh and review.'});}
+ });
+ app.patch(root+'/lines/:id/answering-policy',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','liveBehavior','afterHoursBehavior','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !editableLive.includes(raw.liveBehavior as typeof editableLive[number])||!editableAfter.includes(raw.afterHoursBehavior as typeof editableAfter[number]))
+    return reply.code(400).send({error:'Review an exact supported answering and after-hours policy.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await answeringPolicy(tx,tenant,params.id,true);
+    if(!before||before.digest!==raw.digest||raw.liveBehavior==='ai_screen_then_transfer'&&!before.verifiedTargets.length)return null;
+    if(before.liveBehavior===raw.liveBehavior&&before.afterHoursBehavior===raw.afterHoursBehavior)return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
+      AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    const changed=await tx.execute(sql`UPDATE callcommand_channels SET live_behavior=${String(raw.liveBehavior)},after_hours_behavior=${String(raw.afterHoursBehavior)},
+      version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
+    if(!changed.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.answering_policy.updated',entityType:'channel',entityId:params.id,
+      metadata:{lineVersion:before.lineVersion+1,liveBehavior:raw.liveBehavior,afterHoursBehavior:raw.afterHoursBehavior}});
+    return answeringPolicy(tx,tenant,params.id);
+  });return saved??reply.code(409).send({error:'Line, workflow, verified targets or unfinished call changed, or a verified transfer target is required. Refresh and review.'});}
+  catch{return reply.code(409).send({error:'The exact saved answering policy could not be confirmed. Refresh before retrying.'});}
+ });
+ // Schedule-only edit: identical current line/profile/workflow digest and open-call guard.
+ app.patch(root+'/lines/:id/business-hours',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','schedule','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest))
+    return reply.code(400).send({error:'Review the exact selected number and weekly schedule.'});
+  const next=schedule(raw.schedule);if(!next)return reply.code(400).send({error:'Choose a valid timezone and up to four ordered, non-overlapping daytime intervals per day.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await answeringPolicy(tx,tenant,params.id,true);
+    if(!before||before.digest!==raw.digest||JSON.stringify(before.schedule)===JSON.stringify(next))return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
+      AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    const changed=await tx.execute(sql`UPDATE callcommand_channels SET business_hours=${JSON.stringify(next)}::jsonb,version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
+    if(!changed.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.business_hours.updated',entityType:'channel',entityId:params.id,
+      metadata:{lineVersion:before.lineVersion+1,alwaysOpen:next.always,timezone:next.timezone}});
+    return answeringPolicy(tx,tenant,params.id);
+  });return saved??reply.code(409).send({error:'Saved line, workflow or unfinished call changed, or schedule is unchanged. Reload and review.'});}
+  catch{return reply.code(409).send({error:'The exact weekly schedule could not be confirmed. Refresh before retrying.'});}
+ });
+ // Retire an obsolete human destination without deleting verification or call
+ // history. General tenant only; no active calls or live provider activity.
+ async function transferRetirement(tx:Tx,tenant:string,targetId:string,write=false){
+  if(write)await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-transfer-verification:'+tenant+':'+targetId},0))`);
+  const target=(await tx.execute(sql`SELECT id,label,status,verified_at,phone_e164,updated_at FROM callcommand_transfer_targets
+    WHERE tenant_id=${tenant} AND id=${targetId} AND kind='external' AND deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+  if(!target||!uuid(target.id)||!['active','paused','archived'].includes(String(target.status)))return null;
+  const bound=100;
+  const lines=await tx.execute(sql`SELECT ch.id,ch.name,ch.version,ch.product_mode,ch.routing_mode,ch.live_behavior,ch.forward_phone_e164,p.fallback_behavior
+    FROM callcommand_channels ch LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    WHERE ch.tenant_id=${tenant} AND ch.deleted_at IS NULL AND ch.status<>'archived' AND ch.lifecycle_state<>'RELEASED'
+    ORDER BY ch.id LIMIT ${bound+1} ${write?sql`FOR UPDATE OF ch`:sql``}`);
+  if(lines.rows.length>bound)return null;
+  const refs=await tx.execute(sql`SELECT
+    EXISTS(SELECT 1 FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenant} AND overflow_forward_target_id=${targetId}) AS overflow,
+    EXISTS(SELECT 1 FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.active_version WHERE f.tenant_id=${tenant} AND f.status='active' AND f.deleted_at IS NULL AND position(${targetId} in v.graph_json::text)>0) AS workflow,
+    EXISTS(SELECT 1 FROM callcommand_automation_rules WHERE tenant_id=${tenant} AND enabled=TRUE AND deleted_at IS NULL AND (position(${targetId} in actions_json::text)>0 OR position(${targetId} in conditions_json::text)>0)) AS automation,
+    EXISTS(SELECT 1 FROM callcommand_profiles WHERE tenant_id=${tenant} AND deleted_at IS NULL AND status='active' AND position(${targetId} in escalation_rules::text)>0) AS escalation,
+    EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND provider='twilio' AND status IN ('queued','ringing','in_progress')) AS open_call,
+    EXISTS(SELECT 1 FROM callcommand_transfer_verifications WHERE tenant_id=${tenant} AND transfer_target_id=${targetId} AND status='pending' AND expires_at>NOW()) AS pending_verification,
+    EXISTS(SELECT 1 FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id<>${targetId} AND kind='external' AND status='active' AND deleted_at IS NULL AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL) AS alternate`);
+  const r=refs.rows[0],reasons:string[]=[];
+  if(target.status==='archived')reasons.push('Already retired.');
+  if(lines.rows.some(l=>l.product_mode!=='general'||l.routing_mode==='msp'))reasons.push('A specialized phone service shares this organization; use its separate authorized routing controls.');
+  if(r.overflow||r.workflow||r.automation||r.escalation||lines.rows.some(l=>l.forward_phone_e164===target.phone_e164))reasons.push('A saved routing configuration still references this destination.');
+  if(r.open_call)reasons.push('An unfinished live call exists. Review when all calls have ended.');
+  if(r.pending_verification)reasons.push('A verification challenge is still pending. Wait for it to expire.');
+  if(target.verified_at&&target.status==='active'&&!r.alternate&&lines.rows.some(l=>l.live_behavior==='ai_screen_then_transfer'||l.fallback_behavior==='transfer'))reasons.push('This is the last verified human-help destination for a saved answering or fallback policy.');
+  const basis={targetId,label:String(target.label),status:String(target.status),verified:!!target.verified_at,updatedAt:new Date(String(target.updated_at)).toISOString(),
+    affectedLines:lines.rows.map(l=>({id:String(l.id),version:Number(l.version),name:String(l.name??'Business number')})),reasons};
+  return {...basis,eligible:reasons.length===0,digest:digest([basis,refs.rows,lines.rows.map(l=>[l.live_behavior,l.fallback_behavior,l.forward_phone_e164===target.phone_e164])])};
+ }
+ app.get(root+'/transfer-targets/:id/retirement',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Saved human destination unavailable.'});
+  const v=await withCallCommandRoutingLock(tenant,tx=>transferRetirement(tx,tenant,params.id));return v??reply.code(404).send({error:'Saved human destination or bounded routing review unavailable.'});
+ });
+ app.post(root+'/transfer-targets/:id/retirement',{preHandler:admin,bodyLimit:1000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','confirmed'])||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true)return reply.code(400).send({error:'Confirm exact destination retirement.'});
+  try{const v=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await transferRetirement(tx,tenant,params.id,true);if(!before||!before.eligible||before.digest!==raw.digest)return null;
+    const result=await tx.execute(sql`UPDATE callcommand_transfer_targets SET status='archived',updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND status=${before.status} RETURNING id`);
+    if(!result.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.transfer_target.retired',entityType:'transfer_target',entityId:params.id,metadata:{priorStatus:before.status,verified:before.verified}});
+    const saved=await transferRetirement(tx,tenant,params.id);if(!saved||saved.status!=='archived')throw Error('Exact retirement readback unavailable.');return saved;
+  });return v??reply.code(409).send({error:'Saved destination or routing changed, or an active dependency prevents retirement. Review again.'});}
+  catch{return reply.code(409).send({error:'Destination retirement unconfirmed. Reload its saved status.'});}
+ });
+ // The saved schedule is used by general Realtime AI transfers, not physical
+ // availability or unrelated explicit carrier forwarding routes.
+ async function transferHours(tx:Tx,tenant:string,id:string,write=false){
+   const review=await transferRetirement(tx,tenant,id,write);if(!review)return null;
+   const target=(await tx.execute(sql`SELECT business_hours FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${id} AND kind='external' AND deleted_at IS NULL`)).rows[0];if(!target)return null;
+   const raw=target.business_hours as Record<string,unknown>|null;
+   // A missing legacy timezone is line-relative. Require an explicit zone
+   // before saving a new schedule; do not silently normalize the old one.
+   const current=raw?.always===true?savedSchedule(raw,'UTC'):typeof raw?.timezone==='string'?savedSchedule(raw,raw.timezone):null;
+   const reasons=review.reasons.filter(r=>!r.startsWith('This is the last verified'));
+   if(!review.verified||review.status!=='active')reasons.push('Only an active, verified external destination can be scheduled.');
+   return {targetId:id,label:review.label,affectedLines:review.affectedLines,eligible:!reasons.length,reasons,
+     schedule:current,digest:digest([review.digest,raw]),legacyTimezoneRelative:raw?.always!==true&&typeof raw?.timezone!=='string'};
+ }
+ app.get(root+'/transfer-targets/:id/availability',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Saved human destination unavailable.'});
+   const v=await withCallCommandRoutingLock(tenant,tx=>transferHours(tx,tenant,params.id));return v??reply.code(404).send({error:'Saved transfer schedule unavailable.'});
+ });
+ app.patch(root+'/transfer-targets/:id/availability',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['digest','schedule','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest))return reply.code(400).send({error:'Review the exact human destination schedule.'});
+   const next=schedule(raw.schedule);if(!next)return reply.code(400).send({error:'Choose valid weekly hours and an explicit timezone.'});
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     const before=await transferHours(tx,tenant,params.id,true);if(!before?.eligible||before.digest!==raw.digest||JSON.stringify(before.schedule)===JSON.stringify(next))return null;
+     const result=await tx.execute(sql`UPDATE callcommand_transfer_targets SET business_hours=${JSON.stringify(next)}::jsonb,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND status='active' AND verified_at IS NOT NULL RETURNING id`);
+     if(!result.rows[0])return null;
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.transfer_target.hours.updated',entityType:'transfer_target',entityId:params.id,metadata:{alwaysOpen:next.always,timezone:next.timezone}});
+     return transferHours(tx,tenant,params.id);
+   });return saved??reply.code(409).send({error:'Destination, routing, or unfinished calls changed; review again.'});}catch{return reply.code(409).send({error:'Human destination schedule unconfirmed. Reload before editing.'});}
+ });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
+ // The latest published revision starts with no preference. Explicitly inspect
+ // the prior same-flow configuration; never copy implicitly or deliver anything.
+ app.get(root+'/flows/:id/:version/prior-destination',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version);
+  if(!uuid(params.id)||!version(v))return reply.code(404).send({error:'Published general workflow revision unavailable.'});
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    if(!await flow(tx,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision unavailable.'});
+    const current=await config(tx,tenant,params.id,v);
+    if(current)return {flowId:params.id,flowVersion:v,prior:null,reason:'already-configured'};
+    const r=await tx.execute(sql`SELECT fv.version FROM callcommand_flow_versions fv WHERE fv.tenant_id=${tenant} AND fv.flow_id=${params.id}
+      AND fv.version<${v} AND EXISTS(SELECT 1 FROM ${items} i WHERE i.tenant_id=${tenant} AND i.module_slug=${lane}
+      AND i.item_type=${configKind} AND i.deleted_at IS NULL AND i.data->>'flowId'=${params.id} AND i.data->>'flowVersion'=fv.version::text)
+      ORDER BY fv.version DESC LIMIT 1`);
+    const priorVersion=Number(r.rows[0]?.version);
+    if(!version(priorVersion))return {flowId:params.id,flowVersion:v,prior:null,reason:'no-prior-destination'};
+    const prior=await config(tx,tenant,params.id,priorVersion),choice=configView(prior);
+    const unavailable=(reason:string)=>({flowId:params.id,flowVersion:v,prior:null,reason});
+    if(!prior||!destinations.includes(choice.destination as Destination)||choice.destination==='none')return unavailable('no-prior-destination');
+    if(choice.destination==='email'&&!validEmail(choice.email))return unavailable('prior-destination-unavailable');
+    if(choice.destination==='webhook'&&!(await endpointOptions(tx,tenant)).some(e=>e.id===choice.endpointId&&e.version===choice.endpointVersion))return unavailable('prior-destination-unavailable');
+    if(!external(choice.destination)){const access=await resolveTenantModuleAccess(actor,tenant,choice.destination);if(!access.hasAccess||!['user','manager'].includes(String(access.accessLevel)))return unavailable('prior-destination-unavailable');}
+    return {flowId:params.id,flowVersion:v,prior:{flowVersion:priorVersion,configuration:{...choice,revision:0}},reason:null};
+  });
+ });
  app.put(root+'/flows/:id/:version',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version),raw=req.body;
   if(!uuid(params.id)||!version(v)||!exact(raw,['expectedRevision','destination','email','endpointId','endpointVersion'])||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<0||!destinations.includes(raw.destination as Destination))return reply.code(400).send({error:'Choose an exact published workflow and ticket destination.'});
   const dest=raw.destination as Destination;if((dest==='email'?!validEmail(raw.email):raw.email!==null)||(dest==='webhook'?!uuid(raw.endpointId)||!version(raw.endpointVersion):raw.endpointId!==null||raw.endpointVersion!==null))return reply.code(400).send({error:'Review the exact destination settings.'});
@@ -59,9 +488,35 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    const rows=prior?await tx.update(items).set({data,version:prior.version+1,updatedAt:new Date()}).where(and(...scope(tenant,configKind),eq(items.id,prior.id),eq(items.version,prior.version))).returning():await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:configKind,status:'recorded',title:'Preferred reviewed ticket route',data}).returning();
    if(!rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.configured',entityType:configKind,entityId:rows[0].id,metadata:{flowId:params.id,flowVersion:v,destination:dest}});return configView(rows[0]);});
   return result?{flowId:params.id,flowVersion:v,configuration:result}:reply.code(409).send({error:'Workflow, destination or configuration changed. Refresh and review again.'});});
- app.get(root+'/calls/:id',{preHandler:read},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params,admin:canAdmin}=authority(req);const found=uuid(params.id)?await routeForCall(db,tenant,params.id):null;if(!found)return reply.code(404).send({error:'Exact live call unavailable.'});return {callId:params.id,flowId:found.c.flow_id,flowVersion:found.c.flow_version,sourceVersion:found.sourceVersion,destination:configView(found.route).destination,callerIdentity:await securityIdentityForCall(db,tenant,params.id),canExternalReview:canAdmin&&found.c.status==='completed'&&!!found.c.analyzed_at&&external(found.route?.data.destination)};});
+ app.get(root+'/calls/:id',{preHandler:read},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params,admin:canAdmin}=authority(req);const found=uuid(params.id)?await routeForCall(db,tenant,params.id):null;if(!found)return reply.code(404).send({error:'Exact live call unavailable.'});return {callId:params.id,flowId:found.c.flow_id,flowVersion:found.c.flow_version,sourceVersion:found.sourceVersion,destination:configView(found.route).destination,callerIdentity:await securityIdentityForCall(db,tenant,params.id),canCheckExternalReceipt:canAdmin,canExternalReview:canAdmin&&found.c.status==='completed'&&!!found.c.analyzed_at&&external(found.route?.data.destination)};});
  app.post(root+'/calls/:id/preview',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,false);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Enter a reviewed, redacted ticket summary.'});const p=await preview(db,tenant,actor,params.id,input.text,input.sourceVersion,false,input.includeIdentity===true);return p?{callId:params.id,previewDigest:p.previewDigest,delivery:p.delivery}:reply.code(409).send({error:'Exact live call or configured external destination is unavailable.'});});
  app.get(root+'/calls/:id/receipt',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);const r=rows.length===1?historic(rows[0],actor,params.id):null;return r??reply.code(404).send({error:'Original request receipt is not available.'});});
+ // Reconcile the original reviewed request against its persisted transport row.
+ // Never infer a remote ticket, rerun a send, or reveal the original body/address.
+ app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+  if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});
+  const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);
+  const original=rows.length===1?historic(rows[0],actor,params.id):null;
+  if(!original)return reply.code(404).send({error:'Original request receipt is not available.'});
+  const key='callcommand-human-ticket:'+params.id;
+  const delivery=original.destination==='email'?
+    await db.execute(sql`SELECT o.status,o.attempt_count,o.max_attempts,o.updated_at,o.delivered_at FROM shared_outbox_messages o JOIN modules m ON m.id=o.module_id AND m.slug=${slug}
+      WHERE o.tenant_id=${tenant} AND o.id=${original.deliveryId} AND o.idempotency_key=${key} AND o.requested_by_user_id=${actor} AND o.channel='email' LIMIT 2`):
+    await db.execute(sql`SELECT d.status,d.attempt_count,d.max_attempts,d.updated_at,d.delivered_at FROM shared_webhook_deliveries d JOIN modules m ON m.id=d.module_id AND m.slug=${slug}
+      WHERE d.tenant_id=${tenant} AND d.id=${original.deliveryId} AND d.idempotency_key=${key} AND d.event_type=${eventType} LIMIT 2`);
+  const found=delivery.rows.length===1?delivery.rows[0]:null;
+  const time=(v:unknown)=>{if(!v)return null;const date=new Date(String(v));return Number.isFinite(date.getTime())?date.toISOString():null;};
+  const statuses=['pending','processing','retry','delivered','recorded','disabled','dead_letter','cancelled'];
+  const status=found&&statuses.includes(String(found.status))?String(found.status):'unverified';
+  const accepted=status==='delivered'&&!!time(found?.delivered_at);
+  const consistent=!!found&&Number.isInteger(found.attempt_count)&&Number(found.attempt_count)>=0&&Number.isInteger(found.max_attempts)&&Number(found.max_attempts)>0&&
+     (!found.delivered_at||accepted)&&(status!=='delivered'||accepted)&&!!time(found.updated_at)&&
+     (original.outcome!=='suppressed'||status==='cancelled');
+  return {callId:params.id,receiptId:original.receiptId,deliveryId:original.deliveryId,destination:original.destination,originalOutcome:original.outcome,
+    transportStatus:consistent?status:'unverified',attempts:consistent?Number(found!.attempt_count):null,maxAttempts:consistent?Number(found!.max_attempts):null,
+    updatedAt:consistent?time(found!.updated_at):null,transportAcceptedAt:consistent&&accepted?time(found!.delivered_at):null,remoteTicketConfirmed:false};
+ });
  app.post(root+'/calls/:id/queue',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,true);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Confirm the exact reviewed external ticket request.'});
   const result=await db.transaction(async tx=>{await lock(tx,tenant);const rows=await tx.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);if(rows.length){const r=rows.length===1?historic(rows[0],actor,params.id):null;return r&&r.previewDigest===input.previewDigest&&rows[0].data.inputDigest===digest(input)?{status:200,r}:null;}
    const p=await preview(tx,tenant,actor,params.id,input.text,input.sourceVersion,true,input.includeIdentity===true);if(!p||p.previewDigest!==input.previewDigest)return null;

@@ -853,9 +853,29 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
   const native=await deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:t,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:moduleRow.id,destinationModuleId:moduleRow.id,aggregateId:matched.id,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:sourceVersion},executor:db});
   const ticket=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${t} AND id=${native.references[0].resourceId}`)).rows[0];assert.match(String(ticket.description),/Caller: Synthetic Caller/);assert.match(String(ticket.description),/Company: Fixture Company/);assert.match(String(ticket.description),/Contact email: caller@example.invalid/);
-  const revoked=await req('POST',base+'/associations/'+saved.json().id+'/revoke',{expectedRevision:saved.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
+  const editPath=base+'/associations/'+saved.json().id;
+  const sameCode=await req('PUT',editPath,{...association,name:'Synthetic changed caller',expectedRevision:saved.json().revision});
+  assert.equal(sameCode.statusCode,409);assert.doesNotMatch(sameCode.body,/061392|codeDigest/);
+  assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'code_matched');
+  const rotated=await req('PUT',editPath,{...association,code:'082963',expectedRevision:saved.json().revision});
+  assert.equal(rotated.statusCode,200,rotated.body);assert.equal(rotated.json().revision,saved.json().revision+1);
+  assert.doesNotMatch(rotated.body,/082963|codeDigest/);
+  assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
+  const storedCode=(await db.execute(sql`SELECT data->>'codeDigest' AS digest FROM module_workflow_items WHERE tenant_id=${t} AND id=${saved.json().id}`)).rows[0].digest;
+  const {securityCodeDigest}=await import('../src/lib/callcommand-security-confirmation.js');
+  assert.equal(storedCode,securityCodeDigest(t,'082963'));assert.notEqual(storedCode,securityCodeDigest(t,'061392'));
+  assert.equal((await req('PUT',editPath,{...association,code:'013974',expectedRevision:saved.json().revision})).statusCode,409);
+  const revoked=await req('POST',editPath+'/revoke',{expectedRevision:rotated.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
   const withheld=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withheld.statusCode,409);
-  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222/);
+  const stateAfterRevoke=await req('GET',base);assert.equal(stateAfterRevoke.json().lines.find((line:Row)=>line.id===channelId).configurationState,'enabled');
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES(${t},${f},2,'{}'::jsonb)`);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${t} AND id=${f}`);
+  const changed=await req('GET',base);
+  assert.equal(changed.json().lines.find((line:Row)=>line.id===channelId).configurationState,'workflow-changed');
+  assert.equal(changed.json().lines.find((line:Row)=>line.id===channelId).enabled,false);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=1 WHERE tenant_id=${t} AND id=${f}`);
+
+  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974/);
 });
 
 test('expired rejected realtime parent requires exact provider terminal evidence, then next signed inbound continues without changing unknown billing',async()=>{

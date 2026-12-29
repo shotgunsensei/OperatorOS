@@ -66,6 +66,10 @@ async function apiDownload(path: string, options: RequestInit = {}): Promise<Blo
 export const toolModulesApi = {
   catalog: (tenantId: string, signal?: AbortSignal): Promise<ToolModuleCatalogResponse> =>
     apiFetch('/tools/catalog', { cache: 'no-store', signal, headers: { 'X-Tenant-Id': tenantId } }),
+  officeexitDeliveryReadiness: (tenantId: string, signal?: AbortSignal): Promise<{
+    tenantId:string;checkedAt:string;orders:{purchaseId:string;revision:number;purchaseState:'pending'|'paid'|'refunded'|'disputed'|'cancelled';mode:'test'|'live';policyReviewRequired:boolean;purchaseUpdatedAt:string;deliveryState:'not_expected'|'missing'|'revision_unverified'|'pending'|'leased'|'delivered'|'dead';deliveryAttempts:number|null;deliveryUpdatedAt:string|null}[];
+    configuration:{checkoutConfigured:boolean;linkingConfigured:boolean;deliveryConfigured:boolean;artifactConfigured:boolean};
+  }> => apiFetch('/tools/officeexit/delivery-readiness',{cache:'no-store',signal,headers:{'X-Tenant-Id':tenantId}}),
   officeexitLinkConfiguration: (tenantId: string, signal?: AbortSignal): Promise<{ enabled: boolean; tenantId: string; officeexitOrigin?: string }> =>
     apiFetch('/tools/officeexit/link-configuration', { cache: 'no-store', signal, headers: { 'X-Tenant-Id': tenantId } }),
   resolveOfficeexitLink: (tenantId: string, requestId: string, signal?: AbortSignal): Promise<{
@@ -402,6 +406,19 @@ export interface TechDeckTicket {
   updatedAt: string;
 }
 
+export type TechDeckRunbookResolutionInput={ticketVersion:number;runbookId:string;runbookVersion:number;referenceEvidenceId:string;observedOutcome:string;verification:string;reviewed:true};
+export type TechDeckRunbookResolutionReceipt={ticketId:string;actorId:string;commandId:string;referenceEvidenceId:string;resultEvidenceId:string;commentId:string;runbookId:string;runbookVersion:number;version:number;digest:string;recordedAt:string};
+export type TechDeckTicketRunbookInput={ticketVersion:number;runbookId:string;runbookVersion:number;reviewed:true};
+export type TechDeckTicketRunbookReceipt={ticketId:string;actorId:string;commandId:string;evidenceId:string;input:TechDeckTicketRunbookInput;recordedAt:string};
+export type TechDeckTicketRunbookPage={tenantId:string;ticketId:string;ticketVersion:number;candidates:Array<{id:string;title:string;version:number;status:string}>;nextCursor:string|null;references:Array<{evidenceId:string;runbookId:string;version:number;title:string;recordedAt:string;current:boolean}>;moreReferences:boolean};
+export type TechDeckFollowupInput={expectedVersion:number;expectedStatus:'open'|'in_progress'|'waiting_on_client';dueAt:string;reason:string;reviewed:true};
+export type TechDeckFollowupReceipt={ticketId:string;actorId:string;commandId:string;commentId:string;version:number;input:TechDeckFollowupInput;recordedAt:string};
+export type TechDeckRecurrenceInput={expectedVersion:number;resolvedAt:string;observedIssue:string;nextAction:string;reviewed:true};
+export type TechDeckRecurrenceReceipt={ticketId:string;actorId:string;commandId:string;commentId:string;previousResolvedAt:string;version:number;recordedAt:string;digest:string};
+export type TechDeckWorkLogInput={expectedVersion:number;workedAt:string;minutes:number;note:string;reviewed:true};
+export type TechDeckWorkLogReceipt={ticketId:string;actorId:string;commandId:string;commentId:string;timeEntryId:string;minutes:number;workedAt:string;expectedVersion:number;recordedAt:string;digest:string};
+export type TechDeckDispatchInput={expectedVersion:number;expectedAssigneeId:string|null;assignedToUserId:string|null;reason:string;reviewed:true};
+export type TechDeckDispatchReceipt={commandId:string;actorId:string;ticketId:string;input:TechDeckDispatchInput;version:number;recordedAt:string};
 export interface TechDeckTicketListResponse {
   tickets: TechDeckTicket[];
 }
@@ -1885,6 +1902,7 @@ export const moduleShellApi = {
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<any>,
     createJobFinding: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/findings`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
+    reviewFindingResolution:(id:string,input:Record<string,unknown>):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/findings/${encodeURIComponent(id)}/review-resolution`,{method:'POST',cache:'no-store',body:JSON.stringify(input)}) as Promise<any>,
     createJobNote: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     downloadVoiceNote: (id: string): Promise<Blob> =>
@@ -1902,8 +1920,14 @@ export const moduleShellApi = {
     downloadJobFile: (id: string): Promise<Blob> =>
       apiDownload(`/modules/snapproofos/files/${encodeURIComponent(id)}/download`),
     templates: (): Promise<{ templates: Array<Record<string, any>> }> => apiFetch('/modules/snapproofos/templates') as Promise<any>,
-    applyTemplate: (id: string, templateId: string, expectedVersion?: number): Promise<Record<string, any>> =>
-      apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/apply-template`, { method: 'POST', body: JSON.stringify({ templateId, expectedVersion }) }) as Promise<any>,
+    createTemplate: (input: Record<string, unknown>): Promise<Record<string, any>> =>
+      apiFetch('/modules/snapproofos/templates', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
+    guideReadiness:(id:string):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/guide-readiness`,{cache:'no-store'}) as Promise<any>,
+    completeReviewedGuide:(id:string,input:Record<string,unknown>):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/guide-readiness`,{method:'POST',cache:'no-store',body:JSON.stringify(input)}) as Promise<any>,
+    updateTemplate: (id:string,input:Record<string,unknown>):Promise<Record<string,any>> =>
+      apiFetch(`/modules/snapproofos/templates/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(input)}) as Promise<any>,
+    applyTemplate: (id: string, templateId: string, expectedVersion?: number,expectedTemplateVersion?:number): Promise<Record<string, any>> =>
+      apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/apply-template`, { method: 'POST', body: JSON.stringify({ templateId, expectedVersion, expectedTemplateVersion }) }) as Promise<any>,
     branding: (): Promise<Record<string, any>> => apiFetch('/modules/snapproofos/branding') as Promise<any>,
     updateBranding: (input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch('/modules/snapproofos/branding', { method: 'PATCH', body: JSON.stringify(input) }) as Promise<any>,
@@ -1971,8 +1995,8 @@ export const moduleShellApi = {
     abandon: (id: string, expectedVersion: number): Promise<Record<string, any>> =>
       apiFetch(`/modules/faultlinelab/sessions/${encodeURIComponent(id)}/abandon`, { method: 'POST', body: JSON.stringify({ expectedVersion }) }) as Promise<any>,
     progress: (): Promise<Record<string, any>> => apiFetch('/modules/faultlinelab/progress') as Promise<any>,
-    listAssignments: (): Promise<{ assignments: FaultlineAssignment[]; total: number }> =>
-      apiFetch('/modules/faultlinelab/assignments') as Promise<any>,
+    listAssignments: (tenantScope = false): Promise<{ assignments: FaultlineAssignment[]; total: number }> =>
+      apiFetch('/modules/faultlinelab/assignments'+(tenantScope?'?scope=tenant':'')) as Promise<any>,
     listMembers: (): Promise<{ members: Array<{ id: string; name: string; email: string; role: string }>; total: number }> =>
       apiFetch('/modules/faultlinelab/members') as Promise<any>,
     createAssignment: (input: Record<string, unknown>): Promise<{ assignment: FaultlineAssignment }> =>
@@ -1993,13 +2017,20 @@ export const moduleShellApi = {
     createVehicle: (input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch('/modules/torqueshed/vehicles', { method: 'POST', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     updateVehicle: (id: string, input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     addMileage: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/mileage-events`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
+    serviceParts:(vehicle:string,service:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/parts') as Promise<{vehicleId:string;serviceId:string;parts:import('../components/module-shells/TorqueShedServiceHistory').NativePart[]}>,
     addServiceRecord: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/service-records`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
     listBuilds: (): Promise<{ builds: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/builds?limit=100') as Promise<any>,
     getBuild: (id: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}`) as Promise<any>,
+    updateBuild:(id:string,input:{expectedVersion:number;title:string;description:string;budgetMinor?:number|null})=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
     createBuild: (input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch('/modules/torqueshed/builds', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     addBuildStage: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/stages`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
+    updateBuildTask:(id:string,input:{expectedVersion:number;status?:string;title?:string;notes?:string;dueAt?:string|null;costMinor?:number|null;stageId?:string|null})=>apiFetch('/modules/torqueshed/build-tasks/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
+    updateBuildStage:(id:string,input:{expectedVersion:number;status:string})=>apiFetch('/modules/torqueshed/build-stages/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
     addBuildTask: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/tasks`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     listReminders: (): Promise<{ reminders: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/reminders') as Promise<any>,
+    planReminder:(tenant:string,vehicle:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').PlanInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').PlanReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminder-plans/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').PlanReceipt>,
+    reviseReminder:(tenant:string,vehicle:string,reminder:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/reschedule/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleReceipt>,
+    completeReminder:(tenant:string,vehicle:string,reminder:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/complete/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionReceipt>,
     createReminder: (vehicleId: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(vehicleId)}/reminders`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     listDiagnostics: (query = ''): Promise<{ diagnostics: TorqueShedDiagnostic[]; pagination: { total: number } }> => apiFetch(`/modules/torqueshed/diagnostics${query ? `?${query}` : ''}`) as Promise<any>,
     getDiagnostic: (id: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/diagnostics/${encodeURIComponent(id)}`) as Promise<any>,
@@ -2135,6 +2166,7 @@ export const moduleShellApi = {
     createPublicIntakePolicy: (input: unknown) => apiFetch('/modules/pulsedesk/public-intake-policies', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     getServiceDeskDashboard: (): Promise<PulseDeskServiceDashboard> =>
       apiFetch('/modules/pulsedesk/dashboard') as Promise<PulseDeskServiceDashboard>,
+    pendingCallIntakes:(tenant:string,after?:string):Promise<{tenantId:string;entries:Array<{id:string;humanId:string;priority:string;createdAt:string;version:number}>;nextCursor:string|null}>=>apiFetch('/modules/pulsedesk/call-intakes/pending'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;entries:Array<{id:string;humanId:string;priority:string;createdAt:string;version:number}>;nextCursor:string|null}>,
     listServiceTickets: (query = ''): Promise<{ tickets: PulseDeskServiceTicket[]; pagination: { limit: number; offset: number; total: number } }> =>
       apiFetch(`/modules/pulsedesk/tickets${query ? `?${query}` : ''}`) as Promise<any>,
     getServiceTicket: (id: string): Promise<PulseDeskServiceTicketDetail> =>
@@ -2259,6 +2291,15 @@ export const moduleShellApi = {
       }) as Promise<PulseDeskRequest>,
   },
   techdeck: {
+    dispatchAssignees:(tenant:string,after?:string):Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>=>apiFetch('/modules/techdeck/dispatch/assignees'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>,
+    ticketRunbooks:(tenant:string,ticket:string,after?:string):Promise<TechDeckTicketRunbookPage>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/runbook-references'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<TechDeckTicketRunbookPage>,
+    resolveTicketWithRunbook:(tenant:string,ticket:string,command:string,input:TechDeckRunbookResolutionInput):Promise<TechDeckRunbookResolutionReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/runbook-resolution/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckRunbookResolutionReceipt>,
+    attachTicketRunbook:(tenant:string,ticket:string,command:string,input:TechDeckTicketRunbookInput):Promise<TechDeckTicketRunbookReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/runbook-references/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckTicketRunbookReceipt>,
+    followups:(tenant:string):Promise<{tenantId:string;actorId:string;entries:Array<TechDeckFollowupReceipt&{number:number;title:string;needsReview:boolean}>;more:boolean}>=>apiFetch('/modules/techdeck/followups',{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;actorId:string;entries:Array<TechDeckFollowupReceipt&{number:number;title:string;needsReview:boolean}>;more:boolean}>,
+    recordFollowup:(tenant:string,ticket:string,command:string,input:TechDeckFollowupInput):Promise<TechDeckFollowupReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/followup/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckFollowupReceipt>,
+    recordRecurrence:(tenant:string,ticket:string,command:string,input:TechDeckRecurrenceInput):Promise<TechDeckRecurrenceReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/recurrence/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckRecurrenceReceipt>,
+    recordWorkLog:(tenant:string,ticket:string,command:string,input:TechDeckWorkLogInput):Promise<TechDeckWorkLogReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/work-log/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckWorkLogReceipt>,
+    dispatchTicket:(tenant:string,ticket:string,command:string,input:TechDeckDispatchInput):Promise<TechDeckDispatchReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/dispatch/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckDispatchReceipt>,
     getWorkspace: (): Promise<TechDeckWorkspaceResponse> =>
       apiFetch('/modules/techdeck/workspace') as Promise<TechDeckWorkspaceResponse>,
     getConfigurationItem: (id: string): Promise<TechDeckAsset> =>
@@ -3015,6 +3056,8 @@ export const moduleShellApi = {
     workspace: () => apiFetch('/modules/outcall/workspace'),
     callsPage: (before: string) => apiFetch(`/modules/outcall/calls?before=${encodeURIComponent(before)}`),
     callRecord: (id: string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}`),
+    workQueue: () => apiFetch('/modules/outcall/calls/work-queue'),
+    callOutcome: (id: string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/outcome`),
     requestStatus: (key: string) => apiFetch(`/modules/outcall/calls/by-request-key?key=${encodeURIComponent(key)}`),
     acceptSafety: () => apiFetch('/modules/outcall/onboarding/accept-safety', {
       method: 'POST',
@@ -3040,7 +3083,8 @@ export const moduleShellApi = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
-    updateProfile: (id: string, input: { name: string; message: string }) =>
+    profileEditReview: (id:string) => apiFetch(`/modules/outcall/profiles/${encodeURIComponent(id)}/edit-review`),
+    updateProfile: (id: string, input: { name: string; message: string; expectedVersion?:number;voice?:string;language?:string }) =>
       apiFetch(`/modules/outcall/profiles/${encodeURIComponent(id)}`, {
         method: 'PUT',
         body: JSON.stringify(input),
@@ -3064,6 +3108,8 @@ export const moduleShellApi = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
+    cancellationReview: (id:string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel-review`),
+    cancelReviewed: (id:string,reviewToken:string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel`,{method:'POST',body:JSON.stringify({reviewToken,confirmedCancellation:true})}),
     cancel: (id: string) =>
       apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
     exportData: (password: string) =>
@@ -3316,6 +3362,9 @@ export const industryOperationsApi = {
 };
 
 export interface FoodRegisterDrawer { id: string; floatCents: number; closedAt: string | null; stationId?:string; cashierId?:string; openedAt?:string }
+export type FoodRegisterCashierReview={id:string;label:string;cashierId:string|null;revision:number;activeDrawer:boolean};
+export type FoodRegisterCashierAssignmentInput={expectedCashierId:string|null;expectedRevision:number;cashierId:string;reason:string;reviewed:true};
+export type FoodRegisterCashierAssignmentReceipt={stationId:string;actorId:string;commandId:string;revision:number;input:FoodRegisterCashierAssignmentInput;recordedAt:string};
 export interface FoodRegisterStation {
   id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null; cashierId?:string;
   /** Present only for eligible staff at a selected pickup pilot station. */
@@ -3340,6 +3389,10 @@ export interface FoodRegisterMenuDefinition {
   label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
 }
 export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number;countedUnits?:number;countedAt?:string};
+export type FoodFleetAvailabilityInput={reviewed:true;entries:{stationId:string;expectedMenuId:string;itemId:string;revision:number;soldOut:boolean}[]};
+export type FoodFleetAvailabilityReceipt={commandId:string;actorId:string;input:FoodFleetAvailabilityInput;items:FoodFleetAvailabilityInput['entries']};
+export type FoodRegisterPriceRevisionInput={baseMenuId:string;reviewed:true;changes:{itemId:string;variantId:string;previousCents:number;priceCents:number}[]};
+export type FoodRegisterPriceRevisionReceipt={commandId:string;baseMenuId:string;stationId:string;changes:FoodRegisterPriceRevisionInput['changes'];menu:Omit<FoodRegisterMenu,'availability'>};
 export type FoodRegisterAvailabilityBatchInput={expectedMenuId:string;reviewed:true;entries:{itemId:string;revision:number;soldOut:boolean}[]};
 export type FoodRegisterAvailabilityBatchReceipt={commandId:string;stationId:string;actorId:string;input:FoodRegisterAvailabilityBatchInput;items:{itemId:string;soldOut:boolean;revision:number}[]};
 export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string;countedUnits?:number};
@@ -3436,7 +3489,9 @@ export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number;mod
 export type FoodPrepRunMeasurementInput={planBasis:string;outputs:{lineNo:number;quantity:number}[];consumed:{ingredientId:string;unit:FoodStockUnit;quantity:number}[];note:string;measuredOnly:true};
 export type FoodPrepRunMeasurement={id:string;recordedAt:string;actorId:string;note:string;outputs:{lineNo:number;quantity:number;planned:number;variance:number}[];
   ingredients:{ingredientId:string;unit:FoodStockUnit;expected:number;measured:number;variance:number}[]};
-export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null};
+export type FoodPrepRunCancelInput={planBasis:string;reason:string;notStarted:true};
+export type FoodPrepRunCancellation={id:string;stationId:string;planId:string;actorId:string;input:FoodPrepRunCancelInput;recordedAt:string};
+export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null;cancellation?:FoodPrepRunCancellation};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;basis?:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
   lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier';components?:{ingredientId:string;unit:FoodStockUnit;quantity:number}[]})[];
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
@@ -3560,7 +3615,14 @@ export type FoodKitchenExpedite={eligible:boolean;canApprove:boolean;revision:nu
   current:FoodKitchenExpediteEvent|null;audit:FoodKitchenExpediteEvent[]};
 export type FoodKitchenPickupWindow={state:'recorded'|'historical';start:string;end:string;date:string;timezone:string;localStart:string;localEnd:string}|
   {state:'unassigned'|'review_required'};
-export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;pickupWindow?:FoodKitchenPickupWindow;lines:{
+export type FoodKitchenDelayReason='ingredient_wait'|'equipment_wait'|'prep_capacity'|'order_clarification'|'other_delay';
+export type FoodKitchenDelayInput={commandId:string;ticketRevision:number;expectedDelayId:string|null;action:'report'|'clear';reason:FoodKitchenDelayReason|null};
+export type FoodKitchenDelayNextAction='hold_for_ingredient'|'manager_check_equipment'|'coordinate_prep_capacity'|'confirm_order_details'|'manager_followup';
+export type FoodKitchenDelayReviewInput={commandId:string;ticketRevision:number;delayId:string;nextAction:FoodKitchenDelayNextAction};
+export type FoodKitchenDelayReviewReceipt={actorId:string;stationId:string;drawerId:string;orderId:string;lane:FoodRegisterPrepLane;input:FoodKitchenDelayReviewInput;recordedAt:string};
+export type FoodKitchenDelay={id:string;action:'report'|'clear';reason:FoodKitchenDelayReason|null;recordedAt:string;review?:{nextAction:FoodKitchenDelayNextAction;recordedAt:string}};
+export type FoodKitchenDelayReceipt={commandId:string;actorId:string;stationId:string;drawerId:string;orderId:string;lane:FoodRegisterPrepLane;ticketRevision:number;sequence:number;input:FoodKitchenDelayInput;recordedAt:string};
+export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;delay?:FoodKitchenDelay;pickupWindow?:FoodKitchenPickupWindow;lines:{
   name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
 }[]};
 const kitchenPath=(station:string,lane:FoodRegisterPrepLane)=>'/stations/'+encodeURIComponent(station)+'/kitchen/'+lane;
@@ -3588,8 +3650,11 @@ export type FoodCateringWitnessInput={expectedSubtotalCents:number;expectedAppro
 export type FoodCateringWitnessReceipt={quoteId:string;commandId:string;quoteSubtotalCents:number;quoteApprovedAt:string;witnessActorId:string|null;reference:string;method:FoodCateringWitnessInput['method'];recordedAt:string;witnessedOnly:true};
 export type FoodCateringWitnessState={quoteId:string;quoteSubtotalCents:number;quoteApprovedAt:string;currentWitnessActorId:string;state:'witnessed'|'service_passed'|'awaiting_witness';receipt:FoodCateringWitnessReceipt|null;recordedReceivedCents:null;actualOutstandingCents:null};
 export type FoodCateringClosureInput={reference:string;serviceAt:string;headcount:number;reason:'customer_withdrew'|'capacity_unavailable'|'outside_service_area'|'duplicate_inquiry'|'not_proceeding';confirmed:true};
-export type FoodCateringClosure=FoodCateringClosureInput&{id:string;inquiryId:string;actorId:string;recordedAt:string};
-export type FoodCateringCase={closure?:FoodCateringClosure;costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+export type FoodCateringClosure=Omit<FoodCateringClosureInput,'reason'>&{reason:FoodCateringClosureInput['reason']|'inquiry_revised';id:string;inquiryId:string;actorId:string;recordedAt:string;replacementId?:string};
+export type FoodCateringRevisionInput={original:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacement:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacementId:string;confirmed:true};
+export type FoodCateringWithdrawalInput={expectedSubtotalCents:number;expectedApprovedAt:string;reason:'customer_withdrew'|'service_changed'|'capacity_unavailable'|'quote_not_proceeding';confirmedNoCommitment:true};
+export type FoodCateringWithdrawal=FoodCateringWithdrawalInput&{inquiryId:string;quoteId:string;actorId:string;commandId:string;recordedAt:string};
+export type FoodCateringCase={closure?:FoodCateringClosure;withdrawal?:FoodCateringWithdrawal;costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringDispatchInput={stationId:string;reference:string;physicallyChecked:true;lines:{lineNo:number;basis:string;dispatchedUnits:number;reason:string}[]};
@@ -3597,6 +3662,9 @@ type FoodCateringDispatchEvidence={lineNo:number;item:string;lane:'hot'|'cold'|'
   handoffCommandId:string;handoffActorId:string;handoffReference:string;handoffRecordedAt:string;basis:string};
 export type FoodCateringDispatchReceipt={id:string;inquiryId:string;quoteId:string;stationId:string;actorId:string;reference:string;recordedAt:string;
   lines:(FoodCateringDispatchEvidence&{dispatchedUnits:number;undispatchedUnits:number;reason:string})[]};
+export type FoodCateringCloseoutLine={lineNo:number;item:string;plannedUnits:number;preparedUnits:number;shortfall:number;dispatchedUnits:number;retainedUnits:number;reviewRevision:number;dispatchId:string|null};
+export type FoodCateringCloseoutReceipt={id:string;inquiryId:string;quoteId:string;actorId:string;basis:string;recordedAt:string;lines:FoodCateringCloseoutLine[]};
+export type FoodCateringCloseoutDesk={inquiryId:string;quoteId:string;eligible:boolean;basis:string;lines:FoodCateringCloseoutLine[];blocked:number[];recorded:FoodCateringCloseoutReceipt|null};
 export type FoodCateringDispatchDesk={inquiryId:string;quoteId:string;matchCode:string;history:FoodCateringDispatchReceipt[];
   lines:(FoodCateringDispatchEvidence&{stationId:string;stationLabel:string;canDispatch:boolean;status:'recorded'|'readiness-changed'|'different-manager-required'|'eligible'})[]};
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
@@ -3611,7 +3679,7 @@ export type FoodCateringPrepBatchReceipt={inquiryId:string;quoteId:string;batchI
   {state:'ready'|'shortage';shortfall:number|null;reviewedAt:string})[]};
 export type FoodCateringPrepAction={state:'ready'|'needs_review';revision:number}|{state:'shortage';revision:number;shortfall:number};
 export type FoodCateringPrepReview={state:FoodCateringPrepState;revision:number;shortfall:number|null;reviewedAt:string};
-export type FoodCateringReadiness={matchCode?:string;serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;
+export type FoodCateringReadiness={matchCode?:string;serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;internalCloseout?:true;
   lines:(Omit<FoodCateringLine,'unitCents'>&{lineNo:number;review:FoodCateringPrepReview|null})[]};
 export type FoodCateringLaneSheet={lane:FoodCateringLine['lane'];matchCode:string;dueAt:string;serviceAt:string;
   lines:{lineNo:number;quantity:number;state:FoodCateringPrepState;shortfall:number|null}[]};
@@ -3661,6 +3729,10 @@ const registerOrder = (drawer: string,order: string) => registerDrawer(drawer) +
 export const foodRegisterApi = {
   kitchenLanes:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen'+registerParams(after),'GET',undefined,signal),
+  exactStationKitchenLanes:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen?station='+encodeURIComponent(station),'GET',undefined,signal),
+  reviewKitchenDelay:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenDelayReviewInput)=>foodRegisterFetch<FoodKitchenDelayReviewReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/delay-review','PUT',command),
+  changeKitchenDelay:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenDelayInput)=>
+    foodRegisterFetch<FoodKitchenDelayReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/delay','PUT',command),
   kitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor)=>
     foodRegisterFetch<FoodKitchenExpedite>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite'),
   changeKitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenExpediteInput)=>
@@ -3673,9 +3745,9 @@ export const foodRegisterApi = {
   assembleExpoBatch:(tenant:string,station:string,commandId:string,entries:FoodExpoBatchEntry[])=>
     foodRegisterFetch<{id:string;stationId:string;actorId:string;entries:FoodExpoBatchEntry[];assemblies:FoodExpoAssembly[]}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/expo/batches/'+encodeURIComponent(commandId),'PUT',{entries}),
-  kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
+  kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal,ticketSuffix?:string)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
-      '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
+      '?'+new URLSearchParams({state,...after,...(ticketSuffix?{ticketSuffix}:{})}),'GET',undefined,signal),
   kitchenActionReceipt:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
     foodRegisterFetch<FoodKitchenReceiptState>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action-receipt?'+new URLSearchParams({
@@ -3725,6 +3797,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodReceiptCostBatchReceipt>(tenant,stockCost(station,drawer,receipt)+'-batches/'+encodeURIComponent(id),'PUT',input),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
+  cateringCloseout:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringCloseoutDesk>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-closeout')),
+  recordCateringCloseout:(tenant:string,id:string,quote:string,command:string,input:{basis:string;confirmedInternalOnly:true})=>foodRegisterFetch<FoodCateringCloseoutReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-closeout')+'/'+encodeURIComponent(command),'PUT',input),
   cateringDispatch:(tenant:string,id:string,quote:string)=>
     foodRegisterFetch<FoodCateringDispatchDesk>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-dispatch')),
   recordCateringDispatch:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDispatchInput)=>
@@ -3755,10 +3829,12 @@ export const foodRegisterApi = {
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')),
   reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>
     foodRegisterFetch<FoodCateringDepositRevision>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')+'/'+encodeURIComponent(command),'PUT',input),
-  cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean;closed?:true})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
+  cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean;closed?:true;withdrawn?:true})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
   cateringInquiry:(tenant:string,id:string,signal?:AbortSignal)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id),'GET',undefined,signal),
   createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),
+  reviseCateringInquiry:(tenant:string,id:string,command:string,input:FoodCateringRevisionInput)=>foodRegisterFetch<{closure:FoodCateringClosure;replacement:FoodCateringInquiry}>(tenant,cateringPath(id)+'/revision/'+encodeURIComponent(command),'PUT',input),
   closeCateringInquiry:(tenant:string,id:string,command:string,input:FoodCateringClosureInput)=>foodRegisterFetch<FoodCateringClosure>(tenant,cateringPath(id)+'/disposition/'+encodeURIComponent(command),'PUT',input),
+  withdrawCateringQuote:(tenant:string,inquiry:string,quote:string,command:string,input:FoodCateringWithdrawalInput)=>foodRegisterFetch<FoodCateringWithdrawal>(tenant,cateringPath(inquiry)+'/quotes/'+encodeURIComponent(quote)+'/withdraw/'+encodeURIComponent(command),'PUT',input),
   approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval)=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
   pickupAllocations:(tenant:string,stop:string,station:string)=>
     foodRegisterFetch<FoodPickupAllocationDesk>(tenant,pickupCapacityPath(stop,station)+'/allocations'),
@@ -3804,6 +3880,8 @@ export const foodRegisterApi = {
   pickupCapacity:(tenant:string,stop:string,station:string)=>foodRegisterFetch<FoodPickupCapacity>(tenant,pickupCapacityPath(stop,station)),
   reviewPickupCapacity:(tenant:string,stop:string,station:string,id:string,input:FoodPickupCapacityReview)=>
     foodRegisterFetch<{revision:number}>(tenant,pickupCapacityPath(stop,station)+'/'+encodeURIComponent(id),'PUT',input),
+  stockThresholdReview:(tenant:string,station:string,ingredient:string)=>foodRegisterFetch<{stationId:string;ingredient:FoodStockIngredient;thresholdRevision:number}>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/ingredients/'+encodeURIComponent(ingredient)+'/threshold'),
+  reviseStockThreshold:(tenant:string,station:string,ingredient:string,command:string,input:{expectedStockRevision:number;expectedThresholdRevision:number;expectedLowStockAt:number|null;lowStockAt:number|null;reason:string;reviewed:true})=>foodRegisterFetch<{stationId:string;ingredientId:string;actorId:string;commandId:string;thresholdRevision:number;input:{expectedStockRevision:number;expectedThresholdRevision:number;expectedLowStockAt:number|null;lowStockAt:number|null;reason:string;reviewed:true};recordedAt:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/ingredients/'+encodeURIComponent(ingredient)+'/threshold/'+encodeURIComponent(command),'PUT',input),
   stockIngredients:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>
@@ -3851,9 +3929,11 @@ export const foodRegisterApi = {
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),
   saveStockMovement:(tenant:string,station:string,ingredient:string,id:string,command:FoodStockMovementInput)=>
     foodRegisterFetch<FoodStockMovement>(tenant,stockIngredient(station,ingredient)+'/movements/'+encodeURIComponent(id),'PUT',command),
+  nextUnfinishedPrepRun:(tenant:string,station:string)=>foodRegisterFetch<{run:FoodPrepRun|null}>(tenant,stockPath(station)+'/prep-runs/next-unfinished'),
   prepRuns:(tenant:string,station:string)=>foodRegisterFetch<{runs:FoodPrepRun[];more:boolean}>(tenant,stockPath(station)+'/prep-runs'),
   savePrepRun:(tenant:string,station:string,id:string,input:{menuId:string;basis:string;reference:string;internalOnly:true;lines:FoodPrepPlanLine[]})=>
     foodRegisterFetch<FoodPrepRun>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(id),'PUT',input),
+  cancelPrepRun:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunCancelInput)=>foodRegisterFetch<FoodPrepRunCancellation>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/cancellation/'+encodeURIComponent(id),'PUT',input),
   recordPrepRunMeasurement:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunMeasurementInput)=>
     foodRegisterFetch<FoodPrepRunMeasurement>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/measurement/'+encodeURIComponent(id),'PUT',input),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
@@ -3867,6 +3947,8 @@ export const foodRegisterApi = {
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
   publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
+  removeReviewedPickup:(tenant:string,station:string,code:string,commandId:string,input:import('./food-pickup-staff-queue').FoodPickupRemovalInput)=>
+    foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupRemovalReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId),'PUT',input),
   pickupStaffQueue:(tenant:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupStaffQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/staff-queue','GET',undefined,signal),
   pickupBoard:(tenant:string,station:string,signal?:AbortSignal)=>
@@ -3895,16 +3977,20 @@ export const foodRegisterApi = {
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{cashiers:{id:string;name:string}[];nextCursor:string|null}>(tenant,'/stations/cashiers'+registerParams(after),'GET',undefined,signal),
+  cashierAssignmentReview:(tenant:string,station:string)=>foodRegisterFetch<FoodRegisterCashierReview>(tenant,'/stations/'+encodeURIComponent(station)+'/cashier-assignment'),
+  reassignCashier:(tenant:string,station:string,command:string,input:FoodRegisterCashierAssignmentInput)=>foodRegisterFetch<FoodRegisterCashierAssignmentReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/cashier-assignment/'+encodeURIComponent(command),'PUT',input),
   createStation:(tenant:string,id:string,label:string,cashierId:string)=>
     foodRegisterFetch<{id:string;label:string;cashierId:string}>(tenant,'/stations/'+encodeURIComponent(id),'PUT',{label,cashierId}),
   reviewedRegisterStop:(tenant:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<{stationId:string;stop:FoodRegisterReviewedStop|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/reviewed-stop','GET',undefined,signal),
   menu: (tenant: string, station: string, signal?: AbortSignal) =>
     foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
+  setFleetAvailability:(tenant:string,id:string,input:FoodFleetAvailabilityInput)=>foodRegisterFetch<FoodFleetAvailabilityReceipt>(tenant,'/stations/fleet-availability/'+encodeURIComponent(id),'PUT',input),
   setAvailabilityBatch:(tenant:string,station:string,id:string,input:FoodRegisterAvailabilityBatchInput)=>
     foodRegisterFetch<FoodRegisterAvailabilityBatchReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/availability-batches/'+encodeURIComponent(id),'PUT',input),
   setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>
     foodRegisterFetch<FoodRegisterItemAvailability>(tenant,'/stations/'+encodeURIComponent(station)+'/availability/'+encodeURIComponent(item),'PUT',command),
+  reviseMenuPrices:(tenant:string,station:string,id:string,input:FoodRegisterPriceRevisionInput)=>foodRegisterFetch<FoodRegisterPriceRevisionReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/price-revisions/'+encodeURIComponent(id),'PUT',input),
   reviewMenuModifiers:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition)=>
     foodRegisterFetch<FoodModifierReview>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/'+encodeURIComponent(id)+
       '/modifier-review?base='+encodeURIComponent(base??'none'),'POST',definition),
@@ -3953,6 +4039,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterCashReadback>(tenant,registerOrder(drawer,order)+'/cash/'+encodeURIComponent(operationId)),
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
     foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
+  repeatReceiptSelections:(tenant:string,drawer:string,receipt:string)=>foodRegisterFetch<{orderId:string;drawerId:string;stationId:string;receiptId:string;sourceMenuId:string;lines:FoodRegisterSelection[]}>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/repeat-selections'),
   receipt: (tenant: string, drawer: string, id: string) =>
     foodRegisterFetch<FoodRegisterReceipt & Pick<FoodRegisterDrawerReceiptSummary,'stationId'>>(
       tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
@@ -3964,6 +4051,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id),'PUT',input),
   decideCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundDecisionInput)=>
     foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id)+'/decision','PUT',input),
+  savedReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string)=>foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id)),
   recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
@@ -4034,6 +4122,7 @@ export const foodRegisterApi = {
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),
+  savedMovement: (tenant:string,drawer:string,id:string) => foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string;actorId:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id)),
   move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
     foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
 };

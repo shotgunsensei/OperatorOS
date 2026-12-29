@@ -3,11 +3,13 @@ process.env.APP_ENV ||= 'test';
 process.env.NODE_ENV ||= 'test';
 
 import { after, before, test } from 'node:test';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
+  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,pulsedeskTimeEntries,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -192,6 +194,25 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   assert.equal(assignmentResponse.statusCode, 200, assignmentResponse.body);
   ticket = assignmentResponse.json().ticket;
   assert.equal(ticket.status, 'assigned');
+  const currentWork=async(actor:any,scope:string)=>{const response=await inject('GET','/v1/modules/pulsedesk/tickets?workScope='+scope,actor);assert.equal(response.statusCode,200,response.body);return response.json().tickets;};
+  assert.ok((await currentWork(member,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(ownerA,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(ownerB,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(member,'unassigned-open')).some((r:any)=>r.id===ticket.id));
+  const workSaved=await inject('POST','/v1/modules/pulsedesk/saved-views',member,{name:'My open work',filters:{workScope:'mine-open'},sort:{field:'updatedAt',direction:'desc'},shared:false});
+  assert.equal(workSaved.statusCode,201,workSaved.body);assert.deepEqual(workSaved.json().filters,{workScope:'mine-open'});
+  const stage=async(action:string,actor:any,version:number)=>inject('POST','/v1/modules/pulsedesk/tickets/'+ticket.id+'/actions/'+action,actor,{expectedVersion:version});
+  assert.equal((await stage('archive',member,ticket.version)).statusCode,403);
+  assert.equal((await stage('in_progress',viewer,ticket.version)).statusCode,403);
+  assert.equal((await stage('in_progress',ownerB,ticket.version)).statusCode,404);
+  const initialVersion=ticket.version,started=await stage('in_progress',member,initialVersion);
+  assert.equal(started.statusCode,200,started.body);ticket=started.json();assert.equal(ticket.status,'in_progress');assert.equal(ticket.assignedToUserId,member.id);
+  assert.equal((await stage('waiting_vendor',member,initialVersion)).statusCode,409);
+  const waiting=await stage('waiting_vendor',member,ticket.version);
+  assert.equal(waiting.statusCode,200,waiting.body);ticket=waiting.json();assert.equal(ticket.status,'waiting_vendor');
+  const resumed=await stage('in_progress',member,ticket.version);
+  assert.equal(resumed.statusCode,200,resumed.body);ticket=resumed.json();assert.equal(ticket.status,'in_progress');
+
 
   const internalMarker = 'Internal vendor triage stays private.';
   const internalNote = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/internal-notes`, member, {
@@ -307,6 +328,7 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const resolve = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/actions/resolve`, member, { expectedVersion: ticket.version });
   assert.equal(resolve.statusCode, 200, resolve.body);
   ticket = resolve.json();
+  assert.ok(!(await currentWork(member,'mine-open')).some((r:any)=>r.id===ticket.id));
   const close = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/actions/close`, member, { expectedVersion: ticket.version });
   assert.equal(close.statusCode, 200, close.body);
   ticket = close.json();
@@ -318,6 +340,7 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const secondTicketResponse = await inject('POST', '/v1/modules/pulsedesk/tickets', member, { summary: 'Second operational ticket', phiAcknowledged: true });
   assert.equal(secondTicketResponse.statusCode, 201, secondTicketResponse.body);
   const secondTicket = secondTicketResponse.json();
+  assert.ok((await currentWork(member,'unassigned-open')).some((r:any)=>r.id===secondTicket.id));
   const bulkStatus = await inject('POST', '/v1/modules/pulsedesk/tickets/bulk', ownerA, { action: 'status', toStatus: 'triage', tickets: [{ id: secondTicket.id, expectedVersion: secondTicket.version }] });
   assert.equal(bulkStatus.statusCode, 200, bulkStatus.body);
   const bulkArchive = await inject('POST', '/v1/modules/pulsedesk/tickets/bulk', ownerA, { action: 'archive', tickets: [{ id: secondTicket.id, expectedVersion: bulkStatus.json().tickets[0].version }] });
@@ -348,4 +371,166 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const viewerKnowledge = await inject('GET', '/v1/modules/pulsedesk/knowledge', viewer);
   assert.equal(viewerKnowledge.statusCode, 200, viewerKnowledge.body);
   assert.equal(viewerKnowledge.json().articles.length, 1);
+});
+
+
+test('PulseDesk exact operational review closes verified resolution or returns remaining work without changing unrelated scope',async()=>{
+ const t=ownerA.currentTenantId;
+ const seed=async(number:number)=> (await db.insert(pulsedeskRequests).values({tenantId:t,number,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic operational request '+number,description:'Private operational context',category:'it_infrastructure',priority:'normal',status:'resolved',resolvedAt:new Date(),resolutionDueAt:new Date(Date.now()+86400000)}).returning())[0];
+ const one=await seed(900001),two=await seed(900002);
+ const path=(id:string)=>'/v1/modules/pulsedesk/tickets/'+id+'/resolution-review';
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await inject('GET',path(one.id),member),200);assert.equal(initial.canReview,true);assert.equal(initial.review,null);
+ assert.equal((await inject('GET',path(one.id),viewer)).statusCode,403);assert.equal((await inject('GET',path(one.id),ownerB)).statusCode,404);
+ const close={expectedVersion:one.version,commandId:randomUUID(),decision:'verified_close',evidence:'functional_check',confirmed:true};
+ check(await inject('POST',path(one.id),member,{...close,evidence:'issue_persists'}),400);
+ check(await inject('POST',path(one.id),member,{...close,expectedVersion:one.version+1}),409);
+ assert.equal((await inject('POST',path(one.id),viewer,close)).statusCode,403);
+ const both=await Promise.all([inject('POST',path(one.id),member,close),inject('POST',path(one.id),member,close)]);
+ const closed=check(both[0],200);assert.deepEqual(check(both[1],200),closed);assert.equal(closed.currentStatus,'closed');assert.equal(closed.currentVersion,one.version+1);
+ assert.equal(closed.review.evidence,'functional_check');assert.equal(closed.review.commandId,close.commandId);
+ const stored=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,one.id));
+ assert.equal(stored.length,2);const privateReview=stored.find(x=>x.visibility==='internal')!,requesterEvent=stored.find(x=>x.visibility==='requester')!;
+ assert.equal(privateReview.metadata?.action,'exact_resolution_review');assert.doesNotMatch(JSON.stringify(requesterEvent.metadata),/functional_check|commandId/);
+ const [terminal]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,one.id));assert.equal(terminal.status,'closed');assert.equal(terminal.assignedToUserId,one.assignedToUserId);assert.equal(terminal.priority,one.priority);assert.deepEqual(terminal.resolvedAt,one.resolvedAt);assert.deepEqual(terminal.resolutionDueAt,one.resolutionDueAt);
+ const reopen={expectedVersion:two.version,commandId:randomUUID(),decision:'return_to_triage',evidence:'issue_recurred',confirmed:true};
+ const returned=check(await inject('POST',path(two.id),ownerA,reopen),200);assert.equal(returned.currentStatus,'triage');assert.equal(returned.review.evidence,'issue_recurred');
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,two.id));assert.equal(actual.status,'triage');assert.equal(actual.resolvedAt,null);assert.ok(actual.reopenedAt);assert.equal(actual.assignedToUserId,two.assignedToUserId);
+ const sla=await db.select().from(pulsedeskSlaEvents).where(eq(pulsedeskSlaEvents.ticketId,two.id));assert.equal(sla.length,1);assert.equal(sla[0].eventType,'reopened');
+ check(await inject('POST',path(two.id),ownerA,{...reopen,evidence:'required_work_missing'}),409);
+ const final=check(await inject('GET',path(two.id),member),200);assert.equal(final.review.id,returned.review.id);assert.equal(final.review.commandId,null);
+});
+
+test('PulseDesk assigned operator starts exact assigned work then escalates actual blocker for manager',async()=>{
+ const t=ownerA.currentTenantId;
+ const [one]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900003,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic assigned service request',description:'Operational context',category:'it_infrastructure',priority:'normal',status:'assigned',resolutionDueAt:new Date(Date.now()+86400000)}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+one.id+'/assigned-decision',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await inject('GET',path,member),200);assert.equal(initial.canStart,true);assert.equal(initial.canEscalate,true);
+ assert.equal(check(await inject('GET',path,ownerA),200).canStart,false);
+ check(await inject('GET',path,ownerB),404);check(await inject('GET',path,viewer),403);
+ const start={expectedVersion:one.version,commandId:randomUUID(),decision:'start',reason:'ready_to_work',confirmed:true};
+ check(await inject('POST',path,member,{...start,reason:'missing_access'}),400);
+ check(await inject('POST',path,ownerA,start),409);
+ check(await inject('POST',path,member,{...start,expectedVersion:one.version+1}),409);
+ const replay=await Promise.all([inject('POST',path,member,start),inject('POST',path,member,start)]);
+ const started=check(replay[0],200);assert.equal(check(replay[1],200).review.id,started.review.id);
+ assert.equal(started.currentStatus,'in_progress');assert.equal(started.canStart,false);assert.equal(started.canEscalate,true);
+ const escalation={expectedVersion:one.version+1,commandId:randomUUID(),decision:'escalate',reason:'missing_access',confirmed:true};
+ const escalated=check(await inject('POST',path,member,escalation),200);assert.equal(escalated.currentStatus,'escalated');assert.equal(escalated.canEscalate,false);
+ const manager=check(await inject('GET',path,ownerA),200);assert.equal(manager.review.id,escalated.review.id);assert.equal(manager.review.reason,'missing_access');assert.equal(manager.review.commandId,null);
+ check(await inject('POST',path,member,{...escalation,reason:'requires_specialist'}),409);
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,one.id));
+ assert.equal(actual.version,one.version+2);assert.equal(actual.assignedToUserId,one.assignedToUserId);assert.equal(actual.queueId,one.queueId);assert.equal(actual.teamId,one.teamId);assert.equal(actual.priority,one.priority);assert.equal(actual.resolutionDueAt?.toISOString(),one.resolutionDueAt?.toISOString());
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,one.id));
+ assert.equal(events.filter(e=>e.visibility==='internal').length,2);assert.equal(events.filter(e=>e.visibility==='requester').length,2);
+ assert.ok(events.filter(e=>e.visibility==='requester').every(e=>!Object.hasOwn(e.metadata??{},'reason')));
+ const sla=await db.select().from(pulsedeskSlaEvents).where(eq(pulsedeskSlaEvents.ticketId,one.id));assert.equal(sla.length,0);
+ const clearancePath='/v1/modules/pulsedesk/tickets/'+one.id+'/escalation-clearance';
+ const current=check(await inject('GET',clearancePath,ownerA),200);
+ assert.equal(current.escalation.id,escalated.review.id);assert.equal(current.escalation.reason,'missing_access');
+ check(await inject('GET',clearancePath,member),403);check(await inject('GET',clearancePath,ownerB),404);
+ const clear={expectedVersion:one.version+2,escalationId:escalated.review.id,commandId:randomUUID(),confirmed:true};
+ check(await inject('POST',clearancePath,ownerA,{...clear,expectedVersion:one.version+1}),409);
+ check(await inject('POST',clearancePath,ownerA,{...clear,escalationId:randomUUID()}),409);
+ await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(eq(tenantUserModuleAccess.tenantId,t),eq(tenantUserModuleAccess.userId,member.id),eq(tenantUserModuleAccess.moduleId,moduleRow.id)));
+ check(await inject('POST',clearancePath,ownerA,clear),409);
+ await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,t),eq(tenantUserModuleAccess.userId,member.id),eq(tenantUserModuleAccess.moduleId,moduleRow.id)));
+ const clearResults=await Promise.all([inject('POST',clearancePath,ownerA,clear),inject('POST',clearancePath,ownerA,clear)]);
+ const cleared=check(clearResults[0],200);assert.equal(check(clearResults[1],200).clearance.id,cleared.clearance.id);
+ assert.equal(cleared.currentStatus,'assigned');assert.equal(cleared.escalation,null);
+ const [native]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,one.id));assert.equal(native.version,one.version+3);assert.equal(native.assignedToUserId,one.assignedToUserId);assert.equal(native.resolutionDueAt?.toISOString(),one.resolutionDueAt?.toISOString());
+ assert.equal(check(await inject('GET',path,member),200).canStart,true);
+ check(await inject('POST',clearancePath,ownerA,{...clear,commandId:randomUUID()}),409);
+ const resumed=check(await inject('POST',path,member,{...start,expectedVersion:native.version,commandId:randomUUID()}),200);assert.equal(resumed.currentStatus,'in_progress');
+ const historical=check(await inject('GET',clearancePath,ownerA),200);assert.equal(historical.clearance.id,cleared.clearance.id);assert.equal(historical.clearance.reviewedVersion,native.version);
+});
+
+test('PulseDesk agent advances exact retained vendor engagement with atomic verified readback',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900004,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic vendor follow-through',description:'Operational context',status:'waiting_vendor',category:'it_infrastructure',priority:'normal'}).returning();
+ const [vendor]=await db.insert(directoryOrganizations).values({tenantId:t,name:'Synthetic vendor follow-through',normalizedName:'synthetic vendor follow-through',type:'vendor',createdByUserId:ownerA.id,updatedByUserId:ownerA.id}).returning();
+ const base='/v1/modules/pulsedesk/tickets/'+ticket.id+'/vendor-engagements';
+ const row=check(await inject('POST',base,member,{vendorOrganizationId:vendor.id,status:'requested',referenceCode:'SYNTHETIC-1'}),201);
+ const path=base+'/'+row.id;
+ assert.equal(check(await inject('GET',path,member),200).engagement.version,row.version);
+ check(await inject('GET',path,viewer),403);check(await inject('GET',path,ownerB),404);
+ const command={expectedVersion:row.version,expectedTicketVersion:ticket.version,commandId:randomUUID(),status:'scheduled',referenceCode:'SYNTHETIC-2',expectedAt:'2027-01-15T15:00:00.000Z'};
+ check(await inject('PATCH',path,member,{...command,expectedTicketVersion:ticket.version+1}),409);
+ check(await inject('PATCH',path,member,{...command,expectedVersion:row.version+1}),409);
+ const attempts=await Promise.all([inject('PATCH',path,member,command),inject('PATCH',path,member,command)]);
+ const saved=check(attempts[0],200);assert.deepEqual(check(attempts[1],200),saved);assert.equal(saved.status,'scheduled');assert.equal(saved.version,row.version+1);assert.equal(saved.expectedAt,command.expectedAt);
+ const recovered=check(await inject('GET',path,member),200);assert.equal(recovered.commandId,command.commandId);assert.deepEqual(recovered.engagement,saved);
+ assert.equal(check(await inject('GET',path,ownerA),200).commandId,null);
+ check(await inject('PATCH',path,member,{...command,status:'completed'}),409);
+ check(await inject('PATCH',path,ownerB,command),404);check(await inject('PATCH',path,viewer,command),403);
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(actual.status,ticket.status);assert.equal(actual.version,ticket.version);assert.equal(actual.assignedToUserId,ticket.assignedToUserId);
+ const rows=await db.select().from(pulsedeskVendorEngagements).where(eq(pulsedeskVendorEngagements.ticketId,ticket.id));assert.equal(rows.length,1);
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,ticket.id));
+ assert.equal(events.filter(e=>e.metadata?.action==='exact_vendor_followthrough').length,1);
+ assert.equal(events.filter(e=>e.visibility==='requester'&&e.eventType==='vendor_updated').length,2);
+ assert.ok(events.filter(e=>e.visibility==='requester').every(e=>!Object.hasOwn(e.metadata??{},'commandId')&&!Object.hasOwn(e.metadata??{},'referenceCode')));
+});
+
+test('PulseDesk facility task assigned worker starts and resolves then independent manager closes exact native request',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900005,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic facility linked service',description:'Operational context',status:'triage',category:'it_infrastructure',priority:'normal'}).returning();
+ const request=check(await inject('POST','/v1/modules/pulsedesk/facility-requests',member,{ticketId:ticket.id,title:'Inspect synthetic operational equipment',requestType:'maintenance',priority:'normal',phiAcknowledged:true}),201);
+ const path='/v1/modules/pulsedesk/facility-requests/'+request.id+'/work';
+ assert.deepEqual(check(await inject('GET',path,ownerA),200).actions,['assign']);
+ check(await inject('GET',path,member),404);check(await inject('GET',path,viewer),403);check(await inject('GET',path,ownerB),404);
+ const cmd=(action:string,expectedVersion:number,assignee:string|null=null)=>({action,expectedVersion,assignee,commandId:randomUUID(),confirmed:true});
+ check(await inject('POST',path,ownerA,cmd('assign',request.version,viewer.id)),409);
+ const assign=cmd('assign',request.version,member.id),assigned=check(await inject('POST',path,ownerA,assign),200);
+ assert.equal(assigned.request.status,'assigned');assert.equal(assigned.request.assignedToUserId,member.id);
+ const start=cmd('start',assigned.request.version);
+ check(await inject('POST',path,ownerA,start),409);
+ check(await inject('POST',path,member,{...start,expectedVersion:request.version}),409);
+ const starts=await Promise.all([inject('POST',path,member,start),inject('POST',path,member,start)]);
+ const working=check(starts[0],200);assert.equal(check(starts[1],200).receipt.id,working.receipt.id);assert.equal(working.request.status,'in_progress');
+ const resolved=check(await inject('POST',path,member,cmd('resolve',working.request.version)),200);assert.equal(resolved.request.status,'resolved');
+ check(await inject('POST',path,member,cmd('close',resolved.request.version)),409);
+ assert.deepEqual(check(await inject('GET',path,ownerA),200).actions,['close','return']);
+ const returned=check(await inject('POST',path,ownerA,cmd('return',resolved.request.version)),200);assert.equal(returned.request.status,'assigned');
+ const restarted=check(await inject('POST',path,member,cmd('start',returned.request.version)),200);
+ const reResolved=check(await inject('POST',path,member,cmd('resolve',restarted.request.version)),200);
+ const closed=check(await inject('POST',path,ownerA,cmd('close',reResolved.request.version)),200);
+ assert.equal(closed.request.status,'closed');assert.equal(closed.request.assignedToUserId,member.id);assert.equal(closed.request.ticketId,ticket.id);
+ assert.equal(check(await inject('GET',path,ownerA),200).receipt.id,closed.receipt.id);
+ check(await inject('POST',path,ownerA,cmd('close',closed.request.version)),409);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.version,ticket.version);assert.equal(unchanged.status,ticket.status);
+ const rows=await db.select().from(pulsedeskFacilityRequests).where(eq(pulsedeskFacilityRequests.id,request.id));assert.equal(rows.length,1);assert.equal(rows[0].version,request.version+7);
+ const receipts=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,request.id),eq(activityFeed.action,'exact_facility_work')));assert.equal(receipts.length,7);
+});
+
+test('PulseDesk actual work minutes exact owner recovery rejects changed or foreign replay without duplicate time',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900006,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic actual work time',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/time-entries',key='pulsedesk:time:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
+ const input={minutes:15,workType:'remote',description:'Reviewed operational configuration.',expectedVersion:ticket.version,phiAcknowledged:true};
+ check(await inject('GET',read,member),404);
+ check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);
+ const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().timeEntry.id,attempts[1].json().timeEntry.id);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.timeEntry.minutes,15);assert.equal(exact.timeEntry.userId,member.id);assert.equal(exact.timeEntry.idempotencyKey,key);
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input,head),409);check(await inject('POST',path,member,{...input,minutes:20},head),409);
+ const entries=await db.select().from(pulsedeskTimeEntries).where(eq(pulsedeskTimeEntries.ticketId,ticket.id));assert.equal(entries.length,1);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,ticket.id));assert.equal(events.length,1);assert.equal(events[0].visibility,'internal');
+});
+test('PulseDesk internal shift handoff exact actor version and no requester delivery',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900007,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic shift handoff',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/internal-notes',key='pulsedesk:handoff:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
+ const input={body:'Internal operational handoff\n\nWork actually performed:\nChecked configuration.\n\nCurrent observed state:\nAwaiting local operator.\n\nRemaining next action:\nInspect office equipment.',expectedVersion:ticket.version,phiAcknowledged:true};
+ check(await inject('GET',read,member),404);
+ check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);
+ const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().message.id,attempts[1].json().message.id);assert.equal(attempts[0].json().notification,null);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.message.body,input.body);assert.equal(exact.message.authorUserId,member.id);assert.equal(exact.expectedVersion,ticket.version);
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input,head),409);check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);check(await inject('POST',path,member,{...input,body:'Changed evidence'},head),409);
+ const actual=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,member),200);assert.equal(actual.messages.length,1);assert.equal(actual.messages[0].visibility,'internal');assert.equal(actual.events.length,1);assert.equal(actual.events[0].visibility,'internal');
+ const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
 });

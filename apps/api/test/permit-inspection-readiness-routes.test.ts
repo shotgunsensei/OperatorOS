@@ -301,6 +301,47 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const secondPermit=expectStatus(await add('permit','Synthetic second job permit',{projectId:neighborJob.id,authority:'Synthetic jurisdiction',number:'',nextDate:scheduledDay,note:''}),201);
     const secondSent=expectStatus(await step(secondPermit.id,secondPermit.version,'submitted'),200);
     expectStatus(await step(secondPermit.id,secondSent.version,'issued',{number:'SYN-SECOND'}),200);
+    const planning='/preinspection-planning-work';
+    const planA=expectStatus(await add('inspection','Unplanned east inspection',{permitId:permit.id,date:scheduledDay,inspector:'',result:''}),201);
+    const planB=expectStatus(await add('inspection','Unplanned west inspection',{permitId:secondPermit.id,date:scheduledDay,inspector:'',result:''}),201);
+    expectStatus(await call(staff,'GET',planning),404);
+    const privatePlanning=await call(owner,'GET',planning);assert.equal(privatePlanning.headers['cache-control'],'private, no-store');
+    const available=expectStatus(privatePlanning,200);
+    assert.ok(available.templates.some((t:any)=>t.id===successor.id&&t.version===successor.version));
+    assert.ok(!available.templates.some((t:any)=>t.id===template.id&&t.version===template.version));
+    const group=[planA,planB].map(r=>{const row=available.work.find((w:any)=>w.inspectionId===r.id);assert.ok(row);return {projectId:row.projectId,inspectionId:r.id,command:{requestId:randomUUID(),templateId:successor.id,templateVersion:successor.version,templateSha256:successor.sha256,expectedInspectionVersion:row.inspectionVersion,expectedPermitVersion:row.permitVersion,previousPlanId:row.previousPlanId}}});
+    const planEnvelope={selections:group,confirmedInternalOnly:true};
+    expectStatus(await call(staff,'POST',planning,planEnvelope),404);
+    expectStatus(await call(owner,'POST',planning,{...planEnvelope,selections:[group[0],{...group[1],command:{...group[1].command,expectedPermitVersion:999}}]}),409);
+    assert.ok(expectStatus(await call(owner,'GET',planning),200).work.some((r:any)=>r.inspectionId===planA.id));
+    const plannedGroup=expectStatus(await call(owner,'POST',planning,planEnvelope),201).plans;
+    assert.deepEqual(expectStatus(await call(owner,'POST',planning,planEnvelope),200).plans,plannedGroup);
+    expectStatus(await call(owner,'POST',planning,{...planEnvelope,selections:[group[0]]}),409);
+    assert.ok(!expectStatus(await call(owner,'GET',planning),200).work.some((r:any)=>[planA.id,planB.id].includes(r.inspectionId)));
+    for(const [i,item] of group.entries()){
+     const native=expectStatus(await call(owner,'GET','/projects/'+item.projectId+'/inspections/'+item.inspectionId+'/preinspection-plan'),200);
+     assert.equal(native.current.plan.id,plannedGroup[i].id);assert.equal(native.current.canPrepare,true);assert.equal(native.current.preparation,null);
+    }
+    const multiPath='/projects/'+group[0].projectId+'/inspections/'+group[0].inspectionId+'/preinspection-plan';
+    const retainedPhoto=expectStatus(await add('inspection_evidence','Group preparation actual photo',{inspectionId:planA.id,observed:scheduledDay,category:'photo_reference',observation:'Actual observed panel',reference:'SYN-GROUP-PHOTO'}),201);
+    const multi={requestId:randomUUID(),planId:plannedGroup[0].id,planSha256:plannedGroup[0].sha256,note:'Review the three actual readiness references',
+      evidence:[source(0,retainedPhoto)],captures:[{requirementIndex:1,title:'Actual test report',observed:scheduledDay,reference:'SYN-GROUP-REPORT',observation:'Actual reviewed report'},
+        {requirementIndex:2,title:'Observed site notes',observed:scheduledDay,reference:'SYN-GROUP-NOTES',observation:'Actual observed notes'}],confirmedActualReferences:true};
+    expectStatus(await call(staff,'POST',multiPath+'/capture-group-and-prepare',multi),404);
+    expectStatus(await call(other,'POST',multiPath+'/capture-group-and-prepare',multi),404);
+    expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',{...multi,captures:[multi.captures[0],{...multi.captures[1],reference:multi.captures[0].reference}]}),409);
+    expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',{...multi,evidence:[source(0,photo)]}),409);
+    expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',{...multi,captures:[multi.captures[0],{...multi.captures[1],observed:'2099-01-01'}]}),409);
+    assert.equal(expectStatus(await call(owner,'GET',multiPath),200).evidence.length,1);
+    const multiSaved=expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',multi),201).preparation;
+    assert.deepEqual(multiSaved.facts.evidence.map((e:any)=>e.source.reference),['SYN-GROUP-PHOTO','SYN-GROUP-REPORT','SYN-GROUP-NOTES']);
+    assert.deepEqual(expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',multi),200).preparation,multiSaved);
+    expectStatus(await call(owner,'POST',multiPath+'/capture-group-and-prepare',{...multi,note:'Changed original request'}),409);
+    assert.equal(expectStatus(await call(owner,'GET',multiPath),200).evidence.length,3);
+    const multiDecision={requestId:randomUUID(),planId:multi.planId,preparationId:multiSaved.id,preparationSha256:multiSaved.sha256,decision:'accept',note:'Independently reviewed all three recorded references'};
+    expectStatus(await call(owner,'POST',multiPath+'/decision',multiDecision),409);
+    expectStatus(await call(nextWorker,'POST',multiPath+'/decision',multiDecision),201);
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:any)=>r.id===planA.id),planA);
     async function setupDaily(jobId:string,permitId:string,title:string){
       const native=expectStatus(await add('inspection',title,{permitId,date:scheduledDay,inspector:'',result:''}),201);
       const path='/projects/'+jobId+'/inspections/'+native.id+'/preinspection-plan';

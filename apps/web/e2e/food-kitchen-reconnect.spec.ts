@@ -334,6 +334,7 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
     if(url.pathname===stations+station+'/kitchen/hot'){
       const paged=url.searchParams.has('drawerId')||url.searchParams.has('orderId');
       if(paged)expect(Object.fromEntries(url.searchParams)).toEqual({state:'active',drawerId:unique.drawerId,orderId:unique.orderId});
+      if(url.searchParams.get('ticketSuffix')==='987654')return route.fulfill({json:{tickets:[later],next:null}});
       if(url.searchParams.get('state')==='ready')return route.fulfill({json:{tickets:[],next:null}});
       return route.fulfill({json:paged?{tickets:[later],next:null}:{tickets:[first,duplicate,unique],next:{drawerId:unique.drawerId,orderId:unique.orderId}}});
     }
@@ -363,6 +364,10 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   await expect(queue.getByText('No exact ticket number on this page.')).toBeVisible();
   await queue.getByRole('button',{name:'Next tickets'}).click();
   await expect(query).toHaveValue('987654');
+  await expect(queue.getByRole('heading',{name:'Ticket 987654'})).toBeVisible();
+  await expect(ready).toHaveCount(1);
+  await queue.getByRole('button',{name:'Find exact ticket across this lane'}).click();
+  await expect(queue.getByText('One exact ticket in this lane and selected status.')).toBeVisible();
   await expect(queue.getByRole('heading',{name:'Ticket 987654'})).toBeVisible();
   await expect(ready).toHaveCount(1);
   await context.setOffline(true);

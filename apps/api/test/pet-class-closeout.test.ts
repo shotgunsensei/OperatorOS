@@ -41,13 +41,32 @@ test('actual manager bulk class closeout records explicit outcomes, rolls back n
   const query=(p:Record<string,unknown>)=>'?'+new URLSearchParams(Object.entries(p).map(([k,v])=>[k,String(v)]));
   const pin={classId:session.id,classVersion:session.version};
   const preview=async()=>check(await call('GET',path+'/preview'+query(pin)),200);
-  const review=await preview();assert.equal(review.seats.length,2);assert.equal(review.withdrawn,1);assert.doesNotMatch(JSON.stringify(review),/PRIVATE/);
+  const beforeArrival=await preview(),first=beforeArrival.seats[0];
+  const [member]=await db.select().from(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
+  const stamp=(offset:number)=>new Date(Date.parse(session.data.startsAtUtc)+offset*60_000).toISOString();
+  // Synthetic immutable history uses the exact native arrival/claim/ack shapes
+  // from the independently signed trainer check-in route. The class is already over.
+  const [claim]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_staffing',title:'Internal trainer claim',status:'confirmed',createdByUserId:manager.id,data:{...pin,workerId:staff.id,qualificationId:randomUUID(),qualificationVersion:1,recordedAt:stamp(-90)}}).returning();
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_staffing_response',title:'Internal trainer response',status:'recorded',createdByUserId:staff.id,data:{...pin,staffingId:claim.id,membershipId:member.id,decision:'acknowledged',recordedAt:stamp(-80)}});
+  const [witness]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_reservation_arrival',title:'Internal observed arrival',status:'recorded',createdByUserId:staff.id,data:{...pin,staffingId:claim.id,membershipId:member.id,reservationId:first.seatId,reservationVersion:first.version,recordedAt:stamp(-5)}}).returning();
+  const review=await preview();assert.equal(review.seats.length,2);assert.equal(review.withdrawn,1);assert.doesNotMatch(JSON.stringify(review),/PRIVATE|staffingId|membershipId|workerId/);
+  assert.notEqual(review.reviewDigest,beforeArrival.reviewDigest);
+  assert.deepEqual(review.seats[0].arrival,{state:'recorded',recordedAt:stamp(-5)});
+  assert.deepEqual(review.seats[1].arrival,{state:'none',recordedAt:null});
+
   check(await call('GET',path+'/preview'+query({classId:future.id,classVersion:future.version})),409);
   check(await call('GET',path+'/preview'+query(pin),staff),404);
   check(await call('GET',path+'/preview'+query(pin),foreign,undefined,foreign.currentTenantId),404);
   const command=(v:any)=>({...pin,reviewDigest:v.reviewDigest,commandId:randomUUID(),confirmed:true,
    choices:v.seats.map((s:any,i:number)=>({seatId:s.seatId,version:s.version,outcome:i===0?'attended':'no_show'}))});
   const initial=command(review);
+  check(await call('POST',path,manager,command(beforeArrival)),409);
+  check(await call('POST',path,manager,{...initial,choices:initial.choices.map((c:any)=>({...c,outcome:'no_show'}))}),409);
+  await db.update(moduleWorkflowItems).set({data:{...witness.data,reservationVersion:first.version+1}}).where(eq(moduleWorkflowItems.id,witness.id));
+  const uncertain=await preview();assert.deepEqual(uncertain.seats[0].arrival,{state:'unverified',recordedAt:null});
+  check(await call('POST',path,manager,initial),409);
+  await db.update(moduleWorkflowItems).set({data:witness.data}).where(eq(moduleWorkflowItems.id,witness.id));
+
   check(await call('POST',path,manager,{...initial,choices:initial.choices.slice(0,1)}),409);
   const stale=review.seats[0];await db.update(moduleWorkflowItems).set({version:stale.version+1}).where(eq(moduleWorkflowItems.id,stale.seatId));
   check(await call('POST',path,manager,initial),409);

@@ -155,11 +155,31 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await work.getByLabel('Cause',{exact:true}).fill('Disposable fixture inspection only');
     await posted(page,'/jobs/'+created.job.id+'/findings',()=>work.getByRole('button',{name:'Add finding',exact:true}).click());
     await expect(work.getByText(issue,{exact:true})).toBeVisible();
+    const guide=work.getByRole('region',{name:'Guided field note'});
+    await guide.getByLabel('Field note quick pick').selectOption('blocker');
+    await guide.getByLabel('Actual blocker').fill('Synthetic access blocked');
+    await guide.getByLabel('Action already attempted').fill('Checked disposable entry');
+    await guide.getByLabel('Next safe step or owner').fill('Await fixture contact');
+    await guide.getByRole('button',{name:'Build editable internal note'}).click();
+    const privateNote='Actual blocker: Synthetic access blocked\nAction already attempted: Checked disposable entry\nNext safe step or owner: Await fixture contact';
+    await expect(work.getByLabel('Note',{exact:true})).toHaveValue(privateNote);
+    await expect(work.getByLabel('Audience',{exact:true})).toHaveValue('internal');
+    await expect(work.getByRole('button',{name:'Add note',exact:true})).toBeDisabled();
+    await work.getByLabel('I reviewed this exact note and its audience.').check();
+    const noteResult=await posted(page,'/jobs/'+created.job.id+'/notes',()=>work.getByRole('button',{name:'Add note',exact:true}).click());
+    expect(noteResult.note).toMatchObject({caseId:created.job.id,body:privateNote,noteType:'internal',customerVisible:false});
+    await expect(work.getByRole('status').filter({hasText:'Exact note saved:'})).toContainText(noteResult.note.id);
+
 
     await page.goto(target('/reports'));
     const reports=await showWorkspace(page,'reports');
+    const namedDraft='Synthetic technical evidence summary';
+    await reports.getByLabel('Draft report title',{exact:true}).fill(namedDraft);
+    await reports.getByLabel('Report type',{exact:true}).selectOption('technical_summary');
+    await reports.getByLabel('Report tone',{exact:true}).selectOption('technical');
     const result=await posted(page,'/reports/generate',()=>reports.getByRole('button',{name:'Generate draft report',exact:true}).click());
-    expect(result.report).toMatchObject({caseId:created.job.id,status:'draft'});
+    expect(result.report).toMatchObject({caseId:created.job.id,status:'draft',title:namedDraft,reportType:'technical_summary',tone:'technical'});
+    await expect(reports.getByRole('status').filter({hasText:'Saved exact private draft:'})).toBeVisible();
     expect(result.report.contentHash).toMatch(/^[a-f0-9]{64}$/);
     const reportPath=target('/reports/'+result.report.id);
     await page.goto(reportPath);
@@ -168,6 +188,35 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     const current=persisted.locator('#snapproof-field-report-'+result.report.id);
     await expect(current).toHaveAttribute('aria-current','true');
     await expect(current.getByRole('heading',{name:result.report.title,exact:true})).toBeVisible();
+    const preview=current.getByRole('region',{name:'Private saved report review'});
+    await preview.getByRole('button',{name:'Load exact saved report preview'}).click();
+    await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
+    await expect(preview).toContainText(issue);
+    await expect(preview).not.toContainText('Synthetic access blocked');
+    await expect(preview.getByText(result.report.contentHash,{exact:true})).toBeVisible();
+    await expect(preview.getByRole('button',{name:'Record exact report review decision'})).toHaveCount(0);
+    const handoff=preview.getByRole('region',{name:'Private delivery draft'});
+    await handoff.getByRole('button',{name:'Prepare internal handoff note'}).click();
+    await expect(handoff.getByLabel('Internal handoff draft')).toHaveValue(new RegExp(result.report.contentHash));
+    await expect(handoff.getByRole('button',{name:'Prepare customer cover note'})).toHaveCount(0);
+    const saveDraft=handoff.getByRole('button',{name:'Download private text draft'});
+    await expect(saveDraft).toBeDisabled();
+    await handoff.getByLabel('I checked this draft and will verify any recipient and accompanying file separately.').check();
+    const [draftDownload]=await Promise.all([page.waitForEvent('download'),saveDraft.click()]);
+    expect(draftDownload.suggestedFilename()).toBe('snapproof-'+result.report.id+'-r'+result.report.version+'-internal-draft.txt');
+    await expect(preview.getByRole('status')).toContainText('No message, attachment or report was sent.');
+
+    const [submitted]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/submit')),current.getByRole('button',{name:'Submit for review',exact:true}).click()]);
+    expect(submitted.status()).toBe(200);
+    await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
+    await preview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
+    await expect(preview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();
+    await preview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
+    await preview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
+    const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),preview.getByRole('button',{name:'Record exact report review decision'}).click()]);
+    expect(decision.status()).toBe(200);expect(await decision.json()).toMatchObject({id:result.report.id,caseId:created.job.id,status:'rejected',version:result.report.version+2,contentHash:result.report.contentHash});
+    await expect(current.getByText('rejected',{exact:true})).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     // No real customer, photo, attachment upload, send, share or provider operation.
   });
 });

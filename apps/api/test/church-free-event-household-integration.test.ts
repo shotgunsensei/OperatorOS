@@ -138,6 +138,10 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     assert.equal((await zMe(b)).registrationId,bOriginal.registrationId);
     assert.equal((await zMe(b)).household,true);
     assert.equal((await zMe(c)).registrationStatus,'waitlisted');
+    const blockedIncrease={...zBase(),action:'increase-cohort',registrationId:aOriginal.registrationId,registrationVersion:aOriginal.registrationVersion,
+      expectedStatus:'confirmed',seatCount:3,newSeatCount:4,adultLeadAttested:true,confirmed:true};
+    check(await request(a,blockedIncrease),409);
+    assert.equal((await zMe(a)).seatCount,3);
     const shrinkA={...zBase(),action:'reduce-cohort',registrationId:aOriginal.registrationId,registrationVersion:aOriginal.registrationVersion,
       expectedStatus:'confirmed',seatCount:3,newSeatCount:1,adultLeadAttested:true,confirmed:true};
     assert.equal(check(await request(a,shrinkA),200).seatCount,1);
@@ -151,6 +155,44 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     const one=await zMe(b);
     check(await request(b,{...zBase(),action:'cancel-cohort',registrationId:one.registrationId,registrationVersion:one.registrationVersion,
       expectedStatus:'confirmed',seatCount:1,confirmed:true}),200);
+    const aSmall=await zMe(a);
+    const grow={...zBase(),action:'increase-cohort',registrationId:aSmall.registrationId,registrationVersion:aSmall.registrationVersion,
+      expectedStatus:'confirmed',seatCount:1,newSeatCount:2,adultLeadAttested:true,confirmed:true};
+    check(await request(b,grow),404);check(await request(outsider,grow),404);
+    check(await request(a,{...grow,newSeatCount:3}),409);
+    const growth=await Promise.all([request(a,grow),request(a,grow)]);
+    const expanded=check(growth[0],200);assert.deepEqual(check(growth[1],200),expanded);assert.equal(expanded.seatCount,2);
+    const expandedRow=await zMe(a);assert.equal(expandedRow.registrationId,aSmall.registrationId);assert.equal(expandedRow.registrationVersion,aSmall.registrationVersion+1);
+    const recoveredGrowth=check(await api(a,self+'/household-receipt/'+grow.requestId),200);assert.equal(recoveredGrowth.previousSeatCount,1);assert.equal(recoveredGrowth.seatCount,2);
+    check(await api(b,self+'/household-receipt/'+grow.requestId),404);
+    check(await request(a,{...grow,requestId:randomUUID()}),409);
+    const reconcileEvent=check(await patch(check(await post('church_free_event','Reconcile eligible FIFO fixture',{date,time:'12:00',location:'Hall',capacity:'4'}),201),'open'),200);
+    const fBase=()=>({eventId:reconcileEvent.id,eventVersion:reconcileEvent.version,requestId:randomUUID()});
+    const fCohort=(count:number)=>({...fBase(),action:'register-cohort',seatCount:count,adultLeadAttested:true,confirmed:true});
+    assert.equal(check(await request(a,fCohort(3)),200).status,'confirmed');
+    assert.equal(check(await request(b,fCohort(2)),200).status,'waitlisted');
+    assert.equal(check(await request(c,{...fBase(),action:'register'}),200).status,'waitlisted');
+    const reconcilePath=self+'/'+reconcileEvent.id+'/coordinator/reconcile-queue',fReview={eventVersion:reconcileEvent.version};
+    check(await api(a,reconcilePath+'/review',fReview),403);check(await api(outsider,reconcilePath+'/review',fReview),403);
+    const blockedQueue=check(await api(owner,reconcilePath+'/review',fReview),200);
+    assert.equal(blockedQueue.availableSeats,1);assert.deepEqual(blockedQueue.partySizes,[]);
+    check(await api(owner,base+'/volunteer-self/link',{action:'revoke',userId:b.id,volunteerId:rosterB.id}),200);
+    const reviewCommand={...fReview,digest:blockedQueue.digest,requestId:randomUUID(),confirmed:true};
+    check(await api(owner,reconcilePath+'/confirm',reviewCommand),409);
+    const currentQueue=check(await api(owner,reconcilePath+'/review',fReview),200);
+    assert.deepEqual(currentQueue.partySizes,[1]);assert.equal(currentQueue.promotedSeats,1);
+    assert.doesNotMatch(JSON.stringify(currentQueue),new RegExp([a.id,b.id,c.id].join('|')));
+    const fifoCommand={...reviewCommand,digest:currentQueue.digest};
+    check(await api(a,reconcilePath+'/confirm',fifoCommand),403);
+    const fifoRaces=await Promise.all([api(owner,reconcilePath+'/confirm',fifoCommand),api(owner,reconcilePath+'/confirm',fifoCommand)]);
+    const fifoReceipt=check(fifoRaces[0],200);assert.deepEqual(check(fifoRaces[1],200),fifoReceipt);
+    assert.equal(fifoReceipt.promotedParties,1);assert.equal(fifoReceipt.promotedSeats,1);
+    check(await api(owner,reconcilePath+'/confirm',{...fifoCommand,requestId:randomUUID()}),409);
+    const finalFifo=check(await api(owner,self+'/'+reconcileEvent.id+'/coordinator'),200);
+    assert.equal(finalFifo.eventVersion,reconcileEvent.version);
+    assert.equal(finalFifo.registrations.find((r:any)=>r.userId===a.id).status,'confirmed');
+    assert.equal(finalFifo.registrations.find((r:any)=>r.userId===b.id).status,'waitlisted');
+    assert.equal(finalFifo.registrations.find((r:any)=>r.userId===c.id).status,'confirmed');
     check(await api(owner,base+'/volunteer-self/link',{action:'revoke',userId:a.id,volunteerId:rosterA.id}),200);
     const staleCount=check(await api(owner,countPath),200);
     assert.equal(staleCount.observedOccupied,0);assert.equal(staleCount.unobserved,1);assert.equal(staleCount.eligible.length,0);
