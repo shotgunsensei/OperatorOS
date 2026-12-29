@@ -38,6 +38,7 @@ import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTe
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentDayDesk from './ConsignmentDayDesk';
 import ConsignmentUnpaidHoldBatch from './ConsignmentUnpaidHoldBatch';
+import ConsignmentResumeHolds from './ConsignmentResumeHolds';
 import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
 import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
@@ -758,6 +759,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={discardUnpaid}>Discard saved basket</button></div>
           <small>Discarding a draft does not release or sell any held stock.</small>
         </section>}
+        {canWrite&&!checkoutBlocked&&!restoreBasket&&basketIds.length===0&&<ConsignmentResumeHolds key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onResume={ids=>{if(getActiveTenantId()!==tenantId||!canEdit||basketIds.length!==0)return;setBasketIds(ids);setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice('Resumed exact active unpaid holds. No tender restored.');}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentUnpaidHoldBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEditBase} empty={basketIds.length===0} onBusy={setBatchHolding} onRefresh={ops.reload} onStaged={ids=>{if(getActiveTenantId()!==tenantId||basketIds.length!==0)return;setBasketIds(ids);ops.reload();}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentCheckoutTagScanner key={tenantId} tenantId={tenantId} stock={stock}
           basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
