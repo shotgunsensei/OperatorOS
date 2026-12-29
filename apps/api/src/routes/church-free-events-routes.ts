@@ -80,10 +80,10 @@ async function audit(tx:Tx,actor:Actor,row:Row,action:string) {
 }
 /** Called only with the Church advisory lock. Former members never receive promotions. Existing seats
  * of former members remain reserved until cancelled by a coordinator, never implicitly overbooked. */
-async function promote(tx:Tx,actor:Actor,selected:Row,maximum=200) {
-  if(selected.status!=='open')return 0;
+async function promotionPlan(tx:Tx,actor:Actor,selected:Row,maximum=200) {
+  if(selected.status!=='open')return [];
   let available=Math.min(maximum,Number(selected.data.capacity)-await reserved(tx,actor,selected.id));
-  if(!Number.isSafeInteger(available)||available<=0)return 0;
+  if(!Number.isSafeInteger(available)||available<=0)return [];
   const allowed=tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
     .where(and(eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).for('share');
   const queue=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),inArray(items.createdByUserId,allowed))).orderBy(asc(items.createdAt),asc(items.id)).limit(201);
@@ -94,12 +94,18 @@ async function promote(tx:Tx,actor:Actor,selected:Row,maximum=200) {
    // Strict FIFO for eligible parties: do not split a household or allow a later single seat to leapfrog it.
    if(seats>available)break;next.push(row);available-=seats;if(!available)break;
   }
+  return next;
+}
+async function applyPromotion(tx:Tx,actor:Actor,selected:Row,next:Row[]){
   if(!next.length)return 0;
   const saved=await tx.update(items).set({status:'confirmed',version:sql`${items.version}+1`,updatedAt:new Date()})
     .where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),inArray(items.id,next.map(row=>row.id)))).returning();
   if(saved.length!==next.length)throw new Refusal(409,'The exact queue changed before approval.');
   await tx.insert(activityFeed).values(saved.map(row=>({tenantId:actor.tenantId,userId:actor.userId,action:'church_free_event_waitlist_promoted',entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,eventId:row.data.eventId,status:row.status,seatCount:countSeats(row.data)}})));
   return saved.length;
+}
+async function promote(tx:Tx,actor:Actor,selected:Row,maximum=200){
+  return applyPromotion(tx,actor,selected,await promotionPlan(tx,actor,selected,maximum));
 }
 async function cancelRegistration(tx:Tx,actor:Actor,selected:Row,row:Row) {
   const [closed]=await tx.update(items).set({status:'cancelled',version:row.version+1,updatedAt:new Date()})
@@ -327,6 +333,43 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   }catch(e){return fail(r,e);}});
   app.get(base+'/:eventId/coordinator/reduce-capacity/receipt/:requestId',managers,async(req,r)=>{try{const a=reductionManager(req),p=params.extend({requestId:uuid}).parse(req.params);return await db.transaction(async tx=>{await member(tx,a);const found=await findReduction(tx,a,p.eventId,p.requestId);if(!found)throw missing();return {receipt:await reductionReceipt(tx,a,found)};});}catch(e){return fail(r,e);}});
   app.get(base+'/:eventId/coordinator/reduce-capacity/history',managers,async(req,r)=>{try{const a=reductionManager(req),{eventId}=params.parse(req.params);return await db.transaction(async tx=>{await member(tx,a);await event(tx,a,eventId);const rows=await tx.select().from(items).where(and(...scope(a.tenantId,reductionKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>reductionReceipt(tx,a,row))),truncated:rows.length>20};});}catch(e){return fail(r,e);}});
+
+  // Membership/roster changes can leave eligible FIFO parties waiting even
+  // when capacity remains. The existing native promotion policy determines all
+  // winners; the manager does not pick identities or override the queue.
+  const reconcileKind='church_free_event_queue_reconciliation';
+  const reconcileReview=z.object({eventVersion:z.number().int().positive().max(2147483646)}).strict();
+  const reconcileConfirm=reconcileReview.extend({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
+  async function reviewQueue(tx:Tx,a:Actor,eventId:string,eventVersion:number,membershipId:string){
+    const selected=await event(tx,a,eventId),capacity=Number(selected.data.capacity);
+    if(selected.status!=='open'||selected.version!==eventVersion||!Number.isInteger(capacity)||capacity<1||capacity>200)throw new Refusal(409,'Review the current open event.');
+    const reservedSeats=await reserved(tx,a,eventId);
+    if(reservedSeats>capacity)throw new Refusal(409,'Existing confirmed capacity requires separate review.');
+    const next=await promotionPlan(tx,a,selected);
+    const partySizes=next.map(r=>countSeats(r.data));
+    const facts={eventId,eventVersion,capacity,reservedSeats,availableSeats:capacity-reservedSeats,partySizes,promotedSeats:partySizes.reduce((n,s)=>n+s,0)};
+    const digest=hashReduction([a.tenantId,a.userId,membershipId,facts,next.map(r=>[r.id,r.version,r.createdByUserId,r.createdAt.toISOString()])]);
+    return {selected,next,facts,digest};
+  }
+  app.post(base+'/:eventId/coordinator/reconcile-queue/review',managers,async(req,reply)=>{try{
+    const a=reductionManager(req),{eventId}=params.parse(req.params),input=reconcileReview.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await member(tx,a),v=await reviewQueue(tx,a,eventId,input.eventVersion,m);return {...v.facts,digest:v.digest};});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/:eventId/coordinator/reconcile-queue/confirm',managers,async(req,reply)=>{try{
+    const a=reductionManager(req),{eventId}=params.parse(req.params),input=reconcileConfirm.parse(req.body);
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const m=await member(tx,a),hash=hashReduction(input);
+      const prior=await tx.select().from(items).where(and(...scope(a.tenantId,reconcileKind),eq(field('eventId'),eventId),eq(field('requestId'),input.requestId))).limit(2);
+      if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==a.userId||prior[0].data.membershipId!==m||prior[0].data.hash!==hash)throw new Refusal(409,'Exact queue request changed.');return JSON.parse(String(prior[0].data.result));}
+      const v=await reviewQueue(tx,a,eventId,input.eventVersion,m);
+      if(!v.next.length||v.digest!==input.digest)throw new Refusal(409,'Eligible FIFO queue changed or no party fits; review again.');
+      const promotedParties=await applyPromotion(tx,a,v.selected,v.next);
+      if(promotedParties!==v.next.length)throw new Refusal(409,'Could not verify the exact promoted queue.');
+      const result={requestId:input.requestId,...v.facts,promotedParties};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+reconcileKind,title:'Reviewed native FIFO reconciliation',status:'recorded',createdByUserId:a.userId,data:{eventId,requestId:input.requestId,membershipId:m,hash,result:JSON.stringify(result)}});
+      return result;
+    });
+  }catch(e){return fail(reply,e);}});
 
   app.post(base+'/:eventId/coordinator/remove',managers,async(request,reply)=>{
     try {
