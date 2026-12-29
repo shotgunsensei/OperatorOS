@@ -1,0 +1,80 @@
+import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
+import {z} from 'zod';
+import {sql} from 'drizzle-orm';
+import {db} from '../db.js';
+import {activityFeed,techdeckEvidence} from '../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {documentRoles,resolutionDocumentReadable,resolutionDocumentCurrent} from '../lib/techdeck-document-policy.js';
+const root='/v1/modules/techdeck',kind='private_techdeck_ticket_runbook_reference_v1';
+const id=z.string().uuid(),params=z.object({ticketId:id}).strict();
+const input=z.object({ticketVersion:z.number().int().min(1),runbookId:id,runbookVersion:z.number().int().min(1),reviewed:z.literal(true)}).strict();
+const record=z.object({ticketId:id,actorId:id,commandId:id,evidenceId:id,input,recordedAt:z.string().datetime()}).strict();
+function scope(r:FastifyRequest){const q=r as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};return !q.tenantContext.viaPlatformRole&&q.tenantContext.status==='active'?{tenant:q.tenantContext.tenantId,actor:q.user.id,role:q.tenantContext.role}:null;}
+function docGate(s:NonNullable<ReturnType<typeof scope>>){return sql`d.tenant_id=${s.tenant} AND d.page_type='runbook' AND d.archived_at IS NULL
+  AND d.minimum_role IN (${sql.join(documentRoles(s.role).map(x=>sql`${x}`),sql`,`)}) AND ${resolutionDocumentReadable({tenantId:s.tenant,actorUserId:s.actor,role:s.role},sql`d.id`)}`;}
+const approved=sql`d.status IN ('approved','published') AND EXISTS(SELECT 1 FROM techdeck_document_revisions r
+  WHERE r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.version=d.version AND r.status=d.status AND r.minimum_role=d.minimum_role)`;
+const missing=(r:FastifyReply)=>r.code(404).send({error:'The exact ticket or authorized runbook is unavailable.',code:'TICKET_RUNBOOK_NOT_FOUND'});
+const invalid=(r:FastifyReply)=>r.code(400).send({error:'Review exact ticket and runbook revision.',code:'TICKET_RUNBOOK_INVALID'});
+const changed=(r:FastifyReply)=>r.code(409).send({error:'The ticket, runbook revision or approval changed. Review again.',code:'TICKET_RUNBOOK_CHANGED'});
+export function registerTechDeckTicketRunbooks(app:FastifyInstance){
+ const guard={preHandler:[requireTenantMember,requireTenantModuleAccess('techdeck'),requireTenantModuleWriteAccess],
+  onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ app.get(root+'/tickets/:ticketId/runbook-references',guard,async(request,reply)=>{
+  const s=scope(request);if(!s)return missing(reply);const p=params.safeParse(request.params),q=z.object({after:id.optional()}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);
+  const {ticketId}=p.data,after=q.data.after??null;
+  const result=await db.transaction(async tx=>{
+   const t=(await tx.execute<{version:number}>(sql`SELECT version FROM techdeck_tickets WHERE tenant_id=${s.tenant} AND id=${ticketId} AND deleted_at IS NULL`)).rows[0];
+   if(!t)return null;
+   const candidates=(await tx.execute<{id:string;title:string;version:number;status:string}>(sql`SELECT d.id,d.title,d.version,d.status FROM techdeck_documents d
+    WHERE ${docGate(s)} AND ${approved} AND ${resolutionDocumentCurrent(s.tenant,sql`d.id`)}
+     AND (${after}::varchar IS NULL OR d.id>${after}::varchar) ORDER BY d.id LIMIT 51`)).rows;
+   const linked=(await tx.execute<{data:unknown;title:string;currentVersion:number;currentStatus:string;current:boolean}>(sql`SELECT w.data,d.title,d.version AS "currentVersion",d.status AS "currentStatus",
+    (${approved} AND ${resolutionDocumentCurrent(s.tenant,sql`d.id`)}) AS current
+    FROM module_workflow_items w JOIN techdeck_evidence e ON e.id=w.data->>'evidenceId' AND e.tenant_id=w.tenant_id AND e.ticket_id=${ticketId} AND e.archived_at IS NULL
+    JOIN techdeck_documents d ON d.tenant_id=e.tenant_id AND d.id=e.document_id AND d.id=w.data->'input'->>'runbookId'
+    WHERE w.tenant_id=${s.tenant} AND w.module_slug='techdeck' AND w.item_type=${kind} AND w.status='recorded' AND w.version=1 AND w.deleted_at IS NULL
+     AND w.data->>'ticketId'=${ticketId} AND ${docGate(s)} ORDER BY w.created_at DESC LIMIT 101`)).rows;
+   return {tenantId:s.tenant,ticketId,ticketVersion:t.version,candidates:candidates.slice(0,50),nextCursor:candidates.length>50?candidates[49].id:null,
+    references:linked.slice(0,100).map(v=>{const r=record.parse(v.data);return {evidenceId:r.evidenceId,runbookId:r.input.runbookId,version:r.input.runbookVersion,title:v.title,recordedAt:r.recordedAt,current:v.current&&v.currentVersion===r.input.runbookVersion};}),moreReferences:linked.length>100};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result??missing(reply);
+ });
+ app.put(root+'/tickets/:ticketId/runbook-references/:commandId',{...guard,bodyLimit:2048},async(request,reply)=>{
+  const s=scope(request);if(!s)return missing(reply);const p=params.extend({commandId:id}).safeParse(request.params),b=input.safeParse(request.body);
+  if(!p.success||!b.success||!z.object({}).strict().safeParse(request.query).success)return invalid(reply);
+  const {ticketId,commandId}=p.data,command=b.data;
+  try{
+   const result=await db.transaction(async tx=>{
+    const ticket=(await tx.execute<{version:number;status:string;assignedToUserId:string|null}>(sql`SELECT version,status,assigned_to_user_id AS "assignedToUserId" FROM techdeck_tickets
+      WHERE tenant_id=${s.tenant} AND id=${ticketId} AND deleted_at IS NULL FOR UPDATE`)).rows[0];
+    if(!ticket)return {state:'missing' as const};
+    const doc=(await tx.execute<{id:string;version:number}>(sql`SELECT d.id,d.version FROM techdeck_documents d WHERE ${docGate(s)} AND d.id=${command.runbookId} FOR SHARE OF d`)).rows[0];
+    if(!doc)return {state:'missing' as const};
+    const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items
+     WHERE tenant_id=${s.tenant} AND module_slug='techdeck' AND item_type=${kind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
+    if(prior){const r=record.safeParse(prior.data);
+     if(!r.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||r.data.actorId!==s.actor||r.data.ticketId!==ticketId||r.data.commandId!==commandId||
+      JSON.stringify(r.data.input)!==JSON.stringify(command))return {state:'changed' as const};
+     return {state:'ok' as const,created:false,data:r.data};}
+    if(ticket.version!==command.ticketVersion||ticket.assignedToUserId!==s.actor||['closed','resolved'].includes(ticket.status)||doc.version!==command.runbookVersion)return {state:'changed' as const};
+    if(!(await tx.execute(sql`SELECT 1 FROM techdeck_documents d WHERE ${docGate(s)} AND d.id=${doc.id} AND ${approved} AND ${resolutionDocumentCurrent(s.tenant,sql`d.id`)}`)).rows.length)return {state:'changed' as const};
+    const exists=await tx.execute(sql`SELECT 1 FROM module_workflow_items w WHERE w.tenant_id=${s.tenant} AND w.module_slug='techdeck' AND w.item_type=${kind}
+      AND w.data->>'ticketId'=${ticketId} AND w.data->'input'->>'runbookId'=${doc.id} AND w.data->'input'->>'runbookVersion'=${String(doc.version)} AND w.deleted_at IS NULL`);
+    if(exists.rows.length)return {state:'changed' as const};
+    const [evidence]=await tx.insert(techdeckEvidence).values({tenantId:s.tenant,ticketId,documentId:doc.id,title:'Reviewed runbook reference',evidenceType:'document',
+      summary:'Documentation reference only. No execution or resolution is asserted.',sourceReference:'techdeck-runbook:'+doc.id+':version:'+doc.version,createdByUserId:s.actor,tags:['ticket-runbook-reference']}).returning({id:techdeckEvidence.id});
+    if(!evidence)throw Error('Reference did not persist');
+    const data=record.parse({ticketId,actorId:s.actor,commandId,evidenceId:evidence.id,input:command,recordedAt:new Date().toISOString()});
+    const marker=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+     VALUES(${commandId},${s.tenant},${s.actor},'techdeck',${kind},'Private ticket runbook reference','recorded',${JSON.stringify(data)}::jsonb,1)
+     ON CONFLICT DO NOTHING RETURNING id`);
+    if(marker.rows.length!==1)throw Error('Reference conflict');
+    await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.actor,action:'created',entityType:'evidence',entityId:evidence.id,metadata:{ticketId,runbookReferenceCommand:commandId}});
+    return {state:'ok' as const,created:true,data};
+   });
+   if(result.state==='missing')return missing(reply);if(result.state==='changed')return changed(reply);
+   return reply.code(result.created?201:200).send(result.data);
+  }catch{request.log.error('Ticket runbook reference could not be confirmed');return reply.code(503).send({code:'TICKET_RUNBOOK_RETRY',error:'Retry the original reference.'});}
+ });
+}
