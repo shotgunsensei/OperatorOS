@@ -233,6 +233,22 @@ test('Assigned adult small-group leader can close attendance and correct only th
     for(const saved of savedSeries.meetings){const read=check(await api(a,'/'+primary.id+'/'+saved.id),200);assert.equal(read.meeting.date,saved.date);assert.equal(read.meeting.status,'planned');}
     check(await patch(primary,'retired'),200);
     check(await api(a,path),404);
+    const groupBatch=check(await group(b,'Reviewed roster batch fixture'),201);
+    const plan={groupId:groupBatch.id,groupVersion:groupBatch.version,people:[{volunteerId:person.id,version:person.version},{volunteerId:alternate.id,version:alternate.version}],adultRosterReviewed:true};
+    const batchPath='/coordinator/roster-batch';
+    check(await api(a,batchPath+'/review',plan),403);check(await api(outsider,batchPath+'/review',plan),403);
+    const preview=check(await api(owner,batchPath+'/review',plan),200);
+    assert.equal(preview.facts.currentMembers,0);assert.equal(preview.facts.people.length,2);assert.doesNotMatch(JSON.stringify(preview),/Private roster note|Private other note/);
+    const batch={plan,digest:preview.digest,requestId:randomUUID(),confirmed:true};
+    check(await api(owner,batchPath+'/confirm',{...batch,digest:'0'.repeat(64)}),409);
+    const races=await Promise.all([api(owner,batchPath+'/confirm',batch),api(owner,batchPath+'/confirm',batch)]);
+    const firstBatch=check(races[0],200);assert.deepEqual(check(races[1],200),firstBatch);
+    assert.equal(firstBatch.assignments.length,2);assert.equal(new Set(firstBatch.assignments.map((r:any)=>r.id)).size,2);
+    check(await api(owner,batchPath+'/confirm',{...batch,requestId:randomUUID()}),409);
+    check(await api(owner,batchPath+'/confirm',{...batch,digest:'1'.repeat(64)}),409);
+    check(await api(a,'/'+groupBatch.id),404);
+    const named=check(await api(b,'/'+groupBatch.id),200);
+    assert.deepEqual(named.members.map((r:any)=>r.name).sort(),[person.title,alternate.title].sort());
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

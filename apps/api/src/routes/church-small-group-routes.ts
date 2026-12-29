@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import {enforceChurchSmallGroupCreate} from '../lib/industry/church-small-group-integrity.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/small-groups';
@@ -125,6 +126,57 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
       });
     }catch(e){return fail(reply,e);}
   });
+  // Manager's existing adult roster assignment authority, batched atomically
+  // for the exact group. No account link, join approval, access grant or message.
+  const rosterPlan=z.object({groupId:id,groupVersion:version,people:z.array(z.object({volunteerId:id,version}).strict()).min(2).max(12),adultRosterReviewed:z.literal(true)}).strict().refine(p=>new Set(p.people.map(r=>r.volunteerId)).size===p.people.length);
+  const rosterConfirm=z.object({plan:rosterPlan,digest:z.string().regex(/^[0-9a-f]{64}$/),requestId:id,confirmed:z.literal(true)}).strict();
+  const rosterBatchKind='church_small_group_roster_batch';
+  function rosterActor(req:unknown){
+    const r=req as FastifyRequest & {authTokenFingerprint?:string;tenantContext?:TenantContext};
+    if(!hasManagerAccess(req)||!r.authTokenFingerprint||!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw new Refusal(403,'Church manager access required.');
+    return auth(req);
+  }
+  async function rosterMembership(tx:Tx,a:Actor){
+    const m=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),
+      inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+    if(m.length!==1)throw missing();return m[0].id;
+  }
+  async function rosterReview(tx:Tx,a:Actor,plan:z.infer<typeof rosterPlan>,membershipId:string){
+    const [group]=await tx.select().from(items).where(and(...scope(a.tenantId,'church_small_group'),eq(items.id,plan.groupId),eq(items.status,'active'))).limit(1);
+    if(!group)throw missing();if(group.version!==plan.groupVersion)throw conflict('The exact group changed.');
+    const rows=await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(...scope(a.tenantId,'church_small_group_member'),eq(field('groupId'),group.id),eq(items.status,'assigned'))).orderBy(items.id).limit(201);
+    if(rows.length+plan.people.length>200)throw conflict('This group is at its roster review limit.');
+    const people=[];
+    for(const selected of plan.people){
+      const [person]=await tx.select().from(items).where(and(...scope(a.tenantId,'volunteer'),eq(items.id,selected.volunteerId),eq(items.status,'active'),eq(items.version,selected.version))).limit(1);
+      if(!person)throw missing();
+      await enforceChurchSmallGroupCreate({tx,tenantId:a.tenantId,slug,kind:'church_small_group_member',next:{status:'assigned',data:{groupId:group.id,volunteerId:person.id}},badState:conflict,notFound:missing});
+      people.push({volunteerId:person.id,version:person.version,name:person.title});
+    }
+    const facts={groupId:group.id,groupVersion:group.version,title:group.title,people,currentMembers:rows.length};
+    return {facts,digest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,membershipId,plan,facts,rows.map(row=>[row.id,row.version,row.data.volunteerId])])).digest('hex')};
+  }
+  const managerOpts={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:8192};
+  app.post(base+'/coordinator/roster-batch/review',managerOpts,async(req,reply)=>{try{
+    const a=rosterActor(req),plan=rosterPlan.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const membershipId=await rosterMembership(tx,a);return rosterReview(tx,a,plan,membershipId);});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/coordinator/roster-batch/confirm',managerOpts,async(req,reply)=>{try{
+    const a=rosterActor(req),input=rosterConfirm.parse(req.body);
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const membershipId=await rosterMembership(tx,a);
+      const commandHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      const prior=await tx.select().from(items).where(and(...scope(a.tenantId,rosterBatchKind),eq(field('requestId'),input.requestId))).limit(2);
+      if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==a.userId||prior[0].data.membershipId!==membershipId||prior[0].data.commandHash!==commandHash)throw conflict('Existing request reference could not be verified.');return JSON.parse(String(prior[0].data.result));}
+      const checked=await rosterReview(tx,a,input.plan,membershipId);if(checked.digest!==input.digest)throw conflict('Current roster changed; review the exact selection again.');
+      const rows=await tx.insert(items).values(checked.facts.people.map(person=>({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:church_small_group_member',title:'Group roster assignment',status:'assigned',createdByUserId:a.userId,data:{groupId:input.plan.groupId,volunteerId:person.volunteerId}}))).returning();
+      if(rows.length!==input.plan.people.length)throw conflict('Exact batch not confirmed.');
+      const result={requestId:input.requestId,groupId:input.plan.groupId,groupVersion:input.plan.groupVersion,assignments:rows.map(row=>({id:row.id,volunteerId:row.data.volunteerId,version:row.version}))};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+rosterBatchKind,title:'Reviewed adult group roster batch',status:'recorded',createdByUserId:a.userId,data:{requestId:input.requestId,groupId:input.plan.groupId,membershipId,commandHash,result:JSON.stringify(result)}});
+      await tx.insert(activityFeed).values(rows.map(row=>({tenantId:a.tenantId,userId:a.userId,action:'church_small_group_roster_assignment_created',entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,groupId:input.plan.groupId}})));
+      return result;
+    });
+  }catch(e){return fail(reply,e);}});
   app.get(base,opts,async(request,reply)=>{
     try {
       const actor=auth(request);
