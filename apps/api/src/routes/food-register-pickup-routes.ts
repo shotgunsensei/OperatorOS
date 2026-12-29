@@ -101,7 +101,7 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
     }catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/entries/:code/reviewed-removal/:commandId',guard,async(request,reply)=>{
-    const p=entry.extend({commandId:id}).safeParse(request.params),q=z.object({expectedActorId:id,expectedState:z.enum(['ready','preparing'])}).strict().safeParse(request.query);
+    const p=entry.extend({commandId:id}).safeParse(request.params),q=z.object({expectedActorId:id,expectedState:z.enum(['ready','preparing','refunded','drawer-closed','expired'])}).strict().safeParse(request.query);
     if(!p.success||!q.success)return invalid(reply);
     try{return await readReviewedPickupRemoval(scope(request,p.data.stationId),p.data.code,p.data.commandId,q.data);}catch(e){return fail(request,reply,e);}
   });
