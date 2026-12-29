@@ -54,6 +54,19 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   check(await call(reviewer,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),404);
   assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),200).receipt,intakeCohort);
   for(const order of intakeCohort.orders){const [currentOrder]=await db.select().from(items).where(eq(items.id,order.workId));assert.equal(currentOrder.data.unitId,order.unitId);assert.equal(currentOrder.status,'reported');assert.equal(currentOrder.data.assignee,null);assert.equal(currentOrder.data.resolution,null);}
+  const intakeAssets=[];
+  for(const tag of ['BATCH-FAN-A','BATCH-FAN-B']){
+   const asset=await create('property_asset','Synthetic fan '+tag,{unitId:unit.id,assetTag:tag,locationKind:'common_area',locationDetail:'Synthetic fixture equipment',category:'electrical',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'attention',conditionNote:null,retiredReason:null,sourceConfirmed:true});
+   intakeAssets.push({unitId:unit.id,unitVersion:unit.version,assetId:asset.id,assetVersion:asset.version});
+  }
+  const assetIntakeCommand={...intakeBatchCommand,requestId:randomUUID(),units:intakeAssets,title:'Synthetic fan ordinary work',category:'electrical'};
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],{...intakeAssets[1],assetVersion:99}]}),404);
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],intakeBatchCommand.units[1]]}),409);
+  const assetIntakeProof=check(await call(manager,'POST',internal+'/intake-batch',assetIntakeCommand),201).receipt;
+  assert.equal(assetIntakeProof.orders.length,2);
+  for(const o of assetIntakeProof.orders){const [row]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(row.data.assetId,o.assetId);assert.equal(row.data.assetVersion,o.assetVersion);assert.equal(row.data.assetReviewConfirmed,true);assert.equal(row.data.unitId,unit.id);}
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,requestId:randomUUID()}),409);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+assetIntakeCommand.requestId),200).receipt,assetIntakeProof);
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;

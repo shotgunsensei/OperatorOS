@@ -454,7 +454,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
  // A repeated physical issue at distinct managed locations creates separate native
  // unassigned orders, not copies of private case material or inspection evidence.
  const intakeKind='private_hoa_maintenance_intake_batch_v1';
- const intakeInput=z.object({requestId:id,units:z.array(z.object({unitId:id,unitVersion:ver}).strict()).min(2).max(10),
+ const intakeInput=z.object({requestId:id,units:z.array(z.object({unitId:id,unitVersion:ver,assetId:id.optional(),assetVersion:ver.optional()}).strict().refine(u=>(u.assetId===undefined)===(u.assetVersion===undefined))).min(2).max(10),
   title:z.string().trim().min(2).max(160).refine(v=>!['preventive inspection work order','corrective follow-up after preventive inspection'].includes(v.toLowerCase())),
   category:z.enum(['plumbing','electrical','exterior','grounds','common_area','other']),priority:z.enum(['urgent','standard','planned']),
   description:z.string().trim().min(8).max(2000),dueDate:staffWorkday,observedEachConfirmed:z.literal(true)}).strict();
@@ -472,8 +472,9 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
   });}catch(e){return fail(reply,e);}
  });
  app.post(base+'/intake-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
-  try{const p=intakeInput.parse(request.body),units=[...p.units].sort((a,b)=>a.unitId.localeCompare(b.unitId));
-   if(new Set(units.map(u=>u.unitId)).size!==units.length)throw stale();
+  try{const p=intakeInput.parse(request.body),units=[...p.units].sort((a,b)=>(a.assetId??a.unitId).localeCompare(b.assetId??b.unitId));
+   const assetMode=units.every(u=>u.assetId!==undefined);
+   if(!assetMode&&units.some(u=>u.assetId!==undefined)||new Set(units.map(u=>u.assetId??u.unitId)).size!==units.length)throw stale();
    const result=await db.transaction(async tx=>{
     const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
     const commandDigest=batchHash({...p,units});
@@ -482,13 +483,17 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     for(const u of units){
      const [unit]=await tx.select().from(items).where(and(...scope(a.tenantId,'industry_v1:unit'),eq(items.id,u.unitId),eq(items.version,u.unitVersion),eq(items.status,'active'))).limit(1);
      if(!unit)throw missing();
+     if(u.assetId){
+      const [asset]=await tx.select().from(items).where(and(...scope(a.tenantId,'industry_v1:property_asset'),eq(items.id,u.assetId),eq(items.version,u.assetVersion!),eq(items.status,'active'),sql`${items.data}->>'unitId'=${u.unitId}`)).limit(1);
+      if(!asset)throw missing();
+     }
      const [duplicate]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'industry_v1:maintenance'),sql`${items.status}<>'accepted'`,sql`${items.data}->>'unitId'=${u.unitId}`,
-      sql`lower(${items.title})=lower(${p.title})`,sql`${items.data}->>'category'=${p.category}`)).limit(1);
+      ...(u.assetId?[sql`${items.data}->>'assetId'=${u.assetId}`,sql`${items.data}->>'dueDate'=${p.dueDate}`,sql`${items.data}->>'description'=${p.description}`]:[sql`lower(${items.title})=lower(${p.title})`]),sql`${items.data}->>'category'=${p.category}`)).limit(1);
      if(duplicate)throw stale();
     }
     const orders=[];
     for(const u of units){
-     const data=propertyContract.maintenance.parse({unitId:u.unitId,category:p.category,priority:p.priority,description:p.description,dueDate:p.dueDate,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
+     const data=propertyContract.maintenance.parse({unitId:u.unitId,category:p.category,priority:p.priority,description:p.description,dueDate:p.dueDate,assignee:null,scheduledDate:null,resolution:null,reviewNote:null,...(u.assetId?{assetId:u.assetId,assetVersion:u.assetVersion,assetReviewConfirmed:true}:{})});
      propertyContract.maintenance.validateState({status:'reported',data});
      const [work]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:maintenance',title:p.title,status:'reported',data,createdByUserId:a.userId}).returning();
      await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:work.itemType,entityId:work.id,metadata:{moduleSlug:slug,status:'reported'}});

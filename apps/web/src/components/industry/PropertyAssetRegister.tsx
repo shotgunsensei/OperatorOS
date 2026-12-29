@@ -4,6 +4,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords,IndustryRecord,IndustryData} from './useIndustryRecords';
 import PropertyAssetIntake from './PropertyAssetIntake';
+import PropertyMaintenanceIntakeBatch from './PropertyMaintenanceIntakeBatch';
 import PropertyAssetInspection from './PropertyAssetInspection';
 import PropertyAssetReplacement from './PropertyAssetReplacement';
 import PropertyAssetRelocation from './PropertyAssetRelocation';
@@ -105,6 +106,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
     <p>Track physical equipment against existing unit or shared-area codes. Classify the asset from association records, not ownership or residency. An asset is not a unit, access grant, dispatch or charge.</p>
     {error&&<p role="alert" style={wrap}>{error}</p>}{notice&&<p role="status">{notice}</p>}
     <PropertyAssetIntake tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
+    <PropertyMaintenanceIntakeBatch tenantId={tenantId} units={units} assets={assets} disabled={!allowed||ops.working||ops.refreshRequired} onChanged={ops.reload}/>
     <PropertyAssetInspection tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
     <div style={{display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'}}>
       <section aria-label="Registered assets" style={card}>
