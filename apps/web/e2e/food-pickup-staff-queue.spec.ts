@@ -113,6 +113,9 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   const omitted=await pickup(false,false);const missing=desk+'/unadmitted-paid';
   const missingRead=await call('GET',missing);expect(missingRead.status).toBe(200);
   expect(missingRead.wire.entries).toEqual([expect.objectContaining({receiptId:omitted.receiptId,orderId:omitted.order,ready:false})]);
+  const closePath=root+'/drawers/'+drawer+'/close',beforeAdmission=await call('GET',closePath+'/review');
+  expect(beforeAdmission.status).toBe(200);expect(beforeAdmission.wire).toMatchObject({ready:true,unadmittedPickupCount:1});
+
   expect((await call('GET',missing,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
   await page.getByText('Find paid pickups missing a code',{exact:true}).click();
   const recovery=page.getByRole('region',{name:'Find paid pickups missing a code'});
@@ -124,6 +127,11 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   await recovery.getByRole('button',{name:'Check original paid pickup code'}).click();
   await expect(recovery.getByText(originalCode,{exact:true})).toBeVisible();
   expect((await call('GET',missing)).wire.entries).toEqual([]);
+  const afterAdmission=await call('GET',closePath+'/review');expect(afterAdmission.status).toBe(200);
+  expect(afterAdmission.wire.ready).toBe(false);expect(afterAdmission.wire.unadmittedPickupCount).toBeUndefined();expect(afterAdmission.wire.pendingPickupCodes).toHaveLength(1);
+  expect(afterAdmission.wire.basis).not.toBe(beforeAdmission.wire.basis);
+  expect((await call('PUT',closePath,{countedCents:1000,reviewBasis:beforeAdmission.wire.basis})).status).toBe(409);
+
   expect((await call('GET',desk+'/board')).wire).toEqual({ready:[]});
   expect((await call('GET',omitted.path)).wire).toMatchObject({remainingCents:0,quote:{totalCents:216}});
   await recovery.getByRole('button',{name:'Done with original code'}).click();

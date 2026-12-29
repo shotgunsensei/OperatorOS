@@ -41,7 +41,7 @@ async function authorize(tx:Executor,s:Scope,write:boolean) {
 const expectedLanes=sql`SELECT DISTINCT line->>'prepLane' AS lane
   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.receipt_quote->'lines')='array'
     THEN p.receipt_quote->'lines' ELSE '[]'::jsonb END) line WHERE line->>'prepLane' IN ('hot','cold')`;
-const eligible=sql`
+export const registerPickupAdmissionEligible=sql`
   o.create_request->>'channel'='pickup' AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.menu_id IS NOT NULL
   AND p.receipt_id IS NOT NULL AND d.closed_at IS NULL AND p.posted_at>statement_timestamp()-${openWindow}
   AND NOT EXISTS (SELECT 1 FROM food_register_cash_refunds f
@@ -82,7 +82,7 @@ export async function admitRegisterPickup(s:Scope,receiptId:string,currentOnly=f
       FROM food_register_drawers d
       JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
       JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=d.station_id
-      WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND p.receipt_id=${receiptId} AND ${eligible}
+      WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND p.receipt_id=${receiptId} AND ${registerPickupAdmissionEligible}
       ${currentOnly?sql``:sql`FOR SHARE OF d`}`)).rows[0];
     if(!order)throw notFound();
     if(currentOnly){
@@ -93,7 +93,7 @@ export async function admitRegisterPickup(s:Scope,receiptId:string,currentOnly=f
       }
     }
     const active=(await tx.execute<{count:number}>(sql`SELECT count(*)::int AS count ${entryJoin}
-      WHERE ${entriesScope(s)} AND ${live} AND ${eligible}`)).rows[0];
+      WHERE ${entriesScope(s)} AND ${live} AND ${registerPickupAdmissionEligible}`)).rows[0];
     if((active?.count??0)>=capacity)throw new RegisterPickupError('REGISTER_PICKUP_BOARD_FULL');
     for(let attempt=0;attempt<6;attempt++){
       const inserted=(await tx.execute<{code:string}>(sql`INSERT INTO food_register_pickup_display
@@ -110,7 +110,7 @@ export async function readRegisterPickupBoard(s:Scope) {
   return db.transaction(async tx=>{
     await authorize(tx,s,false);
     const result=await tx.execute<{code:string}>(sql`SELECT e.code ${entryJoin}
-      WHERE ${entriesScope(s)} AND ${live} AND ${eligible} AND ${ready}
+      WHERE ${entriesScope(s)} AND ${live} AND ${registerPickupAdmissionEligible} AND ${ready}
       ORDER BY e.admitted_at,e.code LIMIT ${capacity}`);
     // Wire contract has no receipt/order IDs, time, station labels, lines or metadata.
     return {ready:result.rows.map(row=>row.code)};
@@ -127,10 +127,10 @@ export async function readRegisterPickupStaffQueue(s:Scope){
         WHEN EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) THEN 'refunded'
         WHEN d.closed_at IS NOT NULL THEN 'drawer-closed'
         WHEN p.posted_at<=statement_timestamp()-${openWindow} THEN 'expired'
-        WHEN NOT COALESCE((${eligible}),false) THEN 'unavailable'
+        WHEN NOT COALESCE((${registerPickupAdmissionEligible}),false) THEN 'unavailable'
         WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state,
         greatest(0,floor(extract(epoch FROM statement_timestamp()-e.admitted_at)/60))::int AS "waitingMinutes",
-        COALESCE((${live}) AND (${eligible}) AND (${ready}),false)::boolean AS "canCollect",
+        COALESCE((${live}) AND (${registerPickupAdmissionEligible}) AND (${ready}),false)::boolean AS "canCollect",
         (${live})::boolean AS "canDismiss",
         CASE WHEN e.terminal_action='dismissed' AND r.data->'input'->>'reason' IN ('customer_no_show','customer_declined','staff_verified_no_handoff') THEN r.data->'input'->>'reason' ELSE NULL END AS "removalReason"
       ${entryJoin} LEFT JOIN module_workflow_items r ON r.tenant_id=e.tenant_id AND r.id=e.terminal_command::text
@@ -153,7 +153,7 @@ export async function readUnadmittedRegisterPickups(s:Scope){
    FROM food_register_drawers d
    JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
    JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=d.station_id
-   WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND ${eligible}
+   WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND ${registerPickupAdmissionEligible}
    AND NOT EXISTS (SELECT 1 FROM food_register_pickup_display e WHERE e.tenant_id=d.tenant_id AND e.station_id=d.station_id AND e.receipt_id=p.receipt_id)
    ORDER BY p.posted_at,p.receipt_id LIMIT 31`);
   return {stationId:s.station,entries:r.rows.slice(0,30).map(row=>({receiptId:row.receiptId,orderId:row.orderId,paidAt:new Date(row.paidAt).toISOString(),ready:row.ready})),truncated:r.rows.length>30};
@@ -166,7 +166,7 @@ export async function readRegisterPickupStatus(s:Scope,code:string) {
     await authorize(tx,s,false);
     const row=(await tx.execute<{state:'collected'|'dismissed'|'ready'|'preparing'|null}>(sql`
       SELECT CASE WHEN e.terminal_action IN ('collected','dismissed') THEN e.terminal_action
-        WHEN NOT COALESCE((${eligible}),false) THEN NULL
+        WHEN NOT COALESCE((${registerPickupAdmissionEligible}),false) THEN NULL
         WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state
       ${entryJoin}
       WHERE ${entriesScope(s)} AND e.code=${code}
@@ -185,7 +185,7 @@ export async function readRegisterPickupDisposition(s:Scope,code:string,input:{a
     if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
     const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null;retryAllowed:boolean}>(sql`
       SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor,
-        COALESCE((${live}) AND (${input.action}='dismissed' OR ((${eligible}) AND (${ready}))),false) AS "retryAllowed"
+        COALESCE((${live}) AND (${input.action}='dismissed' OR ((${registerPickupAdmissionEligible}) AND (${ready}))),false) AS "retryAllowed"
       ${entryJoin} WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
     if(!entry)throw notFound();
     const basis={tenantId:s.tenant,stationId:s.station,actorId:s.actor,code,action:input.action,commandId:input.commandId};
@@ -224,7 +224,7 @@ async function endRegisterPickupInTx(tx:Parameters<Parameters<typeof db.transact
         WHERE ${entriesScope(s)} AND e.code=${code} FOR SHARE OF d`);
       if(!drawer.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
       const staged=await tx.execute(sql`SELECT 1 ${entryJoin} WHERE ${entriesScope(s)} AND e.code=${code}
-        AND ${live} AND ${eligible} AND ${ready}`);
+        AND ${live} AND ${registerPickupAdmissionEligible} AND ${ready}`);
       if(!staged.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
     }
     const updated=await tx.execute(sql`UPDATE food_register_pickup_display AS e
@@ -243,7 +243,7 @@ type RemovalState=z.infer<typeof removalState>;
 const currentRemovalState=sql`CASE WHEN EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) THEN 'refunded'
  WHEN d.closed_at IS NOT NULL THEN 'drawer-closed'
  WHEN p.posted_at<=statement_timestamp()-${openWindow} THEN 'expired'
- WHEN NOT COALESCE((${eligible}),false) THEN NULL
+ WHEN NOT COALESCE((${registerPickupAdmissionEligible}),false) THEN NULL
  WHEN ${ready} THEN 'ready' ELSE 'preparing' END`;
 const reviewedRemovalKind='private_food_pickup_reviewed_removal_v1';
 const removalReason=z.enum(['customer_no_show','customer_declined','staff_verified_no_handoff']);
@@ -395,7 +395,7 @@ async function sourceForCustomer(tx:Executor,s:{tenant:string;station:string},re
       LEAST(statement_timestamp()+interval '45 minutes',
         e.admitted_at+interval '4 hours',p.posted_at+interval '4 hours') AS "expiresAt",
       CASE WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state
-    ${entryJoin} WHERE ${entriesScope(s)} AND e.receipt_id=${receiptId} AND ${live} AND ${eligible}`)).rows[0];
+    ${entryJoin} WHERE ${entriesScope(s)} AND e.receipt_id=${receiptId} AND ${live} AND ${registerPickupAdmissionEligible}`)).rows[0];
   if(!row||!Number.isFinite(new Date(row.expiresAt).getTime())||!['preparing','ready'].includes(row.state))throw notFound();
   return row;
 }
