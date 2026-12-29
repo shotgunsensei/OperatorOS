@@ -173,6 +173,28 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     await expect(crew).toContainText('Original ready batch verified: 2 native prep tickets.');
     await board.getByRole('button',{name:'Refresh expo orders'}).click();
     for(const id of [nextA,nextB])await expect(board.getByRole('article',{name:'Expo ticket '+id.slice(-6).toUpperCase()})).toContainText('All routed lanes ready');
+    // A simultaneous correction may recall only reviewed native ready tickets,
+    // with stale second revision rolling back the entire batch.
+    const staleRecall={expectedActorId:f.cashierId,action:'recall',entries:[
+      {drawerId:drawer,orderId:nextA,revision:1,commandId:randomUUID(),physicallyChecked:true},
+      {drawerId:drawer,orderId:nextB,revision:0,commandId:randomUUID(),physicallyChecked:true}]};
+    expect((await call('PUT',station+'/kitchen/cold/ready-batches/'+randomUUID(),staleRecall,f.session)).status).toBe(409);
+    const stillReady=await call('GET',station+'/kitchen/cold?state=ready',undefined,f.session);
+    expect(stillReady.wire.tickets.filter((t:{orderId:string})=>[nextA,nextB].includes(t.orderId)).map((t:{revision:number})=>t.revision)).toEqual([1,1]);
+    await cold.getByRole('button',{name:'Ready tickets'}).click();
+    const recallSummary=cold.getByText('Batch recall prep tickets',{exact:true});
+    if(await recallSummary.evaluate(node=>!(node.parentElement as HTMLDetailsElement).open))await recallSummary.click();
+    const recallCrew=cold.getByRole('region',{name:'Batch recall prep tickets'});
+    for(const id of [nextA,nextB])await recallCrew.getByLabel('Physically checked ticket '+id.slice(-6).toUpperCase()+' including its modifiers and recorded allergy notes').check();
+    const recallResponse=prep.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/ready-batches/'));
+    await recallCrew.getByRole('button',{name:'Recall checked prep tickets'}).click();
+    const recalled=await recallResponse;expect(recalled.status()).toBe(201);
+    const recallWire=await recalled.json();expect(recallWire.action).toBe('recall');expect(recallWire.results.map((x:{readyAt:string|null})=>x.readyAt)).toEqual([null,null]);
+    await expect(recallCrew).toContainText('Original recall batch verified: 2 native prep tickets.');
+    const replay=await call('PUT',station+'/kitchen/cold/ready-batches/'+recallWire.id,recalled.request().postDataJSON(),f.session);
+    expect(replay.status).toBe(200);expect(replay.wire).toEqual(recallWire);
+    await board.getByRole('button',{name:'Refresh expo orders'}).click();
+    for(const id of [nextA,nextB])await expect(board.getByRole('article',{name:'Expo ticket '+id.slice(-6).toUpperCase()})).not.toContainText('All routed lanes ready');
     expect(await manager.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{for(const c of contexts)await c.close().catch(()=>undefined);if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });

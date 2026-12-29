@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { build } from 'esbuild';
 
@@ -11,6 +12,11 @@ const require = createRequire(resolve(assets, 'package.json'));
 let script: string;
 
 test.beforeAll(async () => {
+  // New field review components use shared design tokens. Keep the unrelated
+  // Next application shell outside this browser-only bundle, using its actual
+  // palette (the same boundary used by the existing workspace fixtures).
+  const palette=readFileSync(resolve(web,'src/components/SaasLayout.tsx'),'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
+  if(!palette)throw Error('Canonical palette not found');
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
       import React from 'react'; import { createRoot } from 'react-dom/client';
@@ -29,6 +35,8 @@ test.beforeAll(async () => {
     nodePaths: [resolve(assets, 'node_modules'), resolve(assets, '../../node_modules')],
     alias: { '@': resolve(web, 'src'), react: dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
     plugins: [{ name: 'fixture-boundaries', setup(plugin) {
+      plugin.onResolve({filter:/components[\\/]SaasLayout(?:\.tsx)?$/},()=>({path:'palette',namespace:'fixture-palette'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture-palette'},()=>({loader:'js',contents:'export '+palette}));
       plugin.onResolve({ filter: /^@\/lib\/auth$|^(?:@\/components\/|\.\/)(AuthProvider|TenantProvider)$|\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
         args.path === '@/lib/auth' ? `export const moduleShellApi={snapproofos:window.api}; export const getActiveTenantId=()=>window.scope.tenantId; export const modulesApi={list:async()=>{throw Error('Unrelated workspace listing is unavailable in this isolated fixture')}};`
@@ -82,7 +90,13 @@ async function setup(page: Page) {
       };
     });
   });
-  await page.addScriptTag({ content: script });
+  const bootstrapErrors:string[]=[];
+  const captureBootstrapError=(error:Error)=>bootstrapErrors.push(error.message);
+  page.on('pageerror',captureBootstrapError);
+  try {
+    await page.addScriptTag({ content: script });
+    expect(await page.evaluate(()=>typeof (window as any).queue?.queueSnapProofCapture==='function'&&typeof (window as any).renderFixture==='function'),bootstrapErrors.join('\n')||'Actual offline fixture did not initialize').toBe(true);
+  } finally { page.off('pageerror',captureBootstrapError); }
 }
 
 test.beforeEach(async ({ page }) => setup(page));

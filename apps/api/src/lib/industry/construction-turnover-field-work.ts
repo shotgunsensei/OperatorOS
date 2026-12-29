@@ -1,0 +1,97 @@
+import {createHash} from 'node:crypto';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../../db.js';
+import {moduleWorkflowItems as items,activityFeed} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {constructionContract} from './construction.js';
+import {ConstructionCloseoutError} from './construction-closeout-store.js';
+const slug='permit-warranty',kind='construction_turnover_field_work_v1';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenantId:string;actorId:string;projectId:string;itemId:string;manager:boolean};
+const id=z.string().uuid(),version=z.number().int().positive(),sha=z.string().regex(/^[a-f0-9]{64}$/);
+const common=z.object({requestId:id,previousId:id.nullable(),sourceSha256:sha});
+export const turnoverFieldCommand=z.discriminatedUnion('action',[
+ common.extend({action:z.literal('assign'),dispatchId:id,dispatchVersion:version,instructions:z.string().trim().min(3).max(300)}).strict(),
+ common.extend({action:z.literal('submit'),reference:z.string().trim().min(3).max(120),observation:z.string().trim().min(3).max(220),confirmedActualPreparation:z.literal(true)}).strict(),
+ common.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:z.string().trim().min(3).max(200)}).strict(),
+ common.extend({action:z.literal('withdraw'),note:z.string().trim().min(3).max(200)}).strict(),
+]);
+type Command=z.infer<typeof turnoverFieldCommand>;
+const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const missing=()=>new ConstructionCloseoutError('PROJECT_NOT_FOUND','Current assigned turnover work not found.');
+const conflict=(m:string)=>new ConstructionCloseoutError('VERSION_CONFLICT',m);
+const base=(s:Scope,type:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),isNull(items.deletedAt));
+const history=(s:Scope)=>and(base(s,kind),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'itemId'=${s.itemId}`);
+const itemScope=(s:Scope)=>and(base(s,'industry_v1:closeout'),eq(items.id,s.itemId),sql`${items.data}->>'projectId'=${s.projectId}`);
+async function member(tx:Tx,s:Scope,userId:string,manager=false){
+ const q=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${userId} AND roster.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF roster,u`);
+ if(q.rows.length!==1)return false;
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${userId} AND m.slug=${slug} FOR SHARE OF a`);
+ const a=await resolveTenantModuleAccess(userId,s.tenantId,slug,{requireTenantGrants:true});return a.hasAccess&&!a.viaPlatformRole&&['user','manager'].includes(a.accessLevel)&&(!manager||a.accessLevel==='manager'||['owner','admin'].includes(q.rows[0].role));
+}
+async function dispatches(tx:Tx,s:Scope){
+ const q=await tx.execute<{id:string;version:number;workerId:string;workerName:string;title:string;endsAt:string}>(sql`
+ SELECT d.id,d.version,u.id AS "workerId",u.name AS "workerName",d.title,d.data->>'endsAt' AS "endsAt"
+ FROM module_workflow_items d JOIN module_workflow_items m ON m.id::text=d.data->>'milestoneId' AND m.tenant_id=d.tenant_id AND m.module_slug=d.module_slug AND m.item_type='industry_v1:crew_milestone' AND m.deleted_at IS NULL AND m.status IN ('scheduled','in_progress') AND m.data->>'projectId'=${s.projectId}
+ JOIN users u ON u.id::text=d.data->>'assigneeId' AND u.status='active' AND u.deleted_at IS NULL
+ WHERE d.tenant_id=${s.tenantId} AND d.module_slug=${slug} AND d.item_type='construction_crew_dispatch_v1' AND d.status='acknowledged' AND d.deleted_at IS NULL AND d.data->>'projectId'=${s.projectId} ORDER BY u.name,d.id LIMIT 51`);
+ if(q.rows.length>50)throw conflict('Too many current crew assignments to verify.');
+ const eligible=[];for(const r of q.rows)if(Date.parse(r.endsAt)>=Date.now()&&await member(tx,s,r.workerId))eligible.push(r);return eligible;
+}
+const factsSchema=z.object({projectId:id,itemId:id,actorId:id,workerId:id,workerName:z.string(),dispatchId:id,dispatchVersion:version,command:turnoverFieldCommand,nativeVersion:version.nullable()}).strict();
+type Facts=z.infer<typeof factsSchema>;
+async function context(tx:Tx,s:Scope){
+ if(!await member(tx,s,s.actorId,s.manager))throw missing();
+ const [job]=await tx.select().from(items).where(and(base(s,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);
+ const [item]=await tx.select().from(items).where(itemScope(s)).limit(1);if(!job||!item)throw missing();
+ const rows=await tx.select().from(items).where(history(s)).limit(41);if(rows.length>40)throw conflict('Turnover work history limit reached.');
+ const all=rows.map(r=>{let p;try{p=typeof r.data.payload==='string'?JSON.parse(r.data.payload):null;}catch{throw conflict('Stored turnover work is invalid.');}
+  const parse=factsSchema.safeParse(p);if(!parse.success||hash(p)!==r.data.sha256||r.version!==1||p.projectId!==s.projectId||p.itemId!==s.itemId||p.actorId!==r.createdByUserId||p.command.requestId!==r.data.requestId||r.status!==p.command.action)throw conflict('Stored turnover work is invalid.');return {id:r.id,f:parse.data,at:r.createdAt.toISOString()};});
+ const chain:typeof all=[];let last:string|null=null;
+ while(true){const next=all.filter(e=>e.f.command.previousId===last);if(!next.length)break;if(next.length!==1||chain.includes(next[0]))throw conflict('Turnover work history is invalid.');chain.push(next[0]);last=next[0].id;}
+ if(chain.length!==all.length||new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw conflict('Turnover work history is invalid.');
+ let assignment:typeof all[number]|undefined,accepted=false;
+ for(const [i,e] of chain.entries()){const c=e.f.command,prior=chain[i-1]?.f.command;
+  if(accepted)throw conflict('Turnover work history is invalid.');
+  if(c.action==='assign'){if(e.f.actorId===e.f.workerId||prior&&prior.action!=='withdraw'||c.dispatchId!==e.f.dispatchId||c.dispatchVersion!==e.f.dispatchVersion||e.f.nativeVersion!==null)throw conflict('Turnover work history is invalid.');assignment=e;}
+  else{if(!assignment||e.f.workerId!==assignment.f.workerId||e.f.workerName!==assignment.f.workerName||e.f.dispatchId!==assignment.f.dispatchId||e.f.dispatchVersion!==assignment.f.dispatchVersion)throw conflict('Turnover work history is invalid.');
+   const valid=c.action==='submit'?e.f.actorId===e.f.workerId&&(prior?.action==='assign'||prior?.action==='review'&&prior.decision==='return'):c.action==='review'?e.f.actorId!==e.f.workerId&&prior?.action==='submit':e.f.actorId!==e.f.workerId&&prior?.action!=='withdraw';
+   if(!valid||c.action!=='withdraw'&&c.sourceSha256!==assignment.f.command.sourceSha256)throw conflict('Turnover work history is invalid.');
+   accepted=c.action==='review'&&c.decision==='accept';if(accepted?!e.f.nativeVersion:e.f.nativeVersion!==null)throw conflict('Turnover work history is invalid.');
+  }
+ }
+ const tail=chain.at(-1),c=tail?.f.command,active=!!assignment&&c?.action!=='withdraw'&&!accepted;
+ const sourceSha256=hash({projectId:job.id,projectVersion:job.version,itemId:item.id,itemVersion:item.version,title:item.title,status:item.status,due:item.data.due,note:item.data.note});
+ const open=item.status==='open'&&job.status==='active',current=active&&assignment?.f.command.sourceSha256===sourceSha256;
+ if(!s.manager&&(!active||assignment?.f.workerId!==s.actorId))throw missing();
+ const roster=await dispatches(tx,s),workerCurrent=!!assignment&&roster.some(r=>r.id===assignment!.f.dispatchId&&r.version===assignment!.f.dispatchVersion&&r.workerId===assignment!.f.workerId);
+ return {job,item,chain,tail,assignment,sourceSha256,roster:s.manager&&open&&!active&&!accepted?roster.filter(r=>r.workerId!==s.actorId):[],canAssign:s.manager&&open&&!active&&!accepted,canSubmit:assignment?.f.workerId===s.actorId&&open&&current&&workerCurrent&&(c?.action==='assign'||c?.action==='review'&&c.decision==='return'),canReview:s.manager&&open&&current&&assignment?.f.workerId!==s.actorId&&c?.action==='submit',canWithdraw:s.manager&&active&&assignment?.f.workerId!==s.actorId,accepted};
+}
+function view(s:Scope,b:Awaited<ReturnType<typeof context>>){
+ // Workers see only their current assignment chain, not prior assignees.
+ const entries=s.manager?b.chain:b.chain.slice(b.chain.findIndex(e=>e.id===b.assignment?.id));
+ return {projectId:s.projectId,itemId:s.itemId,title:b.item.title,due:b.item.data.due,status:b.item.status,sourceSha256:b.sourceSha256,canAssign:b.canAssign,canSubmit:b.canSubmit,canReview:b.canReview,canWithdraw:b.canWithdraw,accepted:b.accepted,candidates:b.roster,entries:entries.map(e=>({id:e.id,at:e.at,workerName:e.f.workerName,own:e.f.actorId===s.actorId,command:e.f.actorId===s.actorId?e.f.command:{...e.f.command,requestId:null}}))};
+}
+async function lock(tx:Tx,s:Scope){await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);}
+export async function readTurnoverFieldWork(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return view(s,await context(tx,s));});}
+export async function saveTurnoverFieldWork(s:Scope,c:Command){return db.transaction(async tx=>{
+ await lock(tx,s);const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw conflict('Original work request changed.');return view(s,b);}
+ if(c.previousId!==(b.tail?.id??null)||c.sourceSha256!==b.sourceSha256||b.chain.length>=40||!(c.action==='assign'?b.canAssign:c.action==='submit'?b.canSubmit:c.action==='review'?b.canReview:b.canWithdraw))throw conflict('Current work or native requirement changed. Reload before continuing.');
+ const worker=c.action==='assign'?b.roster.find(r=>r.id===c.dispatchId&&r.version===c.dispatchVersion):b.assignment&&{id:b.assignment.f.dispatchId,version:b.assignment.f.dispatchVersion,workerId:b.assignment.f.workerId,workerName:b.assignment.f.workerName};
+ if(!worker)throw conflict('Current crew assignment unavailable.');
+ let nativeVersion:number|null=null;
+ if(c.action==='review'&&c.decision==='accept'){
+  const proof=b.tail?.f.command;if(proof?.action!=='submit')throw conflict('Actual prepared reference needed.');
+  const note=[String(b.item.data.note??''),'Reviewed preparation ref: '+proof.reference+' · '+proof.observation].filter(Boolean).join('\n');
+  if(note.length>550)throw conflict('The existing instruction and actual proof exceed the native note limit. Return for a shorter reference; original instructions will not be overwritten.');
+  const data=constructionContract.closeout.parse({...b.item.data,note});constructionContract.closeout.validateState({status:'open',data},{status:b.item.status,data:b.item.data});
+  const [saved]=await tx.update(items).set({data,version:b.item.version+1,updatedAt:new Date()}).where(and(itemScope(s),eq(items.version,b.item.version),eq(items.status,'open'))).returning();if(!saved)throw conflict('Native requirement changed.');nativeVersion=saved.version;
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:saved.itemType,entityId:saved.id,action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,status:'open'}});
+ }
+ const facts:Facts={projectId:s.projectId,itemId:s.itemId,actorId:s.actorId,workerId:worker.workerId,workerName:worker.workerName,dispatchId:worker.id,dispatchVersion:worker.version,command:c,nativeVersion};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,title:'Assigned turnover preparation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,itemId:s.itemId,requestId:c.requestId,payload:JSON.stringify(facts),sha256:hash(facts)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:saved.id,action:'permit_turnover_preparation_'+c.action,metadata:{projectId:s.projectId,itemId:s.itemId}});
+ return view(s,await context(tx,s));
+});}

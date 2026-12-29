@@ -56,6 +56,16 @@ const camel = (row: unknown) =>
       .map(([key, value]) => [camelKey(key), value]),
   );
 const list = (rows: unknown[]) => rows.map(camel);
+// The general read/export projection deliberately removes the tenant column.
+// Only these authenticated create-command receipts must carry the actual
+// stored tenant binding so the client can reject a stale/mis-scoped response.
+function privateJobMutationReceipt(row:unknown,request:FastifyRequest,jobId:string){
+  const stored=row as Row|undefined;
+  if(!stored||stored.tenant_id!==tenant(request)||stored.created_by_user_id!==actor(request)||stored.case_id!==jobId)
+    throw new InputError('The exact private job mutation receipt could not be verified.','SNAPPROOF_MUTATION_RECEIPT_UNVERIFIED',409);
+  return {...camel(stored),tenantId:stored.tenant_id};
+}
+
 
 function body(request: FastifyRequest): Row {
   if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body))
@@ -778,7 +788,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         return {row:inserted.rows[0],replayed:false};
       });
       if(!result.replayed)await activity(request,'finding',findingId,'created','Finding added',{jobId});
-      return reply.code(result.replayed?200:201).send({finding:camel(result.row)});
+      return reply.header('Cache-Control','private, no-store').code(result.replayed?200:201).send({finding:privateJobMutationReceipt(result.row,request,jobId)});
     }catch(error){return fail(reply,error);}
   });
   app.post(`${base}/findings/:id/review-resolution`,{preHandler:adminGuards},async(request,reply)=>{
@@ -902,7 +912,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           noteType === 'customer_facing' ? 'Customer-facing note added' : 'Internal note added',
           { jobId, voice: Boolean(saved.audioAttachmentId) },
         );
-        return reply.code(201).send({ note: camel(saved.row) });
+        return reply.header('Cache-Control','private, no-store').code(201).send({ note: privateJobMutationReceipt(saved.row,request,jobId) });
       } catch (error) {
         return fail(reply, error);
       }
@@ -955,7 +965,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       await activity(request, 'part', String(result.rows[0]!.id), 'created', 'Part added to job', {
         jobId,
       });
-      return reply.code(201).send({ part: camel(result.rows[0]) });
+      return reply.header('Cache-Control','private, no-store').code(201).send({ part: privateJobMutationReceipt(result.rows[0],request,jobId) });
     } catch (error) {
       return fail(reply, error);
     }
@@ -1010,7 +1020,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         'Labor added to job',
         { jobId },
       );
-      return reply.code(201).send({ labor: camel(result.rows[0]) });
+      return reply.header('Cache-Control','private, no-store').code(201).send({ labor: privateJobMutationReceipt(result.rows[0],request,jobId) });
     } catch (error) {
       return fail(reply, error);
     }

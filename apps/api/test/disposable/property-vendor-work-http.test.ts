@@ -234,6 +234,19 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     const remaining=(await apiCall('GET','/mine',vendor)).json().work;
     assert.ok(unstarted.slice(0,2).every(jobId=>!remaining.some((w:{id:string})=>w.id===jobId)));
     assert.ok(remaining.some((w:{id:string;state:string})=>w.id===unstarted[2]&&w.state==='proof_submitted'));
+    const wrongScopeId=randomUUID(),wrongScope='/'+wrongScopeId;
+    const wrongBrief=await apiCall('PUT',wrongScope,manager,{...details,instructions:'Original incorrect synthetic maintenance instructions.'});assert.equal(wrongBrief.statusCode,201,wrongBrief.body);
+    const scopeCommand={assignmentDigest:wrongBrief.json().assignmentDigest,instructions:'Correct the exact synthetic work scope before any prior acknowledgment.',reason:'The original assignment listed an incorrect operational scope.',confirmed:true};
+    assert.equal((await apiCall('PUT',wrongScope+'/correct-unstarted-scope',vendor,scopeCommand)).statusCode,403);
+    assert.equal((await apiCall('POST',wrongScope+'/correct-unstarted-scope/recover',manager,scopeCommand)).statusCode,409);
+    assert.equal((await apiCall('PUT',wrongScope+'/correct-unstarted-scope',manager,{...scopeCommand,assignmentDigest:'0'.repeat(64)})).statusCode,409);
+    const changedScope=await Promise.all([1,2].map(()=>apiCall('PUT',wrongScope+'/correct-unstarted-scope',manager,scopeCommand)));assert.deepEqual(changedScope.map(r=>r.statusCode).sort(),[200,201],changedScope.map(r=>r.body).join('\n'));assert.deepEqual(changedScope[0].json(),changedScope[1].json());
+    const scopeReceipt=changedScope[0].json();assert.equal(scopeReceipt.prior.instructions,wrongBrief.json().instructions);assert.equal(scopeReceipt.prior.revokedAt,scopeReceipt.replacement.dispatchedAt);assert.equal(scopeReceipt.replacement.vendorId,vendor.id);assert.equal(scopeReceipt.replacement.unitId,unit.id);assert.equal(scopeReceipt.replacement.proof,null);assert.equal(scopeReceipt.reason,scopeCommand.reason);
+    assert.deepEqual((await apiCall('POST',wrongScope+'/correct-unstarted-scope/recover',manager,scopeCommand)).json(),scopeReceipt);
+    assert.equal((await apiCall('PUT',wrongScope+'/correct-unstarted-scope',manager,{...scopeCommand,reason:'Changed reason cannot replace exact receipt.'})).statusCode,409);
+    const vendorScope=(await apiCall('GET','/mine',vendor)).json().work;assert.ok(!vendorScope.some((w:{id:string})=>w.id===wrongScopeId));assert.ok(vendorScope.some((w:{id:string;instructions:string})=>w.id===scopeReceipt.replacement.id&&w.instructions===scopeCommand.instructions));
+    assert.equal((await apiCall('PUT',wrongScope+'/proof',vendor,proof)).statusCode,404);
+
 
 
 

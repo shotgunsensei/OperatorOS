@@ -167,6 +167,27 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     const afterSwap=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[swapA.id,swapB.id]));
     for(const row of afterSwap){assert.equal(row.version,2);assert.equal(row.status,'booked');assert.deepEqual(row.data,{...(row.id===swapA.id?swapA.data:swapB.data),startTime:row.id===swapA.id?'10:00':'09:00'});}
     assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_visit_slot_swap/);
+    // PET-02 irregular repeat dates are actual ordinary bookings, not a weekly series or reserved preview.
+    const irregular=ops+'/irregular-visits',irregularInput={householdId:house.id,householdVersion:house.version,petId:pet.id,petVersion:pet.version,qualificationId:worker.id,qualificationVersion:worker.version,roomId:null,roomVersion:null,serviceType:'walking',title:'Synthetic irregular walk',duration:30,location:'Synthetic location',instruction:'PRIVATE exact staff instructions',timeZone:range.timeZone,slots:[{date:day(17),startTime:'13:00'},{date:day(13),startTime:'09:00'},{date:day(15),startTime:'11:00'}]};
+    check(await req('POST',irregular+'/preview',assigned,irregularInput),404);
+    check(await req('POST',irregular+'/preview',manager,{...irregularInput,slots:[irregularInput.slots[0],{...irregularInput.slots[0],startTime:'14:00'}]}),409);
+    const irregularReview=check(await req('POST',irregular+'/preview',manager,irregularInput),200);assert.deepEqual(irregularReview.slots.map((s:any)=>s.date),[day(13),day(15),day(17)]);assert.doesNotMatch(JSON.stringify(irregularReview),/PRIVATE exact staff instructions/);
+    assert.equal(check(await req('GET',ops),200).records.filter((r:any)=>r.title==='Synthetic irregular walk').length,0);
+    const irregularCommand={...irregularInput,commandId:randomUUID(),reviewDigest:irregularReview.reviewDigest,confirmed:true};
+    const conflictLater=await slotBooking(thirdPet,'14:00',10); // unrelated date; retain unchanged
+    const actualConflict=await post('service_booking','Synthetic later conflict',{petId:thirdPet.id,date:day(17),startTime:'13:00',duration:30,staff:assigned.name,workerQualificationId:worker.id,serviceType:'walking',location:'Synthetic location',instruction:'',followUp:''});
+    check(await req('POST',irregular,manager,irregularCommand),409);
+    assert.equal(check(await req('GET',ops),200).records.filter((r:any)=>r.title==='Synthetic irregular walk').length,0);
+    assert.equal(check(await req('GET',irregular+'/receipt?commandId='+irregularCommand.commandId),200).receipt,null);
+    await patch(actualConflict,{status:'cancelled'});
+    const freshIrregular=check(await req('POST',irregular+'/preview',manager,irregularInput),200),exactIrregular={...irregularCommand,commandId:randomUUID(),reviewDigest:freshIrregular.reviewDigest};
+    const irregularReceipt=check(await req('POST',irregular,manager,exactIrregular),200).receipt;assert.equal(irregularReceipt.entries.length,3);
+    assert.deepEqual(check(await req('POST',irregular,manager,exactIrregular),200).receipt,irregularReceipt);check(await req('POST',irregular,manager,{...exactIrregular,duration:45}),409);
+    assert.deepEqual(check(await req('GET',irregular+'/receipt?commandId='+exactIrregular.commandId),200).receipt,irregularReceipt);
+    const irregularRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,irregularReceipt.entries.map((r:any)=>r.visitId)));
+    assert.equal(irregularRows.length,3);assert.ok(irregularRows.every(r=>r.status==='booked'&&r.version===1&&r.data.packageId===null&&r.data.visitSeriesId===undefined&&r.data.workerQualificationId===worker.id));
+    const [unchangedConflict]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,conflictLater.id));assert.equal(unchangedConflict.status,'booked');
+
 
 
 

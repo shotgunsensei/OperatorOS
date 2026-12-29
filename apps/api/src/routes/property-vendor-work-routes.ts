@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyVendorWorkService,vendorDirectoryInput} from '../lib/industry/property-vendor-work.js';
+import {propertyVendorWorkService,vendorDirectoryInput,vendorScopeCorrectionInput} from '../lib/industry/property-vendor-work.js';
 
 const base='/v1/modules/'+slug+'/vendor-work';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -88,6 +88,8 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
     try{empty.parse(request.query);const input=correction.parse(request.body);const result=await service.recoverReturnedProof(actor(request),path.parse(request.params).jobId,input.proofDigest,input.instructions);return {prior:result.prior,replacement:result.replacement};}
     catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:jobId/correct-unstarted-scope',write,async(request,reply)=>{try{empty.parse(request.query);const {created,...result}=await service.correctUnstartedScope(actor(request),path.parse(request.params).jobId,vendorScopeCorrectionInput.parse(request.body));return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/:jobId/correct-unstarted-scope/recover',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);const {created:_created,...result}=await service.correctUnstartedScope(actor(request),path.parse(request.params).jobId,vendorScopeCorrectionInput.parse(request.body),true);return result;}catch(error){return sendError(reply,request,error);}});
   const correctionCohort=z.object({reviewedWork:z.array(z.object({jobId:uuid,proofDigest:correction.shape.proofDigest,instructions:text}).strict()).min(2).max(8),eachProofReviewed:z.literal(true),internalOnlyConfirmed:z.literal(true)}).strict();
   app.put(base+'/correction-cohort',{...write,bodyLimit:65536},async(request,reply)=>{
     try{empty.parse(request.query);const p=correctionCohort.parse(request.body);const result=await service.returnProofCohort(actor(request),p.reviewedWork);return reply.code(result.created?201:200).send({corrections:result.corrections});}catch(error){return sendError(reply,request,error);}

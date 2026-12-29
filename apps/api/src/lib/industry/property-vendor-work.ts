@@ -34,6 +34,11 @@ function profileKey(tenant:string,vendorId:string){
 // prove the original revocation and successor dispatch occurred together; no guessed lineage or free-text ID.
 function correctionId(tenant:string,id:string,digest:string){const key=createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-correction-v1',tenant,id,digest])).digest('hex');
  return `${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;}
+const scopeCorrectionKind='private_hoa_vendor_unstarted_scope_correction_v1';
+const scopeCorrectionInput=z.object({assignmentDigest:z.string().regex(/^[a-f0-9]{64}$/),instructions:z.string().trim().min(10).max(1500),reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict();
+export const vendorScopeCorrectionInput=scopeCorrectionInput;
+type ScopeCorrection=z.infer<typeof scopeCorrectionInput>;
+const scopeCorrectionId=(tenant:string,job:string,digest:string,suffix:string)=>{const h=createHash('sha256').update(JSON.stringify([scopeCorrectionKind,tenant,job,digest,suffix])).digest('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-8${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
 const assignmentDigest=(r:Row)=>r.state==='dispatched'&&r.unit_id&&r.vendor_id&&r.proof===null
  ?createHash('sha256').update(JSON.stringify(['hoa-vendor-assignment-v1',r.tenant_id,r.job_id,r.unit_id,r.vendor_id,r.instructions,r.dispatched_at.toISOString()])).digest('hex'):null;
 const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r),assignmentDigest:assignmentDigest(r)});
@@ -147,6 +152,32 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     if(!parsed.success)throw conflict();
     return {version:result.rows[0].version,profile:parsed.data};
   }
+  async function correctUnstarted(db:Query,actor:PropertyActor,id:string,input:ScopeCorrection,recover=false){
+    await manager(db,actor);const old=await item(db,actor.tenantId,id);
+    if(!old.unit_id||!old.vendor_id||assignmentDigest(old)!==input.assignmentDigest||input.instructions===old.instructions)throw conflict();
+    const nextId=scopeCorrectionId(actor.tenantId,id,input.assignmentDigest,'replacement'),markerId=scopeCorrectionId(actor.tenantId,id,input.assignmentDigest,'receipt');
+    const commandDigest=createHash('sha256').update(JSON.stringify([scopeCorrectionKind,actor.tenantId,actor.userId,id,input.assignmentDigest,input.instructions,input.reason])).digest('hex');
+    const retained=(await db.query<{data:{commandDigest?:string;replacementId?:string;reason?:string};status:string;version:number;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT data,status,version,deleted_at,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[actor.tenantId,markerId,propertyModuleSlug,scopeCorrectionKind])).rows[0];
+    const next=(await db.query<Row>('SELECT * FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR SHARE',[actor.tenantId,nextId])).rows[0];
+    if(recover||retained||old.revoked_at||next){
+      if(!retained||retained.status!=='recorded'||retained.version!==1||retained.deleted_at||retained.created_by_user_id!==actor.userId||retained.data.commandDigest!==commandDigest||retained.data.replacementId!==nextId||retained.data.reason!==input.reason||!old.revoked_at||old.revoked_by!==actor.userId||!next||next.dispatched_by!==actor.userId||next.unit_id!==old.unit_id||next.vendor_id!==old.vendor_id||next.instructions!==input.instructions||next.dispatched_at.getTime()!==old.revoked_at.getTime())throw conflict();
+      return {created:false,prior:routingView(old),replacement:routingView(next),reason:input.reason};
+    }
+    // Acknowledgment, prior offer changes, quotes and visit proposals belong to their own exact workflows.
+    // All these writers share the locked native vendor-work row; optional tables may not be mounted.
+    for(const table of ['hoa_vendor_offer_events','hoa_vendor_closeout_reviews','hoa_vendor_visit_proposals']){
+      const exists=(await db.query<{present:boolean}>('SELECT to_regclass($1) IS NOT NULL AS present',[table])).rows[0]?.present;
+      if(exists&&(await db.query(`SELECT 1 FROM ${table} WHERE tenant_id=$1 AND job_id=$2 LIMIT 1`,[actor.tenantId,id])).rows.length)throw conflict();
+    }
+    await liveUnit(db,actor.tenantId,old.unit_id);await vendor(db,actor.tenantId,old.vendor_id);
+    const access=await resolveTenantModuleAccess(old.vendor_id,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+    if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw conflict();
+    const saved=(await db.query<Row>(`INSERT INTO hoa_vendor_work(tenant_id,job_id,unit_id,vendor_id,instructions,dispatched_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[actor.tenantId,nextId,old.unit_id,old.vendor_id,input.instructions,actor.userId])).rows[0];
+    const revoked=(await db.query<Row>(`UPDATE hoa_vendor_work SET revoked_at=now(),revoked_by=$3 WHERE tenant_id=$1 AND job_id=$2 AND revoked_at IS NULL AND state='dispatched' RETURNING *`,[actor.tenantId,id,actor.userId])).rows[0];
+    if(!saved||!revoked||saved.dispatched_at.getTime()!==revoked.revoked_at?.getTime())throw conflict();
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private unstarted vendor scope correction','recorded',$6::jsonb)`,[markerId,actor.tenantId,actor.userId,propertyModuleSlug,scopeCorrectionKind,JSON.stringify({jobId:id,assignmentDigest:input.assignmentDigest,replacementId:nextId,commandDigest,reason:input.reason})]);
+    return {created:true,prior:routingView(revoked),replacement:routingView(saved),reason:input.reason};
+  }
   async function correctProof(db:Query,actor:PropertyActor,id:string,expected:string,instructions:string,readOnly:boolean){
     await manager(db,actor);const old=await item(db,actor.tenantId,id);
     if(old.state!=='proof_submitted'||!old.unit_id||!old.vendor_id||proofDigest(old)!==expected||instructions===old.instructions)throw conflict();
@@ -165,6 +196,7 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     return {created:true,prior:routingView(revoked),replacement:routingView(saved)};
   }
   return{
+    correctUnstartedScope(actor:PropertyActor,id:string,input:ScopeCorrection,recover=false){return inTenant(actor,db=>correctUnstarted(db,actor,id,input,recover));},
     revokeUnstartedCohort(actor:PropertyActor,requestId:string,entries:{jobId:string;assignmentDigest:string}[],recover=false){
       return inTenant(actor,async db=>{
         await manager(db,actor);

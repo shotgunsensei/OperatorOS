@@ -518,6 +518,51 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return result??reply.code(409).send({error:'Saved receptionist, FAQ, affected lines or open calls changed; review again. Duplicate questions are not added.'});}
   catch{return reply.code(409).send({error:'Exact FAQ update unconfirmed; reload saved FAQs before trying again.'});}
  });
+ // New businesses can build actual reviewed public reference knowledge in one
+ // setup pass. Never insert unanswered template fields or invented answers.
+ const faqPackKind='reviewed_public_faq_pack_v1';
+ app.post(root+'/lines/:id/public-faq/batch',{preHandler:admin,bodyLimit:24000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=3&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+  if(!uuid(params.id)||!exact(raw,['digest','requestId','faqs','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !Array.isArray(raw.faqs)||raw.faqs.length<2||raw.faqs.length>8)return reply.code(400).send({error:'Review two to eight complete public business questions and answers.'});
+  const entries:{question:string;answer:string}[]=[];
+  for(const row of raw.faqs){if(!exact(row,['question','answer'])||!text(row.question,160)||!text(row.answer,500))return reply.code(400).send({error:'Each public reference must have a short actual question and answer.'});entries.push({question:row.question,answer:row.answer});}
+  const canonical=(v:string)=>v.normalize('NFKC').toLowerCase();
+  if(new Set(entries.map(r=>canonical(r.question))).size!==entries.length)return reply.code(400).send({error:'Duplicate questions cannot be added together.'});
+  const requestId=raw.requestId,commandDigest=digest([params.id,raw.digest,entries]);
+  try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await faqView(tx,tenant,params.id,true);if(!before)return null;
+    const prior=await tx.select().from(items).where(and(...scope(tenant,faqPackKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+    if(prior.length){
+      const receipt=prior[0];let ids:unknown;try{ids=typeof receipt.data.faqIds==='string'?JSON.parse(receipt.data.faqIds):null;}catch{return null;}
+      if(prior.length!==1||receipt.createdByUserId!==actor||receipt.data.commandDigest!==commandDigest||receipt.data.savedDigest!==before.digest||
+        !Array.isArray(ids)||ids.length!==entries.length||!ids.every((id,i)=>uuid(id)&&before.faqs.some(f=>f.id===id&&f.enabled&&f.question===entries[i].question&&f.answer===entries[i].answer)))return null;
+      return {faqIds:ids,view:before};
+    }
+    if(before.digest!==raw.digest||before.knowledgeCount+entries.length>100||before.enabledKnowledgeCount+entries.length>50||
+       entries.some(e=>before.faqs.some(f=>f.enabled&&canonical(f.question)===canonical(e.question))))return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      WHERE c.tenant_id=${tenant} AND (c.profile_id=${before.profileId} OR ch.profile_id=${before.profileId}) AND c.provider='twilio' AND c.status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+    if(open.rows[0])return null;
+    const faqIds:string[]=[];
+    for(const {question,answer} of entries){
+      const saved=await tx.execute(sql`INSERT INTO callcommand_agent_knowledge(tenant_id,profile_id,created_by_user_id,updated_by_user_id,knowledge_type,title,content,enabled,priority,source_label)
+        VALUES(${tenant},${before.profileId},${actor},${actor},'faq',${question},${answer},TRUE,100,'Reviewed public business FAQ') RETURNING id`);
+      const id=saved.rows[0]?.id;if(!uuid(id))throw Error('Exact new public reference unavailable.');faqIds.push(id);
+    }
+    const changed=await tx.execute(sql`UPDATE callcommand_profiles SET version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion} RETURNING version`);
+    if(!changed.rows[0])throw Error('Receptionist changed.');
+    const view=await faqView(tx,tenant,params.id);if(!view||view.profileVersion!==before.profileVersion+1||!faqIds.every((id,i)=>view.faqs.some(f=>f.id===id&&f.enabled&&f.question===entries[i].question&&f.answer===entries[i].answer)))throw Error('Exact public FAQ readback unavailable.');
+    const [receipt]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:faqPackKind,status:'recorded',title:'Reviewed public receptionist setup references',
+      data:{lineId:params.id,profileId:before.profileId,requestId,commandDigest,savedDigest:view.digest,faqIds:JSON.stringify(faqIds)}}).returning();
+    if(!receipt)throw Error('FAQ setup receipt unavailable.');
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.public_faq.setup_pack_created',entityType:faqPackKind,entityId:receipt.id,
+      metadata:{profileId:before.profileId,lineVersion:before.lineVersion,faqIds,affectedLineCount:before.affectedLines.length}});
+    return {faqIds,view};
+  });return result??reply.code(409).send({error:'Current receptionist, affected lines, knowledge limits, open call or questions changed. Reload and review; no partial pack was saved.'});}
+  catch{return reply.code(409).send({error:'Public reference setup unconfirmed. Reload the exact saved FAQ list before attempting another pack.'});}
+ });
  // Exact existing-line answering path; editing it is not provider activation.
  // No new forwarding number, recording preference, SMS, or billing is changed.
  const editableLive=['ai_receptionist','ai_screen_then_transfer'] as const;
@@ -909,7 +954,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
    if(!uuid(params.id)||!exact(raw,['reviewDigest','remoteReference','confirmed'])||raw.confirmed!==true||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||
      !externalReference(raw.remoteReference))return reply.code(400).send({error:'Enter only the external ticket reference after separately checking the receiving system.'});
-   const externalRef=raw.remoteReference;
+   const remoteReference=raw.remoteReference;
    try{
      const result=await db.transaction(async tx=>{
        await lock(tx,tenant);
@@ -917,12 +962,12 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
        if(!current)return null;
        if(current.operatorReportedTicket){
          const [prior]=await tx.select().from(items).where(and(...scope(tenant,remoteReviewKind),eq(items.id,current.operatorReportedTicket.receiptId))).limit(1);
-         return prior?.data.reviewDigest===raw.reviewDigest&&prior.data.remoteReference===raw.remoteReference?current:null;
+         return prior?.data.reviewDigest===raw.reviewDigest&&prior.data.remoteReference===remoteReference?current:null;
        }
        if(!current.reviewDigest||current.reviewDigest!==raw.reviewDigest)return null;
        const [record]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:remoteReviewKind,status:'recorded',
          title:'Operator reported external ticket confirmation',data:{callId:params.id,originalReceiptId:current.receiptId,deliveryId:current.deliveryId,reviewDigest:current.reviewDigest,
-           remoteReference:externalRef,transportStatus:current.transportStatus,transportUpdatedAt:current.updatedAt}}).returning();
+           remoteReference,transportStatus:current.transportStatus,transportUpdatedAt:current.updatedAt}}).returning();
        if(!record)throw Error('Missing exact confirmation receipt');
        await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.operator_confirmed',entityType:remoteReviewKind,entityId:record.id,
          metadata:{callId:params.id,originalReceiptId:current.receiptId,transportStatus:current.transportStatus,assurance:'operator-reported-only'}});
