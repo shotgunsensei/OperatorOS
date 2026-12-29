@@ -229,3 +229,19 @@ test('native exact job revenue desk creates one reviewed multi-line draft withou
  const recovered=await call(ownerA,tenant,'GET',path+'/receipt?requestId='+command.requestId);assert.equal(recovered.statusCode,200);assert.equal(recovered.json().quoteId,receipt.quoteId);
  const board=(await call(ownerA,tenant,'GET')).json();assert.equal(board.job.version,job.version);assert.equal(board.job.status,job.status);assert.equal(board.quotes.length,1);assert.equal(board.quotes[0].id,receipt.quoteId);assert.deepEqual(board.invoices,[]);
 });
+test('native accepted quote execution handoff atomically creates actual scoped job tasks once',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Accepted scope customer');
+ const call=(method:'GET'|'POST',url:string,payload?:object,user=ownerA,scope=tenant)=>app.inject({method,url,headers:headers(user,scope),...(payload?{payload}:{})});
+ const quoteBase='/v1/modules/tradeflowkit/quotes',items=[{description:'Replace filter',quantity:2,unitPriceCents:1500},{description:'Inspect system',quantity:1,unitPriceCents:400}];
+ const created=await call('POST',quoteBase,{customerId:customer.id,lineItems:items});assert.equal(created.statusCode,201,created.body);let quote=created.json();
+ const sent=await call('POST',quoteBase+'/'+quote.id+'/transition',{expectedVersion:quote.version,status:'sent'});assert.equal(sent.statusCode,200,sent.body);quote=sent.json();
+ const accepted=await call('POST',quoteBase+'/'+quote.id+'/transition',{expectedVersion:quote.version,status:'accepted'});assert.equal(accepted.statusCode,200,accepted.body);quote=accepted.json();
+ const linked=await call('POST',quoteBase+'/'+quote.id+'/job',{expectedVersion:quote.version,title:'Accepted native field work'});assert.equal(linked.statusCode,201,linked.body);const job=linked.json();
+ const path=quoteBase+'/'+quote.id+'/execution-handoff',command={requestId:crypto.randomUUID(),quoteVersion:quote.version+1,jobId:job.id,jobVersion:job.version,customerId:customer.id,totalCents:3400,lines:items.map((l,i)=>({...l,ordinal:i+1,title:i?'Inspect and verify operation':'Install two replacement filters'})),assignSelf:true,reviewed:true};
+ assert.equal((await call('POST',path,command,viewer)).statusCode,403);assert.equal((await call('POST',path,command,ownerB,ownerB.currentTenantId)).statusCode,409);
+ assert.equal((await call('POST',path,{...command,jobVersion:99})).statusCode,409);assert.equal((await call('POST',path,{...command,lines:[command.lines[0],{...command.lines[1],quantity:2}]})).statusCode,409);
+ const [a,b]=await Promise.all([call('POST',path,command),call('POST',path,command)]);assert.ok([200,201].includes(a.statusCode),a.body);assert.ok([200,201].includes(b.statusCode),b.body);const result=a.json();assert.deepEqual(result,b.json());assert.equal(result.tasks.length,2);assert.equal(result.assignedToUserId,ownerA.id);
+ assert.equal((await call('POST',path,{...command,requestId:crypto.randomUUID()})).statusCode,409);
+ const read=await call('GET',path+'?requestId='+command.requestId);assert.equal(read.statusCode,200);assert.deepEqual(read.json(),result);
+ const detail=(await call('GET','/v1/modules/tradeflowkit/jobs/'+job.id)).json();assert.equal(detail.job.version,job.version);assert.equal(detail.job.status,job.status);assert.equal(detail.tasks.filter((t:any)=>result.tasks.some((r:any)=>r.id===t.id)).length,2);
+});

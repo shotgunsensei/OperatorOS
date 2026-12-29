@@ -1,5 +1,6 @@
 'use client';
 import TradeFlowKitQuoteFollowup from './TradeFlowKitQuoteFollowup';
+import TradeFlowKitExecutionHandoff from './TradeFlowKitExecutionHandoff';
 import {quoteRevisionTotals,matchesQuoteRevision} from './tradeflow-quote-revision';
 
 import SharedCustomerPicker from './SharedCustomerPicker';
@@ -709,6 +710,7 @@ function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, select
         }} />}
         {hasInvoice && <span style={{ color: 'var(--tfk-success)', fontWeight: 800, fontSize: 12 }}>Invoiced</span>}
       </div>
+      {selected&&!hasInvoice&&job&&quote.status==='accepted'&&<TradeFlowKitExecutionHandoff key={'execution:'+quote.id+':'+quote.version} tenantKey={tenantKey} quote={quote} canWrite={canManage} pending={pending} current={current} routePrefix={routePrefix}/>}
       {selected&&!hasInvoice&&job&&<TradeFlowKitQuoteFollowup key={quote.id+':'+quote.version} tenantKey={tenantKey} quote={quote} current={current} canWrite={canManage} pending={pending} routePrefix={routePrefix}/>}
     </div>
   );
