@@ -109,7 +109,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       </div>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}
       {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
-        <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
+        <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} hrefFor={hrefFor} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
         <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
       </div>}
       {stage==='evidence'&&canAdmin&&current&&<div style={{display:'grid',gap:8}}>

@@ -9,6 +9,7 @@ import PropertyStaffRescheduleBatch from './PropertyStaffRescheduleBatch';
 import PropertyStaffCheckpointDesk from './PropertyStaffCheckpointDesk';
 import PropertyMaintenanceIntakeBatch from './PropertyMaintenanceIntakeBatch';
 import PropertyUnitIntake from './PropertyUnitIntake';
+import PropertyUnitTimeZoneBatch from './PropertyUnitTimeZoneBatch';
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
@@ -380,6 +381,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
       <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
         {!units.length&&<p>No units in this organization's workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
       </section>
+      {canWrite&&ops.canManage&&<PropertyUnitTimeZoneBatch tenantId={tenantId} disabled={!canEdit}/>}
       {canWrite&&ops.canManage&&<PropertyUnitIntake tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
       {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'unit',status:'active',title:value(form,'property')+' / '+value(form,'code'),data:{propertyName:value(form,'property'),unitCode:value(form,'code')}}))}>
         <h2 style={{margin:0}}>Register a unit</h2>
