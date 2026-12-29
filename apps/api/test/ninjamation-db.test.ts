@@ -354,3 +354,26 @@ test('signed reviewed ScriptOps adoption creates an exact separate editable adap
  const unchanged=ok(await request('GET',sourcePath),200).script;assert.equal(unchanged.version,original.version);assert.equal(unchanged.content,raw);assert.equal(unchanged.status,'approved');assert.equal(unchanged.contentSha256,entry.contentSha256);
  const events=await db.execute(sql`SELECT id FROM shared_activity_events WHERE tenant_id=${ownerA.currentTenantId} AND module_id=${moduleRow.id} AND object_id=${first.draftId} AND event_type='script.adaptation_created'`);assert.deepEqual(events.rows.map(r=>r.id),[first.id]);
 });
+test('signed independent ScriptOps group decides exact organization source editions atomically without execution or download',async()=>{
+ const base='/v1/modules/ninjamation',tenant=ownerA.currentTenantId,request=(method:'GET'|'POST',path:string,payload?:Record<string,unknown>,actor=ownerA,org=tenant)=>app.inject({method,url:base+path,headers:headers(actor,org),payload});
+ const ok=(r:Awaited<ReturnType<typeof request>>,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,viewer.id));
+ try{
+  const submitted=async(name:string,content:string,actor=viewer)=>{const draft=ok(await request('POST','/scripts',{name,content,language:'powershell',category:'Synthetic review',riskTier:'low'},actor),201).script;return ok(await request('POST','/scripts/'+draft.id+'/review',{expectedVersion:draft.version,note:'Submitted actual isolated synthetic source for independent review.'},actor),200).script;};
+  const a=await submitted('Synthetic independent review A','Write-Output "Synthetic A"'),b=await submitted('Synthetic independent review B','Write-Output "Synthetic B"'),own=await submitted('Synthetic independent own source','Write-Output "Synthetic own"',ownerA);
+  const queue=ok(await request('GET','/review-batch'),200);assert.ok(queue.scripts.some((s:any)=>s.id===a.id));assert.ok(queue.scripts.some((s:any)=>s.id===b.id));assert.ok(!queue.scripts.some((s:any)=>s.id===own.id));assert.ok(queue.scripts.every((s:any)=>s.content===undefined));
+  const item=(s:any,decision:string)=>({id:s.id,scriptVersionId:s.scriptVersionId,expectedVersion:s.version,expectedSourceVersion:s.currentVersionNumber,expectedSha256:s.contentSha256,decision,note:'Actual independent review of this isolated source.'});
+  const command={requestId:crypto.randomUUID(),confirmed:true,items:[item(a,'approve'),item(b,'reject')]};
+  ok(await request('POST','/review-batch',command,viewer),403);
+  ok(await request('POST','/review-batch',command,ownerB,ownerB.currentTenantId),409);
+  ok(await request('POST','/review-batch',{...command,items:[command.items[0],item(own,'approve')]}),409);
+  ok(await request('POST','/review-batch',{...command,items:[command.items[0],{...command.items[1],expectedSha256:'0'.repeat(64)}]}),409);
+  assert.equal(ok(await request('GET','/scripts/'+a.id),200).script.status,'review');assert.equal(ok(await request('GET','/scripts/'+b.id),200).script.status,'review');
+  const receipt=ok(await request('POST','/review-batch',command),201);assert.deepEqual(receipt.items.map((x:any)=>[x.scriptId,x.status]),[[a.id,'approved'],[b.id,'draft']]);assert.equal(receipt.items[0].contentSha256,a.contentSha256);assert.equal(receipt.items[1].contentSha256,b.contentSha256);
+  assert.equal(ok(await request('GET','/scripts/'+a.id),200).script.status,'approved');assert.equal(ok(await request('GET','/scripts/'+b.id),200).script.status,'draft');assert.equal(ok(await request('GET','/scripts/'+a.id),200).script.content,a.content);
+  const replay=ok(await request('POST','/review-batch',command),200);assert.equal(replay.id,receipt.id);assert.deepEqual(replay.items,receipt.items);const recovered=ok(await request('GET','/review-batch/receipts/'+command.requestId),200);assert.equal(recovered.id,receipt.id);assert.deepEqual(recovered.items,receipt.items);
+  ok(await request('POST','/review-batch',{...command,items:[command.items[0],{...command.items[1],note:'Different later decision.'}]}),409);ok(await request('GET','/review-batch/receipts/'+command.requestId,undefined,ownerB,ownerB.currentTenantId),404);
+  const native=await db.execute(sql`SELECT id,decision,note FROM ninjamation_reviews WHERE tenant_id=${tenant} AND id IN (${receipt.items[0].reviewId},${receipt.items[1].reviewId})`);assert.equal(native.rows.length,2);assert.ok(native.rows.every((r:any)=>r.note==='Actual independent review of this isolated source.'));
+  const downloads=await db.execute(sql`SELECT id FROM ninjamation_downloads WHERE tenant_id=${tenant} AND script_id IN (${a.id},${b.id})`);assert.equal(downloads.rows.length,0);
+ }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,viewer.id));}
+});
