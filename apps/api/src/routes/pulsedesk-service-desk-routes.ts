@@ -583,7 +583,19 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
   }
 }
 
+async function readOwnTimeEntry(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');
+ try{
+  const {id}=request.params as {id:string},t=tenant(request),actor=user(request),q=request.query as Record<string,unknown>;
+  if(!z.string().uuid().safeParse(id).success||Object.keys(q).length!==1)return reply.code(400).send({error:'Choose exact time entry.'});
+  const key=pulseDeskIdempotencyKey(q.key);
+  if(!await ticketRow(t,id))return notFound(reply,'ticket');
+  const [entry]=await db.select().from(pulsedeskTimeEntries).where(and(eq(pulsedeskTimeEntries.tenantId,t),eq(pulsedeskTimeEntries.ticketId,id),eq(pulsedeskTimeEntries.userId,actor),eq(pulsedeskTimeEntries.idempotencyKey,key))).limit(1);
+  return entry?{tenantId:t,ticketId:id,timeEntry:entry}:notFound(reply,'time entry');
+ }catch(e){if(handleError(reply,e))return;throw e;}
+}
 async function addTimeEntry(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Cache-Control','private, no-store');
   try {
     const body = pulseDeskObject(request.body);
     requireNoPhiAcknowledgement(body);
@@ -591,19 +603,28 @@ async function addTimeEntry(request: FastifyRequest, reply: FastifyReply) {
     const minutes = pulseDeskInteger(body.minutes, 'minutes', 1, 1440);
     const workType = pulseDeskEnum(body.workType, 'workType', ['remote', 'onsite', 'vendor', 'administrative'] as const, 'onsite');
     const description = pulseDeskText(body.description, 'description', 2000, { nullable: true });
+    const expected=body.expectedVersion===undefined?null:versionValue(body.expectedVersion);
     const { id } = request.params as { id: string };
-    const tenantId = tenant(request);
-    const actorId = user(request);
-    if (!await ticketRow(tenantId, id)) return notFound(reply, 'ticket');
-    const [existing] = await db.select().from(pulsedeskTimeEntries).where(and(eq(pulsedeskTimeEntries.tenantId, tenantId), eq(pulsedeskTimeEntries.ticketId, id), eq(pulsedeskTimeEntries.idempotencyKey, key))).limit(1);
-    if (existing) return { timeEntry: existing, duplicate: true };
+    const tenantId = tenant(request),actorId = user(request);
     const result = await db.transaction(async (tx) => {
+      // Serialize exact native time writes and audit. Replaying a key cannot
+      // disclose another actor's time or silently accept changed work facts.
+      const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+      if(!ticket)return null;
+      const [existing]=await tx.select().from(pulsedeskTimeEntries).where(and(eq(pulsedeskTimeEntries.tenantId,tenantId),eq(pulsedeskTimeEntries.ticketId,id),eq(pulsedeskTimeEntries.idempotencyKey,key))).limit(1);
+      if(existing){
+       if(existing.userId!==actorId||existing.minutes!==minutes||existing.workType!==workType||existing.description!==description)
+        throw new PulseDeskServiceDeskError('Time entry conflicts with original recorded work','PULSEDESK_VERSION_CONFLICT','idempotencyKey',409);
+       return {timeEntry:existing,duplicate:true};
+      }
+      if(expected!==null&&ticket.version!==expected)throw new PulseDeskServiceDeskError('Ticket changed; review exact current work before logging time','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
       const [entry] = await tx.insert(pulsedeskTimeEntries).values({ tenantId, ticketId: id, userId: actorId, minutes, workType, description, idempotencyKey: key }).returning();
       await tx.insert(pulsedeskRequestEvents).values({ tenantId, requestId: id, actorUserId: actorId, eventType: 'time_logged', visibility: 'internal', metadata: { timeEntryId: entry.id, minutes, workType } });
       await audit(tx, { tenantId, userId: actorId, action: 'time_logged', entityType: 'ticket', entityId: id, metadata: { timeEntryId: entry.id, minutes, workType } });
       return { timeEntry: entry, duplicate: false };
     });
-    return reply.code(201).send(result);
+    if(!result)return notFound(reply,'ticket');
+    return reply.code(result.duplicate?200:201).send(result);
   } catch (error) {
     if (handleError(reply, error)) return;
     throw error;
@@ -1683,6 +1704,7 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets/:id/replies', { preHandler: writeGuards }, (request, reply) => addMessage(request, reply, 'requester'));
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
   app.post('/v1/modules/pulsedesk/tickets/:id/notes', { preHandler: writeGuards }, addMessage);
+  app.get('/v1/modules/pulsedesk/tickets/:id/time-entries/by-key',{preHandler:internalGuards},readOwnTimeEntry);
   app.post('/v1/modules/pulsedesk/tickets/:id/time-entries', { preHandler: internalGuards }, addTimeEntry);
   app.get('/v1/modules/pulsedesk/call-intakes/pending', { preHandler: internalGuards }, listPendingCallIntakes);
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
