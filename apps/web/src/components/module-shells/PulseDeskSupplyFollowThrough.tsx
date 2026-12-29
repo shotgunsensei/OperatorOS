@@ -39,4 +39,3 @@ export function PulseDeskSupplyFollowThrough({tenantKey,records,busy,onSaved}:{t
  <button type="button" disabled={busy||running||!exact||!confirmed} onClick={()=>void save()}>{next.label}</button><button className="pds-secondary" type="button" disabled={running} onClick={()=>{setReview(null);setConfirmed(false);}}>Close unsaved supply review</button></section>}
  {notice&&<p role="status">{notice}</p>}</section>
 }
-
