@@ -8,6 +8,7 @@ import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './
 import {TicketRouteEditor} from './CallCommandTicketRouting';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import TransferTargetAvailability from './CallCommandTransferTargetAvailability';
+import {parsePublicFaqPack} from './callcommand-public-faq-pack';
 type Row=Record<string,any>;
 type Stage='assignment'|'receptionist'|'destination'|'security'|'answering'|'evidence';
 const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,borderRadius:8,padding:10,textAlign:'left' as const,whiteSpace:'normal' as const,cursor:'pointer'};
@@ -249,10 +250,16 @@ type FaqStarterCommand={digest:string;requestId:string;faqs:{question:string;ans
 function PublicFaqStarterPack({tenant,view,disabled,onSaved,onReload}:{tenant:string;view:PublicFaqView;disabled:boolean;onSaved:(v:PublicFaqView,count:number)=>void;onReload:()=>void}){
  const canonical=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
  const [draft,setDraft]=useState(()=>faqStarterQuestions.filter(q=>!view.faqs.some(f=>f.enabled&&canonical(f.question)===canonical(q))).map(question=>({question,answer:''})));
+ const [paste,setPaste]=useState(''),[replaceDraft,setReplaceDraft]=useState(false);
  const active=useRef<AbortController|null>(null),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<FaqStarterCommand|null>(null),[note,setNote]=useState('');
- useEffect(()=>{const cancel=()=>{active.current?.abort();active.current=null;setBusy(false);setConfirmed(false);setPending(null);setDraft([]);setNote('');};
+ useEffect(()=>{const cancel=()=>{active.current?.abort();active.current=null;setBusy(false);setConfirmed(false);setPending(null);setDraft([]);setPaste('');setReplaceDraft(false);setNote('');};
   window.addEventListener('storage',cancel);const hidden=()=>{if(document.visibilityState!=='visible')cancel();};document.addEventListener('visibilitychange',hidden);
   return()=>{active.current?.abort();window.removeEventListener('storage',cancel);document.removeEventListener('visibilitychange',hidden);};},[tenant,view.digest]);
+ const capacity=Math.max(0,Math.min(8,100-view.knowledgeCount,50-view.enabledKnowledgeCount));
+ function loadPasted(){if(disabled||busy||pending||getActiveTenantId()!==tenant||!paste.trim()||draft.some(r=>r.answer.trim())&&!replaceDraft)return;
+  const next=parsePublicFaqPack(paste,view.faqs.filter(f=>f.enabled).map(f=>f.question),capacity);
+  if(!next.rows){setNote(next.error);return;}setDraft(next.rows);setConfirmed(false);setReplaceDraft(false);setPaste('');setNote('Loaded '+next.rows.length+' public references as editable drafts. Review before saving; no data has been sent.');
+ }
  const populated=draft.filter(r=>r.answer.trim()).map(r=>({question:r.question.trim(),answer:r.answer.trim()}));
  const valid=confirmed&&populated.length>=2&&populated.length<=8&&view.knowledgeCount+populated.length<=100&&view.enabledKnowledgeCount+populated.length<=50&&
   populated.every(r=>r.question.length>=3&&r.question.length<=160&&r.answer.length>=3&&r.answer.length<=500&&!/[\x00-\x1f\x7f]/.test(r.question+r.answer))&&new Set(populated.map(r=>canonical(r.question))).size===populated.length&&
@@ -272,6 +279,11 @@ function PublicFaqStarterPack({tenant,view,disabled,onSaved,onReload}:{tenant:st
  }
  return <details><summary>Build your receptionist's public answers in one pass</summary><section aria-label="Guided public business FAQ setup" style={{display:'grid',gap:8,padding:10,border:'1px solid currentColor',borderRadius:8,minWidth:0}}>
   <p style={{margin:0}}>Answer the questions your business actually receives. Blank answers are not saved. Edit the questions or skip irrelevant ones; never include private customer, patient, credential or account data. No answer is generated for you.</p>
+  <fieldset style={{display:'grid',gap:6,minWidth:0}}><legend>Already have public FAQ answers?</legend><p style={{margin:0}}>Copy two columns from a spreadsheet or text document (question, answer), up to {capacity} rows. Existing public answers are not replaced. This is local preparation only, not an upload.</p>
+   <label>Paste two-column public FAQ rows<textarea style={{...field,minHeight:76}} value={paste} maxLength={16000} disabled={busy||disabled||!!pending||capacity<2} onChange={e=>{setPaste(e.target.value);setReplaceDraft(false);setConfirmed(false);}} placeholder={'Question\tAnswer\nWhere are you located?\tYour actual public answer'}/></label>
+   {!!draft.some(r=>r.answer.trim())&&!!paste.trim()&&<label><input type="checkbox" checked={replaceDraft} disabled={busy||disabled||!!pending} onChange={e=>setReplaceDraft(e.target.checked)}/> Replace only my unsaved answer-pack draft with these pasted rows.</label>}
+   <button type="button" style={button} disabled={busy||disabled||!!pending||capacity<2||!paste.trim()||draft.some(r=>r.answer.trim())&&!replaceDraft} onClick={loadPasted}>Load pasted public answers as drafts</button>
+  </fieldset>
   {draft.map((row,i)=><div key={i} style={{display:'grid',gap:5,borderTop:'1px solid currentColor',paddingBlock:6}}>
     <label>Public question {i+1}<input style={field} maxLength={160} value={row.question} disabled={busy||disabled||!!pending} onChange={e=>{setDraft(d=>d.map((x,j)=>j===i?{...x,question:e.target.value}:x));setConfirmed(false);}}/></label>
     <label>Your actual public answer (optional)<textarea style={{...field,minHeight:70}} maxLength={500} value={row.answer} disabled={busy||disabled||!!pending} onChange={e=>{setDraft(d=>d.map((x,j)=>j===i?{...x,answer:e.target.value}:x));setConfirmed(false);}}/></label>
