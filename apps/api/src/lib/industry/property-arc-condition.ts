@@ -29,6 +29,15 @@ function planSlot(tenant:string,requestId:string,index:number){
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 }
 const reassignmentKind='private_hoa_arc_inspector_reassignment_v1';
+const reinspectionDateKind='private_hoa_arc_reinspection_date_revision_v1';
+const dateRevisionData=z.object({conditionId:z.string().uuid(),requestId:z.string().uuid(),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),
+ expectedCount:z.number().int().min(1).max(20),attemptId:z.string().uuid(),attemptHash:z.string().regex(/^[a-f0-9]{64}$/),
+ snapshotDigest:z.string().regex(/^[a-f0-9]{64}$/),oldDueOn:z.string(),newDueOn:z.string(),newDigest:z.string().regex(/^[a-f0-9]{64}$/),
+ reason:z.string().min(8).max(500),sequence:z.number().int().min(1).max(20)}).strict();
+type DateRevision=z.infer<typeof dateRevisionData>;
+type DateRevisionInput=Pick<DateRevision,'expectedCount'|'attemptId'|'attemptHash'|'snapshotDigest'|'oldDueOn'|'newDueOn'|'reason'>;
+function dateRevisionKey(tenant:string,conditionId:string,requestId:string){const k=hash([reinspectionDateKind,tenant,conditionId,requestId]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);}
+
 const reassignmentData=z.object({conditionId:z.string().uuid(),requestId:z.string().uuid(),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),
   previousInspectorId:z.string().uuid(),inspectorId:z.string().uuid(),snapshotDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().min(8).max(500),
   dueOn:z.string(),newDigest:z.string().regex(/^[a-f0-9]{64}$/),sequence:z.number().int().min(1).max(10)}).strict();
@@ -184,6 +193,25 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
       (entries.length&&c.inspector_id!==null&&entries[entries.length-1].inspectorId!==c.inspector_id))throw conflict();
     return entries;
   }
+  async function dateRevisions(db:Query,actor:PropertyActor,c:Condition,all:Attempt[]){
+    const found=await db.query<{id:string;data:unknown;created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null}>(`SELECT id,data,created_by_user_id,status,version,deleted_at FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'conditionId'=$3 LIMIT 21 FOR SHARE`,[actor.tenantId,reinspectionDateKind,c.condition_id]);
+    if(found.rows.length>20)throw conflict();
+    const entries=found.rows.map(row=>{const d=dateRevisionData.safeParse(row.data);
+      if(!d.success||row.id!==dateRevisionKey(actor.tenantId,c.condition_id,d.data.requestId)||row.created_by_user_id!==c.recorded_by||
+        row.status!=='recorded'||row.version!==1||row.deleted_at||d.data.conditionId!==c.condition_id||d.data.sourceHash!==c.source_hash)throw conflict();return d.data;
+    }).sort((a,b)=>a.sequence-b.sequence);
+    const dates=new Map<number,string>();
+    for(const [i,d] of entries.entries()){
+      const a=all.find(a=>a.attempt_no===d.expectedCount&&a.attempt_id===d.attemptId&&a.receipt_hash===d.attemptHash&&a.outcome==='needs_reinspection');
+      if(!a||d.sequence!==i+1||d.oldDueOn!==(dates.get(d.expectedCount)??a.next_due)||d.newDueOn===d.oldDueOn||
+        d.snapshotDigest!==digest({...c,count:d.expectedCount,next_due:d.oldDueOn,state:'reinspection_due'},a)||
+        d.newDigest!==digest({...c,count:d.expectedCount,next_due:d.newDueOn,state:'reinspection_due'},a))throw conflict();
+      dates.set(d.expectedCount,d.newDueOn);
+    }
+    if(c.state==='reinspection_due'&&all[0]&&c.next_due!==(dates.get(c.count)??all[0].next_due))throw conflict();
+    return entries;
+  }
   function transferReceipt(d:Reassignment){const {reason:_reason,...result}=d;return result;}
   async function replacementScope(db:Query,actor:PropertyActor,id:string){
     const c=await condition(db,actor.tenantId,id,'write');
@@ -276,11 +304,38 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
         if(c.recorded_by!==actor.userId&&!inspector)throw missing();
         const previous=await attempts(db,actor.tenantId,id);
         const author=c.recorded_by===actor.userId,history=author?await reassignments(db,actor,c):[];
+        const dateHistory=author?await dateRevisions(db,actor,c,previous):[];
+        const canReschedule=author&&bind(c,s)&&c.state==='reinspection_due'&&!!c.next_due&&!!c.inspector_id&&c.count<20&&
+          previous[0]?.outcome==='needs_reinspection'&&dateHistory.length<20&&await unit(db,actor.tenantId,c.unit_id,false)&&await eligible(db,actor.tenantId,s,c.inspector_id);
         const replacement=author&&bind(c,s)&&c.state==='pending'&&c.count===0&&!previous.length&&c.inspector_id&&history.length<10&&await unit(db,actor.tenantId,c.unit_id,false);
-        return {...(replacement?{canReassign:true as const,previousInspectorId:c.inspector_id}:{}),...(history.length?{reassignmentHistory:history}:{}),condition:{...summary(c),directive:c.directive,sourceHash:c.source_hash,digest:digest(c,previous[0]??null)},
+        return {...(canReschedule?{canReschedule:true as const}:{}),...(dateHistory.length?{dateRevisionHistory:dateHistory}:{}),...(replacement?{canReassign:true as const,previousInspectorId:c.inspector_id}:{}),...(history.length?{reassignmentHistory:history}:{}),condition:{...summary(c),directive:c.directive,sourceHash:c.source_hash,digest:digest(c,previous[0]??null)},
           canInspect:inspector&&c.state!=='satisfied'&&c.count<20,attempts:previous.map(viewAttempt)};
       });
     },
+    reviseReinspectionDate(actor:PropertyActor,id:string,requestId:string,input:DateRevisionInput,recover=false){return managed(actor,async db=>{
+      const c=await condition(db,actor.tenantId,id,'write');
+      if(!c||c.recorded_by!==actor.userId)throw missing();
+      const s=await source(db,actor.tenantId,c.case_id);
+      if(!bind(c,s)||!await unit(db,actor.tenantId,c.unit_id)||!(s.author_id===actor.userId||s.reviewer_id===actor.userId))throw conflict();
+      const all=await attempts(db,actor.tenantId,id),history=await dateRevisions(db,actor,c,all),prior=history.find(d=>d.requestId===requestId);
+      if(prior){if(Object.keys(input).some(k=>input[k as keyof DateRevisionInput]!==prior[k as keyof DateRevisionInput]))throw conflict();return {created:false,receipt:prior};}
+      if(recover||history.length>=20||c.state!=='reinspection_due'||c.count>=20||!c.next_due||!c.inspector_id||
+        c.count!==input.expectedCount||c.next_due!==input.oldDueOn||input.newDueOn===input.oldDueOn||
+        !await eligible(db,actor.tenantId,s,c.inspector_id))throw conflict();
+      const a=all[0];
+      if(!a||a.outcome!=='needs_reinspection'||a.attempt_id!==input.attemptId||a.receipt_hash!==input.attemptHash||
+        digest(c,a)!==input.snapshotDigest||input.newDueOn<=a.inspected_on)throw conflict();
+      const today=(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0].today;
+      if(input.newDueOn<today)throw conflict();
+      const changed=(await db.query<Condition>(`UPDATE hoa_arc_conditions SET next_due=$3::date WHERE tenant_id=$1 AND condition_id=$2 RETURNING ${fields}`,
+        [actor.tenantId,id,input.newDueOn])).rows[0];
+      if(!changed)throw conflict();
+      const receipt=dateRevisionData.parse({conditionId:id,requestId,sourceHash:c.source_hash,...input,newDigest:digest(changed,a),sequence:history.length+1});
+      await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES($1,$2,$3,'hoa-property-management',$4,'Private reinspection date revision','recorded',$5::jsonb)`,
+        [dateRevisionKey(actor.tenantId,id,requestId),actor.tenantId,actor.userId,reinspectionDateKind,JSON.stringify(receipt)]);
+      return {created:true,receipt};
+    });},
     reassignInspector(actor:PropertyActor,id:string,requestId:string,input:ReassignInput){return managed(actor,async db=>{
       const {c,s,history}=await replacementScope(db,actor,id);
       const prior=history.find(d=>d.requestId===requestId);

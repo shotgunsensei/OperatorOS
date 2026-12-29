@@ -232,6 +232,36 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     assert.deepEqual(check(await req('POST',returnTask,manager,reviewedClose),200),closedReturn);
     const [unchangedReturn]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,returned.id));assert.deepEqual(unchangedReturn.data,returned.data);assert.equal(unchangedReturn.version,returned.version);
 
+    // Existing worker-completed path above remains unchanged. A second visit
+    // demonstrates explicit manager takeover only after the assigned worker reports unresolved evidence.
+    await db.insert(tenantUsers).values({tenantId,userId:otherManager.id,role:'admin'});
+    const secondWalk=await post('service_booking','Synthetic second walk',{petId:pet.id,date,startTime:'11:00',duration:30,serviceType:'walking',staff:workerAccount.name,location:'Synthetic location',instruction:'',followUp:'',workerQualificationId:worker.id});
+    const secondArrived=await patch(secondWalk,workerAccount,{status:'arrived'});
+    const secondReturned=await patch(secondArrived,workerAccount,{status:'completed',data:{followUp:'Synthetic private follow-up',...handback}});
+    const secondPin={visitId:secondReturned.id,visitVersion:secondReturned.version};
+    const secondURL=returnTask+'?'+new URLSearchParams({visitId:secondReturned.id,visitVersion:String(secondReturned.version)});
+    const secondTask=check(await req('POST',returnTask,manager,{...secondPin,action:'assign',commandId:randomUUID(),confirmed:true}),200);
+    assert.equal(secondTask.canRecordManager,false);
+    const fallback={...secondPin,action:'record_manager',commandId:randomUUID(),taskId:secondTask.task.id,previousId:randomUUID(),results:{pet:'not_applicable',entry:'verified_after_review',equipment:'not_applicable'},confirmed:true};
+    check(await req('POST',returnTask,manager,fallback),409);
+    const unresolved=check(await req('POST',returnTask,workerAccount,{...attemptReturn,...secondPin,taskId:secondTask.task.id,commandId:randomUUID()}),200);
+    const takeover={...fallback,previousId:unresolved.results[0].id};
+    check(await req('POST',returnTask,workerAccount,takeover),409);
+    check(await req('POST',returnTask,viewer,takeover),404);
+    const managerResult=check(await req('POST',returnTask,manager,takeover),200);
+    assert.equal(managerResult.results[1].source,'manager_review');
+    assert.equal(managerResult.canClose,false);
+    assert.deepEqual(check(await req('POST',returnTask,manager,takeover),200),managerResult);
+    check(await req('POST',returnTask,manager,{...takeover,action:'record'}),409);
+    assert.equal(check(await req('GET',secondURL,workerAccount),200).canRecord,false);
+    const independentClose={...secondPin,action:'close',commandId:randomUUID(),taskId:secondTask.task.id,resultId:managerResult.results[1].id,confirmed:true};
+    check(await req('POST',returnTask,manager,independentClose),409);
+    const independent=check(await req('POST',returnTask,otherManager,independentClose),200);
+    assert.ok(independent.closure.id);
+    const [untouchedSecond]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,secondReturned.id));
+    assert.deepEqual(untouchedSecond.data,secondReturned.data);
+    assert.equal(untouchedSecond.version,secondReturned.version);
+
     await patch(worker,manager,{status:'revoked'});
     check(await req('GET',url(),workerAccount),404);
     check(await req('GET',followUrl,workerAccount),404);

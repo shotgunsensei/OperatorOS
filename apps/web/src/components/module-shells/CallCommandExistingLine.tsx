@@ -20,12 +20,13 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   isSavedReady:(number:Row)=>boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;hrefFor:(path:string)=>string;onRefresh?:()=>Promise<unknown>;
 }){
   const tenant=getActiveTenantId()??'',eligible=lines.filter(assignableLine);
-  const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null);
+  const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null),[requestedCallId,setRequestedCallId]=useState<string|undefined>(undefined);
   useEffect(()=>{
     // Deep links select only an existing current line; they cannot change
     // routing, provision a number, or commit an action.
-    const query=new URLSearchParams(window.location.search),lineId=query.get('line')??'',requested=query.get('stage');
-    setSelection(/^[a-f0-9-]{36}$/i.test(lineId)?lineId:'');
+    const query=new URLSearchParams(window.location.search),lineId=query.get('line')??'',requested=query.get('stage'),call=query.get('call')??'';
+    setSelection(/^[a-f0-9-]{36}$/i.test(lineId)?lineId:requested==='evidence'&&query.has('call')?'unavailable-original-line':'');
+    setRequestedCallId(requested==='evidence'&&query.has('call')?(call||'invalid-call-reference'):undefined);
     setStage(/^[a-f0-9-]{36}$/i.test(lineId)&&['assignment','receptionist','answering','destination','security','evidence'].includes(requested??'')?requested as Stage:null);
   },[tenant]);
   const line=eligible.find(l=>String(l.id)===selection)??(!selection&&eligible.length===1?eligible[0]:undefined);
@@ -40,9 +41,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{flexShrink:0,width:44,height:44,background:'center / contain no-repeat url(/app-brand/callcommand-ai-mark.svg)'}}/><div><small style={{color:'#99f6e4',fontWeight:800,letterSpacing:'.08em'}}>EXACT BUSINESS LINE SETUP</small><h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2></div></div>
     <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app and optional caller identity codes, then review actual inbound evidence. No additional number is needed.</p>
-    <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);}}>
+    <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);setRequestedCallId(undefined);}}>
       <option value="">Choose a saved business number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select></label>
-    {!line?<p>Select a number before editing or reviewing its current settings.</p>:<>
+    {!line?<p>{requestedCallId?'The selected call’s original line is not available for current configuration. Choose a different number only for a separate review.':'Select a number before editing or reviewing its current settings.'}</p>:<>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><Bot aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Current default receptionist</strong><div>{profile?.name??'No available assigned receptionist'}</div></div>
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><GitBranch aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
@@ -102,7 +103,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
       </div>}
       {stage==='evidence'&&canAdmin&&current&&<div style={{display:'grid',gap:8}}>
-        <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor} onReviewSecurity={()=>setStage('security')} onReviewAssignment={()=>setStage('assignment')} onReviewDestination={()=>setStage('destination')} onReviewAnswering={()=>setStage('answering')}/>
+        <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor} requestedCallId={requestedCallId} onReviewSecurity={()=>setStage('security')} onReviewAssignment={()=>setStage('assignment')} onReviewDestination={()=>setStage('destination')} onReviewAnswering={()=>setStage('answering')}/>
         {!savedReady&&<a href={hrefFor('/numbers')}>Review the saved number's connection checks</a>}
         {!runtimeConfigured&&<a href={hrefFor('/health')}>Review deployment and Realtime readiness</a>}
         <a href={hrefFor('/calls')}>Open actual call history</a>

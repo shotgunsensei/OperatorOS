@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import {useAuth} from '@/components/AuthProvider';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import {matchesChurchStaffingVerification,type ChurchStaffingVerificationBasis} from './church-staffing-verification-receipt';
@@ -46,6 +47,27 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onChanged?:()=>void;
 }) {
   const [archive,setArchive]=useState<Archive|null>(null),[working,setWorking]=useState(false);
+  const {user,captureIdentity}=useAuth(),[ownerEmail,setOwnerEmail]=useState(''),[verifiedOwner,setVerifiedOwner]=useState<{id:string;name:string;email:string;archiveId:string}|null>(null),[ownerError,setOwnerError]=useState('');
+  const exactOwner=verifiedOwner&&verifiedOwner.email===ownerEmail.trim().toLowerCase()&&verifiedOwner.archiveId===archive?.id?verifiedOwner:null;
+  const ownerScope=JSON.stringify([tenantId,service.id,archive?.id,user?.id,ownerEmail.trim().toLowerCase()]);
+  const ownerScopeRef=useRef(ownerScope);ownerScopeRef.current=ownerScope;
+  useEffect(()=>{const wipe=()=>{setVerifiedOwner(null);setOwnerEmail('');setOwnerError('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
+    wipe();window.addEventListener('storage',wipe);window.addEventListener('offline',wipe);document.addEventListener('visibilitychange',hide);
+    return()=>{window.removeEventListener('storage',wipe);window.removeEventListener('offline',wipe);document.removeEventListener('visibilitychange',hide);};
+  },[tenantId,service.id,archive?.id,user?.id]);
+  async function verifyOwner(){
+    if(disabled||busy.current||!user||!archive||!ownerEmail.trim()||getActiveTenantId()!==tenantId||!navigator.onLine)return;
+    const email=ownerEmail.trim().toLowerCase(),identity=captureIdentity(user),scope=ownerScopeRef.current;
+    setVerifiedOwner(null);setOwnerError('');busy.current=true;setWorking(true);
+    try{
+      const v=await api<{tenantId:string;serviceId:string;archiveId:string;id:string;name:string}>(tenantId,'/manager/'+service.id+'/owner-lookup',{email});
+      if(!identity()||scope!==ownerScopeRef.current||document.visibilityState!=='visible')return;
+      if(v.tenantId!==tenantId||v.serviceId!==service.id||v.archiveId!==archive.id||!v.id||!v.name)throw Error('Exact owner lookup did not match this archived service.');
+      setVerifiedOwner({id:v.id,name:v.name,email,archiveId:v.archiveId});
+    }catch(e){if(identity()&&scope===ownerScopeRef.current)setOwnerError(e instanceof Error?e.message:'No current owner could be verified.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+
   const [returnReview,setReturnReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
   const [returnRecord,setReturnRecord]=useState<{task:Task;returnReceiptId:string}|null>(null);
   const [verifyReview,setVerifyReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
@@ -63,11 +85,11 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
   }
   function assign(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!archive||disabled)return;
+    if(!archive||disabled||working||!exactOwner||getActiveTenantId()!==tenantId)return;
     const form=event.currentTarget,data=new FormData(form);
     void run(()=>create({kind:'church_service_followup',status:'assigned',title:String(data.get('title')),data:{
-      serviceId:service.id,team:String(data.get('team')),due:String(data.get('due')),task:String(data.get('task')),ownerUserId:String(data.get('owner')).trim(),
-    }}),()=>form.reset());
+      serviceId:service.id,team:String(data.get('team')),due:String(data.get('due')),task:String(data.get('task')),ownerUserId:exactOwner.id,
+    }}),()=>{form.reset();setOwnerEmail('');setVerifiedOwner(null);});
   }
   function sendReturn(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -132,10 +154,13 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
     {archive&&<><RunSheet archive={archive}/><form aria-label="Assign after-action task" onSubmit={assign}>
       <label>Task title <input name="title" required maxLength={160}/></label>
       <label>Responsible team <input name="team" required maxLength={90}/></label>
-      <label>Verified owner account ID <input name="owner" required maxLength={36}/></label>
+      <label>Owner work email <input type="email" value={ownerEmail} maxLength={254} disabled={disabled||working} onChange={e=>{setOwnerEmail(e.target.value);setVerifiedOwner(null);setOwnerError('');}}/></label>
+      <button type="button" disabled={disabled||working||!ownerEmail.trim()} onClick={()=>void verifyOwner()}>Verify current organization owner</button>
+      {exactOwner&&<p role="status">Verified current owner: {exactOwner.name}</p>}
+      {ownerError&&<p role="alert">{ownerError}</p>}
       <label>Due date <input name="due" type="date" required/></label>
       <label>Operational task only (no private or family details) <textarea name="task" required maxLength={450}/></label>
-      <button type="submit" disabled={disabled}>Assign handoff task</button>
+      <button type="submit" disabled={disabled||working||!exactOwner}>Assign handoff task</button>
     </form></>}
     {returnRecord&&<p role="status">Returned to the same owner · Receipt {returnRecord.returnReceiptId}</p>}
     {operationalResult&&<p role="status">{operationalResult.decision==='verify'?'Operational completion independently verified.':'Operational completion returned to the same owner.'} Receipt {operationalResult.id}</p>}

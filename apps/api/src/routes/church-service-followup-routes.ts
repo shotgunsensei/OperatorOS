@@ -7,6 +7,7 @@ import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteA
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import {churchArchivedCues, churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
 
+import {activeChurchNewcomerOwner} from '../lib/industry/church-newcomer-intake.js';
 import { churchFollowupDue,compareChurchFollowupDue } from '../lib/industry/church-followup-due.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/service-followups';
@@ -112,6 +113,21 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
         return {archive:projection(archive)};
       });
     } catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/manager/:id/owner-lookup',managers,async(request,reply)=>{
+    try{
+      const context=(request as {tenantContext?:{viaPlatformRole?:boolean;membershipRole?:string}}).tenantContext;
+      if(!context||context.viaPlatformRole||!['owner','admin','member'].includes(context.membershipRole??'')||!hasManagerAccess(request))throw missing();
+      const actor=auth(request),{id:serviceId}=keys.parse(request.params);
+      const {email}=z.object({email:z.string().trim().max(254).email().transform(v=>v.toLowerCase())}).strict().parse(request.body);
+      return await db.transaction(async tx=>{
+        await member(tx,actor);const archive=await getChurchArchive(tx,actor.tenantId,serviceId);if(!archive)throw missing();
+        const owner=await activeChurchNewcomerOwner(tx,actor.tenantId,{email});
+        if(!owner)throw new Refusal(404,'No exact active organization account was found.');
+        return {tenantId:actor.tenantId,serviceId,archiveId:archive.id,id:owner.id,name:owner.name.includes('@')?'Verified organization member':owner.name};
+      });
+    }catch(e){return fail(reply,e);}
   });
 
   app.get(base+'/manager/queue',managers,async(request,reply)=>{

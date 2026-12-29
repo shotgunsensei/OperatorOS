@@ -132,23 +132,23 @@ const localCapacityValid=(c:LocalAdmissionCapacity)=>!!c&&Number.isFinite(Date.p
  c.availableAfterLocalExpiry===c.availableWithoutExpiry+c.locallyExpirable&&['refuse','voicemail','forward','queue'].includes(c.overflowPolicy);
 type Evidence={callerConfirmationState?:string;lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
  ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
- lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[];capacity?:LocalAdmissionCapacity|null};
+ lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[];capacity?:LocalAdmissionCapacity|null;reviewedCallId?:string};
 const inboundEvidenceValid=(c:InboundEvidence)=>!!c&&/^[a-f0-9-]{36}$/.test(c.callId)&&['matches-id','different-id','unconfirmed'].includes(c.profileMatch)&&['matches-revision','different-revision','unconfirmed'].includes(c.workflowTrace);
-export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity,onReviewAssignment,onReviewDestination,onReviewAnswering}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void;onReviewAssignment?:()=>void;onReviewDestination?:()=>void;onReviewAnswering?:()=>void}){
+export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity,onReviewAssignment,onReviewDestination,onReviewAnswering,requestedCallId}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void;onReviewAssignment?:()=>void;onReviewDestination?:()=>void;onReviewAnswering?:()=>void;requestedCallId?:string}){
  const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setBusy(false);setValue(null);setMessage('');};
   clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
-  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,lineId,line.profileId,line.activeFlowId,line.version]);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,lineId,line.profileId,line.activeFlowId,line.version,requestedCallId]);
  async function load(){
   if(!canAdmin||disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
   const c=new AbortController();controller.current=c;setBusy(true);setValue(null);setMessage('');
   try{
-   const r=await fetch(evidenceApi+encodeURIComponent(lineId)+'/evidence',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});
+   const r=await fetch(evidenceApi+encodeURIComponent(lineId)+'/evidence'+(requestedCallId?'?callId='+encodeURIComponent(requestedCallId):''),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Exact line evidence unavailable. Refresh the current phone line and try again.');
    const data=await r.json() as Evidence;
    if(c.signal.aborted||getActiveTenantId()!==tenant||document.visibilityState!=='visible')return;
-   if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
+   if(data.lineId!==lineId||requestedCallId!==undefined&&(data.reviewedCallId!==requestedCallId||data.lastInbound?.callId!==requestedCallId||data.recentInbound?.length!==1)||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
      data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
      data.callerConfirmationState!==undefined&&!Object.hasOwn(confirmationStates,data.callerConfirmationState)||!Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
      !Number.isFinite(Date.parse(data.checkedAt))||data.capacity!==undefined&&data.capacity!==null&&!localCapacityValid(data.capacity)||data.lastInbound&&!inboundEvidenceValid(data.lastInbound)||
@@ -173,9 +173,9 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    call?.providerOutcome==='failed'||call?.providerOutcome==='busy'||call?.providerOutcome==='no_answer'?'answering':
    !call?'handset':'history'):null;
 
- return <details style={{minWidth:0,overflowWrap:'anywhere',marginTop:10}}><summary>Verify this number's route and last inbound call</summary><section aria-label="Exact phone line acceptance evidence" style={{display:'grid',gap:8,padding:10,border:'1px solid #315579',borderRadius:8,minWidth:0}}>
-  <p style={{margin:0}}>Review the saved route, preferred ticket app, and last actual inbound call for this exact number. No call or provider check is started.</p>
-  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>{busy?'Checking saved evidence...':'Check saved route and inbound history'}</button>
+ return <details open={requestedCallId?true:undefined} style={{minWidth:0,overflowWrap:'anywhere',marginTop:10}}><summary>{requestedCallId?'Compare selected failed or completed call with current line':"Verify this number's route and last inbound call"}</summary><section aria-label="Exact phone line acceptance evidence" style={{display:'grid',gap:8,padding:10,border:'1px solid #315579',borderRadius:8,minWidth:0}}>
+  <p style={{margin:0}}>{requestedCallId?'Compare this exact earlier recorded inbound call against current saved line assignments and preferred ticket app. Current capacity and route settings may differ from those at the time of the call.':'Review the saved route, preferred ticket app, and last actual inbound call for this exact number.'} No call or provider check is started.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>{busy?'Checking saved evidence...':requestedCallId?'Check exact selected call and current route':'Check saved route and inbound history'}</button>
   {message&&<p role="alert">{message}</p>}{value&&<>
    <div aria-label="Next action from saved evidence" style={{...cardStyle,display:'grid',gap:7,padding:10,border:'1px solid #39716d'}}>
     <strong>Recommended next step from these saved records</strong>
@@ -205,7 +205,7 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
       <p style={{margin:0}}>Current organization busy policy: {capacity.overflowPolicy==='refuse'?'Ask caller to try later':capacity.overflowPolicy==='forward'?'Reviewed forward target':capacity.overflowPolicy==='queue'?'Overflow queue':'Voicemail'}.</p>
       <small>Local snapshot {new Date(capacity.checkedAt).toLocaleString()}; no carrier probe, call, charge, or runtime change.</small></>:<p>Current local admission capacity could not be verified. Refresh saved evidence before deciding.</p>}
    </section>}
-   <strong>Last actual inbound call for this number</strong>
+   <strong>{requestedCallId?'Selected recorded inbound call for this number':'Last actual inbound call for this number'}</strong>
    {call?<><p style={{margin:0}}>{call.createdAt?new Date(call.createdAt).toLocaleString():'Call time unavailable'}<br/>{carrierHistoryOutcome(call)}<br/>{aiHistoryOutcome(call)}</p>
      {reference&&<div>Diagnostic reference: <code>{reference}</code></div>}
      {call.setupBlockReason==='security-confirmation-review-required'&&<p role="status">Caller verification was not bypassed. At the time of this historical call, the enabled Security Confirmation referred to a different workflow revision. Review the current policy above before another test call. The local call admission was released; carrier completion is not confirmed.</p>}

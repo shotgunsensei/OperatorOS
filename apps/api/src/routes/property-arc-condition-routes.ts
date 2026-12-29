@@ -88,6 +88,18 @@ export function registerPropertyArcConditionRoutes(app:FastifyInstance,service=p
     catch(error){return sendError(reply,request,error);}
   });
   const transferPath=z.object({conditionId:uuid,requestId:uuid}).strict();
+  const reviseDue=z.object({expectedCount:z.number().int().min(1).max(20),attemptId:uuid,attemptHash:digest,snapshotDigest:digest,
+    oldDueOn:dateOnly(),newDueOn:dateOnly(),reason:z.string().trim().min(8).max(500),internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:conditionId/reinspection-date/:requestId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {conditionId,requestId}=transferPath.parse(request.params),{internalOnlyConfirmed,...input}=reviseDue.parse(request.body);
+      const result=await service.reviseReinspectionDate(actor(request),conditionId,requestId,input);return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/:conditionId/reinspection-date/:requestId/recover',read,async(request,reply)=>{
+    try{empty.parse(request.query);const {conditionId,requestId}=transferPath.parse(request.params),{internalOnlyConfirmed,...input}=reviseDue.parse(request.body);
+      return (await service.reviseReinspectionDate(actor(request),conditionId,requestId,input,true)).receipt;}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:conditionId/inspector-reassignments/:requestId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {conditionId,requestId}=transferPath.parse(request.params),input=z.object({previousInspectorId:uuid,inspectorId:uuid,snapshotDigest:digest,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
       const {confirmed:_confirmed,...command}=input,result=await service.reassignInspector(actor(request),conditionId,requestId,command);return reply.code(result.created?201:200).send(result.receipt);}

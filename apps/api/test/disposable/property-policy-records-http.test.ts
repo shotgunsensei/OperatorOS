@@ -301,6 +301,35 @@ test('HOA private policy index supersedes versions and distinct people control r
     const closedSuccessor=closedReplaced[0].json();assert.equal(closedSuccessor.closedEventId,oldClosureId);assert.deepEqual((await call('POST',closedReplacementPath+'/recover',manager,closedReplace)).json(),closedSuccessor);
     assert.equal((await call('GET',req(closedOutdated),reviewer)).statusCode,404);assert.deepEqual((await call('GET',req(closedOutdated),manager)).json().events.map((e:{state:string})=>e.state),['working','closed','withdrawn']);
     const freshVersion=(await call('GET',req(closedSuccessor.newRequestId),reviewer)).json();assert.equal(freshVersion.request.state,'open');assert.equal(freshVersion.request.requestedRevision,3);assert.deepEqual(freshVersion.events,[]);
+    const intakeRows=[{documentId:randomUUID(),versionId:randomUUID(),title:'Synthetic collection reference one',sourceRef:'INTAKE-REF-1',note:'Verified synthetic internal source description.'},
+      {documentId:randomUUID(),versionId:randomUUID(),title:'Synthetic collection reference two',sourceRef:'INTAKE-REF-2',note:'Verified separate fictional source description.'}];
+    const intakePreviewPath='/index-import/preview';
+    assert.equal((await call('POST',intakePreviewPath,vendor,{rows:intakeRows})).statusCode,403);
+    assert.equal((await call('POST',intakePreviewPath,manager,{rows:[intakeRows[0],{...intakeRows[1],title:body.title}]})).statusCode,409);
+    assert.equal((await call('POST',intakePreviewPath,manager,{rows:[intakeRows[0],{...intakeRows[1],sourceRef:'https://example.test/private'}]})).statusCode,400);
+    const initialImportPreview=await call('POST',intakePreviewPath,manager,{rows:intakeRows});
+    assert.equal(initialImportPreview.statusCode,200,initialImportPreview.body);
+    assert.equal((await call('GET','/documents/'+intakeRows[0].documentId,manager)).statusCode,404);
+    const competingIndex=await call('PUT','/documents/'+randomUUID()+'/versions/'+randomUUID(),manager,{title:intakeRows[1].title,sourceRef:'COMPETING-REF',note:'Verified competing fictional source.',expectedRevision:null});
+    assert.equal(competingIndex.statusCode,201,competingIndex.body);
+    const indexImportPath='/index-import/'+randomUUID(),staleIndexCommand={...initialImportPreview.json(),sourceConfirmed:true};
+    assert.equal((await call('PUT',indexImportPath,manager,staleIndexCommand)).statusCode,409);
+    assert.equal((await call('GET','/documents/'+intakeRows[0].documentId,manager)).statusCode,404);
+    const correctedIntake=[intakeRows[0],{...intakeRows[1],title:'Synthetic replacement collection reference'}];
+    const approvedIntake=await call('POST',intakePreviewPath,manager,{rows:correctedIntake});
+    assert.equal(approvedIntake.statusCode,200,approvedIntake.body);
+    const exactIndexCommand={...approvedIntake.json(),sourceConfirmed:true};
+    assert.equal((await call('POST',indexImportPath+'/recover',manager,exactIndexCommand)).statusCode,409);
+    const exactIntakePair=await Promise.all([1,2].map(()=>call('PUT',indexImportPath,manager,exactIndexCommand)));
+    assert.deepEqual(exactIntakePair.map(r=>r.statusCode).sort(),[200,201],exactIntakePair.map(r=>r.body).join(' '));
+    assert.deepEqual(exactIntakePair[0].json(),exactIntakePair[1].json());
+    assert.equal(exactIntakePair[0].json().documents.length,2);
+    const importedDoc=await call('PUT','/documents/'+correctedIntake[0].documentId+'/versions/'+randomUUID(),manager,{title:correctedIntake[0].title,expectedRevision:1,sourceRef:'INTAKE-REF-NEW',note:'Verified later fictional version.'});
+    assert.equal(importedDoc.statusCode,201,importedDoc.body);
+    assert.deepEqual((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[...exactIndexCommand.rows].reverse()})).json(),exactIntakePair[0].json());
+    assert.equal((await call('POST',indexImportPath+'/recover',reviewer,exactIndexCommand)).statusCode,409);
+    assert.equal((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[exactIndexCommand.rows[0],{...exactIndexCommand.rows[1],note:'Different proposed note.'}]})).statusCode,409);
+
 
   } finally {
     await app?.close();

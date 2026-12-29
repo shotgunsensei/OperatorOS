@@ -174,6 +174,8 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  app.get(root+'/lines/:id/evidence',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');
   const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'General phone line not available.'});
+  const requestedCall=(req.query as {callId?:unknown})?.callId;
+  if(requestedCall!==undefined&&!uuid(requestedCall))return reply.code(404).send({error:'Exact recorded inbound call not available for this phone line.'});
   const r=await db.execute(sql`SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,
     p.version AS profile_version,p.status AS profile_status,p.deleted_at AS profile_deleted_at,p.product_mode AS profile_mode,
     f.active_version AS flow_version,f.status AS flow_status,f.deleted_at AS flow_deleted_at,f.product_mode AS flow_mode
@@ -200,7 +202,8 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
     FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
     AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
-    ORDER BY c.created_at DESC,c.id DESC LIMIT 5`);
+    ${requestedCall===undefined?sql``:sql`AND c.id=${String(requestedCall)}`} ORDER BY c.created_at DESC,c.id DESC LIMIT 5`);
+  if(requestedCall!==undefined&&callResult.rows.length!==1)return reply.code(404).send({error:'Exact recorded inbound call not available for this phone line.'});
   const safe=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v)?v:null;
   const ts=(v:unknown)=>{if(!v)return null;const t=new Date(String(v));return Number.isFinite(t.getTime())?t.toISOString():null;};
   const knownErrors=['CALLCOMMAND_REALTIME_ACCEPT_DECLINED','CALLCOMMAND_REALTIME_ACCEPT_FAILED','CALLCOMMAND_REALTIME_ACCEPT_OUTCOME_UNKNOWN','CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE',
@@ -231,7 +234,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     }));
   return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
     flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
-    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound,capacity};
+    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound,capacity,...(requestedCall===undefined?{}:{reviewedCallId:String(requestedCall)})};
  });
  // Finish missing native saved defaults without buying, activating or changing
  // provider routing. A valid existing assigned component is never replaced.

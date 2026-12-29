@@ -3450,7 +3450,7 @@ export type FoodStationDiscountQueue={stationId:string;actorId:string;truncated:
 export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number;
   compLines?:{index:number;name:string;variantName:string|null;amountCents:number}[];discountRequest?:FoodRegisterDiscountRequest};
 type FoodRegisterApprovalBase={reason:string;expectedVersion:number};
-export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & ({amountCents:number;requestId?:string}|{compLineIndex:number;requestId?:string});
+export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & {expectedActorId?:string} & ({amountCents:number;requestId?:string}|{compLineIndex:number;requestId?:string});
 export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:number;id:string;orderId:string;actorId:string|null;approvedAt:string;
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;

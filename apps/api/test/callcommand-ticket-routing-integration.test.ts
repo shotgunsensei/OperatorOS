@@ -202,6 +202,15 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.deepEqual(evidence.recentInbound[0],evidence.lastInbound);
   assert.equal(evidence.recentInbound.length,3);assert.ok(evidence.recentInbound.every((r:{callId:string})=>[live,webhookCall,unchangedWebhookCall].includes(String(r.callId))));
   assert.ok(!evidence.recentInbound.some((r:{callId:string})=>r.callId===sim));
+  const olderExactInbound=await call('GET',lineEvidence+'?callId='+live,200);
+  assert.equal(olderExactInbound.reviewedCallId,live);assert.equal(olderExactInbound.lastInbound.callId,live);
+  assert.equal(olderExactInbound.recentInbound.length,1);
+  assert.equal(olderExactInbound.lineVersion,evidence.lineVersion);
+  await call('GET',lineEvidence+'?callId='+sim,404);
+  await call('GET',lineEvidence+'?callId='+encodeURIComponent('not-a-call-id'),404);
+  await call('GET',lineEvidence+'?callId='+live,403,undefined,staff);
+  await call('GET',lineEvidence+'?callId='+live,404,undefined,foreign,foreign.currentTenantId);
+
 
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const policy=route+'/lines/'+channel+'/answering-policy';
@@ -405,6 +414,24 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',failure+'/take-over',409,{...takeover,expectedUpdatedAt:reviewedTask.task.updatedAt});
   await call('PATCH','/tasks/'+taskResult.task.id,409,{status:'open'},owner);
   await call('GET',investigationAssignment,409);
+  assert.equal(reviewedTask.task.canReopen,true);
+  const reopenInvestigation={taskId:taskResult.task.id,expectedUpdatedAt:reviewedTask.task.updatedAt,expectedSourceVersion:reviewedTask.sourceVersion,priorOutcome:'provider-review-needed',reason:'provider-response-received',confirmed:true};
+  await call('POST',failure+'/reopen',404,reopenInvestigation,staff);
+  await call('POST',failure+'/reopen',404,reopenInvestigation,foreign,foreign.currentTenantId);
+  await call('POST',failure+'/reopen',409,{...reopenInvestigation,expectedUpdatedAt:'2000-01-01T00:00:00.000Z'});
+  const resumedInvestigation=await call('POST',failure+'/reopen',200,reopenInvestigation);
+  assert.equal(resumedInvestigation.task.id,reviewedTask.task.id);assert.equal(resumedInvestigation.task.status,'in_progress');
+  assert.equal(resumedInvestigation.task.priority,'urgent');assert.equal(resumedInvestigation.task.dueAt,investigationDueAt);
+  assert.equal(resumedInvestigation.task.outcome,null);assert.equal(resumedInvestigation.task.canReopen,false);
+  assert.equal(resumedInvestigation.task.previousReviews.length,1);
+  assert.equal(resumedInvestigation.task.previousReviews[0].priorOutcome,'provider-review-needed');
+  assert.equal(resumedInvestigation.task.previousReviews[0].priorTaskVersion,reviewedTask.task.updatedAt);
+  await call('POST',failure+'/reopen',409,reopenInvestigation);
+  assert.equal((await call('GET','/failure-followup/workday',200)).work[0].taskId,taskResult.task.id);
+  const finalInvestigation=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:resumedInvestigation.task.updatedAt,outcome:'configuration-reviewed'});
+  assert.equal(finalInvestigation.task.status,'completed');assert.equal(finalInvestigation.task.canReopen,false);
+  assert.deepEqual(finalInvestigation.task.previousReviews,resumedInvestigation.task.previousReviews);
+  await call('POST',failure+'/reopen',409,{...reopenInvestigation,expectedUpdatedAt:finalInvestigation.task.updatedAt});
 
   assert.equal(await count(),before+1);
 

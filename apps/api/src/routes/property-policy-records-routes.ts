@@ -54,6 +54,20 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{empty.parse(request.query);return await service.overview(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  const indexRows=z.array(record.omit({expectedRevision:true}).extend({documentId:uuid,versionId:uuid})).min(2).max(8);
+  const indexImport=z.object({rows:indexRows,previewDigest:z.string().regex(/^[a-f0-9]{64}$/),sourceConfirmed:z.literal(true)}).strict();
+  app.post(base+'/index-import/preview',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.previewIndexImport(actor(request),z.object({rows:indexRows}).strict().parse(request.body).rows);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/index-import/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const input=indexImport.parse(request.body);const {created,...r}=await service.importIndex(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest);return reply.code(created?201:200).send(r);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/index-import/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const input=indexImport.parse(request.body);const {created:_created,...r}=await service.importIndex(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest,true);return r;}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/documents/:documentId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.document(actor(request),docPath.parse(request.params).documentId);}
     catch(error){return sendError(reply,request,error);}

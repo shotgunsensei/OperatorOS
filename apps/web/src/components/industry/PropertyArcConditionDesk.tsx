@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyArcReinspectionDate from './PropertyArcReinspectionDate';
 import PropertyArcConditionPlan from './PropertyArcConditionPlan';
 import {getActiveTenantId} from '@/lib/auth';
 import {filterAssignedArcInspections,inspectionWindows,type InspectionWindow} from './property-arc-due-filter';
@@ -16,7 +17,7 @@ type Attempt={id:string;attempt:number;scheduledDue:string;inspectedOn:string;ou
   nextDue:string|null;referenceCode:string;finding:string;receiptHash:string};
 type Reassignment={conditionId:string;requestId:string;sourceHash:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;newDigest:string;dueOn:string;sequence:number;reason?:string};
 type Replacement={conditionId:string;requestId:string;sourceHash:string;dueOn:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;reason:string;confirmed:true};
-type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[];canReassign?:true;previousInspectorId?:string;reassignmentHistory?:Reassignment[]};
+type Detail={canReschedule?:true;dateRevisionHistory?:{requestId:string;oldDueOn:string;newDueOn:string;reason:string;expectedCount:number}[];condition:Condition;canInspect:boolean;attempts:Attempt[];canReassign?:true;previousInspectorId?:string;reassignmentHistory?:Reassignment[]};
 type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:InspectionWindow};
 type Overview={dueQueue?:Due[];moreConditions?:boolean;sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'inspect'};
@@ -241,6 +242,10 @@ function Desk({tenantId}:{tenantId:string}){
         <button style={buttonStyles.primary} disabled={locked}>Reassign inspection</button>
       </form>}
       {!!detail.reassignmentHistory?.length&&<details><summary>Private reassignment history</summary>{detail.reassignmentHistory.map(h=><p key={h.requestId} style={wrap}>Assignment {h.sequence}: {h.previousInspectorId} → {h.inspectorId}. {h.reason} · Due {h.dueOn}</p>)}</details>}
+      {!!detail.dateRevisionHistory?.length&&<details><summary>Private reinspection date history</summary>{detail.dateRevisionHistory.map(h=><p key={h.requestId} style={wrap}>After attempt {h.expectedCount}: {h.oldDueOn} to {h.newDueOn}. {h.reason}</p>)}</details>}
+      {detail.canReschedule&&current.nextDue&&current.sourceHash&&current.digest&&detail.attempts[0]&&<PropertyArcReinspectionDate tenantId={tenantId}
+        condition={{id:current.id,sourceHash:current.sourceHash,digest:current.digest,nextDue:current.nextDue,count:current.count}} attempt={detail.attempts[0]} disabled={locked}
+        onChanged={()=>void run(async signal=>{setDetail(null);await read(current.id,signal);await load(signal);})}/>}
       {detail.canInspect&&<form key={current.count} style={field} onSubmit={inspect}>
         <label style={field}>Actual inspection date<input name="inspected" type="date" required max={new Date().toISOString().slice(0,10)} disabled={locked}/></label>
         <label style={field}>Internal finding outcome<select value={outcome} required disabled={locked} onChange={e=>setOutcome(e.target.value)}>

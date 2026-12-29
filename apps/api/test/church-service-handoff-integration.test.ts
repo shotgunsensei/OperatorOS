@@ -51,6 +51,8 @@ test('Archived service handoff stays unaltered and only the exact owner acknowle
     const details={serviceId:service.id,ownerUserId:assignee.id,team:'Sound',due:'2027-12-06',task:'Review operational timing'};
     const assign=(data=details,user=owner)=>post('church_service_followup','Synthetic follow-up',data,user);
     check(await assign(),409);
+    const lookupPath='/manager/'+service.id+'/owner-lookup';
+    check(await api(owner,lookupPath,{email:assignee.email}),404);
     const held=check(await patch(service,'completed'),200);
     const reference=check(await api(owner,'/manager/'+service.id+'/archive'),200).archive;
     assert.deepEqual(reference.cues,[{id:cue.id,status:'done',version:done.version,time:'09:20'}]);
@@ -58,6 +60,13 @@ test('Archived service handoff stays unaltered and only the exact owner acknowle
     assert.equal(reference.serviceVersion,held.version);
     assert.equal(reference.cueArchiveTruncated,false);
     assert.equal(reference.date,date);
+    const ownerLookup=check(await api(owner,lookupPath,{email:assignee.email.toUpperCase()}),200);
+    assert.equal(ownerLookup.id,assignee.id);assert.equal(ownerLookup.archiveId,reference.id);
+    assert.equal(ownerLookup.tenantId,tenant);assert.equal(ownerLookup.serviceId,service.id);
+    assert.equal(Object.hasOwn(ownerLookup,'email'),false);
+    assert([403,404].includes((await api(assignee,lookupPath,{email:other.email})).statusCode));
+    check(await api(owner,lookupPath,{email:outsider.email}),404);
+
     assert.equal(JSON.stringify(reference).includes('Private'),false);
     check(await patch(held,'completed',owner,{date:'2027-12-07'},'Later edited title'),200);
     assert.deepEqual(check(await api(owner,'/manager/'+service.id+'/archive'),200).archive,reference);

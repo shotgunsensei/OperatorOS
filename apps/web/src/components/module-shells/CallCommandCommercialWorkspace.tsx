@@ -1078,6 +1078,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
             ))}
           </div>
           {call.historicalLineRetired===true&&<p>Historical call on retired line: {String(call.historicalLineName??'Business number')}. The original line no longer appears in current setup.</p>}
+          {canAdmin&&historyVerified&&call.direction==='inbound'&&assignedLine&&call.historicalLineRetired!==true&&/^[a-f0-9-]{36}$/i.test(String(assignedLine.id))&&/^[a-f0-9-]{36}$/i.test(callId)&&<a href={hrefFor('/setup?line='+encodeURIComponent(String(assignedLine.id))+'&stage=evidence&call='+encodeURIComponent(callId))} style={{...quiet,minHeight:44,textDecoration:'none'}}>Compare this exact inbound call with current line setup</a>}
           {transferHistoryOutcome(call)&&<p role="status"><strong>Human transfer:</strong> {transferHistoryOutcome(call)}. Review the exact recorded call for available follow-up work.</p>}
           {call.realtimeStatus==='failed' && <div role="status" style={{color:'#fde68a',overflowWrap:'anywhere',padding:12,border:'1px solid rgba(251,191,36,.35)',borderRadius:9,marginBottom:14}}>
             <strong>{aiHistoryConnected(call)?'The AI connection was confirmed before the failure.':'No AI conversation was confirmed for this call.'}</strong>

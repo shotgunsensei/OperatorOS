@@ -12,6 +12,8 @@ const slug='callcommand-ai',base='/v1/modules/'+slug+'/product/failure-followup'
 const id=z.string().uuid(),sourceVersion=z.string().max(40).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
 const command=z.object({sourceVersion,failureKind:z.enum(['ai-failure','transfer-failure','carrier-failure']),confirmed:z.literal(true)}).strict();
 const outcome=z.enum(['configuration-reviewed','provider-review-needed','operator-review-needed']);
+const unresolvedOutcome=z.enum(['provider-review-needed','operator-review-needed']);
+const investigationReopenHistory=z.array(z.object({priorOutcome:unresolvedOutcome,priorTaskVersion:sourceVersion,reopenedAt:sourceVersion,reason:z.enum(['additional-evidence','review-incomplete','provider-response-received'])}).strict()).max(12);
 const callerPriority=z.enum(['low','medium','high','urgent']);
 const taskPriority=(v:unknown)=>callerPriority.safeParse(v).success?String(v):'medium';
 const taskDue=(v:unknown)=>v==null?null:iso(v);
@@ -46,12 +48,15 @@ async function recorded(tx:Tx,a:Actor,callId:string){
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
 }
 async function priorTask(tx:Tx,a:Actor,callId:string){
- const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
+ const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.safe_result->>'investigationOutcome' AS outcome,run.safe_result->'investigationReopenHistory' AS reopen_history FROM callcommand_action_runs run
    JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
    WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
    AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' LIMIT 2`);
- if(r.rows.length>1)throw stale();const row=r.rows[0];return row?{id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-  title:String(row.title),updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
+ if(r.rows.length>1)throw stale();const row=r.rows[0];if(!row)return null;
+ const history=investigationReopenHistory.safeParse(row.reopen_history??[]);if(!history.success)throw stale();
+ return {id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
+  title:String(row.title),updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null,
+  previousReviews:history.data,canReopen:row.status==='completed'&&row.assigned_user_id===a.userId&&unresolvedOutcome.safeParse(row.outcome).success&&history.data.length<12};
 }
 export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:512};
@@ -474,6 +479,34 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.schedule_reviewed',entityType:'task',entityId:p.taskId,
     metadata:{moduleSlug:slug,callId:p.id,previousPriority,previousDueAt,priority:input.priority,dueAt:input.dueAt}});
    return {callId:p.id,taskId:p.taskId,priority:taskPriority(saved.priority),dueAt:taskDue(saved.due_at),updatedAt:iso(saved.updated_at)};
+  });
+ }catch(e){return fail(reply,e);}});
+ // A provider/operator review left unfinished can resume its original
+ // investigation without inventing another task or deleting the prior review.
+ const reopenInput=z.object({taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,priorOutcome:unresolvedOutcome,
+    reason:z.enum(['additional-evidence','review-incomplete','provider-response-received']),confirmed:z.literal(true)}).strict();
+ app.post(base+'/:id/reopen',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=reopenInput.parse(req.body);
+  return await transaction(a,callId,async tx=>{
+   const current=await recorded(tx,a,callId);if(current.sourceVersion!==input.expectedSourceVersion)throw stale();
+   const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id,
+      run.safe_result->>'investigationOutcome' AS outcome,run.safe_result->'investigationReopenHistory' AS reopen_history
+    FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+    WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)} AND task.id=${input.taskId}
+    AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' FOR UPDATE OF task,run`);
+   const row=rows.rows[0];if(rows.rows.length!==1||row.assigned_user_id!==a.userId)throw missing();
+   const history=investigationReopenHistory.safeParse(row.reopen_history??[]);
+   if(!history.success||history.data.length>=12||row.status!=='completed'||iso(row.updated_at)!==input.expectedUpdatedAt||row.outcome!==input.priorOutcome)throw stale();
+   const event={priorOutcome:input.priorOutcome,priorTaskVersion:input.expectedUpdatedAt,reopenedAt:new Date().toISOString(),reason:input.reason};
+   const updated=await tx.execute(sql`UPDATE callcommand_tasks SET status='in_progress',updated_at=NOW() WHERE tenant_id=${a.tenantId} AND id=${input.taskId}
+      AND assigned_user_id=${a.userId} AND status='completed' RETURNING id`);
+   if(updated.rows.length!==1)throw stale();
+   await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=(safe_result-'investigationOutcome')||${JSON.stringify({investigationReopenHistory:[...history.data,event]})}::jsonb,
+    updated_at=NOW() WHERE tenant_id=${a.tenantId} AND id=${String(row.run_id)}`);
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.reopened',entityType:'task',entityId:input.taskId,
+    metadata:{moduleSlug:slug,callId,...event}});
+   const task=await priorTask(tx,a,callId);if(!task||task.id!==input.taskId||task.status!=='in_progress'||task.outcome!==null||task.previousReviews.length!==history.data.length+1)throw stale();
+   return {...current,task};
   });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/progress',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
