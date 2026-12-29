@@ -1,10 +1,12 @@
 'use client';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react';
 import {getActiveTenantId,type IndustryRecord} from '@/lib/auth';
 import {buttonStyles} from '@/lib/design-tokens';
 import {findHandoffTag} from './consignment-handoff-tag';
 
-type Line={id:string;version:number;sku:string};
+export type PickupStageLine={id:string;version:number;sku:string};
+type Line=PickupStageLine;
+export type PickupStageHandle={stage:(consignorId:string,bin:string,lines:PickupStageLine[])=>boolean};
 type Command={requestId:string;consignorId:string;bin:string;handoffOn:string;handoffReference:string;handoffRecipient:string;selection:Line[];donationAuthorization?:string};
 type Evidence=Line&{noticeOn:string;due:string;termsId:string;binTransferId:string;title:string;resultingVersion?:number;expiresOn?:string;noticeReference?:string;termsReference?:string};
 type Result={tenantId:string;requestId:string;consignorId:string;bin:string;previewDigest:string;lines:Evidence[];receiptId?:string;handoffOn?:string;disposition?:'donated';donationAuthorization?:string};
@@ -18,7 +20,7 @@ function verified(result:Result,tenant:string,requestId:string,command?:Command,
  const donation=result?.disposition==='donated';
  return (!result?.disposition||donation)&&(!donation||typeof result.donationAuthorization==='string'&&!!result.donationAuthorization&&result.lines?.every(line=>typeof line.expiresOn==='string'&&typeof line.noticeReference==='string'&&typeof line.termsReference==='string'))&&(!command||(donation?result.donationAuthorization===command.donationAuthorization:!command.donationAuthorization))&&result?.tenantId===tenant&&result.requestId===requestId&&uuid.test(result.consignorId)&&!!bin(result.bin)&&/^[a-f0-9]{64}$/.test(result.previewDigest)&&Array.isArray(result.lines)&&result.lines.length>=(donation?2:1)&&result.lines.length<=8&&new Set(result.lines.map(x=>x.id)).size===result.lines.length&&result.lines.every(x=>uuid.test(x.id)&&Number.isSafeInteger(x.version)&&x.version>0&&typeof x.sku==='string'&&typeof x.title==='string'&&(!receipt||x.resultingVersion===x.version+1))&&(!receipt||!!result.receiptId&&uuid.test(result.receiptId))&&(!command||result.consignorId===command.consignorId&&result.bin===command.bin&&result.lines.length===command.selection.length&&result.lines.every((x,i)=>x.id===command.selection[i].id&&x.version===command.selection[i].version&&x.sku===command.selection[i].sku)&&(!receipt||result.handoffOn===command.handoffOn));
 }
-export default function ConsignmentPickupBatch({tenantId,stock,disabled,onReload,donationEnabled=false}:{tenantId:string;stock:IndustryRecord[];disabled:boolean;onReload:()=>void;donationEnabled?:boolean}){
+export default function ConsignmentPickupBatch({tenantId,stock,disabled,onReload,donationEnabled=false,stageRef}:{tenantId:string;stock:IndustryRecord[];disabled:boolean;onReload:()=>void;donationEnabled?:boolean;stageRef?:Ref<PickupStageHandle>}){
  const [tag,setTag]=useState(''),[selection,setSelection]=useState<Line[]>([]),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[reference,setReference]=useState(''),[recipient,setRecipient]=useState(''),[donation,setDonation]=useState(false),[authorization,setAuthorization]=useState('');
  const [receiptTag,setReceiptTag]=useState('');
  const [pending,setPending]=useState<{command:Command;preview:Result}|null>(null),[uncertain,setUncertain]=useState(false),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[receipt,setReceipt]=useState<Result|null>(null),[lookup,setLookup]=useState('');
@@ -27,6 +29,16 @@ export default function ConsignmentPickupBatch({tenantId,stock,disabled,onReload
  const fresh=selection.length>=(donation&&donationEnabled?2:1)&&current.every(r=>!!r&&r.data.consignorId===first?.data.consignorId&&r.data.binCode===first?.data.binCode);
  const donationMode=donation&&donationEnabled;
  const ready=!disabled&&!busy&&getActiveTenantId()===tenantId,locked=!ready||!!pending;
+ const desk=useRef<HTMLDetailsElement>(null);
+ useImperativeHandle(stageRef,()=>({stage:(consignorId,sourceBin,lines)=>{
+  if(locked||ctl.current||uncertain||selection.length||donationMode||authorization||reference.trim()||recipient.trim()||tag.trim()||
+    lines.length<1||lines.length>8||new Set(lines.map(l=>l.id)).size!==lines.length||!uuid.test(consignorId)||!bin(sourceBin))return false;
+  const tags=stock.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)&&typeof r.data.sku==='string').map(r=>({id:r.id,sku:String(r.data.sku)}));
+  if(!lines.every(l=>{const matched=findHandoffTag(tags,l.sku),row=rows.find(r=>r.id===l.id&&r.version===l.version&&r.data.sku===l.sku);return matched.status==='unique'&&matched.id===l.id&&!!row&&eligible(row)&&row.data.consignorId===consignorId&&row.data.binCode===sourceBin;}))return false;
+  setSelection(lines.map(l=>({...l})));setChecked(false);setReceipt(null);setMessage('Retrieved tags staged for separate pickup review. Confirm the actual recipient, reference and physical handback before recording.');
+  if(desk.current){desk.current.open=true;desk.current.scrollIntoView({block:'nearest'});}
+  return true;
+ }}));
  function scan(value:string){
   if(locked||selection.length>=8)return;const tags=stock.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)&&typeof r.data.sku==='string').map(r=>({id:r.id,sku:String(r.data.sku)})),match=findHandoffTag(tags,value.trim());
   if(match.status!=='unique'){setMessage('Scan one unique exact loaded tag.');return;}
@@ -65,7 +77,7 @@ export default function ConsignmentPickupBatch({tenantId,stock,disabled,onReload
   }catch{if(!abort.signal.aborted){if(mode==='save')setUncertain(true);setMessage(mode==='preview'?'Could not verify current custody. Nothing was recorded.':'Original receipt not confirmed. Check the original request without repeating the handback.');}}
   finally{ctl.current=null;if(!abort.signal.aborted)setBusy(false);}
  }
- return <details style={panel}><summary>Record multiple pickups together (2–8)</summary><p>Single-tag pickup is also supported with the same exact preview and evidence; donations still require two or more. Manager only. Scan items physically handed to the same authorized recipient for one consignor and the same last recorded named bin. Frozen written terms and original notice are required. No notice or payment. Donation requires elapsed original expiry, separate written approval and an actual completed handoff.</p>
+ return <details ref={desk} style={panel}><summary>Record multiple pickups together (2–8)</summary><p>Single-tag pickup is also supported with the same exact preview and evidence; donations still require two or more. Manager only. Scan items physically handed to the same authorized recipient for one consignor and the same last recorded named bin. Frozen written terms and original notice are required. No notice or payment. Donation requires elapsed original expiry, separate written approval and an actual completed handoff.</p>
   {donationEnabled?<label><input type="checkbox" checked={donationMode} disabled={locked} onChange={e=>{setDonation(e.target.checked);setAuthorization('');setMessage('');}}/> Record authorized donation instead of pickup</label>:<p>Reviewed donation batches are not enabled. Previously recorded receipts remain readable.</p>}
   <form style={panel} onSubmit={e=>{e.preventDefault();scan(tag);}}><label>Scan another exact pickup tag <input value={tag} disabled={locked||selection.length>=8} maxLength={48} autoComplete="off" onChange={e=>setTag(e.target.value)}/></label><button type="submit" style={button} disabled={locked||!tag.trim()||selection.length>=8}>Add pickup tag</button></form>
   {selection.length>0&&<><p>Selected bin: {first?String(first.data.binCode):'Refresh original custody'}</p><ul>{selection.map((line,i)=><li key={line.id}>{line.sku} — {current[i]?.title??'Changed; remove and rescan'} <button type="button" style={button} disabled={locked} onClick={()=>setSelection(prev=>prev.filter(x=>x.id!==line.id))}>Remove {line.sku}</button></li>)}</ul></>}

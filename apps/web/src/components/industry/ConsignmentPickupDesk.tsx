@@ -7,7 +7,7 @@ import {findHandoffTag} from './consignment-handoff-tag';
 import ConsignmentPickupRetrieval from './ConsignmentPickupRetrieval';
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import ConsignmentPickupFollowupBatch from './ConsignmentPickupFollowupBatch';
-import ConsignmentPickupBatch from './ConsignmentPickupBatch';
+import ConsignmentPickupBatch,{type PickupStageHandle} from './ConsignmentPickupBatch';
 import ConsignmentWithdrawToPickupBin from './ConsignmentWithdrawToPickupBin';
 import ConsignmentPickupRelocation from './ConsignmentPickupRelocation';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
@@ -93,7 +93,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   const [tag,setTag]=useState('');
   const [lookup,setLookup]=useState<{query:string;result:'missing'|'ambiguous'|'not_custody'}|
     {query:string;result:'found';id:string;version:number;stage:string}|null>(null);
-  const scanner=useRef<HTMLInputElement>(null);
+  const scanner=useRef<HTMLInputElement>(null),stageRef=useRef<PickupStageHandle>(null);
   const recordsCurrent=()=>ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
   const current=recordsCurrent();
   const stock=ops.records.filter(row=>row.tenantId===tenantId&&row.kind==='stock_item');
@@ -179,12 +179,12 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   }
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
-    <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen}/>
+    <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen} onStage={canEdit?(...args)=>stageRef.current?.stage(...args)??false:undefined}/>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     {canEdit&&<ConsignmentPickupFollowupBatch key={'pickup-followup-batch:'+tenantId} tenantId={tenantId} stock={stock} reviews={ops.records} canEdit={current&&!ops.working} onRecorded={ops.reload}/>}
     {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
     {canEdit&&<ConsignmentPickupRelocation key={'pickup-relocation:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
-    {canEdit&&<ConsignmentPickupBatch key={'pickup-batch:'+tenantId} tenantId={tenantId} stock={stock} donationEnabled={ops.consignmentDonationBatch} disabled={!current||ops.working} onReload={ops.reload}/>}
+    {canEdit&&<ConsignmentPickupBatch key={'pickup-batch:'+tenantId} tenantId={tenantId} stock={ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind))} stageRef={stageRef} donationEnabled={ops.consignmentDonationBatch} disabled={!current||ops.working} onReload={ops.reload}/>}
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
     <form aria-label="Find exact pickup tag" style={panel} onSubmit={find}>
       <label>Scan or enter a pickup tag <input ref={scanner} value={tag} required maxLength={48} autoComplete="off" autoCorrect="off"
