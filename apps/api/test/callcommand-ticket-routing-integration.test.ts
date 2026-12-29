@@ -28,6 +28,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${flowId},1,'{}'::jsonb)`);
   const makeCall=async(key:string,provider='twilio')=>String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,analyzed_at,flow_id,flow_version,summary,transcript,priority) VALUES (${tenant},${channel},${profile},${'a'.repeat(64)},'***1234','+15550001234','inbound','support',${provider},${'CA'+key.repeat(32)},'completed',${'ticket-fixture-'+key},NOW(),${flowId},1,'Synthetic original private summary','Never export original transcript','high') RETURNING id`)).rows[0].id);
   const live=await makeCall('1'),webhookCall=await makeCall('2'),unchangedWebhookCall=await makeCall('4'),sim=await makeCall('3','simulator');const f=route+'/flows/'+flowId+'/1',c=route+'/calls/'+live;
+  await db.execute(sql`UPDATE callcommand_profiles SET business_description=${'Legacy public context '.repeat(130)} WHERE tenant_id=${tenant} AND id=${profile}`);
   const behaviorPath=route+'/lines/'+channel+'/receptionist';
   await call('GET',behaviorPath,403,undefined,staff);await call('GET',behaviorPath,404,undefined,foreign,foreign.currentTenantId);
   const beforeBehavior=await call('GET',behaviorPath,200);assert.equal(beforeBehavior.profileId,profile);assert.equal(beforeBehavior.greeting,'Synthetic greeting');assert.equal(beforeBehavior.affectedLines.length,1);
@@ -38,6 +39,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   const savedBehavior=await call('PATCH',behaviorPath,200,behavior);assert.equal(savedBehavior.profileVersion,beforeBehavior.profileVersion+1);assert.equal(savedBehavior.greeting,behavior.greeting);assert.equal(savedBehavior.fallbackBehavior,'callback');assert.equal(savedBehavior.voiceId,'sage');
   await call('PATCH',behaviorPath,409,behavior);assert.deepEqual(await call('GET',behaviorPath,200),savedBehavior);
   const behaviorRecord=(await db.execute(sql`SELECT greeting,voice_id,fallback_behavior,after_hours_instructions,voicemail_greeting FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0];assert.deepEqual(behaviorRecord,{greeting:behavior.greeting,voice_id:'sage',fallback_behavior:'callback',after_hours_instructions:behavior.afterHoursInstructions,voicemail_greeting:behavior.voicemailGreeting});
+  assert.equal(savedBehavior.businessContext.description,'Legacy public context '.repeat(130)); // old clients must not truncate existing context
+  const businessContext={businessName:'Synthetic public business',department:'Service desk',purpose:'Collect caller requests and explain public services.',description:'Open to new service inquiries.'};
+  const businessChange={...behavior,digest:savedBehavior.digest,businessContext};
+  await call('PATCH',behaviorPath,400,{...businessChange,businessContext:{...businessContext,purpose:'x'.repeat(1501)}});
+  await call('PATCH',behaviorPath,403,businessChange,staff);
+  const savedContext=await call('PATCH',behaviorPath,200,businessChange);
+  assert.deepEqual(savedContext.businessContext,businessContext);assert.equal(savedContext.profileVersion,savedBehavior.profileVersion+1);
+  assert.deepEqual(await call('GET',behaviorPath,200),savedContext);
+  await call('PATCH',behaviorPath,409,businessChange);
+  const contextRecord=(await db.execute(sql`SELECT business_name,department_name,agent_purpose,business_description FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0];
+  assert.deepEqual(contextRecord,{business_name:businessContext.businessName,department_name:businessContext.department,agent_purpose:businessContext.purpose,business_description:businessContext.description});
+  const {compileCallCommandInstructions}=await import('../src/lib/callcommand-capacity.js');
+  const compiled=compileCallCommandInstructions({businessName:contextRecord.business_name,departmentName:contextRecord.department_name,agentPurpose:contextRecord.agent_purpose,businessDescription:contextRecord.business_description},[]);
+  for(const value of Object.values(businessContext))assert.ok(compiled.includes(value));
+
   const faqPath=route+'/lines/'+channel+'/public-faq';
   await call('GET',faqPath,403,undefined,staff);await call('GET',faqPath,404,undefined,foreign,foreign.currentTenantId);
   const emptyFaq=await call('GET',faqPath,200);assert.deepEqual(emptyFaq.faqs,[]);

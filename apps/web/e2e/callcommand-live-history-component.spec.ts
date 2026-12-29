@@ -183,7 +183,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
      return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:policy});
    }
    if(url.pathname===root+'/lines/'+lineB+'/receptionist'){
-     const behavior={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,profileName:'South Reception',greeting:'Welcome to South',voiceId:'alloy',fallbackBehavior:'voicemail',afterHoursInstructions:'',voicemailGreeting:'',affectedLines:[{id:lineB,version:2,name:'South business'}],digest:'b'.repeat(64)};
+     const behavior={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,profileName:'South Reception',businessContext:{businessName:'South Company',department:'Support',purpose:'Help callers',description:'Public services'},greeting:'Welcome to South',voiceId:'alloy',fallbackBehavior:'voicemail',afterHoursInstructions:'',voicemailGreeting:'',affectedLines:[{id:lineB,version:2,name:'South business'}],digest:'b'.repeat(64)};
      if(req.method()==='PATCH'){const change=req.postDataJSON();behaviorWrites.push(change);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...behavior,...change,profileVersion:2,digest:'c'.repeat(64)}});}
      reads.push(url.pathname);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:behavior});
    }
@@ -202,8 +202,8 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await expect(desk).toContainText('South Workflow - revision 4');
  await desk.getByRole('button',{name:'Review current receptionist behavior'}).click();
  const behavior=desk.getByRole('region',{name:'Current receptionist behavior'});await behavior.getByRole('button',{name:'Load current receptionist behavior'}).click();
- await expect(behavior.getByRole('list',{name:'Affected saved business lines'})).toContainText('South business');await behavior.getByLabel('Greeting callers hear').fill('New synthetic greeting');
- await expect(behavior.getByRole('button',{name:'Save current receptionist behavior'})).toBeDisabled();await behavior.getByRole('checkbox').check();await behavior.getByRole('button',{name:'Save current receptionist behavior'}).click();await expect(behavior.getByRole('status')).toContainText('Saved receptionist behavior');expect(behaviorWrites).toHaveLength(1);
+ await expect(behavior.getByRole('list',{name:'Affected saved business lines'})).toContainText('South business');await behavior.getByLabel('Greeting callers hear').fill('New synthetic greeting');await behavior.getByLabel('Business name',{exact:true}).fill('South Services');await behavior.getByLabel('What should the receptionist help callers with?').fill('Record service requests');
+ await expect(behavior.getByRole('button',{name:'Save current receptionist behavior'})).toBeDisabled();await behavior.getByRole('checkbox').check();await behavior.getByRole('button',{name:'Save current receptionist behavior'}).click();await expect(behavior.getByRole('status')).toContainText('Saved receptionist behavior');expect(behaviorWrites).toHaveLength(1);expect(behaviorWrites[0]).toMatchObject({businessContext:{businessName:'South Services',purpose:'Record service requests'}});
  await desk.getByRole('button',{name:'Optional: configure caller identity codes'}).click();
  const security=desk.getByRole('region',{name:'Security Confirmation'});
  await security.getByRole('button',{name:'Load Security Confirmation settings'}).click();
