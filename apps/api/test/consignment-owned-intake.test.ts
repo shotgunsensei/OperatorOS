@@ -47,6 +47,9 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',409,'',owned('COLLISION',[line('OWN-WOULD-BE-NEW'),line('CONSIGNED-A')]));
     assert.equal((await call('GET',200)).records.filter((r:{kind:string})=>r.kind.startsWith('owned_')).length,0);
     const created=await call('POST',201,'',owned('OWN-REF-1'));
+    const receiptPath='/owned-intake-receipt/'+created.id+'?version=1',document=await call('GET',200,receiptPath);
+    assert.equal(document.receiptId,created.id);assert.equal(document.reference,'OWN-REF-1');assert.equal(document.itemCount,2);assert.deepEqual(document.items.map(({id,...line}:any)=>line),[line('OWN-A'),line('OWN-B')]);
+    await call('GET',403,receiptPath,undefined,clerk);await call('GET',404,receiptPath,undefined,other,other.currentTenantId);await call('GET',400,receiptPath.replace('version=1','version=2'));
     const list=await call('GET',200);assert.equal(list.capabilities.consignmentOwnedIntake,true);
     const items=list.records.filter((r:{kind:string})=>r.kind==='owned_stock_item');assert.equal(items.length,2);
     for(const r of items){assert.equal(r.status,'received');assert.equal(r.data.ownership,'shop_owned');assert.equal(r.data.ownedIntakeId,created.id);assert.equal(r.data.binCode,'RECV/A1');assert.equal(r.data.consignorId,undefined);assert.equal(r.data.consignorShareBps,undefined);}
@@ -71,7 +74,7 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicate[0].id));
     const [originalAcquisition]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,created.id));
     await db.update(moduleWorkflowItems).set({data:{...originalAcquisition.data,receiptRows:'[]'}}).where(eq(moduleWorkflowItems.id,created.id));
-    await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
+    await call('GET',409,receiptPath);await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
 
     const movement=(reference:string,action:string,version:number,status:string,bin:string,condition:string,destination:string,nextCondition:string)=>post('owned_stock_movement',{stockId:first.id,intakeId:created.id,expectedVersion:version,expectedStatus:status,expectedBin:bin,expectedCondition:condition,action,destination,condition:nextCondition,reference,reason:'Physically verified synthetic stock action',verified:true});
     const move=movement('MOVE-OWN-1','move',1,'received','RECV/A1','good','SHOP/B2','good');
@@ -82,6 +85,9 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');await call('POST',409,tagPath,tag(first,3));
     const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');assert.equal((await call('POST',200,tagPath,tag(first,4))).condition,'fair');
     const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');await call('POST',409,tagPath,tag(first,5));
+    // Historical acquisition remains exact even after real custody changes;
+    // disabling new writes does not erase original ownership evidence.
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;assert.deepEqual(await call('GET',200,receiptPath),document);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
     await call('PATCH',409,'/'+moved.id,{expectedVersion:1,title:'Rewrite'});
     const final=(await call('GET',200)).records.find((r:{id:string})=>r.id===first.id);assert.equal(final.status,'retired');assert.equal(final.data.intakeBinCode,'RECV/A1');assert.equal(final.data.intakeCondition,'good');assert.equal(final.data.acquisitionCostCents,400);assert.equal(final.data.askingPriceCents,2000);
     await call('POST',409,'',movement('RETIRED-MOVE','move',5,'received','SHOP/B4','fair','SHOP/B5','fair'));

@@ -1,9 +1,10 @@
 import type {FastifyInstance} from 'fastify';
-import {and,eq,isNull} from 'drizzle-orm';
+import {and,eq,inArray,isNull} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {moduleWorkflowItems as items} from '../../schema.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
 import {BATCH_CONDITIONS} from './consignment-batch-intake.js';
+import {ownedIntakeBasisMatches,parseConsignmentOwnedIntake,type OwnedIntakeLine} from './consignment-owned-intake.js';
 
 const slug='consignment';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -35,7 +36,35 @@ export function projectIntakeReceipt(row:Row){
    return {format:'consignment-intake-receipt-v1',receiptId:row.id,receiptVersion:row.version,receivedOn,itemCount,items:lines};
  }catch{return null;}
 }
+/** Historical shop-owned acquisition receipt: exact immutable request,
+ * original owned children and original actor audit, not current inventory or
+ * an accounting/settlement document. Later legitimate custody moves are OK. */
+async function ownedDocument(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],tenantId:string,receiptId:string){
+ const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
+ const [row]=await tx.select().from(items).where(and(...lane,eq(items.id,receiptId),eq(items.itemType,'industry_v1:owned_intake'))).limit(1);
+ if(!row)return {status:404 as const};const d=row.data;
+ try{
+  if(row.version!==1||row.status!=='recorded'||d.ownership!=='shop_owned'||typeof d.receivedOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(d.receivedOn)||new Date(d.receivedOn).toISOString().slice(0,10)!==d.receivedOn||String(d.acquiredOn)>d.receivedOn||typeof d.requestedRows!=='string'||typeof d.receiptRows!=='string'||d.receiptRows.length>5000)throw Error('SOURCE');
+  const original=parseConsignmentOwnedIntake({reference:d.reference,acquiredOn:d.acquiredOn,ownershipBasis:d.ownershipBasis,rows:d.requestedRows,verified:true});
+  if(!Object.entries(original).every(([k,v])=>d[k]===v))throw Error('SOURCE');
+  const requested=JSON.parse(String(original.requestedRows)) as OwnedIntakeLine[],sealed=JSON.parse(d.receiptRows) as (OwnedIntakeLine&{id:string})[];
+  if(!Array.isArray(sealed)||sealed.length!==requested.length||sealed.length!==d.itemCount||new Set(sealed.map(l=>l.id)).size!==sealed.length||!sealed.every((line,i)=>line&&uuid.test(line.id)&&Object.keys(line).length===7&&Object.entries(requested[i]).every(([k,v])=>line[k as keyof OwnedIntakeLine]===v)))throw Error('SOURCE');
+  const stock=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:owned_stock_item'),inArray(items.id,sealed.map(l=>l.id))));
+  if(stock.length!==sealed.length||!sealed.every(line=>{const child=stock.find(s=>s.id===line.id);return child&&child.createdByUserId===row.createdByUserId&&ownedIntakeBasisMatches(child,row.id,d,line);}))throw Error('SOURCE');
+  const audit=await tx.select({metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,tenantId),eq(activityFeed.entityId,row.id),eq(activityFeed.entityType,row.itemType),eq(activityFeed.action,'consignment_owned_intake_recorded'),eq(activityFeed.userId,row.createdByUserId))).limit(2);
+  if(audit.length!==1||audit[0].metadata?.ownership!=='shop_owned'||JSON.stringify(audit[0].metadata?.itemIds)!==JSON.stringify(sealed.map(l=>l.id)))throw Error('SOURCE');
+  return {status:200 as const,body:{format:'consignment-owned-acquisition-v1',receiptId:row.id,receiptVersion:1,reference:d.reference,acquiredOn:d.acquiredOn,receivedOn:d.receivedOn,ownershipBasis:d.ownershipBasis,itemCount:sealed.length,items:sealed.map((l,i)=>({id:l.id,...requested[i]}))}};
+ }catch{return {status:409 as const};}
+}
 export function registerConsignmentIntakeReceipt(app:FastifyInstance,isManager:(r:unknown)=>boolean){
+ app.get('/v1/modules/consignment/industry-operations/owned-intake-receipt/:receiptId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');if(!isManager(request))return reply.code(403).send({error:'Acquisition receipts require existing manager access.'});
+  const {receiptId}=request.params as {receiptId:string},q=(request.query??{}) as Record<string,unknown>;
+  if(!uuid.test(receiptId)||Object.keys(q).length!==1||q.version!=='1')return reply.code(400).send({error:'Choose the original acquisition receipt revision.'});
+  const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+  const result=await db.transaction(tx=>ownedDocument(tx,tenantId,receiptId),{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result.status===200?result.body:reply.code(result.status).send({error:'Exact original shop-owned acquisition evidence is unavailable. No document was prepared.'});
+ });
  app.get('/v1/modules/consignment/industry-operations/intake-receipt/:receiptId',
    {preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
      reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');
