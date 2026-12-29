@@ -23,6 +23,7 @@ const reopen=dispatch.extend({expectedVersion:version,reason:note});
 const recurrence=dispatch.extend({expectedVersion:version,expectedClaimVersion:version,reason:note,reportReference:reference,reportDate:day});
 const replaceUnstarted=dispatch.extend({expectedVersion:version,expectedAssigneeId:uuid,expectedClaimVersion:version,reason:z.string().trim().min(6).max(300)});
 const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('acknowledge_dispatch'),expectedVersion:version}).strict(),
   z.object({action:z.literal('hand_back'),expectedVersion:version,reasonCode:z.enum(handbackReasons),detail:z.string().trim().min(6).max(300)}).strict(),
   z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
   z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),

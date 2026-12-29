@@ -184,7 +184,17 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     expectStatus(await call(owner,'PATCH',outside+'/'+assigned.id,{action:'arrive',expectedVersion:assigned.version}),404);
     expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:assigned.version,
       repairSummary:'Synthetic repaired bracket',proofReference:'TOO-EARLY'}),409);
-    const arrived=expectStatus(await call(staff,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),200).visit;
+    const ackDispatch={action:'acknowledge_dispatch',expectedVersion:assigned.version};
+    expectStatus(await call(unassigned,'PATCH',firstPath,ackDispatch),404);expectStatus(await call(owner,'PATCH',firstPath,ackDispatch),403);expectStatus(await call(other,'PATCH',firstPath,ackDispatch),404);
+    const dispatchAcknowledged=expectStatus(await call(staff,'PATCH',firstPath,ackDispatch),200).visit;
+    assert.equal(dispatchAcknowledged.status,'assigned');assert.equal(dispatchAcknowledged.version,assigned.version+1);assert.equal(dispatchAcknowledged.data.dispatchAcknowledgedBy,staff.id);assert.ok(dispatchAcknowledged.data.dispatchAcknowledgedAt);assert.equal(dispatchAcknowledged.data.arrivedAt,undefined);
+    assert.equal(dispatchAcknowledged.data.workNote,assigned.data.workNote);assert.equal(dispatchAcknowledged.canAcknowledgeDispatch,false);
+    assert.deepEqual(expectStatus(await call(staff,'PATCH',firstPath,ackDispatch),200).visit,dispatchAcknowledged);
+    expectStatus(await call(staff,'PATCH',firstPath,{...ackDispatch,expectedVersion:dispatchAcknowledged.version}),409);
+    const dispatchReadback=expectStatus(await call(owner,'GET',scope),200).visits[0];assert.equal(dispatchReadback.data.dispatchAcknowledgedBy,staff.id);assert.equal(dispatchReadback.data.dispatchAcknowledgedAt,dispatchAcknowledged.data.dispatchAcknowledgedAt);
+    assert.equal(expectStatus(await call(staff,'GET',myService),200).work.find((w:any)=>w.visitId===assigned.id).canAcknowledgeDispatch,false);
+    const arrived=expectStatus(await call(staff,'PATCH',firstPath,{action:'arrive',expectedVersion:dispatchAcknowledged.version}),200).visit;
+    assert.equal(arrived.data.dispatchAcknowledgedAt,dispatchAcknowledged.data.dispatchAcknowledgedAt);
     assert.equal(arrived.data.arrivedBy,staff.id);
     assert.equal(expectStatus(await call(staff,'GET',myService),200).work.find((w:any)=>w.visitId===assigned.id).canSubmit,true);
     assert.match(arrived.data.arrivedAt,/^\d{4}-\d{2}-\d{2}T/);
