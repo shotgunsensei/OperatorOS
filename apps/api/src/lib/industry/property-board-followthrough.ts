@@ -487,6 +487,37 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
       });
     },
+    returnCompletionCohort(actor:PropertyActor,pins:Array<BoardReturnInput&{followId:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(pins.length<2||pins.length>8||new Set(pins.map(p=>p.followId)).size!==pins.length)throw conflict();
+        const checked=[];
+        for(const pin of [...pins].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const proof=await inspectReview(db,actor,pin);
+          const returnDigest=boardReturnDigest(actor.tenantId,pin.followId,pin.evidenceDigest,pin.reason);
+          if(readOnly){
+            if(proof.status!=='returned'||proof.returnDigest!==returnDigest||!proof.returnedAt)throw conflict();
+          }else if(proof.status!=='submitted'||(proof.previousReturns?.length??0)>=maxBoardCompletionReturns)throw conflict();
+          checked.push({pin,proof,returnDigest});
+        }
+        const receipts=[];
+        for(const {pin,proof,returnDigest} of checked){
+          let returnedAt=proof.returnedAt;
+          if(!readOnly){
+            const saved=await db.query<{returned_at:string}>(`UPDATE module_workflow_items SET status='returned',
+              data=data||jsonb_build_object('returnedAt',now(),'returnReason',$5::text,'returnDigest',$6::text),
+              updated_at=now(),version=version+1 WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management'
+              AND item_type=$3 AND deleted_at IS NULL AND status='submitted' AND data->>'evidenceDigest'=$4
+              RETURNING data->>'returnedAt' AS returned_at`,
+              [boardCompletionKey(actor.tenantId,pin.followId),actor.tenantId,boardCompletionKind,pin.evidenceDigest,pin.reason,returnDigest]);
+            if(!saved.rows[0])throw conflict();returnedAt=saved.rows[0].returned_at;
+          }
+          if(!returnedAt)throw conflict();
+          receipts.push({followId:pin.followId,sourceDigest:pin.sourceDigest,...privateReceipt({status:'returned',evidenceDigest:pin.evidenceDigest,returnDigest,returnedAt})});
+        }
+        if(new Set(receipts.map(r=>r.returnedAt)).size!==1)throw conflict();
+        return {created:!readOnly,receipts};
+      });
+    },
     returnCompletion(actor:PropertyActor,id:string,input:BoardReturnInput){
       return managed(actor,async db=>{
         const follow=await row(db,actor.tenantId,id,true);
