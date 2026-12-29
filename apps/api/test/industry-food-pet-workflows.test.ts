@@ -114,6 +114,24 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await readBatch('/receipts/'+command.requestId,staff),404);
     const batchRecords=check(await list(food),200).records.filter((r:{kind:string;data:{eventId:string}})=>r.kind==='prep_item'&&r.data.eventId===batchStop.id);
     assert.equal(batchRecords.length,2);assert.ok(batchRecords.every((r:{status:string})=>r.status==='pending'));
+    const crewPath=endpoint(food)+'/crew-prep-brief/'+batchStop.id;
+    const previewCrew=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:crewPath+'/preview',headers:headers(u),payload});
+    const publishCrew=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:crewPath,headers:headers(u),payload});
+    const sourceCrew={stopVersion:batchStop.version,previousRevision:0,tasks:prepReceipt.lines.map((l:{id:string;version:number})=>({id:l.id,version:l.version})),extra:'Bring spare trays'};
+    check(await previewCrew(sourceCrew,staff),404);check(await previewCrew(sourceCrew,other),404);
+    const firstCrew=check(await previewCrew(sourceCrew),200);assert.match(firstCrew.instructions,/TO PREP: Shells · 40 portions · Lee/);
+    const firstPrep=batchRecords.find((r:{title:string})=>r.title==='Shells');
+    const revisedPrep=check(await patch(food,firstPrep,{status:'ready',data:{handoff:'Clean trays packed'}}),200);
+    check(await publishCrew({...sourceCrew,requestId:randomUUID(),basis:firstCrew.basis,reviewed:true}),409);
+    const sourceCurrent={...sourceCrew,tasks:sourceCrew.tasks.map((t:{id:string;version:number})=>t.id===revisedPrep.id?{id:t.id,version:revisedPrep.version}:t)};
+    const currentCrew=check(await previewCrew(sourceCurrent),200);assert.match(currentCrew.instructions,/PACKED AND READY: Shells · 40 portions · Lee · Clean trays packed/);
+    const exactCrew={...sourceCurrent,requestId:randomUUID(),basis:currentCrew.basis,reviewed:true};
+    const crewSaved=check(await publishCrew(exactCrew),201);assert.equal(crewSaved.instructions,currentCrew.instructions);assert.equal(crewSaved.revision,1);
+    assert.deepEqual(check(await publishCrew(exactCrew),200),crewSaved);
+    assert.deepEqual(check(await app.inject({method:'GET',url:crewPath+'/receipts/'+exactCrew.requestId,headers:headers(owner)}),200),crewSaved);
+    check(await app.inject({method:'GET',url:crewPath+'/receipts/'+exactCrew.requestId,headers:headers(staff)}),404);
+    const liveBrief=check(await list(food),200).records.find((r:{id:string})=>r.id===exactCrew.requestId);assert.equal(liveBrief.kind,'crew_brief');assert.equal(liveBrief.data.instructions,currentCrew.instructions);
+    check(await post(food,{kind:'crew_ack',title:'Crew acknowledgement',data:{briefId:liveBrief.id}},staff),201);
     const preppedBatchStop=check(await patch(food,batchStop,{status:'prepping'}),200);
     check(await patch(food,preppedBatchStop,{status:'serving'}),409);
 
