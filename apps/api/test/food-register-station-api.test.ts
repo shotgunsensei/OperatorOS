@@ -2618,6 +2618,29 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(compClose.expectedCents,1500);
     assert.equal(compClose.varianceCents,0);
     assert.deepEqual(check(await call('PUT',compRef,manager,compInput),200),compApproval);
+    {
+      const rs=randomUUID(),rm=randomUUID(),rd=randomUUID(),ro=randomUUID(),spot='/stations/'+rs,desk='/drawers/'+rd+'/orders/'+ro;
+      check(await call('PUT',spot,manager,{...setup,label:'Reviewed pickup removal fixture'}),201);
+      check(await call('PUT',spot+'/menus/'+rm,manager,definition),201);
+      check(await call('PUT',spot+'/drawers/'+rd,cashier,{floatCents:1000}),201);
+      check(await call('PUT',desk,cashier,{...orderInput,expectedMenuId:rm}),201);
+      const paid=check(await call('POST',desk+'/cash',cashier,{operationId:'reviewed-pickup-removal-fixture',expectedVersion:1,receivedCents:700}),200).receiptId;
+      const display=spot+'/pickup-display',code=check(await call('PUT',display+'/receipts/'+paid,cashier,{}),201).code;
+      const command=randomUUID(),path=display+'/entries/'+code+'/reviewed-removal/'+command;
+      const input={expectedActorId:cashier.id,expectedState:'ready',reason:'customer_no_show',confirmedNotHandedOff:true};
+      check(await call('PUT',path,cashier,input),409);check(await call('PUT',path,coworker,{...input,expectedActorId:coworker.id}),404);
+      for(const lane of ['hot','cold'])check(await call('PUT',spot+'/kitchen/'+lane+'/tickets/'+rd+'/'+ro+'/action',manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
+      const before=check(await call('GET',display+'/board',cashier),200);assert.deepEqual(before.ready,[code]);
+      const saved=check(await call('PUT',path,cashier,input),201);assert.equal(saved.action,'dismissed');assert.equal(saved.input.reason,'customer_no_show');
+      assert.deepEqual(check(await call('PUT',path,cashier,input),200),saved);
+      check(await call('PUT',path,cashier,{...input,reason:'customer_declined'}),409);
+      check(await call('PUT',display+'/entries/'+code,cashier,{action:'collected',commandId:randomUUID()}),409);
+      assert.deepEqual(check(await call('GET',display+'/board',cashier),200),{ready:[]});
+      const row=check(await call('GET',display+'/staff-queue',manager),200).entries.find((v:any)=>v.code===code);
+      assert.equal(row.state,'dismissed');assert.equal(row.removalReason,'customer_no_show');
+      const ledger=await db.execute(sql`SELECT (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${rd}) AS sales,
+       (SELECT count(*)::int FROM food_register_cash_refunds WHERE tenant_id=${t} AND drawer_id=${rd}) AS refunds`);assert.deepEqual(ledger.rows[0],{sales:1,refunds:0});
+    }
     const expediteStation=randomUUID(),expediteMenu=randomUUID(),expediteDrawer=randomUUID();
     const expediteSpot='/stations/'+expediteStation,expHot=expediteSpot+'/kitchen/hot';
     const [ordinaryId,expeditedId]=[randomUUID(),randomUUID()];

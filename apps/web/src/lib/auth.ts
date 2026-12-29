@@ -3927,6 +3927,8 @@ export const foodRegisterApi = {
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
   publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
+  removeReviewedPickup:(tenant:string,station:string,code:string,commandId:string,input:import('./food-pickup-staff-queue').FoodPickupRemovalInput)=>
+    foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupRemovalReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId),'PUT',input),
   pickupStaffQueue:(tenant:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupStaffQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/staff-queue','GET',undefined,signal),
   pickupBoard:(tenant:string,station:string,signal?:AbortSignal)=>
