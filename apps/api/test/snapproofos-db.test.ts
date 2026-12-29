@@ -526,15 +526,15 @@ test('evidence linked finding review pins exact same-job files and preserves ori
  const identity={expectedActorId:ownerA.id,expectedTenantId:ownerA.currentTenantId},create={...identity,...pin(original),commandId:'8d711e9d-1101-405d-8b0b-098c174a0005',issue:'Observed loose fitting',cause:'Observed fastening issue',severity:'medium'};
  const add=(payload:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+job.id+'/findings',headers:h,payload});
  assert.equal((await add({...create,...pin(foreign)})).statusCode,409);assert.equal((await add({...create,expectedEvidenceVersion:original.version+1})).statusCode,409);
- const made=await add(create);assert.equal(made.statusCode,201,made.body);const f=made.json().finding;assert.equal(f.evidenceId,original.id);
- const replay=await add(create);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().finding.id,f.id);
+ const made=await add(create);assert.equal(made.statusCode,201,made.body);const f=made.json().finding;assert.equal(f.evidenceId,original.id);assert.equal(f.tenantId,ownerA.currentTenantId);assert.equal(f.createdByUserId,ownerA.id);assert.equal(f.caseId,job.id);assert.match(String(made.headers['cache-control']),/private, no-store/);
+ const replay=await add(create);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().finding.id,f.id);assert.deepEqual(replay.json().finding,f);
  const command={...identity,...pin(corrective),jobId:job.id,expectedVersion:f.version,commandId:'8d711e9d-1101-405d-8b0b-098c174a0006',resolution:'Reviewed replacement and recorded follow-up check',confirmed:true};
  const resolve=(payload:Record<string,unknown>,headers=h)=>app.inject({method:'POST',url:base+'/findings/'+f.id+'/review-resolution',headers,payload});
  assert.equal((await resolve(command,headers(viewer,ownerA.currentTenantId))).statusCode,403);
  assert.equal((await resolve({...command,...pin(original)})).statusCode,409);assert.equal((await resolve({...command,...pin(foreign)})).statusCode,409);
  const done=await resolve(command);assert.equal(done.statusCode,200,done.body);assert.equal(done.json().finding.status,'resolved');assert.equal(done.json().finding.evidenceId,original.id);assert.equal(done.json().finding.resolvedByUserId,ownerA.id);
  const retried=await resolve(command);assert.equal(retried.statusCode,200,retried.body);assert.equal(retried.json().receiptId,done.json().receiptId);
- const refreshed=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:h});assert.equal(refreshed.statusCode,200,refreshed.body);assert.equal(refreshed.json().findings.length,1);assert.equal(refreshed.json().findings[0].resolutionEvidence.evidenceId,corrective.id);assert.equal(refreshed.json().job.proofStatus,job.proofStatus);
+ const refreshed=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:h});assert.equal(refreshed.statusCode,200,refreshed.body);assert.equal(refreshed.json().findings.length,1);assert.equal(Object.hasOwn(refreshed.json().findings[0],'tenantId'),false);assert.equal(refreshed.json().findings[0].resolutionEvidence.evidenceId,corrective.id);assert.equal(refreshed.json().job.proofStatus,job.proofStatus);
  assert.equal((await app.inject({method:'PATCH',url:base+'/findings/'+f.id,headers:h,payload:{resolution:'Rewrite after reviewed resolution'}})).statusCode,409);
 });
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
@@ -638,6 +638,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     payload: { body: 'Internal margin note must never appear publicly.', noteType: 'internal' },
   });
   assert.equal(internalNote.statusCode, 201, internalNote.body);
+  assert.equal(internalNote.json().note.tenantId,ownerA.currentTenantId);
+  assert.equal(internalNote.json().note.createdByUserId,ownerA.id);
+  assert.equal(internalNote.json().note.caseId,jobId);
+  assert.match(String(internalNote.headers['cache-control']),/private, no-store/);
   const voiceBytes = Buffer.from('ID3voice-note-test', 'ascii');
   const voiceNote = await app.inject({
     method: 'POST',
@@ -671,6 +675,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   });
   assert.equal(part.statusCode, 201, part.body);
   assert.equal(Number(part.json().part.totalPriceCents), 12000);
+  assert.equal(part.json().part.tenantId,ownerA.currentTenantId);
+  assert.equal(part.json().part.createdByUserId,ownerA.id);
+  assert.equal(part.json().part.caseId,jobId);
+  assert.match(String(part.headers['cache-control']),/private, no-store/);
   const labor = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/jobs/${jobId}/labor`,
@@ -679,6 +687,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   });
   assert.equal(labor.statusCode, 201, labor.body);
   assert.equal(Number(labor.json().labor.totalCents), 18000);
+  assert.equal(labor.json().labor.tenantId,ownerA.currentTenantId);
+  assert.equal(labor.json().labor.createdByUserId,ownerA.id);
+  assert.equal(labor.json().labor.caseId,jobId);
+  assert.match(String(labor.headers['cache-control']),/private, no-store/);
 
   const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
   const filePayload = {
@@ -911,5 +923,7 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal(persisted.statusCode, 200, persisted.body);
   assert.equal(persisted.json().job.customerName, 'Field Proof Customer');
   assert.equal(persisted.json().parts.length, 1);
+  assert.equal(Object.hasOwn(persisted.json().parts[0],'tenantId'),false);
   assert.equal(persisted.json().labor.length, 1);
+  assert.equal(Object.hasOwn(persisted.json().labor[0],'tenantId'),false);
 });

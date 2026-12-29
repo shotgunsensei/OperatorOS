@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import {createHash} from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { resolveCoreModuleDeepLink } from '../src/app/modules/[slug]/[...path]/route-map';
@@ -13,6 +14,10 @@ let script: string;
 let css: string;
 
 test.beforeAll(async () => {
+  // Use the real shared palette without importing the unrelated Next app shell
+  // into this isolated browser fixture. The field components remain real.
+  const palette=readFileSync(resolve(web,'src/components/SaasLayout.tsx'),'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
+  if(!palette)throw Error('Canonical palette not found');
   const output = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
       import React, {useState} from 'react';
@@ -27,10 +32,13 @@ test.beforeAll(async () => {
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
+      window.snapProofFixtureBootstrapped=true;
     ` },
     bundle: true, write: false, outdir: resolve(web, 'test-results/snapproof-component'), jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'offline-synthetic-fixture', setup(plugin) {
+      plugin.onResolve({filter:/components[\\/]SaasLayout(?:\.tsx)?$/},()=>({path:'palette',namespace:'fixture-palette'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture-palette'},()=>({loader:'js',contents:'export '+palette}));
       const transport = /^@\/lib\/auth$|^(?:@\/components\/|\.\/)(AuthProvider|TenantProvider)$|^@\/lib\/snapproof-offline-queue$|^\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/;
       plugin.onResolve({ filter: transport }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
@@ -137,7 +145,13 @@ async function mount(page: Page, hash = '') {
   });
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  const bootstrapErrors:string[]=[];
+  const captureBootstrapError=(error:Error)=>bootstrapErrors.push(error.message);
+  page.on('pageerror',captureBootstrapError);
+  try {
+    await page.addScriptTag({ content: script });
+    expect(await page.evaluate(()=> (window as any).snapProofFixtureBootstrapped===true),bootstrapErrors.join('\n')||'Actual template fixture did not initialize').toBe(true);
+  } finally { page.off('pageerror',captureBootstrapError); }
   if (!['#unavailable','#guided-capture','#guide-closeout','#finding-review'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }

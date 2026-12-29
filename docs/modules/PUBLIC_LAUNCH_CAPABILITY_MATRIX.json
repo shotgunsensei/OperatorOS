@@ -4637,7 +4637,7 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/customers/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 574,
+      "line": 584,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -4651,14 +4651,14 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/files/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1232,
+      "line": 1242,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "DELETE `${base}/findings/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 824,
+      "line": 834,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -4686,7 +4686,7 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/labor/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1033,
+      "line": 1043,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -4700,7 +4700,7 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/parts/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 975,
+      "line": 985,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -4728,7 +4728,7 @@
       "type": "apiRoute",
       "key": "DELETE `${base}/share-links/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1747,
+      "line": 1757,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7262,14 +7262,14 @@
       "type": "apiRoute",
       "key": "GET /v1/public/snapproofos/reports/:token",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1765,
+      "line": 1775,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/public/snapproofos/reports/:token/download",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1802,
+      "line": 1812,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7738,7 +7738,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/activity`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 439,
+      "line": 449,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7766,21 +7766,21 @@
       "type": "apiRoute",
       "key": "GET `${base}/billing`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 400,
+      "line": 410,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/branding/logo`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1496,
+      "line": 1506,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/branding`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1405,
+      "line": 1415,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -7990,7 +7990,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/customers/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 524,
+      "line": 534,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8011,7 +8011,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/customers`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 447,
+      "line": 457,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8095,7 +8095,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/exports/:id/download`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1666,
+      "line": 1676,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8116,14 +8116,14 @@
       "type": "apiRoute",
       "key": "GET `${base}/exports`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1660,
+      "line": 1670,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/files/:id/download`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1276,
+      "line": 1286,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8179,21 +8179,21 @@
       "type": "apiRoute",
       "key": "GET `${base}/jobs/:id/guide-readiness`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 690,
+      "line": 700,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/jobs/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 625,
+      "line": 635,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/jobs`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 591,
+      "line": 601,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8221,7 +8221,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/notes/:id/audio`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 907,
+      "line": 917,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8249,7 +8249,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/organization`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 394,
+      "line": 404,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8326,14 +8326,14 @@
       "type": "apiRoute",
       "key": "GET `${base}/reports/:id/exports`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1647,
+      "line": 1657,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/reports/:id/share-links`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1697,
+      "line": 1707,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8459,7 +8459,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/team`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 428,
+      "line": 438,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -8480,7 +8480,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/templates`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1321,
+      "line": 1331,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -13870,7 +13870,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/branding`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1414,
+      "line": 1424,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -13961,7 +13961,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/customers/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 544,
+      "line": 554,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -13975,14 +13975,14 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/files/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1209,
+      "line": 1219,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "PATCH `${base}/findings/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 806,
+      "line": 816,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -14010,7 +14010,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/jobs/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 717,
+      "line": 727,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -14024,7 +14024,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/labor/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1014,
+      "line": 1024,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -14045,7 +14045,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/parts/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 959,
+      "line": 969,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -14073,7 +14073,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/reports/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1573,
+      "line": 1583,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -14122,7 +14122,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/templates/:id`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1346,
+      "line": 1356,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17020,7 +17020,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/branding/logo`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1435,
+      "line": 1445,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17307,7 +17307,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/customers`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 474,
+      "line": 484,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17370,7 +17370,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/findings/:id/review-resolution`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 780,
+      "line": 790,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17468,56 +17468,56 @@
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/apply-template`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1359,
+      "line": 1369,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/files`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1049,
+      "line": 1059,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/findings`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 755,
+      "line": 765,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/guide-readiness`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 694,
+      "line": 704,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/labor`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 990,
+      "line": 1000,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/notes`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 841,
+      "line": 851,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs/:id/parts`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 942,
+      "line": 952,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/jobs`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 600,
+      "line": 610,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17650,7 +17650,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/:id/exports`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1600,
+      "line": 1610,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17664,7 +17664,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/:id/share-links`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1709,
+      "line": 1719,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17678,7 +17678,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/reports/generate`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1530,
+      "line": 1540,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -17832,7 +17832,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/templates`",
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 1328,
+      "line": 1338,
       "ownerCapabilityId": "module-snapproofos"
     },
     {
@@ -37534,7 +37534,7 @@
     },
     {
       "source": "apps/api/src/routes/snapproofos-phase32-routes.ts",
-      "line": 165,
+      "line": 175,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
