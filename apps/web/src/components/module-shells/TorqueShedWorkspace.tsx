@@ -349,21 +349,32 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     );
   }
 
+  // A dossier link pins one exact native vehicle. Never fall back to the first vehicle when the pin is unavailable.
+  const diagnosticVehiclePin = route.kind === 'diagnostic-new' ? searchParams.get('vehicle') : null;
+  const [pinnedVehicle,setPinnedVehicle] = useState<{scope:string;vehicle:TorqueShedVehicle}|null>(null);
+  const pinScope = JSON.stringify([creditScope,diagnosticVehiclePin]);
+  useEffect(()=>{let alive=true;setPinnedVehicle(null);if(diagnosticVehiclePin&&canWriteModule){void moduleShellApi.torqueshed.getVehicle(diagnosticVehiclePin).then(result=>{const vehicle=result.vehicle as TorqueShedVehicle;if(alive&&vehicle?.id===diagnosticVehiclePin&&(vehicle.ownerUserId===user?.id||canManageModule))setPinnedVehicle({scope:pinScope,vehicle});}).catch(()=>{});}return()=>{alive=false;};},[pinScope,diagnosticVehiclePin,canWriteModule,canManageModule,user?.id]);
+  const currentDiagnosticPinScope=useRef(pinScope);currentDiagnosticPinScope.current=pinScope;
+  const exactDiagnosticVehicle = pinnedVehicle?.scope===pinScope?pinnedVehicle.vehicle:null;
   function diagnosticForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWriteModule) return;
+    if (!canWriteModule || busy==='Diagnostic session') return;
     const form = event.currentTarget;
     const data = new FormData(form);
+    if(diagnosticVehiclePin && (exactDiagnosticVehicle?.id!==diagnosticVehiclePin||data.get('vehicleId')!==diagnosticVehiclePin)) return;
     void mutate(
       'Diagnostic session',
-      () =>
-        moduleShellApi.torqueshed.createDiagnostic({
+      async () => {
+        const created = await moduleShellApi.torqueshed.createDiagnostic({
           vehicleId: data.get('vehicleId'),
           title: data.get('title'),
           customerConcern: data.get('customerConcern'),
           symptoms: data.get('symptoms'),
           visibility: data.get('visibility'),
-        }),
+        });
+        if(created.vehicleId!==data.get('vehicleId')||!created.id) throw Error('Created session could not be confirmed. Check saved diagnostics before retrying.');
+        if(diagnosticVehiclePin && currentDiagnosticPinScope.current===pinScope)router.push(hrefFor(`/diagnostics/${encodeURIComponent(created.id)}`));
+      },
       form,
     );
   }
@@ -975,13 +986,13 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             <h2 style={{ margin: 0, color: semantic.text }}>Start diagnostic session</h2>
             <label style={label}>
               Vehicle
-              <select name="vehicleId" required defaultValue={selectedVehicleId} style={input}>
+              {diagnosticVehiclePin ? <>{exactDiagnosticVehicle ? <><input type="hidden" name="vehicleId" value={exactDiagnosticVehicle.id}/><strong>{exactDiagnosticVehicle.year} {exactDiagnosticVehicle.make} {exactDiagnosticVehicle.model}</strong></> : <p role="status">Exact vehicle unavailable or checking access. No other vehicle will be selected.</p>}</> : <select name="vehicleId" required defaultValue={selectedVehicleId} style={input}>
                 {vehicleOptions.map((row) => (
                   <option key={row.id} value={row.id}>
                     {row.name}
                   </option>
                 ))}
-              </select>
+              </select>}
             </label>
             <label style={label}>
               Title
@@ -1002,7 +1013,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
                 <option value="tenant">Team</option>
               </select>
             </label>
-            <button disabled={!canWriteModule || !vehicles.length} style={button}>
+            <button disabled={!canWriteModule || busy==='Diagnostic session' || (diagnosticVehiclePin?!exactDiagnosticVehicle:!vehicles.length)} style={button}>
               <Plus size={16} />
               Start session
             </button>
