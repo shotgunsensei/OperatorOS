@@ -542,7 +542,12 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
     if (visibility === 'internal' && !capabilities(request).canViewInternal) {
       return reply.code(403).send({ error: 'Internal-note access is required', code: 'PULSEDESK_INTERNAL_ACCESS_REQUIRED' });
     }
+    const knowledgeSchema=z.object({articleId:z.string().uuid(),articleVersion:z.number().int().positive().max(2147483646),title:z.string().min(2).max(200),outcome:z.enum(['applied','partially_applied','not_applicable','reviewed_only'])}).strict();
+    const knowledge=body.knowledgeSource===undefined?null:knowledgeSchema.safeParse(body.knowledgeSource);
+    if(knowledge&&(!knowledge.success||forcedVisibility!=='internal'||body.expectedVersion===undefined))throw new PulseDeskServiceDeskError('Choose an exact internal knowledge source','PULSEDESK_FIELD_INVALID','knowledgeSource');
+    const source=knowledge?.success?knowledge.data:null;
     const text = pulseDeskText(body.body, 'body', 10_000, { required: true, min: 2 })!;
+    if(source){const prefix=`Internal procedure: ${source.title} (version ${source.articleVersion})\nOutcome: ${source.outcome}\nObserved work: `;if(!text.startsWith(prefix)||!text.slice(prefix.length).trim())throw new PulseDeskServiceDeskError('The procedure note does not match its exact source','PULSEDESK_FIELD_INVALID','knowledgeSource');}
     const key = pulseDeskIdempotencyKey(request.headers['idempotency-key']);
     const { id } = request.params as { id: string };
     const tenantId = tenant(request);
@@ -559,13 +564,19 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
         if(existing){
           if(existing.visibility!=='internal'||existing.authorUserId!==actorId||existing.body!==text||existing.deletedAt)throw new PulseDeskServiceDeskError('Internal handoff key conflicts with existing work','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           const [event]=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${existing.id}`)).limit(1);
-          if(!event||event.metadata?.expectedVersion!==expectedVersion)throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          const priorSource=event?.metadata?.knowledgeSource as Record<string,unknown>|undefined;
+          if(!event||event.metadata?.expectedVersion!==expectedVersion||Boolean(priorSource)!==Boolean(source)||source&&(!priorSource||!Object.entries(source).every(([k,v])=>priorSource[k]===v)))throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           return {message:existing,duplicate:true,notification:null};
         }
         if(current.version!==expectedVersion)throw new PulseDeskServiceDeskError('Ticket changed; review current work before recording handoff','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+        if(source){
+          if(['resolved','closed'].includes(current.status))throw new PulseDeskServiceDeskError('Open work is required to record a procedure outcome','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          const [article]=await tx.select({id:pulsedeskKnowledgeArticles.id,title:pulsedeskKnowledgeArticles.title}).from(pulsedeskKnowledgeArticles).where(and(eq(pulsedeskKnowledgeArticles.tenantId,tenantId),eq(pulsedeskKnowledgeArticles.id,source.articleId),eq(pulsedeskKnowledgeArticles.version,source.articleVersion),eq(pulsedeskKnowledgeArticles.status,'published'),eq(pulsedeskKnowledgeArticles.visibility,'internal'),isNull(pulsedeskKnowledgeArticles.archivedAt))).limit(1).for('share');
+          if(!article||article.title!==source.title)throw new PulseDeskServiceDeskError('Internal procedure changed or unavailable; review current guidance','PULSEDESK_VERSION_CONFLICT','knowledgeSource',409);
+        }
         const [message]=await tx.insert(pulsedeskTicketMessages).values({id:randomUUID(),tenantId,ticketId:id,authorUserId:actorId,visibility:'internal',body:text,idempotencyKey:key}).returning();
-        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion}});
-        await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion}});
+        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion,...(source?{knowledgeSource:source}:{})}});
+        await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion,...(source?{knowledgeSource:source}:{})}});
         return {message,duplicate:false,notification:null};
       });
       return exact?reply.code(exact.duplicate?200:201).send(exact):notFound(reply,'ticket');
@@ -621,7 +632,7 @@ async function readOwnInternalHandoff(request:FastifyRequest,reply:FastifyReply)
   const [message]=await db.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.authorUserId,actor),eq(pulsedeskTicketMessages.visibility,'internal'),eq(pulsedeskTicketMessages.idempotencyKey,key),isNull(pulsedeskTicketMessages.deletedAt))).limit(1);
   if(!message)return notFound(reply,'internal handoff');
   const [event]=await db.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${message.id}`)).limit(1);
-  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion}:notFound(reply,'internal handoff');
+  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion,...(event.metadata.knowledgeSource?{knowledgeSource:event.metadata.knowledgeSource}:{})}:notFound(reply,'internal handoff');
  }catch(e){if(handleError(reply,e))return;throw e;}
 }
 
