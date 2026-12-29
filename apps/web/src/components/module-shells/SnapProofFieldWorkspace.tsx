@@ -948,6 +948,7 @@ function Capture({
   const fileInput=useRef<HTMLInputElement>(null),[draftJobId,setDraftJobId]=useState<string|undefined>();
   const stepKey=selectedStep?.key??'';
   useEffect(()=>{let active=true;setPins(null);
+    const [,templateId,templateVersion,steps]=JSON.parse(guideScope) as [unknown,unknown,number,CaptureStep[]];
     if(typeof templateId==='string'&&Number.isSafeInteger(templateVersion)&&templateVersion>=1&&steps.length&&steps.length<=40&&new Set(steps.map(x=>x.key)).size===steps.length)
       void Promise.all(steps.map(async step=>({templateId,templateVersion,stepKey:step.key,stepDigest:await captureStepDigest(step)}))).then(values=>{if(active&&currentGuide.current===guideScope)setPins({scope:guideScope,values});}).catch(()=>{});
     return()=>{active=false;};
