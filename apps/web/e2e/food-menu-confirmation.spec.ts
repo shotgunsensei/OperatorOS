@@ -113,3 +113,43 @@ test('390px copies a menu item as an independent reviewed draft',async({page})=>
  expect(item.modifierGroups[0].id).not.toBe('flavor');expect(item.modifierGroups[0].minimum).toBe(1);
  expect(item.modifierGroups[0].options[0].id).not.toBe('peach');
 });
+
+test('390px manager imports exact reviewed products across stations without copying identity or overwriting the destination',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const original={label:'Lunch menu',taxBasisPoints:800,effectiveAt:null,favoriteItemIds:['tea'],
+   items:[{id:'tea',name:'Iced tea',allergyNotes:'',variants:[{id:'cup',name:'Cup',priceCents:325}],modifierGroups:[]}]};
+ const sourceProduct={id:'source-taco',name:'Taco plate',allergyNotes:'Contains wheat',prepLane:'hot',quickPickBadge:{kind:'number',value:7},variants:[{id:'source-regular',name:'Regular',priceCents:650}],modifierGroups:[{id:'source-side',name:'Side',minimum:1,maximum:1,options:[{id:'source-beans',name:'Beans',cents:25}]}]};
+ const source={label:'Source menu',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['source-taco'],items:[{...original.items[0],id:'another-tea'},sourceProduct]};
+ const stamp='2026-12-18T07:00:00.000Z';let sourceId='source-1',sourceReads=0;
+ const writes:any[]=[];
+ await page.route('**/*',async route=>{
+  const req=route.request(),p=new URL(req.url()).pathname;
+  if(p==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main>'});
+  if(p.endsWith('/register/stations'))return route.fulfill({json:{stations:[{id:'fixture-station',label:'Destination truck'},{id:'source-station',label:'Source truck'}],nextCursor:null}});
+  if(p.endsWith('/stations/source-station/menus/active')){sourceReads++;return route.fulfill({json:{id:sourceId,stationId:'source-station',definition:source,effectiveAt:stamp,publishedAt:stamp,availability:[]}});}
+  if(!p.includes('/stations/fixture-station/menus/'))return route.abort();
+  if(p.endsWith('/active'))return route.fulfill({json:{id:'original-1',stationId:'fixture-station',definition:original,effectiveAt:stamp,publishedAt:stamp,availability:[]}});
+  if(p.endsWith('/modifier-review'))return route.fulfill({json:{draftId:p.split('/').at(-2),base:'original-1',digest:'a'.repeat(64),canPublishReviewed:true,changeCount:0,changes:[]}});
+  expect(req.method()).toBe('PUT');const definition=req.postDataJSON();writes.push(definition);
+  return route.fulfill({json:{id:p.split('/').at(-1),stationId:'fixture-station',definition,effectiveAt:stamp,publishedAt:stamp}});
+ });
+ await page.goto('https://menu-import.invalid/');await page.addScriptTag({content:fixture});
+ await page.getByRole('button',{name:'Edit station menu'}).click();
+ await page.getByRole('button',{name:'Import products from another station menu'}).click();
+ const desk=page.getByRole('region',{name:'Import reviewed products from another station'});
+ await desk.getByLabel('Source menu station').selectOption('source-station');
+ const load=desk.getByRole('button',{name:'Load published source menu'}),copy=desk.getByRole('button',{name:'Copy reviewed products into menu draft'});
+ await load.click();await expect(desk.getByRole('checkbox',{name:'Iced tea',exact:true})).toBeDisabled();
+ await desk.getByRole('checkbox',{name:'Taco plate',exact:true}).check();await expect(copy).toBeDisabled();
+ await desk.getByRole('checkbox',{name:/I reviewed all selected/}).check();sourceId='source-2';await copy.click();
+ await expect(desk.getByText(/published source menu changed/)).toBeVisible();expect(writes).toHaveLength(0);
+ await load.click();await desk.getByRole('checkbox',{name:'Taco plate',exact:true}).check();await desk.getByRole('checkbox',{name:/I reviewed all selected/}).check();await copy.click();
+ await expect(desk.getByText(/Reviewed source products copied/)).toBeVisible();expect(writes).toHaveLength(0);expect(sourceReads).toBe(4);
+ await page.getByRole('button',{name:'Publish menu',exact:true}).click();
+ await expect(page.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();expect(writes).toHaveLength(1);
+ const saved=writes[0],product=saved.items[1];expect(saved.taxBasisPoints).toBe(800);expect(saved.favoriteItemIds).toEqual(['tea']);expect(saved.items[0]).toEqual(original.items[0]);
+ expect(product.name).toBe(sourceProduct.name);expect(product.id).not.toBe(sourceProduct.id);expect(product.prepLane).toBe('hot');expect(product.allergyNotes).toBe('Contains wheat');expect(product.quickPickBadge).toBeUndefined();
+ expect(product.variants[0].priceCents).toBe(650);expect(product.variants[0].id).not.toBe(sourceProduct.variants[0].id);
+ expect(product.modifierGroups[0].id).not.toBe('source-side');expect(product.modifierGroups[0].options[0].cents).toBe(25);expect(product.modifierGroups[0].options[0].id).not.toBe('source-beans');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

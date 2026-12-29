@@ -9,6 +9,7 @@ import {copyFoodMenuItem} from './food-menu-copy';
 import FoodTruckComboBuilder from './FoodTruckComboBuilder';
 import FoodTruckQuickPickLayout from './FoodTruckQuickPickLayout';
 import FoodTruckMenuBatch,{applyFoodMenuBatch} from './FoodTruckMenuBatch';
+import FoodTruckStationMenuImport,{destinationMenuImportBasis} from './FoodTruckStationMenuImport';
 import {applyFoodQuickPick} from './food-quick-pick-layout';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
@@ -78,6 +79,8 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   const [pending,setPending]=useState<DraftCommand|null>(null);
   const [inspected,setInspected]=useState<DraftCommand|null>(null);
   const locked=useRef(false);
+  const importState=useRef({items,loading,busy,pending,inspected});
+  importState.current={items,loading,busy,pending,inspected};
   const focusCopy=useRef<string|null>(null);
   const itemNodes=useRef(new Map<string,HTMLDetailsElement>());
   useEffect(()=>{
@@ -210,6 +213,17 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
         setItems(current=>applyFoodQuickPick(current,item,expected,badge,owner));
         setError('');
       }}/>}
+      <FoodTruckStationMenuImport key={'station-menu-import:'+nonce} tenant={tenant} station={station} items={items} disabled={loading||busy||!!pending||!!inspected} apply={(source,basis)=>{
+        const current=importState.current;
+        if(locked.current||current.loading||current.busy||current.pending||current.inspected||destinationMenuImportBasis(current.items)!==basis||!source.length||current.items.length+source.length>60)return false;
+        const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
+        const seen=new Set(current.items.map(i=>normalize(i.name)));
+        if(source.some(i=>{const value=normalize(i.name);if(!value||seen.has(value))return true;seen.add(value);return false;}))return false;
+        const used=new Set(current.items.flatMap(i=>[i.id,...i.variants.map(v=>v.id),...i.groups.flatMap(g=>[g.id,...g.options.map(o=>o.id)])]));
+        const fresh=()=>{const value=id();if(used.has(value))throw Error('Duplicate generated menu identity.');used.add(value);return value;};
+        try{const copies=source.map(i=>({...copyFoodMenuItem(draft(i),fresh),name:i.name}));setItems([...current.items,...copies]);setError('');setStatus('Reviewed products imported into this draft only. Verify destination stock and recipes before publishing.');return true;}
+        catch{setError('Could not create independent menu product identities. Nothing was imported.');return false;}
+      }}/>
       <FoodTruckMenuBatch key={'menu-batch:'+nonce} items={items} disabled={loading||busy||!!pending||!!inspected} onApply={command=>{
         if(locked.current||loading||busy||pending||inspected)return false;
         try{const next=applyFoodMenuBatch(items,command,id);if(!next)return false;setItems(next);setError('');setStatus('Reviewed batch applied to the draft only. Publish the exact menu revision when ready.');return true;}
