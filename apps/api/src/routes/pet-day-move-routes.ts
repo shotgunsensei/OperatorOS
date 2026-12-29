@@ -1,3 +1,4 @@
+import {petWorkerHoursEvidence} from '../lib/industry/pet-worker-hours.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -34,7 +35,7 @@ function validateDates(p:Dates,now:number){
  if(!!p.packageId!==!!p.packageVersion)throw changed('Select an exact package with its current version, or choose uncredited visits.');
  const reassignment=!!p.replacementQualificationId,relocation=!!p.replacementRoomId;
  if(relocation!==!!p.sourceRoomId||relocation!==!!p.sourceRoomVersion||relocation!==!!p.replacementRoomVersion||relocation&&(p.sourceRoomId===p.replacementRoomId||p.from!==p.to||!!p.minutes||!!p.packageId||reassignment))throw changed('Choose two distinct exact managed rooms for one unchanged uncredited service day.');
- if(reassignment!==!!p.sourceQualificationId||reassignment!==!!p.replacementQualificationVersion||reassignment&&(p.sourceQualificationId===p.replacementQualificationId||p.from!==p.to||!!p.minutes||!!p.packageId))throw changed('Choose a different exact source and replacement qualification for one unchanged uncredited service day.');
+ if(reassignment!==!!p.sourceQualificationId||reassignment!==!!p.replacementQualificationVersion||reassignment&&(p.sourceQualificationId===p.replacementQualificationId||p.from!==p.to||!!p.packageId))throw changed('Choose different exact source and replacement qualifications for one uncredited service day.');
  if(!reassignment&&!relocation&&((p.from===p.to&&!p.minutes)||!isDefinitelyUpcomingPetClass({date:p.from},now)||!isDefinitelyUpcomingPetClass({date:p.to},now)||Math.abs(Date.parse(p.from)-Date.parse(p.to))>90*86400000))
   throw changed('Choose future dates at least two UTC dates ahead, within 90 days, with distinct dates or an explicit time adjustment.');
  try{if(normalizePetClassZone(p.timeZone)!==p.timeZone)throw Error();}catch{throw new Refusal(400,'Choose the exact canonical appointment calendar time zone, for example America/New_York.');}
@@ -42,7 +43,7 @@ function validateDates(p:Dates,now:number){
 async function calendar(tx:Tx,t:string,p:Dates){
  const target=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),isNull(items.deletedAt),
   sql`((${items.itemType} in ('industry_v1:service_booking','industry_v1:group_class') and ${items.data}->>'date'=${p.to} and ${items.status} in ('booked','arrived','completed','open')) or
-       (${items.itemType} in ('industry_v1:worker_time_off','industry_v1:pet_room','industry_v1:worker_qualification') and ${items.status} in ('active','available','qualified','revoked')) or
+       (${items.itemType} in ('industry_v1:worker_time_off','industry_v1:worker_availability','industry_v1:pet_room','industry_v1:pet_room_closure','industry_v1:worker_qualification') and ${items.status} in ('active','available','closed_for_booking','qualified','revoked')) or
        (${items.itemType} in ('industry_v1:private_class_staffing','industry_v1:private_class_staffing_release')))`)).limit(1001).for('share');
  if(target.length>1000)throw changed('Destination planning evidence exceeds the bounded day desk; review individual appointments.');
  return hash(target.sort((a,b)=>a.id.localeCompare(b.id)).map(stable));
@@ -90,6 +91,7 @@ async function evidence(tx:Tx,a:Actor,r:Row,p:Dates,now:number,calendarDigest:st
   targetUtc=resolvePetOccurrence(p.to,targetStartTime,p.timeZone,duration+targetTurnaround).startsAtUtc;}
  catch{throw changed('Source or destination local slot is skipped, repeated, or crosses a clock change.');}
  if(Date.parse(sourceUtc)<=now||Date.parse(targetUtc)<=now)throw changed();
+ if(replacement&&p.minutes){const hours=await petWorkerHoursEvidence(tx,a.tenantId,String(replacement.data.workerId),{date:p.to,startTime:targetStartTime,duration});if(hours.state!=='within')throw changed('A shifted replacement requires current recorded working hours covering the exact new service interval.');}
  const workerData:Data=replacement?{workerQualificationId:replacement.id,staff:replacement.title}:{};
  const roomData:Data=targetRoom?{roomId:targetRoom.id,location:String(targetRoom.data.roomLabel)}:{};
  const next=petContract.service_booking.parse({...r.data,date:p.to,startTime:targetStartTime,...workerData,...roomData});

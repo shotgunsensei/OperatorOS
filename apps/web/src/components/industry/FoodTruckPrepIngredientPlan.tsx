@@ -30,7 +30,7 @@ function validPlan(result:FoodPrepIngredientPlan,station:string,menu:string,line
   return (result.status==='balance_unknown')===result.ingredients.some(i=>i.onHand===null);
 }
 
-export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview,onCountReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void;onCountReview?:(ingredients:FoodPrepIngredientPlan['ingredients'])=>void}){
+export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview,onCountReview,onReorderReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void;onCountReview?:(ingredients:FoodPrepIngredientPlan['ingredients'])=>void;onReorderReview?:(ingredient:FoodPrepIngredientPlan['ingredients'][number])=>void}){
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null),[pick,setPick]=useState(''),[amount,setAmount]=useState('');
   const [lines,setLines]=useState<FoodPrepPlanLine[]>([]),[result,setResult]=useState<FoodPrepIngredientPlan|null>(null);
   const [chosen,setChosen]=useState<string[]>([]),[noOptions,setNoOptions]=useState(false);
@@ -104,6 +104,8 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onA
         {result.ingredients.map(item=><article key={item.ingredientId} style={panel}>
           <strong>{item.name}</strong><span>Need {item.required} {item.unit}</span><span>Recorded balance {item.onHand===null?'unknown':item.onHand+' '+item.unit}</span>
           {item.shortage===null?<span>Shortage unknown · physical count needed</span>:item.shortage>0?<strong>Recorded shortfall {item.shortage} {item.unit}</strong>:<span>No shortfall on recorded balance</span>}
+          {onReorderReview&&item.shortage!==null&&item.shortage>0&&<button type="button" style={button} disabled={disabled||busy}
+            onClick={()=>{if(getActiveTenantId()===tenant)onReorderReview(item);}}>Review replenishment for {item.name}</button>}
           {onCountReview&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onCountReview([item]);}}>Physically recount {item.name}</button>}
           {onCountReview&&<label><input type="checkbox" checked={countSelection.includes(item.ingredientId)}
             disabled={disabled||busy||(!countSelection.includes(item.ingredientId)&&countSelection.length>=12)}

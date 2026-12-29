@@ -816,7 +816,15 @@ test('route contract compiles stored profile knowledge and keeps simulation outs
   assert.match(route, /callcommand_agent_knowledge/);
   assert.match(route, /reconcileCallCommandTerminalUsage/);
   assert.match(route, /operator_session_end/);
-  assert.match(route, /<Record maxLength="120"/);
+  const twiml = readFileSync(new URL('../src/lib/callcommand-phase35.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(route, /<Record(?:\s|\/?>)/);
+  assert.match(twiml, /<Record maxLength="180" playBeep="true" recordingStatusCallback="\$\{xml\(input\.recordingCallback\)\}"/);
+  assert.match(twiml, /input\.voicemailAllowed\s*===\s*true\s*&&\s*input\.recordingCallback/);
+  assert.match(twiml, /input\.voicemailAllowed\s*!==\s*true\s*\|\|\s*!input\.recordingCallback/);
+  assert.match(route, /!legacyVoicemailPermitted\(channel,call\)\s*\|\|\s*duplicate/);
+  assert.match(route, /eventId:`\$\{sid\}:voicemail-authorized`/);
+  assert.match(route, /recordingCallback:recording,voicemailAllowed:true/);
+  assert.match(route, /!issued\s*\|\|\s*!legacyVoicemailPermitted\(saved,saved\)/);
   assert.match(route, /<Dial answerOnBridge="true">/);
   assert.match(route, /<Enqueue>/);
   const simulation = route.slice(route.indexOf("app.post(`${base}/simulate`"), route.indexOf("app.post(`${base}/switchboard/sessions/:id/end`"));
@@ -934,6 +942,31 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   assert.equal((await req('GET',base)).json().lines.find((line:Row)=>line.id===channelId).enabled,true);
 
   assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,404);
+
+  const rotationEnrollment={requestId:randomUUID(),associations:[
+    {name:'Rotation fixture A',email:'rotate-a@example.invalid',company:'Rotation Fixture',code:'041637',expectedRevision:0},
+    {name:'Rotation fixture B',email:'rotate-b@example.invalid',company:'Rotation Fixture',code:'094825',expectedRevision:0}]};
+  const rotationEnrolled=await req('POST',enrollmentBase,rotationEnrollment);assert.equal(rotationEnrolled.statusCode,201,rotationEnrolled.body);
+  const priorRotation=rotationEnrolled.json().associations as Row[];
+  const rotationPath=base+'/associations/rotate-batch';
+  const rotationCommand={requestId:randomUUID(),confirmed:true,associations:priorRotation.map((a,i)=>({id:a.id,expectedRevision:a.revision,code:['028461','075923'][i]}))};
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],code:'028461'}]})).statusCode,400);
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],code:'041637'}]})).statusCode,409);
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],expectedRevision:2}]})).statusCode,409);
+  for(const a of priorRotation){const unchanged=(await db.execute(sql`SELECT version,data->>'codeDigest' AS digest FROM module_workflow_items WHERE tenant_id=${t} AND id=${a.id}`)).rows[0];assert.equal(unchanged.version,1);assert.equal(unchanged.digest,securityCodeDigest(t,rotationEnrollment.associations.find(i=>i.email===a.email)!.code));}
+  const rotationRace=await Promise.all([req('POST',rotationPath,rotationCommand),req('POST',rotationPath,rotationCommand)]);assert.deepEqual(rotationRace.map(r=>r.statusCode).sort(),[200,409]);
+  const rotatedGroup=rotationRace.find(r=>r.statusCode===200)!;
+  assert.ok(rotatedGroup.json().associations.every((a:Row)=>a.status==='active'&&a.revision===2));assert.doesNotMatch(rotatedGroup.body,/"028461"|"075923"|codeDigest/);
+  const rotationReceipt=await req('GET',rotationPath+'/'+rotationCommand.requestId);assert.equal(rotationReceipt.statusCode,200);assert.deepEqual(rotationReceipt.json(),rotatedGroup.json());
+  assert.equal((await req('GET',rotationPath+'/'+rotationCommand.requestId,undefined,ownerB)).statusCode,404);
+  for(const [i,a] of priorRotation.entries()){
+    const actual=(await db.execute(sql`SELECT version,data FROM module_workflow_items WHERE tenant_id=${t} AND id=${a.id}`)).rows[0];
+    assert.equal(actual.version,2);assert.equal((actual.data as Row).codeDigest,securityCodeDigest(t,rotationCommand.associations[i].code));assert.notEqual((actual.data as Row).codeDigest,securityCodeDigest(t,rotationEnrollment.associations.find(entry=>entry.email===a.email)!.code));assert.equal((actual.data as Row).email,a.email);assert.equal((actual.data as Row).company,a.company);
+    assert.doesNotMatch(JSON.stringify(actual.data),/"028461"|"075923"/);
+  }
+  const cleanRotation={requestId:randomUUID(),expectedActiveCount:(await req('GET',base)).json().associations.filter((a:Row)=>a.status==='active').length,confirmed:true,selections:rotatedGroup.json().associations.map((a:Row)=>({id:a.id,expectedRevision:a.revision}))};
+  assert.equal((await req('POST',revokeBatchPath,cleanRotation)).statusCode,200);assert.equal((await req('GET',rotationPath+'/'+rotationCommand.requestId)).statusCode,404);
+
   const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974|037492|079183|054123/);
 });
 

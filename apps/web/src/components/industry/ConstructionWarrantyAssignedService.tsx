@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionTriageDispatch} from './ConstructionTriageDispatch';
 import {ConstructionWarrantyParts} from './ConstructionWarrantyParts';
 import {ConstructionWarrantyProofReturn} from './ConstructionWarrantyProofReturn';
 
@@ -94,8 +95,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [team,setTeam]=useState<Team[]>([]);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
-  const [nativeWorking,setWorking]=useState(false),[compoundPending,setCompoundPending]=useState(false),[proofReturnPending,setProofReturnPending]=useState(false);
-  const working=nativeWorking||compoundPending||proofReturnPending;
+  const [nativeWorking,setWorking]=useState(false),[compoundPending,setCompoundPending]=useState(false),[proofReturnPending,setProofReturnPending]=useState(false),[triagePending,setTriagePending]=useState(false);
+  const working=nativeWorking||compoundPending||proofReturnPending||triagePending;
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const [unverifiedProof,setUnverifiedProof]=useState<{visit:Visit;attempt:ServiceUpdate}>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
@@ -362,6 +363,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
     {canManage&&claimVersion!==undefined&&<ConstructionWarrantyServiceHistory key={tenantId+':'+projectId+':'+claimId+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} disabled={working||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance}/> }
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
+    {canWrite&&canManage&&team.length>0&&visits?.length===0&&claimStatus==='reported'&&claimVersion!==undefined&&<ConstructionTriageDispatch tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} team={team} disabled={nativeWorking||compoundPending||proofReturnPending} onPending={setTriagePending} onSaved={id=>{setMessage('Confirmed native technician visit '+id+' and scheduled callback from exact triage. No message sent or coverage decision.');const c=ctrl.current;if(c)void api<{visits:Visit[]}>(base,{signal:c.signal}).then(result=>{if(ctrl.current===c&&!c.signal.aborted)setVisits(result.visits);}).catch(()=>{if(ctrl.current===c&&!c.signal.aborted){setVisits(undefined);setError('Linked dispatch confirmed. Reopen this claim to see the actual visit before another action.');}});onResolved?.();}}/>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
     {focusVisitId&&visits&&!visits.some(v=>v.id===focusVisitId)&&<p>Exact assigned visit is no longer visible. Refresh your assigned work before another action.</p>}
@@ -375,6 +377,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         <h5>{replaced?'Replaced before arrival':statuses[visit.status]??visit.status}</h5>
         <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
         {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
+        {visit.data.triageCompletionId&&<p><strong>Native first visit assigned from completed internal callback triage.</strong> Coverage remains separate.</p>}
         {visit.data.preparedPartsReviewId&&<p><strong>Independently reviewed internal parts preparation:</strong> {String(visit.data.preparedPartsSummary||'No additional parts listed after documented count correction.')}</p>}
         {visit.data.dispatchAcknowledgedAt&&<p><strong>Technician acknowledged dispatch</strong> {stamp(visit.data.dispatchAcknowledgedAt)}. Arrival is separate.</p>}
         {canWrite&&visit.canAcknowledgeDispatch&&<button type="button" style={buttonStyles.primary} disabled={working} onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'acknowledge_dispatch',expectedVersion:visit.version}),'Acknowledged current dispatch instructions. No arrival recorded.',undefined,undefined,visit)}>Acknowledge my dispatch instructions</button>}

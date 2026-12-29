@@ -95,6 +95,56 @@ export async function securityEnrollmentReceipt(tenant:string,actor:string,reque
     return {requestId,associations};
   });
 }
+const rotationKind='security_confirmation_rotation_batch_v1';
+export function parseSecurityRotation(raw:unknown){
+  if(!exact(raw,['requestId','confirmed','associations'])||!securityUuid(raw.requestId)||raw.confirmed!==true||!Array.isArray(raw.associations)||raw.associations.length<2||raw.associations.length>12)return null;
+  const associations:{id:string;expectedRevision:number;code:string}[]=[];
+  for(const value of raw.associations){
+    if(!exact(value,['id','expectedRevision','code'])||!securityUuid(value.id)||typeof value.expectedRevision!=='number'||!Number.isSafeInteger(value.expectedRevision)||value.expectedRevision<1||value.expectedRevision>=2147483647||typeof value.code!=='string'||!/^\d{6}$/.test(value.code))return null;
+    const id=value.id.toLowerCase(),expectedRevision=value.expectedRevision,code=value.code;
+    if(associations.some(a=>a.id===id||a.code===code))return null;
+    associations.push({id,expectedRevision,code});
+  }
+  return {requestId:raw.requestId,associations};
+}
+export async function rotateSecurityAssociations(tenant:string,actor:string,input:NonNullable<ReturnType<typeof parseSecurityRotation>>){
+  const candidates=input.associations.map(({code,...identity})=>({...identity,codeDigest:securityCodeDigest(tenant,code)}));
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    if(await one(tx,tenant,rotationKind,'requestId',input.requestId))return null;
+    const bound=500;
+    const rows=await tx.select().from(items).where(and(...scope(tenant,assocKind))).limit(bound+1);
+    if(rows.length>bound||candidates.some(candidate=>rows.some(row=>row.status==='active'&&row.data.codeDigest===candidate.codeDigest)))return null;
+    const reviewed=candidates.map(candidate=>({candidate,prior:rows.find(row=>row.id===candidate.id&&row.version===candidate.expectedRevision&&row.status==='active')}));
+    if(reviewed.some(({prior})=>!prior||!text(prior.data.name,120)||!email(prior.data.email)||!text(prior.data.company,160)||typeof prior.data.codeDigest!=='string'))return null;
+    const saved:Item[]=[];
+    for(const {candidate,prior} of reviewed){
+      if(!prior)throw Error('Exact active association unavailable.');
+      const [row]=await tx.update(items).set({data:{...prior.data,codeDigest:candidate.codeDigest},version:prior.version+1,updatedAt:new Date()})
+        .where(and(...scope(tenant,assocKind),eq(items.id,prior.id),eq(items.version,prior.version),eq(items.status,'active'))).returning();
+      if(!row)throw Error('Exact caller code rotation incomplete.');saved.push(row);
+    }
+    await tx.insert(activityFeed).values(saved.map(a=>({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_saved',entityType:assocKind,entityId:a.id,metadata:{revision:a.version,rotation:true}})));
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:rotationKind,status:'recorded',title:'Reviewed caller code rotation receipt',data:{requestId:input.requestId,refsJson:JSON.stringify(saved.map(a=>({id:a.id,revision:a.version})))}});
+    return {requestId:input.requestId,associations:saved.map(publicAssociation)};
+  });
+}
+export async function securityRotationReceipt(tenant:string,actor:string,requestId:string){
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    const row=await one(tx,tenant,rotationKind,'requestId',requestId);
+    if(!row||row.createdByUserId!==actor||typeof row.data.refsJson!=='string')return null;
+    let refs:unknown;try{refs=JSON.parse(row.data.refsJson);}catch{return null;}
+    if(!Array.isArray(refs)||refs.length<2||refs.length>12)return null;
+    const associations:ReturnType<typeof publicAssociation>[]=[];
+    for(const ref of refs){
+      if(!ref||typeof ref!=='object'||!securityUuid(ref.id)||!Number.isSafeInteger(ref.revision)||associations.some(a=>a.id===ref.id))return null;
+      const [found]=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.id,ref.id),eq(items.version,Number(ref.revision)),eq(items.status,'active'))).limit(1);
+      if(!found)return null;associations.push(publicAssociation(found));
+    }
+    return {requestId,associations};
+  });
+}
 export async function revokeSecurityAssociation(tenant:string,actor:string,id:string,revision:number){return db.transaction(async tx=>{await lock(tx,tenant);
   const [row]=await tx.update(items).set({status:'revoked',data:sql`${items.data}-'codeDigest'`,version:revision+1,updatedAt:new Date()}).where(and(...scope(tenant,assocKind),eq(items.id,id),eq(items.version,revision),eq(items.status,'active'))).returning();
   if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);

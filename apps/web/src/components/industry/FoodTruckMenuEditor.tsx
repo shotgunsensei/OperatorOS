@@ -266,6 +266,17 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
         </div>)}
         <div><button type="button" style={btn} disabled={item.variants.length>=10}
           onClick={()=>change(item.id,x=>({...x,variants:[...x.variants,newVariant()]}))}>Add variant</button></div>
+        {item.variants.length<10&&<SizeVariantPlanner item={item} apply={(expected,planned)=>{
+          if(locked.current||loading||busy||pending||inspected)return false;
+          const latest=items.find(row=>row.id===item.id);
+          if(!latest||JSON.stringify(latest.variants)!==expected||latest.variants.length+planned.length>10)return false;
+          const existing=new Set(items.flatMap(row=>[row.id,...row.variants.map(v=>v.id),...row.groups.flatMap(g=>[g.id,...g.options.map(o=>o.id)])]));
+          const created=planned.map(v=>({...v,id:id()}));
+          if(created.some(v=>existing.has(v.id))||new Set(created.map(v=>v.id)).size!==created.length)return false;
+          setItems(current=>current.map(row=>row.id===item.id&&JSON.stringify(row.variants)===expected?{...row,variants:[...row.variants,...created]}:row));
+          setStatus('Reviewed size variants added to the menu draft. Publish the new edition and review each new variant recipe separately.');
+          setError('');return true;
+        }}/>}
         {item.groups.map(g=><GroupEditor key={g.id} group={g}
           update={value=>change(item.id,x=>({...x,groups:x.groups.map(y=>y.id===g.id?value:y)}))}
           remove={()=>change(item.id,x=>({...x,groups:x.groups.filter(y=>y.id!==g.id)}))}/>)}
@@ -301,6 +312,40 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   </form>;
 }
 
+function SizeVariantPlanner({item,apply}:{item:Item;apply:(basis:string,planned:Omit<Variant,'id'>[])=>boolean}){
+ const [baseId,setBaseId]=useState(''),[drafts,setDrafts]=useState<{name:string;difference:string}[]>([{name:'',difference:''}]),[reviewed,setReviewed]=useState(''),[notice,setNotice]=useState('');
+ const base=item.variants.find(v=>v.id===baseId),baseCents=base?asCents(base.price):NaN;
+ const existing=new Set(item.variants.map(v=>v.name.trim().normalize('NFKC').toLocaleLowerCase()));
+ const planned=drafts.map(row=>{
+   const raw=row.difference.trim(),negative=raw.startsWith('-'),delta=asCents(raw.replace(/^[-+]/,''));
+   const price=baseCents+(negative?-delta:delta),name=row.name.trim();
+   return {name,price,valid:!!name&&name.length<=100&&Number.isSafeInteger(price)&&price>=1&&price<=999999999};
+ });
+ const normalized=planned.map(v=>v.name.normalize('NFKC').toLocaleLowerCase());
+ const valid=!!base&&planned.every(v=>v.valid)&&new Set(normalized).size===normalized.length&&normalized.every(n=>!existing.has(n))&&planned.length+item.variants.length<=10;
+ const reviewBasis=JSON.stringify({variants:item.variants,baseId,drafts});
+ const isReviewed=reviewed===reviewBasis;
+ const edit=(index:number,key:'name'|'difference',value:string)=>{setDrafts(old=>old.map((row,i)=>i===index?{...row,[key]:value}:row));setReviewed('');setNotice('');};
+ return <details><summary>Plan size variants from a base price</summary><section aria-label={'Plan size variants for '+(item.name||'item')} style={panel}>
+   <p>Choose an existing draft size, enter the new names and exact price differences. Negative differences are allowed if the resulting price remains positive. Existing items, prices, modifiers and recipes stay unchanged.</p>
+   <label>Base variant price<select style={input} value={baseId} onChange={e=>{setBaseId(e.target.value);setReviewed('');setNotice('');}}>
+    <option value="">Choose base variant</option>{item.variants.map(v=><option key={v.id} value={v.id}>{v.name} · $ {v.price||'not entered'}</option>)}</select></label>
+   {drafts.map((row,i)=><div key={i} style={panel}><label>New size name {i+1}<input style={input} maxLength={100} value={row.name} onChange={e=>edit(i,'name',e.target.value)}/></label>
+    <label>Price difference from base (dollars) {i+1}<input style={input} inputMode="decimal" maxLength={11} placeholder="e.g. 1.50 or -0.50" value={row.difference} onChange={e=>edit(i,'difference',e.target.value)}/></label>
+    {planned[i].valid&&<strong>Draft price: ${asCurrency(planned[i].price)}</strong>}
+    {drafts.length>1&&<button type="button" style={btn} onClick={()=>{setDrafts(old=>old.filter((_,index)=>index!==i));setReviewed('');}}>Remove size plan {i+1}</button>}
+   </div>)}
+   <button type="button" style={btn} disabled={drafts.length+item.variants.length>=10} onClick={()=>{setDrafts(old=>[...old,{name:'',difference:''}]);setReviewed('');}}>Add another size plan</button>
+   {!valid&&<p>Choose a valid base price and distinct new size names with positive supported resulting prices.</p>}
+   <label><input type="checkbox" checked={isReviewed} disabled={!valid} onChange={e=>setReviewed(e.target.checked?reviewBasis:'')}/> I reviewed the new size names and prices.</label>
+   <button type="button" style={btn} disabled={!valid||!isReviewed} onClick={()=>{
+     if(valid&&isReviewed&&apply(JSON.stringify(item.variants),planned.map(v=>({name:v.name,price:asCurrency(v.price)})))){
+       setDrafts([{name:'',difference:''}]);setReviewed('');setNotice('New variants staged. Publish the menu edition when ready.');
+     }else setNotice('The menu draft changed. Review the sizes again.');
+   }}>Add reviewed size variants to draft</button>
+   {notice&&<p role="status">{notice}</p>}
+ </section></details>;
+}
 function QuickPickEditor({item,all,change}:{item:Item;all:Item[];change:(badge?:FoodQuickPickBadge)=>void}){
   const free=(kind:'letter'|'number')=>{
     const taken=new Set(all.filter(other=>other.id!==item.id&&other.badge?.kind===kind).map(other=>other.badge!.value));

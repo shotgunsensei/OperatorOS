@@ -717,6 +717,7 @@ type ReceivingCommand={requestId:string;previousId:string|null;sourceSha256:stri
  {action:'plan';expectedOn:string;location:string;lines:ReceivingLine[];confirmedInternalPlan:true}|
  {action:'revise_date';expectedOn:string;reason:string}|
  {action:'receive';receivedOn:string;reference:string;lines:{index:number;accepted:number;rejected:number;note:string}[];confirmedPhysicalReceipt:true}|
+ {action:'correct_receipt';receiptId:string;countedOn:string;reference:string;reason:string;lines:{index:number;accepted:number;rejected:number;note:string}[];confirmedPhysicalRecount:true}|
  {action:'withdraw';reason:string});
 type ReceivingFact={projectId:string;estimateId:string;commitmentId:string;actorId:string;command:ReceivingCommand};
 const receiveRows=(s:Scope,id:string)=>and(base(s),eq(items.itemType,receivingType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'commitmentId'=${id}`);
@@ -729,10 +730,18 @@ const receivingDate=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-
 function boundedText(v:unknown,min:number,max:number):v is string{return typeof v==='string'&&v.trim().length>=min&&v.length<=max;}
 function receivingState(chain:{id:string;at:string;fact:ReceivingFact}[]){
  let plan:Extract<ReceivingCommand,{action:'plan'}>|undefined,expectedOn='',withdrawn=false,lines:(ReceivingLine&{accepted:number;rejected:number})[]=[];const refs=new Set<string>();
- for(const e of chain){const c=e.fact.command;if(withdrawn||!c||!(/^[a-f0-9]{64}$/.test(c.sourceSha256)))throw blocked('The receiving history is inconsistent.');
+ for(const [position,e] of chain.entries()){const c=e.fact.command;if(withdrawn||!c||!(/^[a-f0-9]{64}$/.test(c.sourceSha256)))throw blocked('The receiving history is inconsistent.');
   if(c.action==='plan'){
    if(plan||c.confirmedInternalPlan!==true||!receivingDate(c.expectedOn)||!boundedText(c.location,2,200)||!Array.isArray(c.lines)||!c.lines.length||c.lines.length>12||c.lines.some(l=>!boundedText(l.label,2,140)||!boundedText(l.unit,1,40)||!Number.isSafeInteger(l.expected)||l.expected<1||l.expected>100000)||new Set(c.lines.map(l=>normalize(l.label)+'|'+normalize(l.unit))).size!==c.lines.length)throw blocked('Invalid receiving plan.');
    plan=c;expectedOn=c.expectedOn;lines=c.lines.map(l=>({...l,accepted:0,rejected:0}));
+  }else if(c.action==='correct_receipt'){
+   const original=chain[position-1],prior=original?.fact.command,key=normalize(c.reference);
+   if(!plan||!original||prior?.action!=='receive'||original.id!==c.receiptId||original.fact.actorId===e.fact.actorId||c.confirmedPhysicalRecount!==true||!receivingDate(c.countedOn)||c.countedOn<prior.receivedOn||c.countedOn>e.at.slice(0,10)||!boundedText(c.reference,3,160)||refs.has(key)||!boundedText(c.reason,6,300)||!Array.isArray(c.lines)||c.lines.length!==prior.lines.length||new Set(c.lines.map(l=>l.index)).size!==c.lines.length)throw blocked('A distinct manager must record the actual recount of the exact latest shipment.');
+   let changed=false;
+   for(const l of c.lines){const old=prior.lines.find(x=>x.index===l.index),target=lines[l.index];if(!Number.isInteger(l.index)||!old||!target||!Number.isSafeInteger(l.accepted)||!Number.isSafeInteger(l.rejected)||l.accepted<0||l.rejected<0||l.accepted+l.rejected>target.expected-(target.accepted-old.accepted)||!boundedText(l.note,l.rejected?6:0,300))throw blocked('Recount each exact shipment line within its remaining planned quantity.');
+    target.accepted+=l.accepted-old.accepted;target.rejected+=l.rejected-old.rejected;changed ||= l.accepted!==old.accepted||l.rejected!==old.rejected;
+   }
+   if(!changed)throw blocked('No physical quantity difference was recorded.');refs.add(key);
   }else if(!plan||lines.every(l=>l.accepted===l.expected))throw blocked('Receiving work is already complete.');
   else if(c.action==='revise_date'){if(!receivingDate(c.expectedOn)||c.expectedOn===expectedOn||!boundedText(c.reason,6,300))throw blocked('Invalid expected date revision.');expectedOn=c.expectedOn;}
   else if(c.action==='receive'){
@@ -753,13 +762,13 @@ async function receivingContext(tx:Tx,s:Scope,id:string){
  const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(r=>r.fact.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('The saved receiving sequence is invalid.');chain.push(next[0]);}
  if(new Set(chain.map(e=>e.fact.command.requestId)).size!==chain.length)throw blocked('Receiving request duplicated.');
  const state=receivingState(chain),active=!!state.plan&&!state.withdrawn&&!state.complete;
- return {chain,state,sourceSha256,released,commitmentTitle:commitment.title,recordedOn:field(commitment,'occurredOn'),canPlan:!state.plan&&!released,canReceive:active,canRevise:active&&!released,canWithdraw:active};
+ return {chain,state,sourceSha256,released,commitmentTitle:commitment.title,recordedOn:field(commitment,'occurredOn'),canPlan:!state.plan&&!released,canReceive:active,canRevise:active&&!released,canWithdraw:active,canCorrect:!!state.plan&&!state.withdrawn&&chain.at(-1)?.fact.command.action==='receive'&&chain.at(-1)?.fact.actorId!==s.actorId};
 }
-function receivingView(s:Scope,id:string,b:Awaited<ReturnType<typeof receivingContext>>){const {state}=b;return {projectId:s.projectId,estimateId:s.estimateId,commitmentId:id,sourceSha256:b.sourceSha256,commitmentTitle:b.commitmentTitle,recordedOn:b.recordedOn,released:b.released,canPlan:b.canPlan,canReceive:b.canReceive,canRevise:b.canRevise,canWithdraw:b.canWithdraw,expectedOn:state.expectedOn,location:state.plan?.location??'',complete:state.complete,withdrawn:state.withdrawn,lines:state.lines,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.actorId,command:{...e.fact.command,requestId:e.fact.actorId===s.actorId?e.fact.command.requestId:null}}))};}
+function receivingView(s:Scope,id:string,b:Awaited<ReturnType<typeof receivingContext>>){const {state}=b;return {projectId:s.projectId,estimateId:s.estimateId,commitmentId:id,sourceSha256:b.sourceSha256,commitmentTitle:b.commitmentTitle,recordedOn:b.recordedOn,released:b.released,canPlan:b.canPlan,canReceive:b.canReceive,canRevise:b.canRevise,canWithdraw:b.canWithdraw,canCorrect:b.canCorrect,expectedOn:state.expectedOn,location:state.plan?.location??'',complete:state.complete,withdrawn:state.withdrawn,lines:state.lines,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.actorId,command:{...e.fact.command,requestId:e.fact.actorId===s.actorId?e.fact.command.requestId:null}}))};}
 export function readTradeReceiving(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return receivingView(s,id,await receivingContext(tx,s,id));});}
 export function writeTradeReceiving(s:Scope,id:string,c:ReceivingCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await receivingContext(tx,s,id),prior=b.chain.find(e=>e.fact.command.requestId===c.requestId);
  if(prior){if(prior.fact.actorId!==s.actorId||digest(prior.fact.command)!==digest(c))throw blocked('Original receiving request differs.');return receivingView(s,id,b);}
- if(c.previousId!==(b.chain.at(-1)?.id??null)||c.sourceSha256!==b.sourceSha256||b.chain.length>=80||!(c.action==='plan'?b.canPlan:c.action==='receive'?b.canReceive:c.action==='revise_date'?b.canRevise:b.canWithdraw))throw blocked('The exact current receiving work changed. Reload before continuing.');
+ if(c.previousId!==(b.chain.at(-1)?.id??null)||c.sourceSha256!==b.sourceSha256||b.chain.length>=80||!(c.action==='plan'?b.canPlan:c.action==='receive'?b.canReceive:c.action==='revise_date'?b.canRevise:c.action==='correct_receipt'?b.canCorrect:b.canWithdraw))throw blocked('The exact current receiving work changed. Reload before continuing.');
  if(c.action==='plan'&&c.expectedOn<new Date().toISOString().slice(0,10)||c.action==='revise_date'&&c.expectedOn<new Date().toISOString().slice(0,10))throw blocked('Expected internal receiving date must be today or later.');
  if(c.action==='receive'&&c.receivedOn<b.recordedOn)throw blocked('The actual receiving date precedes this documented commitment.');
  const fact:ReceivingFact={...scopes(s),commitmentId:id,actorId:s.actorId,command:c};receivingState([...b.chain,{id:'preview',at:new Date().toISOString(),fact}]);

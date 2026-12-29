@@ -10,7 +10,7 @@ import PosSaleBatch from './PosSaleBatch';
 import PosMappedBatchDesk from './PosMappedBatchDesk';
 import PosExceptionDisposition from './PosExceptionDisposition';
 import PosExceptionBatch from './PosExceptionBatch';
-import PosUnknownResolution from './PosUnknownResolution';
+import PosUnknownResolution,{PosUnknownResolutionBatch} from './PosUnknownResolution';
 import PosHeaderMapping from './PosHeaderMapping';
 import type {PosHeaderMap} from './pos-header-mapping';
 import {CONSIGNMENT_MAPPED_POS_MAPPING,decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
@@ -29,6 +29,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   return <div style={box}>
     <PosSourceReplacement source={source} sources={ops.records} canEdit={canEdit&&!superseded} onSuperseded={()=>setSuperseded(true)} onOpen={id=>{const el=document.getElementById('pos-source-'+id);if(el instanceof HTMLDetailsElement){el.open=true;el.scrollIntoView({block:'start'});el.querySelector('summary')?.focus();}}}/>
     <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit&&!superseded}/>
+    {parsed.lines.filter(l=>l.reason==='missing_sku'&&l.basis===0).length>=2&&<PosUnknownResolutionBatch key={'unknown-batch:'+source.id+':'+source.version} source={source} ops={ops} rows={parsed.lines.filter(l=>l.reason==='missing_sku'&&l.basis===0).map(l=>l.line)} canEdit={canEdit&&!superseded}/>}
     {parsed.lines.some(l=>['invalid','conflict','duplicate'].includes(l.flag))&&<PosExceptionBatch key={source.id+':'+source.version} source={source} canEdit={canEdit&&!superseded}/>}
     {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?<PosMappedBatchDesk key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>:<>
       <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>

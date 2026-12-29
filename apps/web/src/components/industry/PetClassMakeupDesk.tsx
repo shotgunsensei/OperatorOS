@@ -3,6 +3,7 @@
 import {useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import {PetMakeupCohort} from './PetMakeupCohort';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 const styles={
@@ -85,6 +86,7 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
         <option value="service_recovery">Service recovery</option><option value="manager_exception">Manager exception</option></select></label>
       <div><button style={buttonStyles.secondary} disabled={!ready||targets.length===0}>Save makeup review</button></div>
     </form>}
+    {canWrite&&classes[0]?.tenantId&&<PetMakeupCohort tenantId={classes[0].tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
     {reviews.map(review=>{
       const reservation=store.records.find(row=>row.kind==='class_enrollment'&&row.id===review.data.enrollmentId);
       const linkedClass=classes.find(row=>row.id===review.data.targetClassId);

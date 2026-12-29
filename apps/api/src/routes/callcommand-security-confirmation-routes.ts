@@ -1,6 +1,6 @@
 import type {FastifyInstance} from 'fastify';
 import {requireTenantModuleAccess,requireTenantModuleWriteAccess,requireTenantAdmin} from '../lib/tenant-auth.js';
-import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine,parseSecurityEnrollment,enrollSecurityAssociations,securityEnrollmentReceipt,parseSecurityRetirement,retireSecurityAssociations,parseSecurityLineBatch,enableSecurityLineBatch} from '../lib/callcommand-security-confirmation-service.js';
+import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine,parseSecurityEnrollment,enrollSecurityAssociations,securityEnrollmentReceipt,parseSecurityRotation,rotateSecurityAssociations,securityRotationReceipt,parseSecurityRetirement,retireSecurityAssociations,parseSecurityLineBatch,enableSecurityLineBatch} from '../lib/callcommand-security-confirmation-service.js';
 
 const base='/v1/modules/callcommand-ai/product/security-confirmation';
 const admins=[requireTenantModuleAccess('callcommand-ai'),requireTenantModuleWriteAccess,requireTenantAdmin];
@@ -22,6 +22,17 @@ export function registerCallCommandSecurityConfirmationRoutes(app:FastifyInstanc
     reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req);
     if(!securityUuid(id))return reply.code(400).send({error:'Invalid enrollment reference.'});
     return await securityEnrollmentReceipt(tenant,actor,id)??reply.code(404).send({error:'No current exact enrollment receipt is available. Refresh the caller directory before making changes.'});
+  });
+  app.post(base+'/associations/rotate-batch',{preHandler:admins,bodyLimit:4096},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenant,actor}=auth(req),input=parseSecurityRotation(req.body);
+    if(!input)return reply.code(400).send({error:'Review two to twelve distinct active caller associations with new unique six-digit codes.'});
+    try{return await rotateSecurityAssociations(tenant,actor,input)??reply.code(409).send({error:'A code is unavailable, an association changed, or the request already exists. Check the original receipt; no partial rotation was saved.'});}
+    catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing must be configured before codes can be saved.'});return reply.code(409).send({error:'Exact rotation unconfirmed. Check the original receipt before sharing codes.'});}
+  });
+  app.get(base+'/associations/rotate-batch/:id',{preHandler:admins},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req);
+    if(!securityUuid(id))return reply.code(400).send({error:'Invalid rotation reference.'});
+    return await securityRotationReceipt(tenant,actor,id)??reply.code(404).send({error:'No current exact rotation receipt. Refresh the caller directory before preparing any new codes.'});
   });
   app.post(base+'/associations/revoke-batch',{preHandler:admins,bodyLimit:4096},async(req,reply)=>{
     reply.header('Cache-Control','private, no-store');const {tenant,actor}=auth(req),input=parseSecurityRetirement(req.body);

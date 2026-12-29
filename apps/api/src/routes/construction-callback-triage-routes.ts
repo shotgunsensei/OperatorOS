@@ -22,7 +22,7 @@ type Scope={tenantId:string;projectId:string;claimId:string;actorId:string};
 type Row=typeof items.$inferSelect;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Entry={row:Row;input:Command};
-class Refusal extends Error{constructor(readonly status:403|404|409,message:string){super(message);}}
+export class Refusal extends Error{constructor(readonly status:403|404|409,message:string){super(message);}}
 const conflict=(message:string)=>new Refusal(409,message);
 const missing=()=>new Refusal(404,'Job, callback or triage not found.');
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
@@ -66,6 +66,15 @@ function verifiedHistory(rows:Row[],scope:Scope){
     heads.set(version,prior);
   }
   return {entries:ordered,heads};
+}
+// Reuse the original immutable triage history validator for the separate
+// native dispatch action; no triage write or coverage decision is performed.
+export async function completedTriageForDispatch(tx:Tx,s:Scope,claimVersion:number){
+ const local=and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'claimId'=${s.claimId}`);
+ const rows=await tx.select().from(items).where(local).limit(101),{entries,heads}=verifiedHistory(rows,s),done=heads.get(claimVersion);
+ if(!done||done.input.action!=='complete')return null;const take=entries.find(e=>e.row.id===done.input.previousId);
+ if(!take||take.input.action!=='take'||!['inspect_site','review_dispatch'].includes(take.input.nextStep))return null;
+ return {id:done.row.id,sha256:String(done.row.data.sha256),claimVersion,reviewerId:done.row.createdByUserId,priority:take.input.priority,nextStep:take.input.nextStep,finding:done.input.reason};
 }
 const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
 async function triage(s:Scope,body?:Command){

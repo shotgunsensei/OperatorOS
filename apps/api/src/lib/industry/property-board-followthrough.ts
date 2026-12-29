@@ -17,7 +17,8 @@ type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;off
 type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
 type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string};
 const officerTransferKind='private_hoa_board_officer_transfer_v1';
-type OfficerTransfer={sourceDigest:string;basis:string;previousOfficerId:string|null;officerId:string;requestId:string;reason:string};
+type OfficerTransfer={sourceDigest:string;basis:string;previousOfficerId:string|null;officerId:string;requestId:string;reason:string;acknowledgmentDigest?:string};
+const priorAckData=z.object({notes:z.string().min(5).max(600),acknowledgedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const directionKind='private_hoa_board_checkpoint_direction_v1';
 const directionData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),checkpointDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),nextAction:z.string().min(5).max(600),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 type Direction=z.infer<typeof directionData>;
@@ -141,7 +142,32 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     return (await db.query<{data:Record<string,unknown>;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND status='recorded' AND deleted_at IS NULL AND data->>'followId'=$3 ORDER BY (data->>'sequence')::integer,id LIMIT 11 FOR SHARE`,[actor.tenantId,officerTransferKind,followId])).rows;
   }
   function transferBasis(actor:PropertyActor,follow:Row,history:Awaited<ReturnType<typeof transferHistory>>){
-    return hash(['hoa-board-officer-transfer-basis-v1',actor.tenantId,actor.userId,follow.follow_id,follow.source_digest,follow.officer_id,follow.due_on,follow.directive,follow.created_at.toISOString(),history.map(r=>r.data.commandDigest)]);
+    const base=['hoa-board-officer-transfer-basis-v1',actor.tenantId,actor.userId,follow.follow_id,follow.source_digest,follow.officer_id,follow.due_on,follow.directive,follow.created_at.toISOString(),history.map(r=>r.data.commandDigest)];
+    const ack=boardAcknowledgmentDigest(follow);return hash(ack?[...base,ack]:base);
+  }
+  function transferDigest(actor:PropertyActor,id:string,input:{sourceDigest:unknown;basis:unknown;previousOfficerId:unknown;officerId:unknown;requestId:unknown;reason:unknown;acknowledgmentDigest?:unknown}){
+    const base=['hoa-board-officer-transfer-v1',actor.tenantId,actor.userId,id,input.sourceDigest,input.basis,input.previousOfficerId,input.officerId,input.requestId,input.reason];
+    return hash(input.acknowledgmentDigest?[...base,input.acknowledgmentDigest]:base);
+  }
+  function validPriorAck(follow:Row,d:Record<string,unknown>){
+    if(d.acknowledgmentDigest===undefined)return d.previousAcknowledgment===undefined;
+    const prior=priorAckData.safeParse(d.previousAcknowledgment);
+    return typeof d.previousOfficerId==='string'&&prior.success&&prior.data.digest===d.acknowledgmentDigest&&
+      boardAcknowledgmentDigest({...follow,officer_id:String(d.previousOfficerId),ack:prior.data.notes,ack_at:new Date(prior.data.acknowledgedAt)})===prior.data.digest;
+  }
+  async function hasTransferProgress(db:Query,actor:PropertyActor,follow:Row){
+    const result=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=ANY($2::text[])
+      AND data->>'followId'=$3 LIMIT 1 FOR SHARE`,[actor.tenantId,[progressKind,directionKind],follow.follow_id]);
+    return result.rows.length>0;
+  }
+  async function priorAcknowledgments(db:Query,actor:PropertyActor,follow:Row){
+    if(follow.assigned_by!==actor.userId)return [];
+    const history=await transferHistory(db,actor,follow.follow_id);
+    return history.flatMap(entry=>{
+      const d=entry.data,p=priorAckData.safeParse(d.previousAcknowledgment);
+      return entry.created_by_user_id===actor.userId&&p.success&&validPriorAck(follow,d)&&d.commandDigest===transferDigest(actor,follow.follow_id,d as Parameters<typeof transferDigest>[2])?
+        [{officerId:d.previousOfficerId,notes:p.data.notes,acknowledgedAt:p.data.acknowledgedAt}]:[];
+    });
   }
   async function transferScope(db:Query,actor:PropertyActor,id:string){
     const follow=await row(db,actor.tenantId,id,true);
@@ -151,14 +177,17 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     if(history.length>10||history.some((r,i)=>{const d=r.data;
       return r.created_by_user_id!==actor.userId||d.followId!==id||d.sourceDigest!==follow.source_digest||d.sequence!==i+1||
         typeof d.basis!=='string'||typeof d.officerId!=='string'||typeof d.requestId!=='string'||typeof d.reason!=='string'||
-        (i>0&&d.previousOfficerId!==history[i-1].data.officerId)||d.commandDigest!==hash(['hoa-board-officer-transfer-v1',actor.tenantId,actor.userId,id,follow.source_digest,d.basis,d.previousOfficerId,d.officerId,d.requestId,d.reason]);
+        (i>0&&d.previousOfficerId!==history[i-1].data.officerId)||!validPriorAck(follow,d)||d.commandDigest!==transferDigest(actor,id,d as Parameters<typeof transferDigest>[2]);
     })||(history.length&&history.at(-1)?.data.officerId!==follow.officer_id))throw conflict();
     return {follow,history,basis:transferBasis(actor,follow,history)};
   }
   async function ensureTransferAvailable(db:Query,actor:PropertyActor,follow:Row,history:Awaited<ReturnType<typeof transferHistory>>){
-    if(follow.ack||follow.ack_at||history.length>=10||follow.officer_id&&await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+    const ackDigest=boardAcknowledgmentDigest(follow);
+    if(history.length>=10||follow.officer_id&&await officer(db,actor.tenantId,follow.officer_id)||
+      Boolean(follow.ack||follow.ack_at)!==Boolean(ackDigest)||ackDigest&&!follow.officer_id)throw conflict();
     const prior=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[follow.follow_id]));
-    if(prior.stored)throw conflict();
+    if(prior.stored||await hasTransferProgress(db,actor,follow))throw conflict();
+    return ackDigest;
   }
   async function transferReceipt(db:Query,actor:PropertyActor,id:string,requestId:string){
     const {follow,history}=await transferScope(db,actor,id);
@@ -166,8 +195,8 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     if(match.length!==1)throw missing();if(history.at(-1)!==match[0])throw conflict();
     const d=match[0].data;
     if(d.officerId!==follow.officer_id||!follow.officer_id||!await officer(db,actor.tenantId,follow.officer_id)||typeof d.basis!=='string'||typeof d.reason!=='string'||
-      d.commandDigest!==hash(['hoa-board-officer-transfer-v1',actor.tenantId,actor.userId,id,follow.source_digest,d.basis,d.previousOfficerId,d.officerId,requestId,d.reason]))throw conflict();
-    return {followId:id,requestId,sourceDigest:follow.source_digest,previousOfficerId:d.previousOfficerId,officerId:follow.officer_id,commandDigest:d.commandDigest};
+      d.commandDigest!==transferDigest(actor,id,d as Parameters<typeof transferDigest>[2]))throw conflict();
+    return {followId:id,requestId,sourceDigest:follow.source_digest,previousOfficerId:d.previousOfficerId,officerId:follow.officer_id,commandDigest:d.commandDigest,...(d.acknowledgmentDigest?{acknowledgedTransfer:true as const}: {})};
   }
   async function progressHistory(db:Query,actor:PropertyActor,follow:Row){
     const ack=boardAcknowledgmentDigest(follow);if(!ack||!follow.officer_id)throw conflict();
@@ -345,10 +374,11 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const action={...row,canAcknowledge:row.canAcknowledge&&roles.has(actor.userId)};
           const follow=row.followthrough?byId.get(row.followthrough.id):undefined;
           if(!follow||follow.source_digest!==row.sourceDigest)return action;
+          const previousAcknowledgments=await priorAcknowledgments(db,actor,follow);
           const acknowledgmentDigest=boardAcknowledgmentDigest(follow);
           if(!acknowledgmentDigest){
             const canTransfer=follow.assigned_by===actor.userId&&!follow.ack&&!follow.ack_at&&roles.has(actor.userId)&&(!follow.officer_id||!await officer(db,actor.tenantId,follow.officer_id));
-            return {...action,...(canTransfer?{canTransferUnavailableOfficer:true}:{})};
+            return {...action,...(previousAcknowledgments.length?{previousAcknowledgments}:{}),...(canTransfer?{canTransferUnavailableOfficer:true}:{})};
           }
           const {stored,proof}=boardCompletionState(actor.tenantId,follow,snapshots);
           const returned=proof?.status==='returned';
@@ -358,7 +388,9 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
             follow.officer_id&&roles.has(follow.officer_id));
           const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
           const replacementChoices=proof?.status==='submitted'&&proof.recorderId===actor.userId&&!proof.reviewerReplacement&&!proof.previousReturns?.length&&roles.has(actor.userId)&&!await officer(db,actor.tenantId,proof.reviewerId)?owners.rows.filter(person=>person.id!==actor.userId&&person.id!==proof.reviewerId):[];
-          return {...action,progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
+          const canTransferAcknowledged=follow.assigned_by===actor.userId&&roles.has(actor.userId)&&!!follow.officer_id&&
+            !await officer(db,actor.tenantId,follow.officer_id)&&!stored&&!await hasTransferProgress(db,actor,follow);
+          return {...action,...(previousAcknowledgments.length?{previousAcknowledgments}:{}),...(canTransferAcknowledged?{canTransferUnavailableOfficer:true}:{}),progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
             ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
             ...(replacementChoices.length?{replacementChoices,acknowledgmentDigest}:{}),
             ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
@@ -415,22 +447,25 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
       });
     },
     reviewOfficerTransfer(actor:PropertyActor,id:string){return managed(actor,async db=>{
-      const {follow,history,basis}=await transferScope(db,actor,id);await ensureTransferAvailable(db,actor,follow,history);
+      const {follow,history,basis}=await transferScope(db,actor,id);const acknowledgmentDigest=await ensureTransferAvailable(db,actor,follow,history);
       const people=await db.query<{id:string;name:string}>(`SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id) ORDER BY u.name,u.id LIMIT 100`,[actor.tenantId]);
-      return {followId:id,actorId:actor.userId,sourceDigest:follow.source_digest,basis,previousOfficerId:follow.officer_id,dueOn:follow.due_on,options:people.rows.filter(p=>p.id!==follow.officer_id)};
+      return {followId:id,actorId:actor.userId,sourceDigest:follow.source_digest,basis,previousOfficerId:follow.officer_id,dueOn:follow.due_on,...(acknowledgmentDigest?{acknowledgmentDigest,previousAcknowledgment:{notes:follow.ack,acknowledgedAt:follow.ack_at}}:{}),options:people.rows.filter(p=>p.id!==follow.officer_id)};
     });},
     transferUnavailableOfficer(actor:PropertyActor,id:string,input:OfficerTransfer){return managed(actor,async db=>{
       const {follow,history,basis}=await transferScope(db,actor,id);
-      const commandDigest=hash(['hoa-board-officer-transfer-v1',actor.tenantId,actor.userId,id,input.sourceDigest,input.basis,input.previousOfficerId,input.officerId,input.requestId,input.reason]);
+      const commandDigest=transferDigest(actor,id,input);
       if(history.some(r=>r.data.requestId===input.requestId)){
         const prior=await transferReceipt(db,actor,id,input.requestId);if(prior.commandDigest!==commandDigest)throw conflict();return prior;
       }
-      await ensureTransferAvailable(db,actor,follow,history);
+      const ackDigest=await ensureTransferAvailable(db,actor,follow,history);
+      if((input.acknowledgmentDigest??null)!==ackDigest)throw conflict();
       if(input.sourceDigest!==follow.source_digest||input.basis!==basis||input.previousOfficerId!==follow.officer_id||input.officerId===follow.officer_id||!await officer(db,actor.tenantId,input.officerId))throw conflict();
-      const changed=await db.query<Row>(`UPDATE hoa_board_followthrough SET officer_id=$3 WHERE tenant_id=$1 AND follow_id=$2 AND ack_at IS NULL AND officer_id IS NOT DISTINCT FROM $4 RETURNING ${fields}`,[actor.tenantId,id,input.officerId,input.previousOfficerId]);
+      const changed=await db.query<Row>(`UPDATE hoa_board_followthrough SET officer_id=$3,ack=NULL,ack_at=NULL
+        WHERE tenant_id=$1 AND follow_id=$2 AND officer_id IS NOT DISTINCT FROM $4 AND ack_at IS NOT DISTINCT FROM $5::timestamptz RETURNING ${fields}`,
+        [actor.tenantId,id,input.officerId,input.previousOfficerId,follow.ack_at]);
       if(!changed.rows[0])throw conflict();
-      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board officer transfer','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,officerTransferKind,JSON.stringify({followId:id,...input,sequence:history.length+1,commandDigest})]);
-      return {followId:id,requestId:input.requestId,sourceDigest:follow.source_digest,previousOfficerId:input.previousOfficerId,officerId:input.officerId,commandDigest};
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board officer transfer','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,officerTransferKind,JSON.stringify({followId:id,...input,...(ackDigest?{previousAcknowledgment:{notes:follow.ack,acknowledgedAt:follow.ack_at!.toISOString(),digest:ackDigest}}:{}),sequence:history.length+1,commandDigest})]);
+      return {followId:id,requestId:input.requestId,sourceDigest:follow.source_digest,previousOfficerId:input.previousOfficerId,officerId:input.officerId,commandDigest,...(ackDigest?{acknowledgedTransfer:true as const}:{})};
     });},
     recoverOfficerTransfer(actor:PropertyActor,id:string,requestId:string){return managed(actor,db=>transferReceipt(db,actor,id,requestId));},
     assign(actor:PropertyActor,id:string,input:New){

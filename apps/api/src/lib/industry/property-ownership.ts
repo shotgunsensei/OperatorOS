@@ -24,6 +24,13 @@ const occupancyCohortKey=(tenant:string,actor:string,requestId:string)=>{const k
 const occupancyMoveKind='private_hoa_occupancy_move_v1';
 type MovePin={destinationUnitId:string;accountId:string;effectiveOn:string};
 type MoveInput=MovePin&{sourcePriorId:string;destinationPriorId:string|null;endId:string;startId:string;sourceDigest:string};
+const householdMoveKind='private_hoa_occupancy_household_move_v1';
+type HouseholdPin={destinationUnitId:string;effectiveOn:string;accountIds:string[]};
+type HouseholdMove={destinationUnitId:string;effectiveOn:string;entries:Omit<MoveInput,'destinationUnitId'|'effectiveOn'>[]};
+const householdKey=(tenant:string,actor:string,requestId:string,accountId?:string)=>{
+  const k=createHash('sha256').update(JSON.stringify([householdMoveKind,tenant,actor,requestId,accountId??null])).digest('hex');
+  return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);
+};
 const moveDigest=(tenant:string,actor:string,requestId:string,unitId:string,input:MoveInput)=>createHash('sha256').update(JSON.stringify([occupancyMoveKind,tenant,actor,requestId,unitId,input.destinationUnitId,input.accountId,input.effectiveOn,input.sourcePriorId,input.destinationPriorId,input.endId,input.startId,input.sourceDigest])).digest('hex');
 const columns='transfer_id,unit_id,owner_user_id,effective_on::text,recorded_at,prior_transfer_id';
 const eventView=(row:Event)=>({id:row.transfer_id,unitId:row.unit_id,ownerAccountId:row.owner_user_id,effectiveOn:row.effective_on,recordedAt:row.recorded_at,priorId:row.prior_transfer_id});
@@ -195,6 +202,55 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     if(!saved.rows[0]||events.some(e=>e.recordedAt.getTime()!==saved.rows[0].created_at.getTime()))throw conflict();
     return {created:true,requestId,unitId,destinationUnitId:input.destinationUnitId,events};
   }
+  function householdAccounts(ids:string[]){
+    if(ids.length<2||ids.length>8||new Set(ids).size!==ids.length)throw conflict();
+    return [...ids].sort();
+  }
+  async function previewHousehold(db:Query,actor:PropertyActor,unitId:string,input:HouseholdPin){
+    const accounts=householdAccounts(input.accountIds);
+    const scope=await moveScope(db,actor,unitId,{destinationUnitId:input.destinationUnitId,accountId:accounts[0],effectiveOn:input.effectiveOn});
+    if(scope.source.events.length+accounts.length>250||scope.destination.events.length+accounts.length>250)throw conflict();
+    const entries=[];
+    for(const accountId of accounts)entries.push(await movePreview(db,actor,unitId,{destinationUnitId:input.destinationUnitId,accountId,effectiveOn:input.effectiveOn},scope));
+    return {unitId,destinationUnitId:input.destinationUnitId,effectiveOn:input.effectiveOn,entries};
+  }
+  async function householdMove(db:Query,actor:PropertyActor,unitId:string,requestId:string,input:HouseholdMove,recover=false){
+    const accounts=householdAccounts(input.entries.map(e=>e.accountId)),ids=input.entries.flatMap(e=>[e.endId,e.startId]);
+    if(new Set(ids).size!==ids.length)throw conflict();
+    const entries=accounts.map(id=>input.entries.find(e=>e.accountId===id)!);
+    // Acquire both unit locks in the native order before looking up or writing any paired event.
+    const scope=await moveScope(db,actor,unitId,{destinationUnitId:input.destinationUnitId,accountId:accounts[0],effectiveOn:input.effectiveOn});
+    const slot=householdKey(actor.tenantId,actor.userId,requestId);
+    const digest=createHash('sha256').update(JSON.stringify([householdMoveKind,actor.tenantId,actor.userId,requestId,unitId,input.destinationUnitId,input.effectiveOn,entries])).digest('hex');
+    const stored=(await db.query<OccupancyRow>(`SELECT id,created_by_user_id,created_at,data,status FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,slot,householdMoveKind])).rows[0];
+    if(stored||recover){
+      const marker=z.object({digest:z.string(),requestId:z.string(),unitId:z.string(),destinationUnitId:z.string(),effectiveOn:z.string()}).strict().safeParse(stored?.data);
+      if(!stored||stored.created_by_user_id!==actor.userId||stored.status!=='recorded'||!marker.success||marker.data.digest!==digest||marker.data.requestId!==requestId||
+        marker.data.unitId!==unitId||marker.data.destinationUnitId!==input.destinationUnitId||marker.data.effectiveOn!==input.effectiveOn)throw conflict();
+    }else{
+      if(scope.source.events.length+entries.length>250||scope.destination.events.length+entries.length>250)throw conflict();
+      // Verify all exact source and destination histories before issuing even the first native write.
+      for(const entry of entries){
+        const v=await movePreview(db,actor,unitId,{destinationUnitId:input.destinationUnitId,accountId:entry.accountId,effectiveOn:input.effectiveOn},scope);
+        if(v.sourcePriorId!==entry.sourcePriorId||v.destinationPriorId!==entry.destinationPriorId||v.sourceDigest!==entry.sourceDigest)throw conflict();
+      }
+    }
+    const events=[];
+    for(const entry of entries){
+      const paired=await occupancyMove(db,actor,unitId,householdKey(actor.tenantId,actor.userId,requestId,entry.accountId),
+        {...entry,destinationUnitId:input.destinationUnitId,effectiveOn:input.effectiveOn},!!stored);
+      if(paired.created===!!stored)throw conflict();events.push(...paired.events);
+    }
+    if(stored){
+      if(events.some(e=>e.recordedAt.getTime()!==stored.created_at.getTime()))throw conflict();
+      return {created:false,requestId,unitId,destinationUnitId:input.destinationUnitId,effectiveOn:input.effectiveOn,events};
+    }
+    const added=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,'hoa-property-management',$4,'Private dated household occupancy move','recorded',$5::jsonb) ON CONFLICT DO NOTHING RETURNING created_at`,
+      [slot,actor.tenantId,actor.userId,householdMoveKind,JSON.stringify({digest,requestId,unitId,destinationUnitId:input.destinationUnitId,effectiveOn:input.effectiveOn})]);
+    if(!added.rows[0]||events.some(e=>e.recordedAt.getTime()!==added.rows[0].created_at.getTime()))throw conflict();
+    return {created:true,requestId,unitId,destinationUnitId:input.destinationUnitId,effectiveOn:input.effectiveOn,events};
+  }
   function importShape(rows:ImportRow[]){
     if(rows.length<1||rows.length>20||new Set(rows.map(row=>row.unitId)).size!==rows.length||
       new Set(rows.map(row=>row.transferId)).size!==rows.length)throw conflict();
@@ -223,6 +279,8 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     return reviews;
   }
   return{
+    previewHouseholdMove(actor:PropertyActor,unitId:string,input:HouseholdPin){return managed(actor,db=>previewHousehold(db,actor,unitId,input));},
+    recordHouseholdMove(actor:PropertyActor,unitId:string,requestId:string,input:HouseholdMove,recover=false){return managed(actor,db=>householdMove(db,actor,unitId,requestId,input,recover));},
     previewOccupancyMove(actor:PropertyActor,unitId:string,pin:MovePin){return managed(actor,async db=>movePreview(db,actor,unitId,pin,await moveScope(db,actor,unitId,pin)));},
     recordOccupancyMove(actor:PropertyActor,unitId:string,requestId:string,input:MoveInput,recover=false){return managed(actor,db=>occupancyMove(db,actor,unitId,requestId,input,recover));},
     recordOccupancyCohort(actor:PropertyActor,unitId:string,requestId:string,entries:OccupancyCohortEntry[],recover=false){

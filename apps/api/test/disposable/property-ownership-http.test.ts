@@ -172,6 +172,29 @@ test('manager-only effective ownership history remains non-overlapping under con
     assert.deepEqual((await call('POST',occupancyMovePath+'/recover',manager,moveCommand)).json(),moveResults[0].json());
     assert.deepEqual((await call('GET',occupancy+'?asOf=2026-06-01',manager)).json().active,[]);assert.equal((await call('GET','/'+otherUnit.id+'/occupancy?asOf=2026-06-01',manager)).json().active[0].accountId,resident.id);
     assert.deepEqual((await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant])).rows,portalBefore.rows);
+    const householdSource='/'+otherUnit.id+'/occupancy';
+    assert.equal((await call('PUT',householdSource+'/'+randomUUID(),manager,{accountId:reviewer.id,kind:'start',effectiveOn:'2026-06-01',priorId:null,sourceConfirmed:true})).statusCode,201);
+    const pairedPin={destinationUnitId:unit.id,effectiveOn:'2026-07-01',accountIds:[resident.id,reviewer.id]};
+    const pairedPreview=householdSource+'/household-move-preview';
+    assert.equal((await call('POST',pairedPreview,vendor,pairedPin)).statusCode,403);
+    assert.equal((await call('POST',pairedPreview,manager,{...pairedPin,accountIds:[resident.id,resident.id]})).statusCode,409);
+    const pairedReview=await call('POST',pairedPreview,manager,pairedPin);assert.equal(pairedReview.statusCode,200,pairedReview.body);
+    assert.equal(pairedReview.json().entries.length,2);
+    const pairedCommand={destinationUnitId:pairedPin.destinationUnitId,effectiveOn:pairedPin.effectiveOn,sourceConfirmed:true,
+      entries:pairedReview.json().entries.map((e:any)=>({accountId:e.accountId,sourcePriorId:e.sourcePriorId,destinationPriorId:e.destinationPriorId,sourceDigest:e.sourceDigest,endId:randomUUID(),startId:randomUUID()}))};
+    const pairedPath=householdSource+'/household-moves/'+randomUUID();
+    assert.equal((await call('POST',pairedPath+'/recover',manager,pairedCommand)).statusCode,409);
+    assert.equal((await call('PUT',pairedPath,manager,{...pairedCommand,entries:[pairedCommand.entries[0],{...pairedCommand.entries[1],sourceDigest:'f'.repeat(64)}]})).statusCode,409);
+    assert.deepEqual(new Set((await call('GET',householdSource+'?asOf=2026-07-01',manager)).json().active.map((e:any)=>e.accountId)),new Set([resident.id,reviewer.id]));
+    assert.deepEqual((await call('GET',occupancy+'?asOf=2026-07-01',manager)).json().active,[]);
+    const pairedMove=await Promise.all([1,2].map(()=>call('PUT',pairedPath,manager,pairedCommand)));
+    assert.deepEqual(pairedMove.map(r=>r.statusCode).sort(),[200,201],pairedMove.map(r=>r.body).join(' '));
+    assert.deepEqual(pairedMove[0].json(),pairedMove[1].json());assert.equal(pairedMove[0].json().events.length,4);
+    assert.deepEqual((await call('POST',pairedPath+'/recover',manager,{...pairedCommand,entries:[...pairedCommand.entries].reverse()})).json(),pairedMove[0].json());
+    assert.equal((await call('POST',pairedPath+'/recover',manager,{...pairedCommand,effectiveOn:'2026-07-02'})).statusCode,409);
+    assert.deepEqual((await call('GET',householdSource+'?asOf=2026-07-01',manager)).json().active,[]);
+    assert.deepEqual(new Set((await call('GET',occupancy+'?asOf=2026-07-01',manager)).json().active.map((e:any)=>e.accountId)),new Set([resident.id,reviewer.id]));
+    assert.deepEqual((await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant])).rows,portalBefore.rows);
     const rows=[
       {transferId:randomUUID(),unitId:unit.id,ownerAccountId:vendor.id,effectiveOn:'2026-11-01'},
       {transferId:randomUUID(),unitId:otherUnit.id,ownerAccountId:reviewer.id,effectiveOn:'2026-11-01'},
