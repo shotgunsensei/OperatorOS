@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch} from '../lib/industry/construction-punch-list.js';
+import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch,reviewPunchDailyHandoff,applyPunchDailyHandoff,readPunchDailyHandoff} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -47,6 +47,21 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
     if(!hasManager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Independent punch review not available.'});
     const b=z.object({input:dailyReview,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
     try{const result=await applyPunchDailyBatch(scope(r,''),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  const handoff=z.object({requestId:uuid,assigneeId:uuid,reason:z.string().trim().min(4).max(750),items:z.array(item.extend({expectedVersion:revision,expectedAssigneeId:uuid}).strict()).min(2).max(20)}).strict();
+  const dailyHandoff='/v1/modules/permit-warranty/punch-agenda/crew-handoff';
+  const allowed=(r:FastifyRequest)=>hasManager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  app.post(dailyHandoff+'/review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+    if(!allowed(r))return reply.code(403).send({error:'Crew handoff not available.'});const b=handoff.safeParse(r.body);if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await reviewPunchDailyHandoff(scope(r,''),b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(dailyHandoff+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    if(!allowed(r))return reply.code(403).send({error:'Crew handoff not available.'});const b=z.object({input:handoff,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedHandoffs:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyPunchDailyHandoff(scope(r,''),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(dailyHandoff+'/receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!allowed(r))return reply.code(403).send({error:'Crew handoff not available.'});const p=z.object({requestId:uuid}).strict().safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await readPunchDailyHandoff(scope(r,''),p.data.requestId);}catch(e){return failure(reply,e);}
   });
   app.post('/v1/modules/permit-warranty/punch-agenda/worker-batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
     if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
