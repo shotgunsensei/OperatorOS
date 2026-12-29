@@ -545,3 +545,31 @@ function returnView(r:Row){
     throw blocked('The saved proof return could not be verified.');
   return {id:r.id,evidenceId:f.evidenceId as string,evidenceVersion:f.evidenceVersion as number,reason:f.reason as string,returnedAt:f.returnedAt as string};
 }
+
+const capturedCorrectionType='construction_correction_reference_submission_v1';
+type CapturedCorrection={requestId:string;expectedVersion:number;inspectionId:string;failureId:string;title:string;category:'photo_reference'|'report_reference'|'correction';observed:string;reference:string;observation:string};
+export async function captureAndSubmitCorrection(s:Scope,id:string,c:CapturedCorrection){return db.transaction(async tx=>{
+ await lockCorrectionTenant(tx,s);
+ const [row]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.data.assigneeId!==s.actorId)throw missing();
+ const commandHash=hash(JSON.stringify(c)),captureScope=and(scoped(s),eq(items.itemType,capturedCorrectionType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'correctionId'=${id}`);
+ const [prior]=await tx.select().from(items).where(and(captureScope,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ function receipt(saved:Row){const {payload,sha256}=saved.data;
+  if(saved.createdByUserId!==s.actorId||typeof payload!=='string'||hash(payload)!==sha256||saved.data.commandHash!==commandHash)throw blocked('The original reference submission could not be verified.');
+  const facts=JSON.parse(payload);if(facts.projectId!==s.projectId||facts.correctionId!==id||facts.requestId!==c.requestId||facts.actorId!==s.actorId||facts.expectedVersion!==c.expectedVersion||facts.inspectionId!==c.inspectionId||facts.failureId!==c.failureId)throw blocked('The original reference submission could not be verified.');return {id:saved.id,...facts};
+ }
+ if(prior)return {receipt:receipt(prior),replayed:true};
+ if(row.status!=='assigned'||row.version!==c.expectedVersion||row.data.failureId!==c.failureId||c.observed>new Date().toISOString().slice(0,10))throw blocked('The exact assigned correction or observed date changed.');
+ const f=await source(tx,s,c.failureId);if(f.kind!=='inspection_attempt'||f.data.outcome!=='corrections_required'||f.data.inspectionId!==c.inspectionId)throw blocked('The current failed inspection changed.');
+ const [duplicate]=await tx.select({id:items.id}).from(items).where(and(scoped(s),eq(items.itemType,'industry_v1:inspection_evidence'),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'inspectionId'=${c.inspectionId}`,sql`lower(btrim(${items.data}->>'reference'))=lower(btrim(${c.reference}))`)).limit(1);
+ if(duplicate)throw blocked('This exact reference is already recorded. Select an eligible saved reference or record a genuinely new one.');
+ const [savedEvidence]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:inspection_evidence',status:'recorded',title:c.title,createdByUserId:s.actorId,data:{inspectionId:c.inspectionId,category:c.category,observed:c.observed,reference:c.reference,observation:c.observation}}).returning();
+ const e=await source(tx,s,savedEvidence.id);await requireCurrentWorkerProof(tx,s,row,f,e,s.actorId);
+ const data:Row['data']={...row.data,evidenceId:e.id,submittedBy:s.actorId,submittedAt:new Date().toISOString()};delete data.privateFile;delete data.privateEvidenceVersion;
+ const [updated]=await tx.update(items).set({status:'submitted',data,version:row.version+1,updatedAt:new Date()}).where(and(correctionScope(s),eq(items.id,id),eq(items.version,row.version),eq(items.status,'assigned'))).returning();
+ if(!updated)throw blocked('The exact correction changed.');
+ await tx.insert(activityFeed).values([{tenantId:s.tenantId,userId:s.actorId,entityType:savedEvidence.itemType,entityId:e.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'recorded'}},{tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:id,action:'permit_inspection_correction_submitted',metadata:{projectId:s.projectId,version:updated.version}}]);
+ const facts={...c,projectId:s.projectId,correctionId:id,actorId:s.actorId,evidenceId:e.id,evidenceVersion:e.version,version:updated.version,status:'submitted'};
+ const payload=JSON.stringify(facts),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:capturedCorrectionType,status:'recorded',title:'Actual reference captured and submitted',createdByUserId:s.actorId,data:{projectId:s.projectId,correctionId:id,requestId:c.requestId,commandHash,payload,sha256:hash(payload)}}).returning();
+ return {receipt:receipt(saved),replayed:false};
+});}

@@ -220,6 +220,19 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     assert.deepEqual(expectStatus(await call(owner,'GET',endpoint+'&kind=inspection'),200).rows,[]);
     expectStatus(await call(owner,'POST',triage,{...plan,requestId:randomUUID()}),409);
     assert.equal(expectStatus(await call(owner,'GET',triage),200).receipts[0].id,receipt.id);
+    const freshCapturePath=otherWorker.baseCorrection+'/'+otherWorker.c.id+'/capture-and-submit';
+    const capture={requestId:randomUUID(),expectedVersion:otherWorker.c.version,inspectionId:otherWorker.check.id,failureId:otherWorker.failure.id,title:'Actual fresh repair reference',category:'correction',observed:'2026-12-10',reference:'ACTUAL-REFERENCE-NEW',observation:'Recorded actual synthetic corrective work',confirmedActualReference:true};
+    expectStatus(await call(owner,'POST',freshCapturePath,capture),404);expectStatus(await call(staff,'POST',freshCapturePath,capture),404);expectStatus(await call(other,'POST',freshCapturePath,capture),404);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,expectedVersion:capture.expectedVersion+1}),409);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,observed:'2026-12-01'}),409);
+    assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>r.data.reference===capture.reference).length,0);
+    const actualCapture=expectStatus(await call(unassigned,'POST',freshCapturePath,capture),201).receipt;
+    assert.equal(actualCapture.status,'submitted');assert.equal(actualCapture.version,capture.expectedVersion+1);assert.equal(actualCapture.reference,capture.reference);assert.equal(actualCapture.evidenceVersion,1);
+    assert.deepEqual(expectStatus(await call(unassigned,'POST',freshCapturePath,capture),200).receipt,actualCapture);
+    expectStatus(await call(unassigned,'POST',freshCapturePath,{...capture,reference:'DIFFERENT-REFERENCE'}),409);
+    const savedCapture=expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>r.data.reference===capture.reference);assert.equal(savedCapture.length,1);assert.equal(savedCapture[0].id,actualCapture.evidenceId);assert.equal(savedCapture[0].kind,'inspection_evidence');
+    const readCapture=expectStatus(await call(unassigned,'GET',otherWorker.baseCorrection),200).records.find((r:any)=>r.id===otherWorker.c.id);assert.equal(readCapture.status,'submitted');assert.equal(readCapture.data.evidenceId,actualCapture.evidenceId);assert.equal(readCapture.data.privateFile,undefined);
+
 
 
   }finally{
