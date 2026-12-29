@@ -341,6 +341,8 @@ try {
       'e2e/permit-actual-cost-group-mobile.spec.ts',
       'e2e/consignment-owned-bin-count.spec.ts',
       'e2e/church-small-groups.spec.ts',
+      'e2e/consignment-owned-missing.spec.ts',
+      'e2e/church-readiness-create-batch.spec.ts',
       'e2e/permit-preinspection-planning-work-mobile.spec.ts',
       'e2e/consignment-receiving-location.spec.ts',
       'e2e/permit-turnover-setup-mobile.spec.ts',
