@@ -2,10 +2,11 @@
 
 import CoreSuiteSection from './CoreSuiteSection';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
+import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, BookMarked, Brain, CalendarClock, Check, ChevronLeft, ChevronRight,
+  Archive, BookMarked, Brain, CalendarClock, Check, ChevronLeft,
   ClipboardList, Copy, Download, FileText, FolderPlus, Gauge, GraduationCap,
   Layers3, RefreshCw, RotateCcw, Sparkles, Trash2, Trophy,
 } from 'lucide-react';
@@ -270,6 +271,7 @@ function SetCreator({ workspace, busy, act, canWrite }: { workspace: CompleteWor
 
 function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; plan: CompleteWorkspace['plan']; busy: boolean; act: (action: () => Promise<unknown>, options?: { reloadSelected?: string; clearSelected?: boolean }) => Promise<void>; close: () => void; canWrite: boolean }) {
   const [tab, setTab] = useState<'overview' | 'flashcards' | 'quiz' | 'review' | 'plan'>('overview');
+  const {user}=useAuth();const {activeTenant}=useTenant();const studyTenant=activeTenant?.id??user?.currentTenantId;
   const refresh = { reloadSelected: set.id };
   const copy = (action: 'duplicate' | 'regenerate') => void act(() => moduleShellApi.studyforge.copyCompleteSet(set.id, action, { generationMode: 'auto', idempotencyKey: mutationKey(`studyforge-${action}`) }), action === 'regenerate' ? { clearSelected: true } : {});
   const remove = () => {
@@ -284,7 +286,7 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
         {plan.limits.advancedExport && <a href={`/api/modules/studyforge-ai/study-sets/${set.id}/export?format=csv`} style={{ ...quiet, textDecoration: 'none' }}><Download size={15} /> CSV</a>}
       </div>
       {tab === 'overview' && <Overview set={set} />}
-      {tab === 'flashcards' && <Flashcards set={set} busy={busy} act={act} canWrite={canWrite} />}
+      {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
       {tab === 'quiz' && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} />}
       {tab === 'review' && <Review set={set} />}
       {tab === 'plan' && <Plan set={set} busy={busy} act={act} canWrite={canWrite} />}
@@ -303,51 +305,6 @@ function Overview({ set }: { set: Item }) {
     <div><h3 style={{ margin: 0 }}>Summary</h3><p style={{ color: semantic.textMuted, lineHeight: 1.65 }}>{set.summary}</p></div>
     <div><h3>Key terms</h3><div style={grid}>{(set.keyTerms || []).map((term: Item, index: number) => <article key={`${term.term}-${index}`} style={{ background: '#090d1c', borderRadius: 10, padding: 12 }}><strong>{term.term}</strong><p style={{ color: semantic.textMuted }}>{term.definition}</p></article>)}</div></div>
     <div style={grid}><strong>{set.cards.length} flashcards</strong><strong>{set.questions.length} MCQs</strong><strong>{set.shortAnswers.length} short answers</strong><strong>{set.studyPlan.length} plan sessions</strong></div>
-  </div>;
-}
-
-function Flashcards({ set, busy, act, canWrite }: { set: Item; busy: boolean; act: (action: () => Promise<unknown>, options?: { reloadSelected?: string }) => Promise<void>; canWrite: boolean }) {
-  const [index, setIndex] = useState(0);
-  const [flipped, setFlipped] = useState(false);
-  const [session, setSession] = useState<Item | null>(null);
-  const [startedAt] = useState(Date.now());
-  const card = set.cards[index];
-  const ensureSession = async () => {
-    if (session) return session;
-    const created = await moduleShellApi.studyforge.startFlashcardSession(set.id, mutationKey('studyforge-flash-session')) as Item;
-    setSession(created); return created;
-  };
-  const rate = useCallback(async (state: 'known' | 'learning') => {
-    if (!card || busy || !canWrite) return;
-    await act(async () => {
-      const active = await ensureSession();
-      await moduleShellApi.studyforge.reviewSessionCard(active.id, card.id, { state, clientMutationId: mutationKey('studyforge-card-review') });
-      setFlipped(false); setIndex((value) => Math.min(set.cards.length - 1, value + 1));
-    }, { reloadSelected: set.id });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [card?.id, busy, canWrite, session, set.id, set.cards.length]);
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      if (event.key === ' ') { event.preventDefault(); setFlipped((value) => !value); }
-      if (event.key === '1') void rate('learning');
-      if (event.key === '2') void rate('known');
-      if (event.key === 'ArrowLeft') setIndex((value) => Math.max(0, value - 1));
-      if (event.key === 'ArrowRight') setIndex((value) => Math.min(set.cards.length - 1, value + 1));
-    };
-    window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
-  }, [rate, set.cards.length]);
-  if (!card) return <p>No flashcards are available.</p>;
-  return <div>
-    <div style={{ display: 'flex', justifyContent: 'space-between', color: semantic.textMuted }}><span>Card {index + 1} of {set.cards.length}</span><span>{canWrite ? 'Space flips · 1 learning · 2 known' : 'Space flips · arrow keys move between cards'}</span></div>
-    <button onClick={() => setFlipped((value) => !value)} style={{ width: '100%', minHeight: 240, margin: '12px 0', borderRadius: 16, border: '1px solid rgba(139,92,246,.35)', background: flipped ? 'linear-gradient(145deg,#172554,#111827)' : 'linear-gradient(145deg,#2e1065,#111827)', color: '#fff', padding: 28, cursor: 'pointer', fontSize: 21 }}>
-      <span style={{ display: 'block', color: '#c4b5fd', fontSize: 12, textTransform: 'uppercase', marginBottom: 16 }}>{flipped ? 'Answer' : 'Prompt'}</span>{flipped ? card.answer : card.question}
-    </button>
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-      <div><button style={quiet} onClick={() => setIndex((value) => Math.max(0, value - 1))}><ChevronLeft size={15} /></button> <button style={quiet} onClick={() => setIndex((value) => Math.min(set.cards.length - 1, value + 1))}><ChevronRight size={15} /></button></div>
-      <div><button disabled={busy || !canWrite} style={{ ...quiet, color: '#fde68a' }} onClick={() => void rate('learning')}>Learning</button> <button disabled={busy || !canWrite} style={{ ...primary, background: 'linear-gradient(135deg,#059669,#2563eb)' }} onClick={() => void rate('known')}><Check size={15} /> Known</button></div>
-      {session && <button disabled={busy || !canWrite} style={quiet} onClick={() => void act(() => moduleShellApi.studyforge.completeFlashcardSession(session.id, Math.max(0, Math.round((Date.now() - startedAt) / 1000))), { reloadSelected: set.id })}>Finish session</button>}
-    </div>
   </div>;
 }
 

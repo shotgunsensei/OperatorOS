@@ -220,6 +220,17 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   const reviewReplay = await app.inject({ method: 'POST', url: `/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}/cards/${detail.cards[0].id}`, headers: headers(ownerA, ownerA.currentTenantId), payload: reviewPayload });
   assert.equal(reviewReplay.statusCode, 200, reviewReplay.body);
   assert.equal(reviewReplay.json().replayed, true);
+  const readSession=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(readSession.statusCode,200,readSession.body);
+  assert.equal(readSession.headers['cache-control'],'no-store');
+  assert.equal(readSession.json().session.cardsSeen,1);
+  assert.equal(readSession.json().session.clientMutationId,'phase33-flash-session-0001');
+  assert.equal(readSession.json().reviews.length,1);
+  assert.equal(readSession.json().reviews[0].clientMutationId,reviewPayload.clientMutationId);
+  assert.equal(readSession.json().reviews[0].cardId,detail.cards[0].id);
+  assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+
   for (let replay = 0; replay < 2; replay += 1) {
     const completed = await app.inject({ method: 'PATCH', url: `/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}/complete`, headers: headers(ownerA, ownerA.currentTenantId), payload: { durationSeconds: 120 } });
     assert.equal(completed.statusCode, 200, completed.body);
@@ -228,6 +239,8 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
     const completed = await app.inject({ method: 'PATCH', url: `/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${detail.studyPlan[0].id}/complete`, headers: headers(ownerA, ownerA.currentTenantId), payload: { completed: true } });
     assert.equal(completed.statusCode, 200, completed.body);
   }
+  const closedSession=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(closedSession.statusCode,200,closedSession.body);assert.ok(closedSession.json().session.completedAt);assert.equal(closedSession.json().session.durationSeconds,120);assert.equal(closedSession.json().reviews.length,1);
   const daily = await db.execute(sql`SELECT study_seconds,cards_reviewed,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(daily.rows.length, 1);
   assert.equal(Number(daily.rows[0].cards_reviewed), 1);
