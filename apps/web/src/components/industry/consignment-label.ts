@@ -65,8 +65,8 @@ export function consignmentLetterCalibrationDocument(){
  const cells=Array.from({length:10},(_,i)=>'<div class="calibration"><strong>Calibration cell '+(i+1)+'</strong><small>4 × 2 in · not a stock tag</small><svg width="80mm" height="18mm" viewBox="0 0 80 18" xmlns="http://www.w3.org/2000/svg" aria-label="One inch ruler"><path d="M3 5H28.4M3 2V8M28.4 2V8" stroke="#000" stroke-width=".25" fill="none"/><text x="3" y="13" font-size="3.2">25.4 mm / one inch</text></svg></div>').join('');
  return letterEnvelope('<section class="sheet">'+cells+'</section>',true);
 }
-export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>,format:BatchLabelFormat='thermal',firstCell=1):string|null {
-  if(lines.length<2||lines.length>(format==='letter'?12:8)||(format!=='standard'&&lines.some(line=>!canPrintThermalStockTag(line.sku)))||
+export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>,format:BatchLabelFormat='thermal',firstCell=1,minimum:1|2=2):string|null {
+  if(lines.length<minimum||lines.length>(format==='letter'?12:8)||(format!=='standard'&&lines.some(line=>!canPrintThermalStockTag(line.sku)))||
     new Set(lines.map(line=>normalize(line.sku))).size!==lines.length)return null;
   if(format==='letter'){
     if(!Number.isInteger(firstCell)||firstCell<1||firstCell>10)return null;
