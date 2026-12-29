@@ -6,6 +6,7 @@ import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
 import PropertyPreventiveAcceptedBatch from './PropertyPreventiveAcceptedBatch';
 import PropertyPreventiveScheduleCohort from './PropertyPreventiveScheduleCohort';
+import PropertyPreventiveFieldCohort from './PropertyPreventiveFieldCohort';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {preventiveRoute,samePreventiveRoute,printPreventiveRoute} from './property-preventive-print-route';
 
@@ -208,6 +209,7 @@ function Desk({tenantId,onOpenOrder}:Props){
     </form>}
     {queue&&<PropertyPreventiveScheduleCohort tenantId={tenantId} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveFieldCohort tenantId={tenantId} plans={queue.plans} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
     {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveAcceptedBatch tenantId={tenantId} disabled={busy||Boolean(retry)} onChanged={refresh} plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
     {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk units={queue.units} tenantId={tenantId} disabled={busy||Boolean(retry)} onOpenOrder={onOpenOrder}
       plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
