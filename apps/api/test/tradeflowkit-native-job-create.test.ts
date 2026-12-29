@@ -137,6 +137,13 @@ test('native dispatch assigns exact active team member and checks overlapping re
  const overlap=await post(second,{...command,expectedVersion:second.version});assert.equal(overlap.statusCode,409,overlap.body);assert.equal(overlap.json().code,'DISPATCH_SCHEDULE_CONFLICT');assert.equal(overlap.json().conflicts[0].id,first.id);
  const adjacent=await post(second,{...command,expectedVersion:second.version,scheduledStart:'2026-12-31T14:00:00.000Z',scheduledEnd:'2026-12-31T15:00:00.000Z'});assert.equal(adjacent.statusCode,200,adjacent.body);
  const audit=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${first.id} and entity_type='tradeflowkit_job' and action='dispatch_updated'`);assert.equal(audit.rows[0].count,1);
+ const unassigned=await create('Dispatch unscheduled job'),carry=await create('Dispatch carry-in job'),openEnded=await create('Dispatch open-ended job'),outside=await create('Dispatch outside day');
+ for(const [j,start,end] of [[carry,'2026-12-30T23:00:00.000Z','2026-12-31T01:00:00.000Z'],[openEnded,'2026-12-31T15:00:00.000Z',null],[outside,'2027-01-01T00:00:00.000Z','2027-01-01T02:00:00.000Z']] as const){const p=await app.inject({method:'PATCH',url:base+'/'+j.id,headers:headers(ownerA,tenant),payload:{expectedVersion:j.version,scheduledStart:start,scheduledEnd:end}});assert.equal(p.statusCode,200,p.body);}
+ const dayPath='/v1/modules/tradeflowkit/dispatch-day?from='+encodeURIComponent('2026-12-31T00:00:00.000Z')+'&through='+encodeURIComponent('2027-01-01T00:00:00.000Z');
+ const board=await app.inject({method:'GET',url:dayPath,headers:headers(ownerA,tenant)});assert.equal(board.statusCode,200,board.body);const d=board.json();
+ assert.ok([first.id,second.id,carry.id,openEnded.id].every(id=>d.scheduled.some((j:any)=>j.id===id)));assert.ok(!d.scheduled.some((j:any)=>j.id===outside.id));assert.ok(d.unscheduled.some((j:any)=>j.id===unassigned.id));assert.ok(d.scheduled.find((j:any)=>j.id===first.id).assigneeName);
+ const foreignDay=await app.inject({method:'GET',url:dayPath,headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(foreignDay.statusCode,200,foreignDay.body);assert.ok(!foreignDay.json().scheduled.some((j:any)=>j.id===first.id));
+
 });
 
 test('native reviewed closeout records exact completed work checklist and actor-bound original outcome',async()=>{

@@ -1,3 +1,4 @@
+import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
 import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup-outcome-routes.js';
 import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
 import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
@@ -482,6 +483,7 @@ async function audit(executor: Executor, input: {
 
 export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<void> {
   registerTradeFlowKitDispatchRoutes(app);
+  registerTradeFlowKitDispatchDay(app);
   registerTradeFlowKitCloseoutRoutes(app);
   registerTradeFlowKitQuoteFollowupRoutes(app);
   registerTradeFlowKitFollowupOutcomeRoutes(app);
