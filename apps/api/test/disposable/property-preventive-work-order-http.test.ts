@@ -11,7 +11,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 import {applyPropertyPreventiveExceptionsSchema,verifyPropertyPreventiveExceptionsSchema} from '../../src/lib/industry/property-preventive-exceptions.js';
 import {registerPropertyPreventiveExceptionRoutes} from '../../src/routes/property-preventive-exception-routes.js';
-import {applyPropertyPreventiveWorkOrderSchema} from '../../src/lib/industry/property-preventive-work-order.js';
+import {applyPropertyPreventiveWorkOrderSchema,propertyPreventiveWorkOrderService} from '../../src/lib/industry/property-preventive-work-order.js';
 import {mountPropertyPreventiveWorkOrderIfEnabled} from '../../src/routes/property-preventive-work-order-routes.js';
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/preventive-maintenance';
@@ -74,7 +74,7 @@ test('signed preventive action creates one ordinary internal work order with exa
     const {registerIndustryOperationsRoutes}=await import('../../src/routes/industry-operations-routes.js');
     await registerIndustryOperationsRoutes(app);
     assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{}),'disabled');
-    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1'}),'registered');
+    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1',OPERATOROS_HOA_PREVENTIVE_AUTO_ORDER_ENABLED:'1'}),'registered');
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -378,9 +378,36 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(native.assetId,physicalAsset.id);assert.equal(native.assetVersion,physicalAsset.version+1);
     assert.equal((await call('PUT','/'+physicalPlan+'/completions/'+physicalDue,manager,{observation:'Performed synthetic registered gate inspection.'})).statusCode,201);
     const subsequent=(await linked('GET',days(-1))).json();assert.equal(subsequent.canCreate,true);
+    const autoPath='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/auto-order';
+    const auto=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:autoPath,headers:signed(who),payload});
+    const automatic=propertyPreventiveWorkOrderService(databasePool);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    const settings=await auto('GET',reviewer);assert.equal(settings.statusCode,200,settings.body);
+    const configure={expectedVersion:0,planDigest:settings.json().planDigest,assetVersion:settings.json().assetVersion,confirmed:true,enabled:true};
+    assert.equal((await auto('PUT',manager,configure)).statusCode,403);
+    assert.equal((await auto('PUT',vendor,configure)).statusCode,403);
+    const enabled=await auto('PUT',reviewer,configure);assert.equal(enabled.statusCode,200,enabled.body);
+    assert.equal(enabled.json().enabled,true);
+    assert.equal((await auto('PUT',reviewer,configure)).statusCode,409);
+    const cycles=await Promise.all([automatic.runAutomaticCycle(),automatic.runAutomaticCycle()]);
+    assert.equal(cycles.reduce((sum,cycle)=>sum+cycle.created,0),1);
+    const autoReceipt=(await linked('GET',days(-1))).json().receipt;assert.ok(autoReceipt);
+    const nativeAuto=(await databasePool.query('SELECT data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,autoReceipt.workOrderId])).rows[0];
+    assert.equal(nativeAuto.data.assetId,physicalAsset.id);assert.equal(nativeAuto.data.assignee,null);assert.equal(nativeAuto.created_by_user_id,reviewer.id);
+    assert.equal((await call('PUT','/'+physicalPlan+'/completions/'+days(-1),manager,{observation:'Performed the subsequent synthetic inspection.'})).statusCode,201);
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,physicalAsset.id]);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    const renewed=(await auto('GET',reviewer)).json(),renew={...configure,expectedVersion:renewed.config.version,planDigest:renewed.planDigest,assetVersion:renewed.assetVersion};
+    assert.equal((await auto('PUT',reviewer,renew)).statusCode,200);
+    await databasePool.query("UPDATE tenant_user_module_access SET access_level='viewer' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",[tenant,reviewer.id,module.id]);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    await databasePool.query("UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",[tenant,reviewer.id,module.id]);
+    const currentAuto=(await auto('GET',reviewer)).json(),disable={...renew,expectedVersion:currentAuto.config.version,planDigest:currentAuto.planDigest,enabled:false};
+    assert.equal((await auto('PUT',reviewer,disable)).statusCode,200);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
     await databasePool.query("UPDATE module_workflow_items SET status='retired' WHERE tenant_id=$1 AND id=$2",[tenant,physicalAsset.id]);
-    assert.equal((await linked('GET',days(-1))).json().status,'asset-unavailable');
-    assert.equal((await linked('PUT',days(-1),{sourceDigest:subsequent.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
+    assert.equal((await linked('GET',days(0))).json().status,'asset-unavailable');
+    assert.equal((await linked('PUT',days(0),{sourceDigest:subsequent.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
     assert.equal((await linked('GET',physicalDue)).json().receipt.workOrderId,paired[0].json().workOrderId);
   } finally {
     await app?.close();
