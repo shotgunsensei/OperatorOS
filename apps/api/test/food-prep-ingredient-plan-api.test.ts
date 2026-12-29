@@ -57,10 +57,22 @@ test('signed manager prep ingredient snapshot combines exact variants without st
     const again=await call('POST',plan,200,batch);assert.equal(again.status,'recorded_balances');
     assert.equal(again.lines[0].recipeId,revised);assert.equal(again.lines[0].recipeRevision,2);
     assert.deepEqual(again.ingredients.map((x:any)=>[x.required,x.onHand,x.shortage]),[[280,250,30],[40,0,40]]);
+    const runRoot=stock+'/prep-runs/',runId=randomUUID(),runPath=runRoot+runId;
+    const planInput={...batch,menuId:menu,basis:again.basis,reference:'UNSTARTED-01',internalOnly:true};
+    await call('PUT',runPath,201,planInput);const cancellationPath=runPath+'/cancellation/'+randomUUID(),cancelInput={planBasis:again.basis,reason:'Service cancelled before prep began',notStarted:true};
+    await call('PUT',cancellationPath,403,cancelInput,cashier);await call('PUT',cancellationPath,404,cancelInput,neighbor,neighbor.currentTenantId);
+    await call('PUT',cancellationPath,409,{...cancelInput,planBasis:'0'.repeat(64)});await call('PUT',cancellationPath,400,{...cancelInput,notStarted:false});
+    const cancelled=await call('PUT',cancellationPath,201,cancelInput);assert.deepEqual(await call('PUT',cancellationPath,200,cancelInput),cancelled);
+    await call('PUT',cancellationPath,409,{...cancelInput,reason:'Changed reason'});
+    const measurement={planBasis:again.basis,outputs:[{lineNo:1,quantity:0},{lineNo:2,quantity:0}],consumed:[{ingredientId:flour,unit:'g',quantity:0},{ingredientId:water,unit:'mL',quantity:0}],note:'Actual physical measurement',measuredOnly:true};
+    await call('PUT',runPath+'/measurement/'+randomUUID(),409,measurement);
+    const view=await call('GET',runRoot.slice(0,-1),200);assert.deepEqual(view.runs.find((r:any)=>r.id===runId).cancellation,cancelled);assert.equal(view.runs.find((r:any)=>r.id===runId).measurement,null);
+    const measuredRun=runRoot+randomUUID();await call('PUT',measuredRun,201,{...planInput,reference:'MEASURED-01'});await call('PUT',measuredRun+'/measurement/'+randomUUID(),201,measurement);
+    await call('PUT',measuredRun+'/cancellation/'+randomUUID(),409,cancelInput);
     // Planning did not create tickets, moves, claims or cash events; only the two explicit counts exist.
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_orders WHERE tenant_id=${tenant}`)).rows[0].n,0);
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_stock_movements WHERE tenant_id=${tenant}`)).rows[0].n,2);
     const successor=randomUUID();await call('PUT',st+'/menus/'+successor+'?base='+menu,201,{...definition,label:'Updated prep menu'});
     assert.equal((await call('POST',plan,409,batch)).code,'REGISTER_RECIPE_MENU_CHANGED');
-  }finally{await app.close();await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));await cleanupUser(cashier.id);await cleanupUser(neighbor.id);await cleanupUser(owner.id);if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
+  }finally{await app.close();await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type IN ('private_food_prep_run_v1','private_food_prep_run_measured_v1','private_food_prep_run_cancelled_v1')`);await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));await cleanupUser(cashier.id);await cleanupUser(neighbor.id);await cleanupUser(owner.id);if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
 });

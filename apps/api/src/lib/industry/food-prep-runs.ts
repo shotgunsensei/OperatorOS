@@ -6,7 +6,7 @@ import {prepPlanBasis,prepPlanInput,prepRunDigest,readFoodPrepPlanInTransaction}
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenant:string;station:string;actor:string};
-const planKind='private_food_prep_run_v1',measureKind='private_food_prep_run_measured_v1';
+const planKind='private_food_prep_run_v1',measureKind='private_food_prep_run_measured_v1',cancelKind='private_food_prep_run_cancelled_v1';
 const hash=z.string().regex(/^[a-f0-9]{64}$/),max=999999999,unit=z.enum(['g','mL','each']);
 const positive=z.number().int().min(1).max(max),nonnegative=z.number().int().min(0).max(max);
 const component=z.object({ingredientId:stockId,unit,quantity:positive}).strict();
@@ -25,6 +25,8 @@ const measurement=z.object({planBasis:hash,outputs:z.array(z.object({lineNo:z.nu
   note:z.string().trim().min(1).max(160).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),measuredOnly:z.literal(true)}).strict();
 export const prepRunMeasurement=measurement;
 const planDoc=z.object({stationId:stockId,actorId:stockId,reference,basis:hash,snapshot,createdAt:z.string().datetime()}).strict();
+export const prepRunCancellation=z.object({planBasis:hash,reason:z.string().trim().min(2).max(160).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),notStarted:z.literal(true)}).strict();
+const cancelDoc=z.object({stationId:stockId,planId:stockId,actorId:stockId,input:prepRunCancellation,recordedAt:z.string().datetime()}).strict();
 const outcomeDoc=z.object({stationId:stockId,planId:stockId,actorId:stockId,input:measurement,recordedAt:z.string().datetime()}).strict();
 type Plan=z.infer<typeof planDoc> & {id:string};type Measurement=z.infer<typeof measurement>;
 type Row={id:string;actorId:string;status:string;version:number;data:unknown};
@@ -84,12 +86,27 @@ async function readOutcome(tx:Tx,s:Scope,plan:Plan){
   if(rows.length>1)throw conflict();
   return rows[0]?{row:rows[0],value:measureView(plan,rows[0],s)}:null;
 }
+async function readCancellation(tx:Tx,s:Scope,plan:Plan){
+ const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope(s,cancelKind)} AND data->>'planId'=${plan.id} LIMIT 2`)).rows;
+ if(rows.length>1)throw conflict();if(!rows.length)return null;
+ const row=rows[0],d=cancelDoc.safeParse(row.data);if(!d.success||row.status!=='recorded'||row.version!==1||row.actorId!==d.data.actorId||d.data.stationId!==s.station||d.data.planId!==plan.id||d.data.input.planBasis!==plan.basis||!stockId.safeParse(row.id).success)throw conflict();
+ return {id:row.id,...d.data};
+}
+export async function cancelPrepRun(s:Scope,planId:string,id:string,input:z.infer<typeof prepRunCancellation>){
+ return db.transaction(async tx=>{
+  await authorizeFoodStockManager(tx,s,true);const plan=await readPlan(tx,s,planId);if(plan.basis!==input.planBasis)throw changed();
+  const prior=await readCancellation(tx,s,plan);if(prior){if(prior.id!==id||prior.actorId!==s.actor||prepRunDigest(prior.input)!==prepRunDigest(input))throw conflict();return {created:false,value:prior};}
+  if(await readOutcome(tx,s,plan))throw conflict();const data=cancelDoc.parse({stationId:s.station,planId,actorId:s.actor,input,recordedAt:new Date().toISOString()});
+  const saved=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${cancelKind},'Private unstarted prep run cancellation','recorded',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];if(!saved)throw conflict();return {created:true,value:{id,...data}};
+ });
+}
 export async function listPrepRuns(s:Scope){
   return db.transaction(async tx=>{
     await authorizeFoodStockManager(tx,s,false);
     const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope(s,planKind)}
       ORDER BY created_at DESC,id DESC LIMIT 26`)).rows;
-    const runs=[];for(const row of rows.slice(0,25)){const plan=parsePlan(row,s);runs.push({...plan,measurement:(await readOutcome(tx,s,plan))?.value??null});}
+    const runs=[];for(const row of rows.slice(0,25)){const plan=parsePlan(row,s);const measurement=(await readOutcome(tx,s,plan))?.value??null,cancellation=await readCancellation(tx,s,plan);if(measurement&&cancellation)throw conflict();runs.push({...plan,measurement,...(cancellation?{cancellation}:{})});}
     return {runs,more:rows.length>25};
   },{isolationLevel:'repeatable read'});
 }
@@ -101,7 +118,7 @@ export async function createPrepRun(s:Scope,id:string,input:z.infer<typeof prepR
       const plan=parsePlan(prior,s);
       if(plan.actorId!==s.actor||plan.reference!==input.reference||plan.basis!==input.basis||plan.snapshot.menuId!==input.menuId||
         prepRunDigest(plan.snapshot.lines.map(({itemId,variantId,quantity,modifierIds})=>({itemId,variantId,quantity,...(modifierIds!==undefined?{modifierIds}:{})})))!==prepRunDigest(input.lines))throw conflict();
-      return {created:false,value:plan};
+      const cancellation=await readCancellation(tx,s,plan);return {created:false,value:{...plan,...(cancellation?{cancellation}:{})}};
     }
     const actual=await readFoodPrepPlanInTransaction(tx,s,input.menuId,{lines:input.lines}),basis=prepPlanBasis(actual);
     const parsed=snapshot.safeParse(actual);
@@ -118,6 +135,7 @@ export async function recordPrepRunMeasured(s:Scope,planId:string,id:string,raw:
     await authorizeFoodStockManager(tx,s,true);
     const plan=await readPlan(tx,s,planId),input=sortMeasure(raw);
     if(plan.basis!==input.planBasis)throw changed();
+    if(await readCancellation(tx,s,plan))throw conflict();
     const prior=await readOutcome(tx,s,plan);
     if(prior){
       const d=outcomeDoc.parse(prior.row.data);
