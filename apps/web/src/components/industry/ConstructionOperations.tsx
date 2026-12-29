@@ -32,6 +32,7 @@ import { ConstructionMissingPacketWork } from './ConstructionMissingPacketWork';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchAgenda } from './ConstructionPunchAgenda';
 import { ConstructionPunchList } from './ConstructionPunchList';
+import { ConstructionProjectHold } from './ConstructionProjectHold';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
@@ -327,7 +328,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
           <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
           <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
-          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
+          {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
+          {canWrite && !canManage && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
         </section>
         <section style={panel} aria-label="Open commitments">
           <h3>Next commitments ({waiting.length})</h3>
