@@ -568,6 +568,7 @@ try {
       'e2e/property-preventive-maintenance.spec.ts',
       'e2e/property-bank-reference-preview.spec.ts',
       'e2e/property-board-followthrough-desk.spec.ts',
+      'e2e/property-board-return-cohort-component.spec.ts',
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/food-catering-handoff-batch.spec.ts',
       'e2e/church-free-event-attendance-correction.spec.ts',
@@ -717,6 +718,7 @@ try {
         'Pet manager checks exact room capacity while moving a visit without reserving on a phone',
         'Pet front desk shifts exact same-day appointment and saves only reviewed native time on a phone',
         'mobile front desk books from exact current pet profile without re-entering identity or copying private care',
+        'mobile manager starts exact verified staff request directly from current appointment',
         'phone register removes a held item only after the exact release receipt (wrong item)',
         'phone register removes a held item only after the exact release receipt (matching)',
       ];
