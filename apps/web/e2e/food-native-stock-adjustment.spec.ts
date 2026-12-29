@@ -83,7 +83,10 @@ test('manager replenishes exact sold-out native allowance and removes unused uni
   expect((await call('PUT',adjust+randomUUID(),addition,f.managerSession)).wire.code).toBe('NATIVE_POS_CAP_ADJUSTMENT_CHANGED');
   const held=randomUUID();expect((await call('PUT',order+held,ticket)).status).toBe(201);
   await desk.getByRole('button',{name:'Refresh exact allowance'}).click();await expect(desk).toContainText('Available for new native tickets 1');
-  await desk.getByRole('combobox',{name:'Stock adjustment'}).selectOption('remove');await desk.getByLabel('Adjustment units').fill('1');await desk.getByLabel('Adjustment reason').fill('One unused unit damaged');await desk.getByLabel(/I personally verified/).check();await desk.getByRole('button',{name:'Record native stock adjustment'}).click();await expect(desk).toContainText('Available for new native tickets 0');
+  await desk.getByLabel('Adjustment entry method').selectOption('physical');
+  await desk.getByRole('button',{name:'0 observed',exact:true}).click();
+  await expect(desk).toContainText('Remove 1 unavailable uncommitted units. Revised available for new tickets 0.');
+await desk.getByLabel('Adjustment reason').fill('One unused unit damaged');await desk.getByLabel(/I personally verified/).check();await desk.getByRole('button',{name:'Record native stock adjustment'}).click();await expect(desk).toContainText('Available for new native tickets 0');
   expect((await call('PUT',order+randomUUID(),ticket)).wire.code).toBe('REGISTER_NATIVE_CAPACITY');
   expect((await call('PUT',order+held+'/void',{expectedVersion:1,reason:'Canceled unserved order'})).status).toBe(201);
   const race=await Promise.all([call('PUT',order+randomUUID(),ticket),call('PUT',order+randomUUID(),ticket)]);expect(race.map(r=>r.status).sort()).toEqual([201,409]);
