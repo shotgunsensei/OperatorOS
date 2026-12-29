@@ -3336,6 +3336,9 @@ export const industryOperationsApi = {
 };
 
 export interface FoodRegisterDrawer { id: string; floatCents: number; closedAt: string | null; stationId?:string; cashierId?:string; openedAt?:string }
+export type FoodRegisterCashierReview={id:string;label:string;cashierId:string|null;revision:number;activeDrawer:boolean};
+export type FoodRegisterCashierAssignmentInput={expectedCashierId:string|null;expectedRevision:number;cashierId:string;reason:string;reviewed:true};
+export type FoodRegisterCashierAssignmentReceipt={stationId:string;actorId:string;commandId:string;revision:number;input:FoodRegisterCashierAssignmentInput;recordedAt:string};
 export interface FoodRegisterStation {
   id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null; cashierId?:string;
   /** Present only for eligible staff at a selected pickup pilot station. */
@@ -3922,6 +3925,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{cashiers:{id:string;name:string}[];nextCursor:string|null}>(tenant,'/stations/cashiers'+registerParams(after),'GET',undefined,signal),
+  cashierAssignmentReview:(tenant:string,station:string)=>foodRegisterFetch<FoodRegisterCashierReview>(tenant,'/stations/'+encodeURIComponent(station)+'/cashier-assignment'),
+  reassignCashier:(tenant:string,station:string,command:string,input:FoodRegisterCashierAssignmentInput)=>foodRegisterFetch<FoodRegisterCashierAssignmentReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/cashier-assignment/'+encodeURIComponent(command),'PUT',input),
   createStation:(tenant:string,id:string,label:string,cashierId:string)=>
     foodRegisterFetch<{id:string;label:string;cashierId:string}>(tenant,'/stations/'+encodeURIComponent(id),'PUT',{label,cashierId}),
   reviewedRegisterStop:(tenant:string,station:string,signal?:AbortSignal)=>
