@@ -42,7 +42,7 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
  }else if(source.kind==='punch'){
   // Existing manager-visible punch agenda can contain other workers. Never import them into the personal day.
   if(r.ownAssignment!==true&&r.canSubmit!==true)return null;
-  if(r.openBlockerId&&['open','rework'].includes(status)){row.action='Check my reported work blocker';row.rank=1;}
+  if(r.openBlockerId&&['open','rework'].includes(status)){row.action='Check my reported work blocker';row.rank=1;row.inlineCompletion=true;row.version=Number(r.version);}
   else if(status==='ready'){row.action='Check independent punch review';row.rank=2;row.inlineCompletion=true;row.version=Number(r.version);}
   else if(r.canSubmit===true&&['open','rework'].includes(status)){row.action=status==='rework'?'Record corrected after-work proof':'Record actual after-work proof';row.rank=0;row.inlineCompletion=true;row.version=Number(r.version);}
   else return null;
