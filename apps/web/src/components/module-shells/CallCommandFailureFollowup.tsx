@@ -10,36 +10,40 @@ const outcomes={'configuration-reviewed':'Saved configuration reviewed; no conne
  'provider-review-needed':'Provider review still needed','operator-review-needed':'Further operator review still needed'} as const;
 type Outcome=keyof typeof outcomes;
 type Evidence={callId:string;sourceVersion:string;failureKind:FailureKind|null;task:{id:string;status:string;title:string;assignedToMe:boolean;updatedAt:string;outcome?:Outcome|null}|null};
-export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRecorded}:{callId:string;disabled:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void}){
+const takeoverReasons={'operator-unavailable':'Prior operator unavailable','manager-escalation':'Manager escalation','responsibility-changed':'Responsibility changed'} as const;
+export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRecorded,canAdmin=false}:{callId:string;disabled:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void;canAdmin?:boolean}){
  const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null);
- const [outcome,setOutcome]=useState<Outcome|''>('');
+ const [outcome,setOutcome]=useState<Outcome|''>(''),[reason,setReason]=useState<keyof typeof takeoverReasons|''>('');
  const [evidence,setEvidence]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState(false),[message,setMessage]=useState('');
- useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setEvidence(null);setConfirmed(false);setOutcome('');setPending(false);setBusy(false);setMessage('');};
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setEvidence(null);setConfirmed(false);setOutcome('');setReason('');setPending(false);setBusy(false);setMessage('');};
   clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};
   window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
   return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};
  },[tenant,callId]);
- async function act(mode:'load'|'create'|'start'|'complete'){
+ async function act(mode:'load'|'create'|'start'|'complete'|'take-over'){
   const task=evidence?.task,progress=mode==='start'||mode==='complete';
   if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||
+    mode==='take-over'&&(!canAdmin||!task||task.assignedToMe||!['open','in_progress'].includes(task.status)||!reason||!confirmed||pending)||
     mode==='create'&&(!confirmed||!evidence?.failureKind||task||pending)||
     progress&&(!task?.assignedToMe||pending||task.status!==(mode==='start'?'open':'in_progress')||mode==='complete'&&(!outcome||!confirmed)))return;
   const c=new AbortController();controller.current=c;setBusy(true);setMessage('');setConfirmed(false);
   if(mode!=='load')setPending(true);
   try{
    const body=mode==='create'?{sourceVersion:evidence!.sourceVersion,failureKind:evidence!.failureKind,confirmed:true}:
+     mode==='take-over'?{taskId:task!.id,expectedUpdatedAt:task!.updatedAt,expectedSourceVersion:evidence!.sourceVersion,expectedStatus:task!.status,reason,confirmed:true}:
      progress?{action:mode,taskId:task!.id,expectedUpdatedAt:task!.updatedAt,confirmed:true,...(mode==='complete'?{outcome}:{})}:undefined;
-   const response=await fetch(root+encodeURIComponent(callId)+(progress?'/progress':''),{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+   const response=await fetch(root+encodeURIComponent(callId)+(progress?'/progress':mode==='take-over'?'/take-over':''),{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
     signal:c.signal,headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
    const result=await response.json() as Evidence&{error?:string};
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!response.ok||!response.headers.get('cache-control')?.includes('no-store'))throw Error(result.error??'Unable to verify the original follow-up.');
    if(result.callId!==callId||!Number.isFinite(Date.parse(result.sourceVersion))||result.failureKind!==null&&!Object.hasOwn(labels,result.failureKind)||
      result.task&&(!/^[0-9a-f-]{36}$/i.test(result.task.id)||!['open','in_progress','completed','canceled'].includes(result.task.status))||
-     mode==='create'&&!result.task||progress&&(result.task?.id!==task!.id||result.task?.status!==(mode==='start'?'in_progress':'completed')||
+     mode==='create'&&!result.task||mode==='take-over'&&(result.task?.id!==task!.id||result.task?.assignedToMe!==true||result.task?.status!==task!.status)||progress&&(result.task?.id!==task!.id||result.task?.status!==(mode==='start'?'in_progress':'completed')||
        mode==='complete'&&result.task?.outcome!==outcome))throw Error('The exact original follow-up could not be confirmed.');
-   setEvidence(result);setPending(false);setOutcome('');if(result.task)onRecorded?.();
+   setEvidence(result);setPending(false);setOutcome('');setReason('');if(result.task)onRecorded?.();
    if(mode==='create')setMessage('Internal task recorded. No call, text, external ticket or repair was started.');
+   if(mode==='take-over')setMessage('Existing investigation assigned to you. Previous task history and current status preserved. No provider action.');
    if(mode==='start')setMessage('Investigation is in progress.');
    if(mode==='complete')setMessage('Investigation outcome recorded. Connection recovery is not confirmed.');
   }catch(e){if(!c.signal.aborted){setMessage(mode!=='load'?'The result is unconfirmed. Check the original follow-up before taking any further action.':e instanceof Error?e.message:'Could not load follow-up.');setEvidence(null);}}
@@ -54,6 +58,11 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
     {evidence.task?<div><strong>{evidence.task.title}</strong><p>Task status: {evidence.task.status.replaceAll('_',' ')} - {evidence.task.assignedToMe?'Assigned to you':'Assigned to another operator or unassigned'}</p>
       <a href={hrefFor('/actions')}>Open CallCommand follow-up tasks</a><p>Task creation or closure is not proof that the underlying connection was fixed.</p>
       {evidence.task.outcome&&Object.hasOwn(outcomes,evidence.task.outcome)&&<p>Recorded review outcome: {outcomes[evidence.task.outcome]}</p>}
+      {canAdmin&&!evidence.task.assignedToMe&&['open','in_progress'].includes(evidence.task.status)&&<section aria-label="Take over existing investigation" style={{display:'grid',gap:8}}>
+       <label>Reason for takeover<select style={{maxWidth:'100%',minHeight:44}} value={reason} disabled={disabled||busy||pending} onChange={e=>{setReason(e.target.value as keyof typeof takeoverReasons|'');setConfirmed(false);}}><option value="">Choose reason</option>{Object.entries(takeoverReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+       <label><input type="checkbox" checked={confirmed} disabled={disabled||busy||pending||!reason} onChange={e=>setConfirmed(e.target.checked)}/> I am taking responsibility for this exact existing unfinished task. Current progress and history remain unchanged.</label>
+       <button type="button" style={button} disabled={disabled||busy||pending||!reason||!confirmed} onClick={()=>void act('take-over')}>Take over this investigation</button>
+      </section>}
       {evidence.task.assignedToMe&&evidence.task.status==='open'&&<button type="button" style={button} disabled={disabled||busy||pending}
         onClick={()=>void act('start')}>Start internal investigation</button>}
       {evidence.task.assignedToMe&&evidence.task.status==='in_progress'&&<section aria-label="Record investigation outcome" style={{display:'grid',gap:8}}>
