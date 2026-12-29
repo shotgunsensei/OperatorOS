@@ -92,7 +92,8 @@ if(process.env.OPERATOROS_FOOD_NATIVE_POS_STOCK_LIMITS_ENABLED==='1') test('FT-1
   await capDesk.getByRole('button',{name:'Review native limits'}).click();
   await capDesk.getByLabel('Menu item').selectOption('tea');
   await capDesk.getByLabel('Maximum units').fill('1');
-  await capDesk.getByRole('checkbox').check();
+  const singleCapForm=capDesk.getByRole('form',{name:'Enable native POS limit',exact:true});
+  await singleCapForm.getByRole('checkbox',{name:'Enforce this exact quantity on native online tickets in this window. I have independently reviewed this allowance.',exact:true}).check();
   const capResponse=managerPage.waitForResponse(r=>r.url().includes('/native-stock-limits/')&&r.request().method()==='PUT');
   await capDesk.getByRole('button',{name:'Enable native POS limit'}).click();
   const response=await capResponse;expect(response.status()).toBe(201);const cap=await response.json();
