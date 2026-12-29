@@ -44,6 +44,52 @@ function exactCohortReceipts(rows:CohortReceipt[]|undefined,draft:CohortDraft){
   new Set(rows.map(row=>row.recordedAt)).size===1&&draft.rows.every(pin=>rows.some(row=>sameCohortRow(row,pin)&&row.sourceDigest===pin.sourceDigest&&
    exactFollowup(row,{originalDue:pin.dueOn,reviewDue:draft.reviewDue,reason:draft.reason})&&row.recordedAt.slice(0,10)===draft.asOf));
 }
+type CompletedRow=CohortReview&{reviewDue:string|null};
+type CompletionDraft={asOf:string;rows:(CohortPin&{reviewDue:string|null;observation:string})[];eachPerformedConfirmed:true};
+type CompletionReceipt=CompletionDraft['rows'][number]&{completedAt:string;nextDue:string};
+/** Record actual separately performed overdue inspections, not simulated scheduling. */
+function CompletionRoundDesk({tenantId,queue,disabled,onPending,onRecorded}:{tenantId:string;queue:QueueSnapshot;disabled:boolean;onPending:(pending:boolean)=>void;onRecorded:()=>void}){
+ const [open,setOpen]=useState(false),[selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<CompletedRow[]>([]),[pending,setPending]=useState<CompletionDraft|null>(null),[saved,setSaved]=useState<CompletionReceipt[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ if(queue.items.length<2&&!pending&&!saved.length)return null;
+ const locked=disabled||busy||!!pending||!!saved.length;
+ function start(){const c=new AbortController();active.current=c;setBusy(true);setError('');return c;}
+ async function review(){
+  if(locked||selected.length<2)return;const rows=queue.items.filter(i=>selected.includes(i.planId)).map(({planId,unitId,dueOn,reviewDue})=>({planId,unitId,dueOn,reviewDue}));
+  if(rows.length!==selected.length)return;const c=start();setReviewed([]);
+  try{const result=await request<{asOf:string;rows:CompletedRow[]}>(tenantId,c.signal,'/missed-exceptions/completion-round/review',{asOf:queue.asOf,rows},'POST');
+   if(result.asOf!==queue.asOf||result.rows.length!==rows.length||!rows.every(row=>result.rows.some(r=>sameCohortRow(row,r)&&r.reviewDue===row.reviewDue&&/^[a-f0-9]{64}$/.test(r.sourceDigest))))throw Error('Review changed');
+   if(!c.signal.aborted)setReviewed(result.rows);
+  }catch{if(!c.signal.aborted)setError('Current inspection scope changed or assigned work needs separate completion. Refresh the queue.');}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function submit(command:CompletionDraft,recover=false){
+  if(busy)return;const c=start();setPending(command);onPending(true);
+  try{const result=await request<{receipts:CompletionReceipt[]}>(tenantId,c.signal,'/missed-exceptions/completion-round'+(recover?'/recover':''),command,recover?'POST':'PUT');
+   if(!Array.isArray(result.receipts)||result.receipts.length!==command.rows.length||new Set(result.receipts.map(r=>r.completedAt)).size!==1||
+    !command.rows.every(row=>result.receipts.some(r=>sameCohortRow(row,r)&&r.reviewDue===row.reviewDue&&r.sourceDigest===row.sourceDigest&&r.observation===row.observation&&
+       r.completedAt.slice(0,10)===command.asOf&&Number.isFinite(Date.parse(r.completedAt))&&r.nextDue===dateAfter(row.dueOn,reviewed.find(i=>i.planId===row.planId)?.intervalDays??0))))throw Error('Could not verify exact receipt');
+   if(!c.signal.aborted){setSaved(result.receipts);setPending(null);setReviewed([]);onPending(false);onRecorded();}
+  }catch(status){if(!c.signal.aborted){
+    if(status===401||status===403||!recover&&[400,404,409].includes(Number(status))){setPending(null);setReviewed([]);onPending(false);setError('Current exact inspection authority or review changed. Refresh the queue.');}
+    else setError('Could not confirm every original inspected occurrence. Check saved inspections before retrying.');
+  }}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ return <section aria-label="Complete separate overdue field inspections" style={{display:'grid',gridTemplateColumns:'minmax(0,1fr)',gap:8,border:'1px solid currentColor',padding:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <button type="button" disabled={busy||!!pending} aria-expanded={open} onClick={()=>setOpen(v=>!v)}>Record performed overdue inspection round</button>
+  {open&&<><p>Review each actual due inspection and enter a separate observed result. Cadence advances once per occurrence; scheduled follow-ups stay in retained history. Assigned work orders must be completed separately.</p>
+   {error&&<p role="alert">{error}</p>}{pending&&<div style={{display:'grid',gap:8}}><button type="button" disabled={busy} onClick={()=>void submit(pending,true)}>Check saved inspection round</button><button type="button" disabled={busy} onClick={()=>void submit(pending)}>Retry exact inspection round</button></div>}
+   {saved.length?<div role="status">Verified {saved.length} separately performed inspections.<ul>{saved.map(r=><li key={r.planId}>{r.dueOn} / next due {r.nextDue}</li>)}</ul></div>:<>
+    {queue.items.map(row=><label key={row.planId} style={{display:'flex',gap:8,minHeight:44}}><input type="checkbox" disabled={locked||selected.length>=8&&!selected.includes(row.planId)} checked={selected.includes(row.planId)} onChange={()=>{setSelected(prev=>prev.includes(row.planId)?prev.filter(id=>id!==row.planId):[...prev,row.planId]);setReviewed([]);}}/><span>{row.assetLabel} / {row.unitLabel}<br/>Original due {row.dueOn}; {row.reviewDue?'review due '+row.reviewDue:'no follow-up set'}</span></label>)}
+    <button type="button" disabled={locked||selected.length<2} onClick={()=>void review()}>Review exact inspections for completion</button>
+    {reviewed.length>=2&&<form aria-label="Separate performed overdue inspections" style={{display:'grid',gap:8,minWidth:0}} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(locked||data.get('allPerformed')!=='on'||reviewed.some(r=>data.get('verified-'+r.planId)!=='on'))return;
+      void submit({asOf:queue.asOf,eachPerformedConfirmed:true,rows:reviewed.map(r=>({planId:r.planId,unitId:r.unitId,dueOn:r.dueOn,reviewDue:r.reviewDue,sourceDigest:r.sourceDigest,observation:String(data.get('observation-'+r.planId)??'').trim()}))});}}>
+      {reviewed.map(r=><fieldset key={r.planId} style={{display:'grid',gridTemplateColumns:'minmax(0,1fr)',minWidth:0,gap:8,margin:0}}><legend>{r.assetLabel}</legend><p>{r.unitLabel} / {r.checkScope}</p><label style={{display:'grid',gap:4}}>Separate observed result<textarea name={'observation-'+r.planId} minLength={8} maxLength={1500} required disabled={locked} rows={3} style={{minWidth:0,maxWidth:'100%',boxSizing:'border-box'}}/></label><label><input type="checkbox" name={'verified-'+r.planId} required disabled={locked}/> I personally performed this exact inspection.</label></fieldset>)}
+      <label><input type="checkbox" name="allPerformed" required disabled={locked}/> Each separate overdue inspection was actually performed.</label><button disabled={locked}>Record each performed overdue inspection</button>
+    </form>}
+   </>}
+  </>}
+ </section>;
+}
 /** Select and schedule multiple current native overdue occurrences in one manager-reviewed transaction. */
 function CohortDesk({tenantId,queue,disabled,onPending,onRecorded}:{tenantId:string;queue:QueueSnapshot;disabled:boolean;
   onPending:(pending:boolean)=>void;onRecorded:()=>void}){
@@ -338,6 +384,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
  const [needsRefresh,setNeedsRefresh]=useState(false);
  const [receiptPending,setReceiptPending]=useState(false);
  const [cohortPending,setCohortPending]=useState(false);
+ const [completionPending,setCompletionPending]=useState(false);
  const active=useRef<AbortController|null>(null);
  const refresh=useCallback(async()=>{
   active.current?.abort();
@@ -363,23 +410,24 @@ function QueueDesk({tenantId}:{tenantId:string}){
  return <section aria-label="Cross-unit missed inspection queue" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Cross-unit missed inspection queue</h3>
   <p style={{margin:0}}>Original inspections that are still overdue, with no follow-up set or a follow-up now due. Nothing is completed or dispatched automatically.</p>
-  <div><button type="button" disabled={busy||receiptPending||cohortPending} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
+  <div><button type="button" disabled={busy||receiptPending||cohortPending||completionPending} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
   {busy&&<p role="status">Checking overdue reviews…</p>}{error&&<p role="alert">{error}</p>}
   {needsRefresh&&<p role="status">The inspection review changed. Refresh to see the current queue.</p>}
   {queue&&<>
    <p>As of {queue.asOf} UTC.</p>
-   <CohortDesk tenantId={tenantId} queue={queue} disabled={receiptPending||needsRefresh||!!selection} onPending={setCohortPending}
+   <CohortDesk tenantId={tenantId} queue={queue} disabled={receiptPending||completionPending||needsRefresh||!!selection} onPending={setCohortPending}
     onRecorded={()=>{setNeedsRefresh(true);setSelection(null);}}/>
+   <CompletionRoundDesk tenantId={tenantId} queue={queue} disabled={receiptPending||cohortPending||needsRefresh||!!selection} onPending={setCompletionPending} onRecorded={()=>{setNeedsRefresh(true);setSelection(null);}}/>
    {queue.items.length>0&&<div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:8}}>
     <label style={{display:'grid',gap:4,minWidth:0}}>Search loaded reviews
-     <input type="search" ref={searchInput} placeholder="Unit or asset" value={search} disabled={receiptPending||cohortPending}
+     <input type="search" ref={searchInput} placeholder="Unit or asset" value={search} disabled={receiptPending||cohortPending||completionPending}
        onChange={event=>setSearch(event.target.value)} style={{minHeight:44,maxWidth:'100%',boxSizing:'border-box'}}/>
     </label>
-    {search&&<button type="button" disabled={receiptPending||cohortPending} style={{minHeight:44}}
+    {search&&<button type="button" disabled={receiptPending||cohortPending||completionPending} style={{minHeight:44}}
       onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear review search</button>}
    </div>}
    {queue.items.length>0&&<label style={{display:'grid',gap:4,justifyItems:'start'}}>Show overdue reviews
-    <select value={filter} disabled={receiptPending||cohortPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
+    <select value={filter} disabled={receiptPending||cohortPending||completionPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
      <option value="all">All loaded reviews</option>
      <option value="unset">No follow-up set</option>
      <option value="scheduled">Scheduled follow-up due</option>
@@ -393,7 +441,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
      <div>Original inspection due {item.dueOn} UTC.</div>
      <div>{item.reviewDue?'Internal follow-up due '+item.reviewDue+' UTC.':'No internal follow-up set.'}</div>
      <button type="button" aria-label={'Open review for '+item.assetLabel+', '+item.unitLabel} aria-expanded={selection?.planId===item.planId}
-       disabled={receiptPending||cohortPending||needsRefresh} onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
+       disabled={receiptPending||cohortPending||completionPending||needsRefresh} onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
     </li>)}
    </ul>}
    {queue.hasMore&&<p>Showing the first 50 actionable rows in date order. Refresh after acting to see the remaining rows.</p>}
