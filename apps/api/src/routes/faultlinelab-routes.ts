@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import { writeAudit } from '../lib/audit.js';
 import {
   createAttachment,
@@ -893,6 +894,29 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
           ? randomInt(1, 2_147_483_647)
           : null;
         let created: Record<string, any> | null = null;
+        if(assignmentId){
+          // Lock the exact assignment before creating an attempt. Reassignment,
+          // cancellation and the first learner attempt must serialize.
+          created=await db.transaction(async tx=>{
+            const current=faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_assignments
+              WHERE tenant_id=${tenant(request)} AND id=${assignmentId} AND assignee_user_id=${user(request)}
+              AND archived_at IS NULL AND status IN ('assigned','in_progress') FOR UPDATE`));
+            if(!current||current.challengeId!==challengeId||current.challengeVersionNumber!==versionNumber)
+              throw new FaultlineValidationError('Assignment is no longer available','FAULTLINE_NOT_FOUND',404);
+            const row=faultlineFirst(await tx.execute(sql`INSERT INTO faultlinelab_sessions
+              (tenant_id,user_id,challenge_id,challenge_version_number,assignment_id,mode,client_start_key)
+              VALUES(${tenant(request)},${user(request)},${challengeId},${versionNumber},${assignmentId},'assignment',${clientStartKey})
+              ON CONFLICT DO NOTHING RETURNING *`));
+            const retained=row??faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_sessions
+              WHERE tenant_id=${tenant(request)} AND user_id=${user(request)} AND assignment_id=${assignmentId}
+              AND challenge_id=${challengeId} AND challenge_version_number=${versionNumber} AND mode='assignment'
+              AND (client_start_key=${clientStartKey} OR state='active') LIMIT 1`));
+            if(!retained)throw new FaultlineValidationError('An incompatible attempt is already active','FAULTLINE_VERSION_CONFLICT',409);
+            await tx.execute(sql`UPDATE faultlinelab_assignments SET status='in_progress',version=version+1,updated_at=NOW()
+              WHERE tenant_id=${tenant(request)} AND id=${assignmentId} AND status='assigned'`);
+            return retained;
+          });
+        }else{
         try {
           created = faultlineFirst(
             await db.execute(sql`
@@ -918,13 +942,8 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
           );
         }
         if (!created) throw new Error('FaultlineLab session could not be created');
-        if (assignmentId) {
-          await db.execute(sql`
-            UPDATE faultlinelab_assignments SET status='in_progress',
-              version=version+1, updated_at=NOW()
-            WHERE tenant_id=${tenant(request)} AND id=${assignmentId} AND status='assigned'
-          `);
         }
+        if(!created)throw new Error('FaultlineLab session could not be created');
         const bundle = await sessionBundle(request, String(created.id));
         return reply.code(201).send(bundle);
       } catch (error) {
@@ -1474,6 +1493,36 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
       });
       if(result.missing)return notFound(reply,'Assignment');
       if(!result.assignment)return reply.code(409).send({error:'Assignment changed, completed, or briefing unchanged',code:'FAULTLINE_VERSION_CONFLICT'});
+      return {assignment:result.assignment};
+    }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
+  });
+  app.patch('/v1/modules/faultlinelab/assignments/:id/learner',{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    try{
+      const id=param(request),input=body(request),expectedVersion=faultlineExpectedVersion(input.expectedVersion);
+      if(input.confirmUnstartedTransfer!==true||Object.keys(input).some(k=>!['expectedVersion','assigneeUserId','confirmUnstartedTransfer'].includes(k)))
+        throw new FaultlineValidationError('Review and explicitly confirm transfer of unstarted training','FAULTLINE_ASSIGNMENT_TRANSITION_INVALID',422);
+      const target=faultlineId(input.assigneeUserId,'assigneeUserId');
+      const result=await db.transaction(async tx=>{
+        const current=faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_assignments WHERE tenant_id=${tenant(request)} AND id=${id} AND archived_at IS NULL FOR UPDATE`));
+        if(!current)return {missing:true};
+        if(current.version!==expectedVersion||current.status!=='assigned'||current.assigneeUserId===target)return {conflict:true};
+        const membership=await tx.execute(sql`SELECT tu.id FROM tenant_users tu JOIN users u ON u.id=tu.user_id
+          WHERE tu.tenant_id=${tenant(request)} AND tu.user_id=${target} AND tu.role<>'viewer' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF tu,u`);
+        if(!membership.rows.length)return {conflict:true};
+        const decision=await resolveTenantModuleAccess(target,tenant(request),'faultlinelab',{requireTenantGrants:true});
+        if(!decision.hasAccess||['viewer','none'].includes(decision.accessLevel))return {conflict:true};
+        const attempted=await tx.execute(sql`SELECT id FROM faultlinelab_sessions WHERE tenant_id=${tenant(request)} AND assignment_id=${id} LIMIT 1`);
+        if(attempted.rows.length)return {conflict:true};
+        const updated=faultlineFirst(await tx.execute(sql`UPDATE faultlinelab_assignments SET assignee_user_id=${target},updated_at=NOW(),version=version+1
+          WHERE tenant_id=${tenant(request)} AND id=${id} AND version=${expectedVersion} AND status='assigned' AND archived_at IS NULL RETURNING *`));
+        if(!updated)return {conflict:true};
+        await writeAudit({actorUserId:user(request),tenantId:tenant(request),action:'faultlinelab_assignment_learner_transferred',targetType:'faultlinelab_assignment',targetId:id,
+          before:{version:current.version,assigneeUserId:current.assigneeUserId},after:{version:updated.version,assigneeUserId:target},ipAddress:request.ip},request,tx);
+        return {assignment:updated};
+      });
+      if(result.missing)return notFound(reply,'Assignment');
+      if(!result.assignment)return reply.code(409).send({error:'Assignment changed, was started, or replacement learner is unavailable',code:'FAULTLINE_VERSION_CONFLICT'});
       return {assignment:result.assignment};
     }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
   });

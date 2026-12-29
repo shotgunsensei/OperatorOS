@@ -285,6 +285,16 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
   assert.equal(audits.rows.length,1);assert.ok(!JSON.stringify(audits.rows[0]).includes(brief.instructions));
 
 
+  const transfer={expectedVersion:currentBrief.version,assigneeUserId:ownerA.id,confirmUnstartedTransfer:true};
+  assert.equal((await inject('PATCH',assignmentPath+'/learner',viewer,transfer)).statusCode,403);
+  assert.equal((await inject('PATCH',assignmentPath+'/learner',ownerA,{...transfer,assigneeUserId:ownerB.id})).statusCode,409);
+  const transferred=await inject('PATCH',assignmentPath+'/learner',ownerA,transfer);
+  assert.equal(transferred.statusCode,200,transferred.body);
+  assert.equal(transferred.json().assignment.assigneeUserId,ownerA.id);
+  assert.equal(transferred.json().assignment.version,currentBrief.version+1);
+  assert.equal((await inject('GET',assignmentPath,viewer)).statusCode,404);
+  assert.equal((await inject('PATCH',assignmentPath+'/learner',ownerA,transfer)).statusCode,409);
+  for(const key of ['challengeId','challengeVersionNumber','status','dueAt','title','instructions'])assert.deepEqual(transferred.json().assignment[key],currentBrief[key]);
   const draftResponse = await inject(
     'POST',
     '/v1/modules/faultlinelab/authoring/challenges',
