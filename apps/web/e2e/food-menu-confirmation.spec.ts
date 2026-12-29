@@ -101,6 +101,18 @@ test('390px copies a menu item as an independent reviewed draft',async({page})=>
  const renamedCopy=page.locator('details').filter({has:page.locator('summary',{hasText:'Peach tea'})});
  await expect(renamedCopy.getByLabel('Variant price')).toHaveValue('3.25');
  await renamedCopy.getByLabel('Variant price').fill('4.25');
+ await renamedCopy.getByText('Plan size variants from a base price',{exact:true}).click();
+ const sizes=renamedCopy.getByRole('region',{name:'Plan size variants for Peach tea'});
+ await sizes.getByLabel('Base variant price').selectOption({label:'Cup · $ 4.25'});
+ await sizes.getByLabel('New size name 1').fill('Large');
+ await sizes.getByLabel('Price difference from base (dollars) 1').fill('1.25');
+ await sizes.getByRole('button',{name:'Add another size plan'}).click();
+ await sizes.getByLabel('New size name 2').fill('Small');
+ await sizes.getByLabel('Price difference from base (dollars) 2').fill('-0.25');
+ await expect(sizes).toContainText('Draft price: $5.50');await expect(sizes).toContainText('Draft price: $4.00');
+ await sizes.getByLabel('I reviewed the new size names and prices.').check();
+ await sizes.getByRole('button',{name:'Add reviewed size variants to draft'}).click();
+ await expect(renamedCopy.getByLabel('Variant name')).toHaveCount(3);
  expect(writes).toHaveLength(0);
  await page.getByRole('button',{name:'Publish menu',exact:true}).click();
  await expect(page.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
@@ -110,6 +122,8 @@ test('390px copies a menu item as an independent reviewed draft',async({page})=>
  expect(saved.items[0]).toEqual(original.items[0]);
  expect(item.name).toBe('Peach tea');expect(item.id).not.toBe('tea');
  expect(item.variants[0].priceCents).toBe(425);expect(item.variants[0].id).not.toBe('cup');
+ expect(item.variants.map((v:{name:string;priceCents:number})=>({name:v.name,priceCents:v.priceCents}))).toEqual([{name:'Cup',priceCents:425},{name:'Large',priceCents:550},{name:'Small',priceCents:400}]);
+ expect(new Set(item.variants.map((v:{id:string})=>v.id)).size).toBe(3);
  expect(item.modifierGroups[0].id).not.toBe('flavor');expect(item.modifierGroups[0].minimum).toBe(1);
  expect(item.modifierGroups[0].options[0].id).not.toBe('peach');
 });
