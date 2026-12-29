@@ -16,7 +16,7 @@ test.beforeAll(async()=>{
  const widget=<App tenantId="tenant-sample" canWrite={true}/>;
  createRoot(document.getElementById('root')).render(location.search==='?signed=1'?<AuthProvider>{widget}</AuthProvider>:widget);
  `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'pet-service-browser-fixture.js',
- format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+ format:'iife',platform:'browser',jsx:'automatic',external:['/app-brand/*'],define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  bundle=result.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
 });
@@ -4246,4 +4246,30 @@ test('mobile manager handles actual access blocker from workday, then opens exac
   const form=article.getByRole('form',{name:'Reschedule visit'});await expect(form.getByLabel('New visit date')).toBeFocused();await expect(form.getByLabel('New visit date')).toHaveValue(date);
   expect(records.find(x=>x.id===id)).toEqual(appointment);expect(writes).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile assigned worker records actual arrival directly in workday through the native visit transition',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',worker='worker-a',id='arrival-now';
+ const qualify=(id:string,workerId:string)=>row(id,'worker_qualification','Synthetic worker','qualified',{workerId,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=(id:string,title:string,qualification:string)=>row(id,'service_booking',title,'booked',{petId:'pet-a',date,startTime:'12:00',duration:30,staff:'Morgan',workerQualificationId:qualification,serviceType:'walking',location:'Studio'});
+ const appointment=visit(id,'My morning visit','qual-a'),other=visit('other-arrival','Other worker visit','qual-b');
+ const records=[qualify('qual-a',worker),qualify('qual-b','worker-b'),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),appointment,other];
+ await openFixture(page,'pet',records,{userId:worker,manager:false});
+ let writes=0;
+ await page.route('**/industry-operations/'+id,async r=>{
+  expect(r.request().method()).toBe('PATCH');expect(r.request().postDataJSON()).toEqual({status:'arrived',expectedVersion:1});writes++;
+  const saved={...appointment,status:'arrived',version:2,data:{...appointment.data,actualArrivalWorkerId:worker,actualArrivedAt:'2027-12-10T12:00:00.000Z'}};
+  records[records.indexOf(appointment)]=saved;return r.fulfill({json:saved});
+ });
+ const workday=page.getByRole('region',{name:'Service workday plan'}),action=workday.getByRole('button',{name:'Record my arrival: My morning visit'});
+ await expect(action).toBeVisible();await expect(workday).not.toContainText('Other worker visit');
+ await action.click();await workday.getByRole('button',{name:'Not yet'}).click();expect(writes).toBe(0);
+ await action.click();const confirm=workday.getByRole('region',{name:'Confirm actual service arrival'});
+ await expect(confirm).toContainText('My morning visit');await confirm.getByRole('button',{name:'Confirm actual arrival'}).click();
+ await expect(workday).toContainText('Your actual arrival:');await expect(action).toHaveCount(0);
+ await expect(workday.getByRole('button',{name:'Open completion workflow: My morning visit'})).toBeVisible();
+ expect(writes).toBe(1);expect(records.find(r=>r.id===other.id)).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

@@ -13,19 +13,28 @@ export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userI
   if(manager)return true;const q=qualifications.get(String(r.data.workerQualificationId));return q?.status==='qualified'&&q.data.workerId===userId&&typeof q.data.effectiveFrom==='string'&&q.data.effectiveFrom<=date&&typeof q.data.validThrough==='string'&&q.data.validThrough>=date&&(r.status!=='completed'||r.data.actualCompletionWorkerId===userId);
  }).sort((a,b)=>String(a.data.startTime).localeCompare(String(b.data.startTime))||a.id.localeCompare(b.id));
 }
+// Direct arrival is only for the actual qualified assigned account, never a
+// manager acting on behalf of somebody else. The native transition rechecks it.
+export function canRecordWorkdayArrival(row:Row,records:Row[],tenantId:string,userId:string){
+ const today=new Date(),day=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
+ return row.status==='booked'&&row.data.date===day&&typeof row.data.workerQualificationId==='string'&&
+ petWorkdayVisits(records,tenantId,day,userId,false).some(v=>v.id===row.id&&v.version===row.version&&v.status==='booked');
+}
 const panel={...cardStyle,display:'grid',gap:10,padding:12,minWidth:0,overflowWrap:'anywhere'} as const;
 const actionButton={...buttonStyles.secondary,minHeight:44,maxWidth:'100%',whiteSpace:'normal'} as const;
 const flags=(r:Row)=>r.status==='completed'&&!!r.data.careRecordedAt&&(r.data.careWater==='needs_followup'||r.data.careCondition==='needs_followup');
 type ArrivalStatus='clear'|'manager_review'|'worker_confirmation'|'scheduling_review'|'resolved'|'unknown';
 type Readiness={arrival?:ArrivalStatus;handoff?:'read'|'pending'|'unknown';training?:'acknowledged'|'pending'|'returned'|'none'|'unknown'};
 const base='/api/modules/pet-service-manager/industry-operations';
-export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,exceptionRevision,onOpen}:{tenantId:string;date:string;records:Row[];manager:boolean;ready:boolean;blocked:boolean;exceptionRevision:number;onOpen:(row:Row,action:WorkdayAction)=>void}){
+export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,exceptionRevision,onOpen,onCheckIn}:{tenantId:string;date:string;records:Row[];manager:boolean;ready:boolean;blocked:boolean;exceptionRevision:number;onOpen:(row:Row,action:WorkdayAction)=>void;onCheckIn:(row:Row)=>Promise<void>}){
  const {user,captureIdentity}=useAuth(),[checked,setChecked]=useState<Record<string,Readiness>|null>(null),[busy,setBusy]=useState(false);
  const visits=petWorkdayVisits(records,tenantId,date,user?.id??'',manager),booked=visits.filter(v=>v.status==='booked'),arrived=visits.filter(v=>v.status==='arrived'),completed=visits.filter(v=>v.status==='completed'),followups=completed.filter(v=>flags(v)||v.data.serviceType==='training');
  const reviewable=booked.filter(v=>typeof v.data.workerQualificationId==='string');
  const scope=JSON.stringify([tenantId,user?.id,date,manager,ready,exceptionRevision,visits.map(v=>[v.id,v.version,v.status]),records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&reviewable.some(v=>v.data.workerQualificationId===q.id)).map(q=>[q.id,q.version,q.status])]),latest=useRef(scope);latest.current=scope;
  const pending=useRef<AbortController|null>(null);
- useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setChecked(null);setBusy(false);};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ const [arrival,setArrival]=useState<{id:string;version:number;scope:string}|null>(null);
+ const arrivalPending=useRef(false);
+ useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setChecked(null);setBusy(false);setArrival(null);};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
  async function check(){
   if(!user||!ready||blocked||pending.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;
   const ctl=new AbortController(),id=captureIdentity(user),live=()=>!ctl.signal.aborted&&id()&&latest.current===scope&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
@@ -46,7 +55,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
   }if(live())setChecked(results);}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
  }
  if(!user||getActiveTenantId()!==tenantId)return null;
- const open=(r:Row,a:WorkdayAction,label:string)=><button type="button" style={actionButton} disabled={!ready||blocked||busy} onClick={()=>onOpen(r,a)}>{label}: {r.title}</button>;
+ const open=(r:Row,a:WorkdayAction,label:string)=><button type="button" style={actionButton} disabled={!ready||blocked||busy||!!arrival} onClick={()=>onOpen(r,a)}>{label}: {r.title}</button>;
  return <section aria-label="Service workday plan" style={panel}>
   <h3 style={{margin:0}}>{manager?'Service workday overview':'My service workday'} · {date}</h3>
   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(100px,1fr))',gap:8}}>
@@ -54,9 +63,9 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
   </div>
   <p style={{color:semantic.textMuted,margin:0}}>Check access blockers, handoffs and training together, then open the exact native appointment or class action. An observed care flag does not prove an open handoff; a planned visit is not checked in automatically.</p>
   {blocked&&<p>Finish or cancel the open visit form before opening another workday action.</p>}
-  {arrived.length>0&&<section style={panel}><strong>1. Finish checked-in visits</strong>{arrived.slice(0,12).map(r=><div key={r.id}>{typeof r.data.actualArrivedAt==='string'&&typeof r.data.workerQualificationId==='string'&&open(r,'timeline','Open in-service care timeline')}{open(r,'complete','Open completion workflow')}</div>)}</section>}
+  {arrived.length>0&&<section style={panel}><strong>1. Finish checked-in visits</strong>{arrived.slice(0,12).map(r=><div key={r.id}>{typeof r.data.actualArrivedAt==='string'&&typeof r.data.workerQualificationId==='string'&&open(r,'timeline','Open in-service care timeline')}{typeof r.data.actualArrivedAt==='string'&&r.data.actualArrivalWorkerId===user.id&&Number.isFinite(Date.parse(r.data.actualArrivedAt))&&<p style={{margin:0}}>Your actual arrival: {new Date(r.data.actualArrivedAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</p>}{open(r,'complete','Open completion workflow')}</div>)}</section>}
   {booked.length>0&&<section style={panel}><strong>2. Prepare scheduled work</strong>
-    {reviewable.length>0&&<button type="button" style={actionButton} disabled={!ready||blocked||busy} onClick={()=>void check()}>Check current access blockers, handoffs and training plans</button>}
+    {reviewable.length>0&&<button type="button" style={actionButton} disabled={!ready||blocked||busy||!!arrival} onClick={()=>void check()}>Check current access blockers, handoffs and training plans</button>}
     {reviewable.length>12&&<p>Only the first twelve qualified appointments are checked here for access exceptions, handoffs and training. Open remaining visits individually.</p>}
     {checked&&<section aria-label="Current pre-service exceptions" style={panel}>
       <strong>Pre-service blockers to address</strong>
@@ -72,6 +81,17 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
       {checked?.[r.id]?.arrival&&<span>Access exception: {({clear:'none recorded',manager_review:'manager review pending',worker_confirmation:'worker confirmation pending',scheduling_review:'scheduling review pending',resolved:'worker confirmed access',unknown:'not verified'} as const)[checked[r.id].arrival!]}</span>}
       {typeof r.data.workerQualificationId==='string'&&open(r,'arrival','Open pre-service access action')}
       {records.some(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&q.status==='qualified'&&q.id===r.data.workerQualificationId&&q.data.workerId===user.id)&&open(r,'dispatch-delay','Report delay to dispatch')}
+      {canRecordWorkdayArrival(r,records,tenantId,user.id)&&<>{arrival?.id===r.id&&arrival.version===r.version&&arrival.scope===scope?
+       <section style={panel} aria-label="Confirm actual service arrival">
+        <strong>Record your actual arrival for {r.title}?</strong>
+        <p style={{margin:0}}>Only confirm when you are present and ready to begin this exact appointment. Current eligibility, access and assignment rules still apply; no visit is completed or billed.</p>
+        <button type="button" style={actionButton} onClick={()=>setArrival(null)}>Not yet</button>
+        <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!ready||blocked||busy||arrivalPending.current} onClick={async()=>{
+         if(arrivalPending.current||!ready||blocked||busy||getActiveTenantId()!==tenantId||latest.current!==scope||!canRecordWorkdayArrival(r,records,tenantId,user.id))return;
+         const identity=captureIdentity(user);if(!identity())return;
+         arrivalPending.current=true;setArrival(null);try{await onCheckIn(r);}finally{arrivalPending.current=false;}
+        }}>Confirm actual arrival</button>
+       </section>:<button type="button" style={actionButton} disabled={!ready||blocked||busy||!!arrival} onClick={()=>setArrival({id:r.id,version:r.version,scope})}>Record my arrival: {r.title}</button>}</>}
       {open(r,'visit','Open booked appointment')}{r.data.serviceType==='training'&&typeof r.data.workerQualificationId==='string'&&open(r,'training','Open training follow-up')}</div>)}
   </section>}
   <PetMyClassAssignments key={tenantId+':'+date} tenantId={tenantId} defaultDay={date} ready={ready&&!blocked}/>
