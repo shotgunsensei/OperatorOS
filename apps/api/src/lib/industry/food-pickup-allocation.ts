@@ -68,6 +68,27 @@ export async function readPickupAllocations(s:Scope){
     const reviewed=available?await readPickupMenuInTransaction(tx,s):null;
     const menuId=reviewed?.status==='reviewed'?reviewed.menu.id:null;
     const choices=row&&menuId?validatePersistedPickupCapacity(row).slots:[];
+    // Managers can see anonymous current capacity evidence from the very same
+    // latest nonvoided overlapping allocations used by admission. Existing
+    // held and paid allocations across earlier revisions remain counted.
+    let occupancy:null|{start:string;end:string;limit:number;windowStart:string;windowEnd:string;used:number;remaining:number;future:boolean}[]=null;
+    if(s.manager&&row&&menuId&&choices.length){
+      const plan=validatePersistedPickupCapacity(row),windows=[];
+      for(const slot of choices){const w=await resolvePickupMenuWindow(tx,{...plan,slots:[slot]});if(!w){windows.length=0;break;}windows.push({...slot,windowStart:iso(w.start),windowEnd:iso(w.end)});}
+      if(windows.length===choices.length){
+        const rows=(await tx.execute<{start:string;end:string;limit:number;windowStart:Date|string;windowEnd:Date|string;used:number;future:boolean}>(sql`
+          WITH latest AS (${latest(s)}), windows AS (
+            SELECT x.* FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
+              AS x("start" text,"end" text,"limit" integer,"windowStart" timestamptz,"windowEnd" timestamptz))
+          SELECT w."start",w."end",w."limit",w."windowStart",w."windowEnd",count(o.id)::int AS used,
+            w."windowEnd">statement_timestamp() AS future FROM windows w
+          LEFT JOIN latest a ON a.action='allocate' AND a.slot_start<w."windowEnd" AND a.slot_end>w."windowStart"
+          LEFT JOIN food_register_orders o ON o.tenant_id=a.tenant_id AND o.drawer_id=a.drawer_id AND o.id=a.order_id AND o.voided_at IS NULL
+          GROUP BY w."start",w."end",w."limit",w."windowStart",w."windowEnd" ORDER BY w."start"`)).rows;
+        if(rows.length===choices.length&&rows.every(r=>Number.isSafeInteger(r.used)&&r.used>=0&&typeof r.future==='boolean'))
+          occupancy=rows.map(r=>({...r,windowStart:iso(r.windowStart),windowEnd:iso(r.windowEnd),remaining:Math.max(0,r.limit-r.used)}));
+      }
+    }
     const matches=(await tx.execute<Held>(sql`SELECT ${summaryFields} ${heldJoin(s)}
       AND d.closed_at IS NULL AND o.voided_at IS NULL AND o.remaining_cents=o.total_cents AND o.total_cents>0
       AND NOT EXISTS(SELECT 1 FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id)
@@ -94,7 +115,7 @@ export async function readPickupAllocations(s:Scope){
         SELECT x.drawer,x.ticket FROM jsonb_to_recordset(${JSON.stringify(tickets.map(r=>({drawer:r.drawerId,ticket:r.orderId})))}::jsonb)
           AS x(drawer varchar,ticket varchar))`)).rows;
     const revIndex=new Map(revisions.map(r=>[r.drawerId+':'+r.orderId,r.revision]));
-    return {planRevision:row?.revision??0,canAllocate:!!menuId,choices,truncated:matches.length>30,
+    return {planRevision:row?.revision??0,canAllocate:!!menuId,choices,...(s.manager?{occupancy}:{}),truncated:matches.length>30,
       tickets:tickets.map(ticket=>({...ticket,revision:revIndex.get(ticket.drawerId+':'+ticket.orderId)??0}))};
   });
 }

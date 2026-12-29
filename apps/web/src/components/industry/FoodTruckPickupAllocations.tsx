@@ -5,6 +5,7 @@ import {foodRegisterApi as api,type FoodPickupAllocationAction,type FoodPickupAl
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import FoodTruckPickupCancellation from './FoodTruckPickupCancellation';
 import FoodTruckPickupAllocationBatch from './FoodTruckPickupAllocationBatch';
+import {currentPickupOccupancy,pickupChoiceAvailability} from './food-pickup-window-availability';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -40,6 +41,7 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
   const [batchBlocked,setBatchBlocked]=useState(false);
   const [cancelBlocked,setCancelBlocked]=useState(false);
   const disabled=!!pending||busy||batchBlocked||cancelBlocked;
+  const occupancy=desk?currentPickupOccupancy(desk):null;
   const ticket=desk?.tickets.find(t=>t.drawerId+':'+t.orderId===selected);
   const run=async(work:Work)=>{
     if(lock.current)return;lock.current=true;setBusy(true);setError('');
@@ -72,7 +74,9 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
   function allocate(e:FormEvent<HTMLFormElement>,current:Ticket){
     e.preventDefault();
     const slot=String(new FormData(e.currentTarget).get('window')??'');
-    if(!desk?.canAllocate||!current.availableForMenu||current.assignedElsewhere||!desk.choices.some(choice=>choice.start===slot))return;
+    const window=desk?.choices.find(choice=>choice.start===slot);
+    if(!desk?.canAllocate||!current.availableForMenu||current.assignedElsewhere||!window)return;
+    if(pickupChoiceAvailability(occupancy,window,current)?.eligible===false){setError('This window was full or elapsed at the last check. Refresh current tickets before changing its slot.');return;}
     save(current,{action:'allocate',revision:current.revision,orderVersion:current.version,planRevision:desk.planRevision,slotStart:slot});
   }
   return <section aria-label="Assign held pickup ticket" style={panel}>
@@ -83,6 +87,9 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
     {pending&&<div><p role="status">The allocation is unconfirmed. Retry the same action before submitting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original pickup slot action</button></div>}
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(load)}>{desk?'Refresh held pickup tickets':'Load held pickup tickets'}</button>
+    {occupancy&&occupancy.length>0&&<section aria-label="Current native pickup slot admission" style={panel}><strong>Current internal slot admission</strong><p>At the last read, all nonvoided latest allocations overlapping this station’s windows are counted, including paid and earlier plan revisions. This is not a public booking or a promise of remaining capacity; the native write checks again.</p>
+      {occupancy.map(row=><div key={row.start}><strong>{row.start}–{row.end}</strong> · {row.used}/{row.limit} reserved · {row.future?(row.remaining?row.remaining+' open at check':'Full at check'):'Elapsed'}</div>)}
+    </section>}
     {desk&&!desk.canAllocate&&<p>New slots are unavailable until the current plan and matching station menu are reviewed.</p>}
     {desk?.truncated&&<p>Showing the 30 newest eligible held pickup tickets.</p>}
     {desk?.tickets.length===0&&<p>No fully unpaid held pickup tickets.</p>}
@@ -101,9 +108,9 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
       {desk?.canAllocate&&ticket.availableForMenu&&!ticket.assignedElsewhere&&!ticket.stockClaimPending&&<form key={ticket.orderId+':'+ticket.revision}
         aria-label="Assign pickup slot" style={{display:'grid',gap:8}} onSubmit={e=>allocate(e,ticket)}>
         <label>Pickup slot<select style={input} name="window" required defaultValue="" disabled={disabled}>
-          <option value="">Choose a planned window</option>{desk.choices.map(slot=><option key={slot.start} value={slot.start}>
-            {slot.start}–{slot.end} local · Limit {slot.limit}
-          </option>)}
+          <option value="">Choose a planned window</option>{desk.choices.map(slot=>{const current=pickupChoiceAvailability(occupancy,slot,ticket);return <option key={slot.start} value={slot.start} disabled={current?.eligible===false}>
+            {slot.start}–{slot.end} local · Limit {slot.limit}{current?current.row.future?' · '+current.remaining+' open for this ticket at check':' · Elapsed':''}
+          </option>;})}
         </select></label>
         <button style={button} disabled={disabled}>{ticket.allocation?'Move pickup slot':'Assign pickup slot'}</button>
       </form>}

@@ -3724,7 +3724,8 @@ export type FoodPickupPreorderReceipt={commandId:string;stationId:string;drawerI
 export type FoodPickupAllocationBatchEntry={drawerId:string;orderId:string;operationId:string;input:FoodPickupAllocationAction};
 export type FoodPickupAllocationBatchReceipt={id:string;stopId:string;stationId:string;actorId:string;entries:FoodPickupAllocationBatchEntry[];
   results:{drawerId:string;orderId:string;operationId:string;value:FoodPickupAllocation}[]};
-export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];truncated:boolean;
+export type FoodPickupWindowOccupancy=FoodPickupCapacitySlot&{windowStart:string;windowEnd:string;used:number;remaining:number;future:boolean};
+export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];occupancy?:FoodPickupWindowOccupancy[]|null;truncated:boolean;
   tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;stockClaimPending?:boolean;canCancel?:boolean;
     allocation:FoodPickupAllocation|null;revision:number}[]};
 const pickupCapacityPath=(stop:string,station:string)=>'/stops/'+encodeURIComponent(stop)+'/stations/'+encodeURIComponent(station)+'/pickup-plan';
