@@ -12,7 +12,7 @@ import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food
 import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
   reviewStockThreshold,reviseStockThreshold,stockThresholdInput,createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
-  listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
+  listRegisterRecipes,listRecipeCarryForward,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
   readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,recordReceiptCostBatch,receiptCostBatchInput,
 } from '../lib/industry/food-register-stock.js';
 
@@ -336,6 +336,7 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     try{const value=await publishModifierRecipe(scope(request,p.data.stationId),p.data.menuId,p.data.recipeId,b.data);
       return reply.code(value.created?201:200).send(value.value);}catch(error){return fail(request,reply,error);}
   });
+  app.get(recipePath+'/carry-forward',guard,async(request,reply)=>{const p=menu.safeParse(request.params),q=z.object({itemId:recipeKey,variantId:recipeKey}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{return await listRecipeCarryForward(scope(request,p.data.stationId),p.data.menuId,q.data.itemId,q.data.variantId);}catch(e){return fail(request,reply,e);}});
   app.get(recipePath,guard,async(request,reply)=>{
     const path=menu.safeParse(request.params),query=forRecipe.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
