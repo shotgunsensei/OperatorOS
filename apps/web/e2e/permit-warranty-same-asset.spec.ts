@@ -74,7 +74,7 @@ test('390px warranty review withholds success for an unrelated written turnover 
   const install={id:'install-a',reference:'INSTALLED-A',title:'Pump signoff',entrySha256:'a'.repeat(64)};
   const comparison={projectId:'job-a',claim,asset,installation:{packetId:'packet-a',packetVersion:1,packetSha256:'d'.repeat(64),entryId:install.id,...install},
     dateFinding:'within_recorded_dates',legalCoverageDetermined:false,sha256:'b'.repeat(64)};
-  const reason='The written dates and physical pump signoff were checked.';
+  const reason='Written term / exclusion: Synthetic written provision WP-7\nActual callback observation: Actual pump condition observed\nFollow-up / evidence gap: Await written exclusion clarification';
   const review={id:'review-a',projectId:'job-a',claimId:claim.id,recordedAt:'2026-11-12T11:00:00Z',sourceSha256:comparison.sha256,
     previousReviewId:null,decision:'needs_follow_up',reason,legalCoverageDetermined:false,snapshot:comparison};
   const commands:unknown[]=[];
@@ -99,7 +99,13 @@ test('390px warranty review withholds success for an unrelated written turnover 
   await page.getByLabel('Referenced turnover entry').selectOption(install.id);
   const exact=page.getByRole('region',{name:'Exact claim evidence'});
   await exact.getByLabel('Internal evidence decision').selectOption('needs_follow_up');
-  await exact.getByLabel('Internal review reason').fill(reason);
+  await exact.getByText('Document a human warranty evidence assessment',{exact:true}).click();
+  const worksheet=exact.getByRole('region',{name:'Written warranty evidence assessment'});
+  await worksheet.getByLabel('Actual written term or exclusion reference').fill('Synthetic written provision WP-7');
+  await worksheet.getByLabel('Actual defect or condition observed').fill('Actual pump condition observed');
+  await worksheet.getByLabel('Remaining evidence or human follow-up').fill('Await written exclusion clarification');
+  await worksheet.getByRole('button',{name:'Build editable assessment reason'}).click();
+  await expect(exact.getByLabel('Internal review reason')).toHaveValue(reason);
   await exact.getByRole('checkbox').check();
   const save=exact.getByRole('button',{name:'Save exact evidence review'});
   await save.click();
