@@ -22,10 +22,10 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
         if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function Action(){return null}' };
         return { contents: `
-          const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', status:'assigned', version:1, priority:'high', sla:{state:'healthy'}};
+          const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', category:'equipment', ticketTypeKey:'service_request', locationLabel:null, status:'assigned', version:1, priority:'high', sla:{state:'healthy'}};
           const filteredTicket = { ...ticket,id:'waiting',humanId:'PD-51',summary:'Check overnight facilities handoff',status:'in_progress' };
           let attempts=0;
-          export const getActiveTenantId=()=> 'fixture'; export const moduleShellApi={pulsedesk:{
+          export const getActiveTenantId=()=> 'synthetic'; export const moduleShellApi={pulsedesk:{
             listServiceTickets: async query => {
               const p = new URLSearchParams(query);
               const isRecall = p.get('status') === 'in_progress' && p.get('priority') === 'high'

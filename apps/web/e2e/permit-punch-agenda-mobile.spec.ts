@@ -51,7 +51,7 @@ test('390px assigned worker captures actual after-work reference and recovers ex
  await page.getByLabel('Actual after-work title').fill('Repaired cover');
  await page.getByLabel('Actual observed date').fill('2026-12-28');
  await page.getByLabel('After-work evidence category').selectOption('report_reference');
- await page.getByLabel('Actual after-work reference').fill('AFTER-A');await page.getByLabel('Actual after-work findings').fill('Actual repair confirmed');
+ await page.getByRole('region',{name:'Capture actual after-work proof'}).getByLabel('Actual after-work reference',{exact:true}).fill('AFTER-A');await page.getByLabel('Actual after-work findings').fill('Actual repair confirmed');
  await page.getByLabel(/I recorded an actual later observation/).check();await page.getByRole('button',{name:'Record actual proof and submit for review'}).click();
  await expect(page.getByRole('status')).toContainText('Actual after-work reference recorded and submitted');expect(writes).toBe(1);expect(reads).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

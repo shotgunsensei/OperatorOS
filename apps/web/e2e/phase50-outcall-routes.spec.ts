@@ -88,7 +88,9 @@ test.describe('Phase 50 OutCall route application', () => {
     await expect(page.getByText('Safety acknowledgement saved.')).toBeVisible({ timeout: 30_000 });
     await page.goto(`${WEB}/verification`, { waitUntil: 'networkidle' });
     const testPhone = `+1555${String(Date.now()).slice(-7)}`;
+    await expect(page.getByText('Test mode: no real calls', { exact: true })).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('input-outcall-phone').fill(testPhone);
+    await expect(page.getByTestId('button-outcall-verify-phone')).toBeEnabled();
     await page.getByTestId('button-outcall-verify-phone').click();
     await expect(page.getByText('Phone ownership verified.')).toBeVisible({ timeout: 30_000 });
 

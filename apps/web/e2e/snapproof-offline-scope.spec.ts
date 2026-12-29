@@ -29,9 +29,9 @@ test.beforeAll(async () => {
     nodePaths: [resolve(assets, 'node_modules'), resolve(assets, '../../node_modules')],
     alias: { '@': resolve(web, 'src'), react: dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
     plugins: [{ name: 'fixture-boundaries', setup(plugin) {
-      plugin.onResolve({ filter: /^@\/lib\/auth$|^@\/components\/(AuthProvider|TenantProvider)$|\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      plugin.onResolve({ filter: /^@\/lib\/auth$|^(?:@\/components\/|\.\/)(AuthProvider|TenantProvider)$|\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
-        args.path === '@/lib/auth' ? `export const moduleShellApi={snapproofos:window.api}; export const getActiveTenantId=()=>window.scope.tenantId;`
+        args.path === '@/lib/auth' ? `export const moduleShellApi={snapproofos:window.api}; export const getActiveTenantId=()=>window.scope.tenantId; export const modulesApi={list:async()=>{throw Error('Unrelated workspace listing is unavailable in this isolated fixture')}};`
           : args.path.endsWith('AuthProvider') ? `export const useAuth=()=>({user:window.user,loading:false,captureIdentity:window.captureIdentity});`
             : args.path.endsWith('TenantProvider') ? `export const useTenant=()=>({activeTenant:{id:window.scope.tenantId},loading:false});`
               : 'export default function Fixture(){return null;}',
