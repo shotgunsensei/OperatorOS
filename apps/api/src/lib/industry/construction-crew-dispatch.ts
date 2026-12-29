@@ -1260,6 +1260,44 @@ export function writeFieldProduction(s:Scope,id:string,c:ProductionCommand){retu
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:fieldProductionType,entityId:saved.id,action:'permit_field_production_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});return productionView(s,await productionContext(tx,s,id));
 });}
 
+
+const fieldTakeoffType='construction_field_takeoff_v1';
+const takeoffBase=z.object({requestId:observationId,previousId:observationId.nullable(),expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive(),arrivalId:observationId});
+const measureBase=z.object({label:z.string().trim().min(2).max(120),location:z.string().trim().min(2).max(140),count:z.number().int().min(1).max(1000),reference:z.string().trim().min(2).max(160)});
+const takeoffLine=z.discriminatedUnion('kind',[
+ measureBase.extend({kind:z.literal('count')}).strict(),measureBase.extend({kind:z.literal('length'),lengthMm:z.number().int().min(1).max(1_000_000)}).strict(),measureBase.extend({kind:z.literal('area'),lengthMm:z.number().int().min(1).max(1_000_000),widthMm:z.number().int().min(1).max(1_000_000)}).strict()
+]);
+export const fieldTakeoffCommand=z.discriminatedUnion('action',[
+ takeoffBase.extend({action:z.literal('measure'),lines:z.array(takeoffLine).min(1).max(12),note:z.string().trim().min(4).max(400),confirmedActualMeasurements:z.literal(true)}).strict(),
+ takeoffBase.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:z.string().trim().min(4).max(350)}).strict()
+]);
+type TakeoffCommand=z.infer<typeof fieldTakeoffCommand>;
+function measureResults(lines:z.infer<typeof takeoffLine>[]){
+ if(new Set(lines.map(l=>l.label.toLowerCase()+'|'+l.location.toLowerCase()+'|'+l.kind)).size!==lines.length)throw blocked('Record each measured work item, location and measurement type once.');
+ return lines.map(l=>({label:l.label,location:l.location,unit:l.kind==='count'?'count':l.kind==='length'?'mm':'mm2',quantity:l.kind==='count'?l.count:l.kind==='length'?l.lengthMm*l.count:l.lengthMm*l.widthMm*l.count}));
+}
+const takeoffFacts=z.object({projectId:observationId,appointmentId:observationId,milestoneId:observationId,workerId:observationId,actorId:observationId,command:fieldTakeoffCommand,result:z.array(z.object({label:z.string(),location:z.string(),unit:z.enum(['count','mm','mm2']),quantity:z.number().int().positive().max(1_000_000_000_000_000)}).strict()).max(12)}).strict();
+async function takeoffContext(tx:Tx,s:Scope,id:string){
+ const b=await visitObservationContext(tx,s,id),arrival=b.entries[0],rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,fieldTakeoffType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`)).limit(31);
+ if(rows.length>30)throw blocked('Field measurement history limit reached.');
+ const all=rows.map(r=>{let f;try{f=takeoffFacts.parse(JSON.parse(String(r.data.payload)));}catch{throw blocked('Stored field measurements could not be verified.');}
+  if(proofDigest(f)!==r.data.sha256||r.createdByUserId!==f.actorId||f.projectId!==s.projectId||f.appointmentId!==id||f.milestoneId!==b.m.id||f.workerId!==b.workerId||f.command.arrivalId!==arrival?.id||r.status!==f.command.action||r.version!==1||proofDigest(f.result)!==proofDigest(f.command.action==='measure'?measureResults(f.command.lines):[]))throw blocked('Stored field measurement history invalid.');return {id:r.id,at:r.createdAt.toISOString(),f};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored field measurement sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw blocked('Stored field measurement sequence invalid.');
+ for(const [i,e] of chain.entries()){const c=e.f.command,prior=chain[i-1]?.f.command;if(c.action==='measure'){if(e.f.actorId!==b.workerId||prior&&!(prior.action==='review'&&prior.decision==='return'))throw blocked('Stored measurement sequence invalid.');}else if(e.f.actorId===b.workerId||prior?.action!=='measure')throw blocked('Stored independent measurement review invalid.');}
+ const tail=chain.at(-1),c=tail?.f.command,current=!!arrival&&arrival.p.command.action==='arrive'&&['acknowledged','field_blocked'].includes(b.row.status)&&b.m.status!=='complete';
+ return {b,arrival,chain,tail,canMeasure:current&&b.workerId===s.actorId&&(!c||c.action==='review'&&c.decision==='return'),canReview:current&&s.manager&&b.workerId!==s.actorId&&c?.action==='measure'};
+}
+function takeoffView(s:Scope,b:Awaited<ReturnType<typeof takeoffContext>>){return {projectId:s.projectId,appointmentId:b.b.row.id,milestoneId:b.b.m.id,appointmentVersion:b.b.row.version,milestoneVersion:b.b.m.version,arrivalId:b.arrival?.id??null,canMeasure:b.canMeasure,canReview:b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,result:e.f.result,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};}
+export function readFieldTakeoff(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return takeoffView(s,await takeoffContext(tx,s,id));});}
+export function writeFieldTakeoff(s:Scope,id:string,c:TakeoffCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await takeoffContext(tx,s,id),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);if(prior){if(prior.f.actorId!==s.actorId||proofDigest(prior.f.command)!==proofDigest(c))throw blocked('Original field measurement request changed.');return takeoffView(s,b);}
+ if(!b.arrival||b.b.row.version!==c.expectedAppointmentVersion||b.b.m.version!==c.expectedMilestoneVersion||b.arrival.id!==c.arrivalId||c.previousId!==(b.tail?.id??null)||b.chain.length>=30||!(c.action==='measure'?b.canMeasure:b.canReview))throw blocked('The exact current visit or measurement stage changed.');
+ await eligibleParticipant(tx,s,b.b.workerId,false,b.arrival.p.recordedAt);
+ const f={projectId:s.projectId,appointmentId:id,milestoneId:b.b.m.id,workerId:b.b.workerId,actorId:s.actorId,command:c,result:c.action==='measure'?measureResults(c.lines):[]};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:fieldTakeoffType,status:c.action,title:'Actual measured field quantities',createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,payload:JSON.stringify(f),sha256:proofDigest(f)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:fieldTakeoffType,entityId:saved.id,action:'permit_field_takeoff_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});return takeoffView(s,await takeoffContext(tx,s,id));
+});}
+
 const resumeSameType='construction_crew_same_slot_resume_v1';
 export const sameSlotResumeBasis=z.object({expectedVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive()}).strict();
 export const sameSlotResumeCommand=sameSlotResumeBasis.extend({requestId:z.string().uuid(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reference:z.string().trim().min(3).max(160),reason:z.string().trim().min(6).max(400),confirmedActualResolution:z.literal(true)}).strict();
