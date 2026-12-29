@@ -179,6 +179,7 @@ export function ChurchNewMeetingLeader({tenant,groupId,disabled,onRefresh}:{tena
     <label>New meeting local start <input name="time" type="time" required/></label>
     <label><input name="confirm" type="checkbox" required/> I reviewed this requested meeting.</label>
     <button type="submit" disabled={busy||disabled}>Request new meeting</button></form>}
+  {data&&!pending&&!decision&&<LeaderMeetingSeries key={groupId+':'+data.groupVersion} tenant={tenant} groupId={groupId} groupVersion={data.groupVersion} disabled={disabled||busy} onChanged={()=>void run(load)}/>}
   {pending&&<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>submit(pending))}>Retry same new meeting request</button>}
   {decision&&<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>withdraw(decision.row,decision.command))}>Retry same meeting withdrawal</button>}
   {data?.proposals.map(row=><article key={row.id}><p>{when(row.date,row.time)}: {row.status}</p>
@@ -221,5 +222,44 @@ export function ChurchNewMeetingManager({disabled,onChanged}:{disabled:boolean;o
     <button type="button" disabled={busy||disabled} onClick={()=>{setSelected(null);setDecision(null);setRows(null);}}>Close uncertain decision and reload</button></>}
   </section>}
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
+ </details>;
+}
+
+type LeaderSeriesPlan={groupId:string;groupVersion:number;startDate:string;time:string;count:number;interval:number};
+type LeaderSeriesReview={groupId:string;groupVersion:number;occurrences:{date:string;time:string;issue:string|null}[]};
+type LeaderSeriesCommand=LeaderSeriesPlan&{dates:string[];requestId:string;confirmed:true};
+function LeaderMeetingSeries({tenant,groupId,groupVersion,disabled,onChanged}:{tenant:string;groupId:string;groupVersion:number;disabled:boolean;onChanged:()=>void}){
+ const [plan,setPlan]=useState<LeaderSeriesPlan|null>(null),[review,setReview]=useState<LeaderSeriesReview|null>(null),[dates,setDates]=useState<string[]>([]);
+ const [pending,setPending]=useState<LeaderSeriesCommand|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const gate=useRef(false);
+ async function run(fn:()=>Promise<void>){if(gate.current||disabled)return;gate.current=true;setBusy(true);setMessage('');
+   try{await fn();}catch(e){setMessage(e instanceof Error?e.message:'Series action unconfirmed.');}finally{gate.current=false;setBusy(false);}}
+ function preview(e:FormEvent<HTMLFormElement>){e.preventDefault();if(pending)return;
+   const f=new FormData(e.currentTarget),next={groupId,groupVersion,startDate:String(f.get('date')),time:String(f.get('time')),count:Number(f.get('count')),interval:Number(f.get('interval'))};
+   void run(async()=>{setReview(null);setPlan(null);setDates([]);const result=await api<LeaderSeriesReview>(tenant,'/new-meeting/leader/series/review',next);
+     if(result.groupId!==groupId||result.groupVersion!==groupVersion||result.occurrences?.length!==next.count||result.occurrences.some(o=>o.time!==next.time))throw Error('Exact series review unavailable.');
+     setPlan(next);setReview(result);setDates(result.occurrences.filter(o=>!o.issue).map(o=>o.date));});
+ }
+ async function submit(command:LeaderSeriesCommand){
+   const result=await api<{requestId:string;groupId:string;proposals:{id:string;date:string;time:string;requestId:string}[]}>(tenant,'/new-meeting/leader/series/confirm',command);
+   if(result.groupId!==groupId||result.requestId!==command.requestId||result.proposals?.length!==command.dates.length||
+     new Set(result.proposals.map(p=>p.id)).size!==command.dates.length||result.proposals.some(p=>!p.id||!p.requestId||p.time!==command.time||!command.dates.includes(p.date))||
+     new Set(result.proposals.map(p=>p.date)).size!==command.dates.length)throw Error('Original series unconfirmed. Retry only the same request.');
+   setPending(null);setReview(null);setPlan(null);setDates([]);setMessage(result.proposals.length+' separate proposals recorded. Each still needs independent approval.');onChanged();
+ }
+ return <details><summary>Request recurring group meetings</summary><p>Plan several dates at once. A coordinator still approves each meeting separately. No meetings, messages or invitations are created by this request.</p>
+   {!pending&&<form onSubmit={preview} style={{display:'grid',gap:8,maxWidth:380}}>
+     <label>First requested date <input required type="date" name="date"/></label>
+     <label>Local start <input required type="time" name="time"/></label>
+     <label>Number of meetings <input required type="number" min={2} max={12} defaultValue={4} name="count"/></label>
+     <label>Repeat every (weeks) <input required type="number" min={1} max={4} defaultValue={1} name="interval"/></label>
+     <button type="submit" disabled={disabled||busy}>Review recurring meeting requests</button>
+   </form>}
+   {review&&plan&&!pending&&<section aria-label="Review recurring meeting dates">{review.occurrences.map(o=><label key={o.date} style={{display:'block'}}>
+     <input type="checkbox" checked={dates.includes(o.date)} disabled={disabled||busy||!!o.issue} onChange={e=>setDates(old=>e.target.checked?[...old,o.date]:old.filter(d=>d!==o.date))}/> {when(o.date,o.time)} {o.issue?' - '+o.issue:' - available'}
+   </label>)}<button type="button" disabled={disabled||busy||dates.length<2} onClick={()=>{const command={...plan,dates:[...dates].sort(),requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void run(()=>submit(command));}}>Request selected meeting dates</button></section>}
+   {pending&&<><button type="button" disabled={disabled||busy} onClick={()=>void run(()=>submit(pending))}>Retry same recurring meeting request</button>
+     <button type="button" disabled={disabled||busy} onClick={()=>{setPending(null);setPlan(null);setReview(null);setDates([]);onChanged();}}>Close uncertain request and reload proposals</button></>}
+   {message&&<p role="status">{message}</p>}
  </details>;
 }

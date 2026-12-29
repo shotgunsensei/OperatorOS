@@ -1,4 +1,5 @@
 import type {FastifyInstance,FastifyReply} from 'fastify';
+import {randomUUID} from 'node:crypto';
 import {and,desc,eq,inArray,isNull,ne,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
@@ -337,6 +338,54 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
    }
    return {groupId:group.id,groupVersion:group.version,occurrences};
  }
+ // An assigned leader can request several dates in a single native operation.
+ // Individual proposals retain the existing independent coordinator approval.
+ const leaderSeries=series.omit({title:true}).strict();
+ const leaderSeriesCommand=leaderSeries.extend({requestId:id,dates:z.array(day).min(2).max(12),confirmed:z.literal(true)}).strict();
+ const leaderSeriesKind='church_group_leader_series_receipt';
+ async function leaderSeriesAuthority(tx:Tx,actor:Actor,groupId:string){
+   const memberId=await membership(tx,actor),group=await currentGroup(tx,actor,groupId);
+   if(group.data.leaderUserId!==actor.userId)throw missing();
+   return memberId;
+ }
+ app.post(base+'/new-meeting/leader/series/review',opts,async(request,reply)=>{
+   try{const actor=await auth(request),input=leaderSeries.parse(request.body);return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);await leaderSeriesAuthority(tx,actor,input.groupId);
+     return seriesView(tx,actor,{...input,title:'Group meeting'});
+   });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/new-meeting/leader/series/confirm',opts,async(request,reply)=>{
+   try{const actor=await auth(request),input=leaderSeriesCommand.parse(request.body);return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);const memberId=await leaderSeriesAuthority(tx,actor,input.groupId);
+     const {requestId,dates,confirmed,...plan}=input;
+     if(!confirmed||new Set(dates).size!==dates.length)throw stale();
+     const basis=JSON.stringify({...plan,dates:[...dates].sort()});
+     const prior=await tx.select().from(items).where(and(...churchScope(actor.tenantId,leaderSeriesKind),
+       eq(items.createdByUserId,actor.userId),eq(field('requestId'),requestId))).limit(2);
+     if(prior.length){
+       if(prior.length!==1||prior[0].data.membershipId!==memberId||prior[0].data.groupId!==input.groupId||prior[0].data.basis!==basis)throw stale();
+       const original=z.array(z.object({id,requestId:id,date:day,time:clock}).strict()).min(2).max(12).safeParse(JSON.parse(String(prior[0].data.proposalsJson)));
+       if(!original.success||JSON.stringify(original.data.map(p=>p.date))!==JSON.stringify([...dates].sort())||original.data.some(p=>p.time!==input.time))throw stale();
+       return {requestId,groupId:input.groupId,proposals:original.data};
+     }
+     const review=await seriesView(tx,actor,{...plan,title:'Group meeting'});
+     if(dates.some(date=>!review.occurrences.some(o=>o.date===date&&!o.issue)))throw new Refusal(409,'A selected date is no longer available. Review the dates again.');
+     const pending=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,creationKind),
+       eq(items.status,'pending'),eq(field('groupId'),input.groupId))).limit(51);
+     if(pending.length+dates.length>50)throw new Refusal(409,'This group reached its open proposal limit.');
+     const proposals=[];
+     for(const date of [...dates].sort()){
+       const childRequestId=randomUUID();
+       const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+         itemType:'industry_v1:'+creationKind,title:'Private new group meeting proposal',status:'pending',
+         data:{groupId:input.groupId,groupVersion:input.groupVersion,date,time:input.time,requestId:childRequestId,confirmed:true,leaderMembershipId:memberId}}).returning({id:items.id});
+       proposals.push({id:saved.id,requestId:childRequestId,date,time:input.time});
+     }
+     await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,itemType:'industry_v1:'+leaderSeriesKind,
+       title:'Private leader meeting series request',status:'recorded',data:{requestId,membershipId:memberId,groupId:input.groupId,basis,proposalsJson:JSON.stringify(proposals)}});
+     return {requestId,groupId:input.groupId,proposals};
+   });}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/manager/series/review',managerOpts,async(request,reply)=>{
    try{const actor=await auth(request,true),input=series.parse(request.body);return await db.transaction(async tx=>{
      await lock(tx,actor.tenantId);await membership(tx,actor);return seriesView(tx,actor,input);
