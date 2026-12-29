@@ -85,6 +85,13 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');await call('POST',409,tagPath,tag(first,3));
     const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');assert.equal((await call('POST',200,tagPath,tag(first,4))).condition,'fair');
     const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');await call('POST',409,tagPath,tag(first,5));
+    const custodyPath='/owned-custody-document/'+first.id+'?version=5';
+    const custody=await call('GET',200,custodyPath);assert.equal(custody.status,'retired');assert.deepEqual(custody.history.map((h:any)=>h.id),[moved.id,quarantined.id,released.id,retired.id]);assert.equal(custody.originalBin,'RECV/A1');assert.equal(custody.bin,'SHOP/B4');
+    await call('GET',409,custodyPath.replace('version=5','version=4'));await call('GET',403,custodyPath,undefined,clerk);await call('GET',404,custodyPath,undefined,other,other.currentTenantId);
+    const [older]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,moved.id));
+    await db.update(moduleWorkflowItems).set({data:{...older.data,destination:'SHOP/WRONG'}}).where(eq(moduleWorkflowItems.id,moved.id));await call('GET',409,custodyPath);
+    await db.update(moduleWorkflowItems).set({data:older.data}).where(eq(moduleWorkflowItems.id,moved.id));assert.deepEqual(await call('GET',200,custodyPath),custody);
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;assert.deepEqual(await call('GET',200,custodyPath),custody);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
     // Historical acquisition remains exact even after real custody changes;
     // disabling new writes does not erase original ownership evidence.
     delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;assert.deepEqual(await call('GET',200,receiptPath),document);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
