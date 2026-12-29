@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionPacketCollection} from './ConstructionPacketCollection';
 import {ConstructionDeficiencyDraftCorrection} from './ConstructionDeficiencyDraftCorrection';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -233,6 +234,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
       </form>:<ul>{index.review.requirements.map(d=><li key={d.label}>{d.label}: {d.reference||'Missing reference'}</li>)}</ul>}
       {index.review.missing.length>0&&<p>Missing required references: {index.review.missing.join(', ')}</p>}
       {index.review.alreadyReady&&!dirty&&<p>This exact checklist has an internally ready version below.</p>}
+      <ConstructionPacketCollection key={'collection:'+tenantId+':'+projectId+':'+permitId} tenantId={tenantId} projectId={projectId} permitId={permitId} canWrite={canWrite} disabled={working||dirty||!!activeCorrection&&activeCorrection!=='collection'} onBusy={v=>setActiveCorrection(old=>v?'collection':old==='collection'?undefined:old)} onChanged={async()=>{const controller=abort.current;if(controller)try{await refresh(controller.signal);}catch{if(abort.current===controller&&!controller.signal.aborted){setIndex(undefined);setError('Reference collection confirmed. Reopen the packet desk before changing another reference.');}}}}/>
       <ConstructionJurisdictionLibrary key={tenantId+projectId+permitId} tenantId={tenantId} projectId={projectId} permitId={permitId} draftVersion={index.review.draftVersion} dirty={dirty} canWrite={canWrite&&!activeCorrection} onRefresh={async()=>{if(!abort.current)throw Error('Permit changed.');await refresh(abort.current.signal);}}/>
       {canWrite&&index.review.readyForReview&&!index.review.alreadyReady&&!dirty&&<>
         <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact required-reference checklist. Mark ready internally only.</label>
