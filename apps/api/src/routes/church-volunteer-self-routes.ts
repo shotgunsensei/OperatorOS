@@ -120,7 +120,12 @@ async function originalBatch(tx:Tx,actor:Actor,identity:LinkedIdentity,batchId:s
    eq(items.status,'recorded'),sql`${items.data}->>'batchId'=${batchId}`)).limit(2);
  if(rows.length>1)throw badState('This batch requires coordinator review.');const row=rows[0];if(!row)return null;
  if(row.data.volunteerId!==identity.volunteerId||row.data.identityLinkId!==identity.linkId||row.data.membershipId!==identity.membershipId)throw notFound();
- const body=batchSchema.safeParse(row.data.command),results=z.array(batchResultSchema).min(2).max(12).safeParse(row.data.results);
+ let command:unknown=row.data.command,storedResults:unknown=row.data.results;
+ try{
+   if(typeof row.data.commandJson==='string')command=JSON.parse(row.data.commandJson);
+   if(typeof row.data.resultsJson==='string')storedResults=JSON.parse(row.data.resultsJson);
+ }catch{throw badState('This original batch could not be verified.');}
+ const body=batchSchema.safeParse(command),results=z.array(batchResultSchema).min(2).max(12).safeParse(storedResults);
  if(!body.success||!results.success||body.data.batchId!==batchId||results.data.length!==body.data.responses.length||
    body.data.responses.some((r,i)=>Object.entries(r).some(([k,v])=>results.data[i][k as keyof ResponseCommand]!==v)||results.data[i].resultingCoverageVersion!==r.coverageVersion+1))throw badState('This original batch could not be verified.');
  return {command:body.data,view:{batchId,receiptId:row.id,results:results.data}};
@@ -685,7 +690,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         const results=[];for(const cmd of input.responses){const row=await originalResponse(tx,actor,identity,cmd);if(!row)throw badState('The original batch response could not be verified.');
           results.push({...cmd,receiptId:row.id,resultingCoverageVersion:cmd.coverageVersion+1,recordedAt:row.createdAt.toISOString()});}
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,itemType:'industry_v1:'+batchReceiptKind,title:'Volunteer assignment response batch',status:'recorded',
-          data:{batchId:input.batchId,command:input,results,volunteerId:identity.volunteerId,identityLinkId:identity.linkId,membershipId:identity.membershipId}}).returning({id:items.id});
+          data:{batchId:input.batchId,commandJson:JSON.stringify(input),resultsJson:JSON.stringify(results),volunteerId:identity.volunteerId,identityLinkId:identity.linkId,membershipId:identity.membershipId}}).returning({id:items.id});
         return {batchId:input.batchId,receiptId:saved.id,results};
       });
     }catch(error){return failure(reply,error);}

@@ -87,7 +87,7 @@ async function evidence(tx:Tx,a:Actor,r:Row,p:Dates,now:number,calendarDigest:st
   targetUtc=resolvePetOccurrence(p.to,targetStartTime,p.timeZone,duration+turnaround).startsAtUtc;}
  catch{throw changed('Source or destination local slot is skipped, repeated, or crosses a clock change.');}
  if(Date.parse(sourceUtc)<=now||Date.parse(targetUtc)<=now)throw changed();
- const workerData=replacement?{workerQualificationId:replacement.id,staff:replacement.title}:{};
+ const workerData:Data=replacement?{workerQualificationId:replacement.id,staff:replacement.title}:{};
  const next=petContract.service_booking.parse({...r.data,date:p.to,startTime:targetStartTime,...workerData});
  await guard(tx,a.tenantId,a.userId,{status:'booked',data:next},r);
  if(hash(sorted(next))!==hash(sorted({...r.data,date:p.to,startTime:targetStartTime,...workerData})))throw changed('Native scheduling would alter a field other than the date or reviewed time. Use individual reschedule.');
