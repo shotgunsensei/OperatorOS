@@ -274,6 +274,24 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     assert.deepEqual(untouchedSecond.data,secondReturned.data);
     assert.equal(untouchedSecond.version,secondReturned.version);
 
+    // One mobile request records a complete selected set of actual in-home task
+    // observations atomically, preserving the ordinary single-task path above.
+    const homeVisit=await post('service_booking','Synthetic in-home visit',{petId:pet.id,date,startTime:'12:00',duration:30,serviceType:'in_home',staff:workerAccount.name,location:'Synthetic location',instruction:'',followUp:'',workerQualificationId:worker.id});
+    const homeArrived=await patch(homeVisit,workerAccount,{status:'arrived'}),homeKey={visitId:homeArrived.id,visitVersion:homeArrived.version};
+    const homeURL=timeline+'?'+new URLSearchParams({visitId:homeKey.visitId,visitVersion:String(homeKey.visitVersion)});
+    assert.deepEqual(check(await req('GET',homeURL,workerAccount),200).serviceTasks,['meal','water_supply','care_area','toilet_break']);
+    const group={...homeKey,batchId:randomUUID(),previousId:null,entries:[{commandId:randomUUID(),task:'meal',outcome:'not_required_by_instructions'},{commandId:randomUUID(),task:'care_area',outcome:'performed_as_instructed'},{commandId:randomUUID(),task:'toilet_break',outcome:'unable_to_complete'}],confirmed:true};
+    check(await req('POST',timeline+'/tasks',manager,group),404);
+    check(await req('POST',timeline+'/tasks',workerAccount,{...group,previousId:randomUUID()}),409);
+    check(await req('POST',timeline+'/tasks',workerAccount,{...group,entries:[group.entries[0],{...group.entries[1],task:'meal'}]}),400);
+    assert.deepEqual(check(await req('GET',homeURL,workerAccount),200).events,[]);
+    const observedGroup=check(await req('POST',timeline+'/tasks',workerAccount,group),200);
+    assert.deepEqual(observedGroup.events.map((e:any)=>[e.taskBatchId,e.serviceTask.task,e.serviceTask.outcome]),group.entries.map(e=>[group.batchId,e.task,e.outcome]));
+    assert.deepEqual(check(await req('POST',timeline+'/tasks',workerAccount,group),200),observedGroup);
+    check(await req('POST',timeline+'/tasks',workerAccount,{...group,entries:[group.entries[0],{...group.entries[1],outcome:'unable_to_complete'},group.entries[2]]}),409);
+    check(await req('POST',timeline+'/tasks',workerAccount,{...group,batchId:randomUUID(),previousId:observedGroup.events.at(-1).id,entries:[{commandId:randomUUID(),task:'water_supply',outcome:'performed_as_instructed'},{commandId:randomUUID(),task:'meal',outcome:'performed_as_instructed'}]}),409); // no partial new water entry
+    assert.equal(check(await req('GET',homeURL,workerAccount),200).events.length,3);
+    const [unchangedHome]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,homeArrived.id));assert.deepEqual(unchangedHome.data,homeArrived.data);assert.equal(unchangedHome.version,homeArrived.version);
     await patch(worker,manager,{status:'revoked'});
     check(await req('GET',url(),workerAccount),404);
     check(await req('GET',followUrl,workerAccount),404);

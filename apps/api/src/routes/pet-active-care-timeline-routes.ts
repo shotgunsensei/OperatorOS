@@ -16,8 +16,9 @@ const tasksFor=(service:unknown):z.infer<typeof task>[]=>service==='in_home'?['m
 const goalPin=z.object({goalId:id,goalVersion:ver}).strict();
 const trial=(m:string)=>m==='training_trial_met'||m==='training_trial_not_met';
 const command=key.extend({commandId:id,previousId:id.nullable(),milestone,stopReason:stopReason.optional(),goal:goalPin.optional(),serviceTask:serviceTask.optional(),confirmed:z.literal(true)}).strict().refine(p=>trial(p.milestone)===!!p.goal&&(p.milestone==='activity_ended_early')===!!p.stopReason&&(p.milestone==='service_task_observed')===!!p.serviceTask);
+const taskBatch=key.extend({batchId:id,previousId:id.nullable(),entries:z.array(serviceTask.extend({commandId:id}).strict()).min(2).max(4),confirmed:z.literal(true)}).strict().refine(p=>new Set(p.entries.map(x=>x.task)).size===p.entries.length&&new Set(p.entries.map(x=>x.commandId)).size===p.entries.length&&p.entries.every(x=>x.commandId!==p.batchId));
 const stamp=z.string().datetime();
-const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp,stopReason:stopReason.optional(),goal:goalPin.extend({label:z.string().min(1).max(100).refine(x=>!!x.trim())}).strict().optional(),serviceTask:serviceTask.optional()}).strict().refine(p=>trial(p.milestone)===!!p.goal&&(p.milestone==='activity_ended_early')===!!p.stopReason&&(p.milestone==='service_task_observed')===!!p.serviceTask);
+const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp,stopReason:stopReason.optional(),goal:goalPin.extend({label:z.string().min(1).max(100).refine(x=>!!x.trim())}).strict().optional(),serviceTask:serviceTask.optional(),taskBatchId:id.optional()}).strict().refine(p=>trial(p.milestone)===!!p.goal&&(p.milestone==='activity_ended_early')===!!p.stopReason&&(p.milestone==='service_task_observed')===!!p.serviceTask&&(!p.taskBatchId||!!p.serviceTask));
 function parseStored(raw:Record<string,string|number|boolean|null>){
  if(Object.hasOwn(raw,'goal')||Object.hasOwn(raw,'serviceTask'))throw changed();
  const {goalId,goalVersion,goalLabel,serviceTaskName,serviceTaskOutcome,...plain}=raw;const hasTask=serviceTaskName!==undefined||serviceTaskOutcome!==undefined;const hasGoal=[goalId,goalVersion,goalLabel].some(v=>v!==undefined);
@@ -37,9 +38,9 @@ function nextState(state:Activity,m:Milestone):Activity{
 }
 export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
  const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
- async function run(req:FastifyRequest,p:z.infer<typeof query>|z.infer<typeof command>){
+ async function run(req:FastifyRequest,p:z.infer<typeof query>|z.infer<typeof command>|z.infer<typeof taskBatch>){
   const r=req as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
-  const ctx=r.tenantContext,actor=r.user?.id,manager=canManage(req),write='commandId' in p;
+  const ctx=r.tenantContext,actor=r.user?.id,manager=canManage(req),write='commandId' in p||'batchId' in p;
   if(!ctx||ctx.status!=='active'||ctx.viaPlatformRole||!['owner','admin','member'].includes(String(ctx.membershipRole))||!actor||!id.safeParse(actor).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
   const t=ctx.tenantId;return db.transaction(async tx=>{
    await lock(tx,t);
@@ -58,7 +59,7 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
    const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visit.id}`)).limit(33).for('share');
    if(history.length>32)throw changed();
    const parsed=history.map(x=>({row:x,d:parseStored(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
-   const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string;stopReason?:z.infer<typeof stopReason>;serviceTask?:z.infer<typeof serviceTask>;goal?:{goalId:string;goalVersion:number;label:string}}[]=[];
+   const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string;stopReason?:z.infer<typeof stopReason>;serviceTask?:z.infer<typeof serviceTask>;taskBatchId?:string;goal?:{goalId:string;goalVersion:number;label:string}}[]=[];
    const allowedTasks=tasksFor(visit.data.serviceType),taskEvents=new Set<z.infer<typeof task>>();
    let trainingGoal:z.infer<typeof goalPin>&{label:string}|null=null;let attempts=0,successes=0;let state:Activity='not_started',previousId:string|null=null,lastTime=arrivedAt;
    for(const {row,d} of parsed){
@@ -66,13 +67,27 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
       (visit.status==='arrived'?d.visitVersion!==visit.version:d.visitVersion>=visit.version||d.visitVersion!==parsed[0].d.visitVersion)||d.ordinal!==events.length+1||d.previousId!==previousId||d.recordedAt<lastTime||d.recordedAt>at||completedAt&&d.recordedAt>String(completedAt)||events.some(x=>x.commandId===d.commandId))throw changed();
     if(d.serviceTask){if(!allowedTasks.includes(d.serviceTask.task)||taskEvents.has(d.serviceTask.task))throw changed();taskEvents.add(d.serviceTask.task);}
     if(d.goal){if(visit.data.serviceType!=='training'||trainingGoal&&JSON.stringify(trainingGoal)!==JSON.stringify(d.goal))throw changed();trainingGoal=d.goal;attempts++;if(d.milestone==='training_trial_met')successes++;}
-    state=nextState(state,d.milestone);events.push({id:row.id,commandId:d.commandId,milestone:d.milestone,recordedAt:d.recordedAt,...(d.stopReason?{stopReason:d.stopReason}:{}),...(d.goal?{goal:d.goal}:{}),...(d.serviceTask?{serviceTask:d.serviceTask}:{})});previousId=row.id;lastTime=d.recordedAt;
+    state=nextState(state,d.milestone);events.push({id:row.id,commandId:d.commandId,milestone:d.milestone,recordedAt:d.recordedAt,...(d.stopReason?{stopReason:d.stopReason}:{}),...(d.goal?{goal:d.goal}:{}),...(d.serviceTask?{serviceTask:d.serviceTask}:{}),...(d.taskBatchId?{taskBatchId:d.taskBatchId}:{})});previousId=row.id;lastTime=d.recordedAt;
    }
+   const batches=new Set(parsed.flatMap(x=>x.d.taskBatchId?[x.d.taskBatchId]:[]));
+   for(const batchId of batches){const group=parsed.filter(x=>x.d.taskBatchId===batchId);if(group.length<2||group.length>4||group.some((x,i)=>x.d.ordinal!==group[0].d.ordinal+i||x.d.commandId===batchId)||parsed.some(x=>x.d.commandId===batchId))throw changed();}
    const goalRows=visit.status==='arrived'&&actor===worker&&visit.data.serviceType==='training'&&id.safeParse(visit.data.petId).success?await tx.select().from(items).where(and(scope(t,'training_goal'),eq(items.status,'working'),sql`${items.data}->>'petId'=${String(visit.data.petId)}`)).limit(51).for('share'):[];
    const goals=goalRows.length>50?[]:goalRows.filter(g=>ver.safeParse(g.version).success&&typeof g.data.goalLabel==='string'&&g.data.goalLabel.trim().length>0&&g.data.goalLabel.length<=100).map(g=>({goalId:g.id,goalVersion:g.version,label:String(g.data.goalLabel)})).filter(g=>!trainingGoal||g.goalId===trainingGoal.goalId&&g.goalVersion===trainingGoal.goalVersion&&g.label===trainingGoal.label);
-   if(write){const prior=parsed.find(x=>x.d.commandId===p.commandId);
-    if(prior){if(prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone||prior.d.stopReason!==p.stopReason||prior.d.goal?.goalId!==p.goal?.goalId||prior.d.goal?.goalVersion!==p.goal?.goalVersion||prior.d.serviceTask?.task!==p.serviceTask?.task||prior.d.serviceTask?.outcome!==p.serviceTask?.outcome)throw changed();}
-    else{if(events.length>=32||p.previousId!==previousId)throw changed();if(p.serviceTask&&(!allowedTasks.includes(p.serviceTask.task)||taskEvents.has(p.serviceTask.task)))throw changed();const next=nextState(state,p.milestone);
+   if('batchId' in p){
+    const group=parsed.filter(x=>x.d.taskBatchId===p.batchId);
+    if(group.length){
+     if(group.length!==p.entries.length||group[0].d.previousId!==p.previousId||group.some((x,i)=>x.d.commandId!==p.entries[i].commandId||x.d.serviceTask?.task!==p.entries[i].task||x.d.serviceTask?.outcome!==p.entries[i].outcome))throw changed();
+    }else{
+     if(parsed.some(x=>x.d.commandId===p.batchId||p.entries.some(e=>e.commandId===x.d.commandId||e.commandId===x.d.taskBatchId))||p.previousId!==previousId||events.length+p.entries.length>32||p.entries.some(e=>!allowedTasks.includes(e.task)||taskEvents.has(e.task)))throw changed();
+     for(const entry of p.entries){
+      const {commandId,task,outcome}=entry;
+      const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care task observation',createdByUserId:actor,data:storeRecord(record.parse({visitId:visit.id,visitVersion:visit.version,commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:'service_task_observed',serviceTask:{task,outcome},taskBatchId:p.batchId}))}).returning({id:items.id});
+      events.push({id:saved.id,commandId,milestone:'service_task_observed',recordedAt:at,serviceTask:{task,outcome},taskBatchId:p.batchId});taskEvents.add(task);previousId=saved.id;
+     }
+    }
+   }else if('commandId' in p){const prior=parsed.find(x=>x.d.commandId===p.commandId);
+    if(prior){if(prior.d.taskBatchId||prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone||prior.d.stopReason!==p.stopReason||prior.d.goal?.goalId!==p.goal?.goalId||prior.d.goal?.goalVersion!==p.goal?.goalVersion||prior.d.serviceTask?.task!==p.serviceTask?.task||prior.d.serviceTask?.outcome!==p.serviceTask?.outcome)throw changed();}
+    else{if(batches.has(p.commandId)||events.length>=32||p.previousId!==previousId)throw changed();if(p.serviceTask&&(!allowedTasks.includes(p.serviceTask.task)||taskEvents.has(p.serviceTask.task)))throw changed();const next=nextState(state,p.milestone);
      const goal=p.goal?goals.find(g=>g.goalId===p.goal?.goalId&&g.goalVersion===p.goal.goalVersion):undefined;if(trial(p.milestone)&&!goal)throw changed();
      const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:storeRecord(record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone,...(p.stopReason?{stopReason:p.stopReason}:{}),...(goal?{goal}:{}),...(p.serviceTask?{serviceTask:p.serviceTask}:{})}))}).returning({id:items.id});
      events.push({id:saved.id,commandId:p.commandId,milestone:p.milestone,recordedAt:at,...(p.stopReason?{stopReason:p.stopReason}:{}),...(goal?{goal}:{}),...(p.serviceTask?{serviceTask:p.serviceTask}:{})});if(p.serviceTask)taskEvents.add(p.serviceTask.task);state=next;if(goal){trainingGoal=goal;attempts++;if(p.milestone==='training_trial_met')successes++;}
@@ -83,5 +98,6 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
  }
  const fail=(reply:FastifyReply,e:unknown)=>e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose the exact visit and observed activity.'}):reply.code(409).send({error:'Exact visit timeline unavailable. Review again.'});
  app.get(path,opts,async(req,reply)=>{try{return await run(req,query.parse(req.query));}catch(e){return fail(reply,e);}});
+ app.post(path+'/tasks',opts,async(req,reply)=>{try{return await run(req,taskBatch.parse(req.body));}catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{return await run(req,command.parse(req.body));}catch(e){return fail(reply,e);}});
 }
