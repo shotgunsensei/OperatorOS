@@ -15,10 +15,10 @@ const cents=(value:string)=>{
   const [major,small='']=value.trim().split('.');
   return Number(major)*100+Number(small.padEnd(2,'0'));
 };
-export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned}:{
-  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;
+export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId}:{
+  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;
 }){
-  const [selected,setSelected]=useState(''),[error,setError]=useState(''),[batchBusy,setBatchBusy]=useState(false);
+  const [selected,setSelected]=useState(initialStockId??''),[error,setError]=useState(''),[batchBusy,setBatchBusy]=useState(false);
   const [pending,setPending]=useState<{tenantId:string;data:IndustryData}|null>(null);
   const [checking,setChecking]=useState(false),[verified,setVerified]=useState('');
   const checkRequest=useRef<AbortController|null>(null);
@@ -62,6 +62,9 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
     row.status==='sold'&&row.data.checkoutReceiptId===receipt.id);
   const evidenceKey=returnEvidenceScope(receipt,selectedLine,stock);
   const singleBusy=!!pending||!!verified||checking||ops.working,locked=singleBusy||batchBusy;
+  const lastCounterLine=useRef(initialStockId);
+  const counterEligible=eligible.some(line=>line.id===initialStockId);
+  useEffect(()=>{if(lastCounterLine.current===initialStockId)return;lastCounterLine.current=initialStockId;if(initialStockId&&!locked&&counterEligible){setSelected(initialStockId);setError('');}},[initialStockId,locked,counterEligible]);
   async function record(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!canEdit||batchBusy||pending||verified||submitting.current||getActiveTenantId()!==receipt.tenantId)return;
@@ -104,7 +107,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
     {receipt.data.externalTaxCents!==0?<p>Taxed checkout: refer to finance; this desk does not allocate basket tax.</p>:
     typeof receipt.data.drawerShiftId==='string'?<p>Cash-shift-linked checkout: reconcile externally before recording a return through finance.</p>:
     !eligible.length?<p>No unsettled, unreturned native checkout items are eligible.</p>:
-      <details style={panel}>
+      <details style={panel} open={initialStockId&&selectedLine?.id===initialStockId?true:undefined}>
         <summary>Record one original receipt item return</summary>
         <form aria-label="Record one original receipt item return" onSubmit={record} style={panel}>
           <label>Original receipt item <select value={selectedLine?.id??''} disabled={locked} onChange={e=>{setSelected(e.target.value);setError('');}} required>

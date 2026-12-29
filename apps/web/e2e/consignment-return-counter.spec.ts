@@ -1,0 +1,16 @@
+import {test,expect} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px return counter locates exact sold tag and opens original manager line without refund',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const sold={id:'stock1',tenantId:'fixture',kind:'stock_item',version:4,status:'sold',title:'Coat',data:{sku:'TAG-A',checkoutReceiptId:'receipt1'}};
+ const receipt={id:'receipt1',tenantId:'fixture',kind:'recorded_cart',version:1,status:'recorded',title:'Receipt',data:{receiptLines:JSON.stringify([{id:'stock1',sku:'TAG-A',title:'Coat',proceedsCents:1200}]),tenderReference:'REF-123',recordedOn:'2026-12-29',recordedTenderCents:1200,externalTaxCents:0}};
+ const owned={...sold,id:'owned1',kind:'owned_stock_item',data:{sku:'OWN-A'}};
+ const records=[sold,receipt,owned];
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentReturnCounter';localStorage.setItem('activeTenantId','fixture');function App(){const [records,setRecords]=useState(${JSON.stringify(records)});return <><button onClick={()=>setRecords(old=>old.map(r=>r.id==='stock1'?{...r,version:r.version+1}:r))}>Change current stock version</button><C tenantId='fixture' records={records} ready={true} manager={true} onOpen={(...args)=>{window.opened=args}}/></>}createRoot(document.getElementById('root')).render(<App/>);`},write:false,bundle:true,outfile:'return.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',route=>new URL(route.request().url()).pathname==='/fixture'?route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'}):route.abort());
+ await page.goto('https://desk.invalid/fixture');await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});await page.getByText('Return counter · scan physical item tag').click();
+ const input=page.getByLabel('Scan sold or returned item tag');await input.fill('OWN-A');await input.press('Enter');await expect(page.getByRole('alert')).toContainText('No unique current consigned tag');
+ await input.fill('TAG-A');await input.press('Enter');await expect(page.getByText('Original reference: REF-123')).toBeVisible();await page.getByRole('button',{name:'Change current stock version'}).click();await expect(page.getByRole('button',{name:'Open exact original line for manager review'})).toHaveCount(0);await input.press('Enter');await page.getByRole('button',{name:'Open exact original line for manager review'}).click();expect(await page.evaluate(()=>Reflect.get(window,'opened'))).toEqual(['receipt1','REF-123','stock1']);
+});
