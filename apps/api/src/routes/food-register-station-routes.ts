@@ -6,6 +6,7 @@ import {
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
+import {packingInput,readPacking,recordPacking,PackingError} from '../lib/industry/food-kitchen-packing.js';
 import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
@@ -97,6 +98,9 @@ function errorResponse(request: FastifyRequest, reply: FastifyReply, error: unkn
   if (error instanceof RegisterAvailabilityError) {
     const [status,guidance]=availabilityFailures[error.code];
     return reply.code(status).send({code:error.code,error:guidance});
+  }
+  if(error instanceof PackingError){
+    return reply.code(error.code==='PACKING_NOT_FOUND'?404:409).send({code:error.code,error:error.code==='PACKING_NOT_FOUND'?'This paid order is not available for packing.':'The packing instruction changed or the order is no longer eligible. Review the original order.'});
   }
   if (error instanceof KitchenAccessError) {
     const status=['KITCHEN_ASSIGNMENT_CHANGED','KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT'].includes(error.code)?409:404;
@@ -245,6 +249,19 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result=await changeKitchenExpedite({tenant:tenantContext.tenantId,actor:user.id,station:stationId,lane,drawer:drawerId,order:orderId},body.data);
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return errorResponse(request,reply,error);}
+  });
+  const packingPath=stationPath.extend({drawerId:identifier,receiptId:identifier});
+  app.get(root+'/:stationId/drawers/:drawerId/receipts/:receiptId/packing',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'PACKING_NOT_FOUND',error:'This paid order is not available for packing.'});
+    const p=packingPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readPacking({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId,drawer:p.data.drawerId,receipt:p.data.receiptId});}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/drawers/:drawerId/receipts/:receiptId/packing/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'PACKING_NOT_FOUND',error:'This paid order is not available for packing.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params),b=packingInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await recordPacking({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId,drawer:p.data.drawerId,receipt:p.data.receiptId},p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen-staff-swap',write,async(request,reply)=>{
     if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);

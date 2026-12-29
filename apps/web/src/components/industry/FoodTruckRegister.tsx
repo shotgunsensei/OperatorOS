@@ -17,6 +17,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import {verifyOriginalReceipt} from '@/lib/food-receipt-print';
+import FoodTruckPackingInstructions from './FoodTruckPackingInstructions';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import FoodTruckPartialCash from './FoodTruckPartialCash';
 import CashDenominationCounter from './CashDenominationCounter';
@@ -1555,6 +1556,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         receipt.channel==='pickup'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&
         <><FoodTruckPaidPickupHandoff key={'paid-pickup:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>
           {customerStatusAvailable&&<FoodTruckCustomerPickupGrant key={'customer-status:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}</>}
+      {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&receipt.quote.lines.some(l=>l.prepLane==='hot'||l.prepLane==='cold')&&
+        <FoodTruckPackingInstructions key={'packing:'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} order={receipt.orderId} disabled={busy}/>}
       {receipt.quote.lines.map((line,i)=><div key={i}>
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
         {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}

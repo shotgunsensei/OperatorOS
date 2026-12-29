@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
+import {expoPackingEvidence,projectPacking} from './food-kitchen-packing.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenant:string;station:string;actor:string};
@@ -19,7 +20,7 @@ const assemblyData=z.object({stationId:id,drawerId:id,orderId:id,receiptId:id,ba
   lanes:z.array(z.object({lane,revision:z.number().int().min(1),readyAt:z.string().datetime()}).strict()).min(1).max(2)}).strict();
 type AssemblyData=z.infer<typeof assemblyData>;
 type RecordRow={id:string;actorId:string;data:unknown;status:string;version:number};
-type Source={receiptId:string;orderId:string;drawerId:string;paidAt:Date|string;channel:string;quote:unknown;quoteMatches:boolean;refunded:boolean;terminal:boolean;prep:unknown;latest:RecordRow|null};
+type Source={receiptId:string;orderId:string;drawerId:string;paidAt:Date|string;channel:string;quote:unknown;quoteMatches:boolean;refunded:boolean;terminal:boolean;prep:unknown;latest:RecordRow|null;packingEvidence:unknown};
 export class FoodExpoError extends Error{constructor(readonly code:'EXPO_NOT_FOUND'|'EXPO_CHANGED'|'EXPO_ALREADY_ASSEMBLED'|'EXPO_CONFLICT'){super(code);}}
 const missing=()=>new FoodExpoError('EXPO_NOT_FOUND');
 const changed=()=>new FoodExpoError('EXPO_CHANGED');
@@ -50,6 +51,7 @@ const from=sql`FROM food_register_drawers d JOIN food_register_cash_postings p O
   JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id`;
 function sourceFields(s:Scope){return sql`p.receipt_id AS "receiptId",o.id AS "orderId",d.id AS "drawerId",p.posted_at AS "paidAt",
   o.create_request->>'channel' AS channel,p.receipt_quote AS quote,(p.receipt_quote=o.quote) AS "quoteMatches",
+  ${expoPackingEvidence} AS "packingEvidence",
   EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) AS refunded,
   EXISTS(SELECT 1 FROM food_register_pickup_display e WHERE e.tenant_id=p.tenant_id AND e.station_id=d.station_id AND e.receipt_id=p.receipt_id AND e.terminal_action IS NOT NULL) AS terminal,
   (SELECT coalesce(jsonb_agg(jsonb_build_object('lane',k.lane,'revision',k.revision,'readyAt',k.ready_at,'recovery',k.offline_recovery_state,'lines',k.lines) ORDER BY k.lane),'[]'::jsonb)
@@ -74,12 +76,13 @@ function project(s:Scope,row:Source){
       readyAt&&actual.revision>0?'ready' as const:'preparing' as const}];
   });
   const counterItems=expected.filter(x=>!x.prepLane).map(x=>x.line);
+  const packing=!row.refunded&&!row.terminal?projectPacking(row.packingEvidence,base):null;
   const complete=lanes.length>0&&lanes.every(l=>l.state==='ready');
   const basis=complete&&!row.refunded&&!row.terminal?createHash('sha256').update(JSON.stringify({stationId:s.station,drawerId:row.drawerId,orderId:row.orderId,
-    receiptId:row.receiptId,paidAt,channel:row.channel,lanes,counterItems})).digest('hex'):null;
+    receiptId:row.receiptId,paidAt,channel:row.channel,lanes,counterItems,...(packing?{packing}:{})})).digest('hex'):null;
   const status=row.refunded?'refunded' as const:row.terminal?'pickup-ended' as const:lanes.some(l=>l.state==='review-required'||l.state==='offline-review')?'review-required' as const:
     !basis?'preparing' as const:saved?.basis===basis?'assembled' as const:'ready-to-assemble' as const;
-  return {...base,channel:row.channel,lanes,counterItems,basis,status};
+  return {...base,channel:row.channel,lanes,counterItems,basis,status,...(packing?{packing}:{})};
 }
 export async function readFoodExpo(s:Scope,after?:string){
   return db.transaction(async tx=>{
