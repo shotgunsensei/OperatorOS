@@ -13,7 +13,7 @@ import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,k
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
-import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
+import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment,reviewKitchenStaffSwap,swapKitchenStaff,kitchenStaffSwapInput } from '../lib/industry/food-register-kitchen-access.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const root = '/v1/modules/food-truck-ops/register/stations';
@@ -245,6 +245,17 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result=await changeKitchenExpedite({tenant:tenantContext.tenantId,actor:user.id,station:stationId,lane,drawer:drawerId,order:orderId},body.data);
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen-staff-swap',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await reviewKitchenStaffSwap(kitchenScope(request),p.data.stationId);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen-staff-swap/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=kitchenStaffSwapInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const r=await swapKitchenStaff(kitchenScope(request),p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/assignment',write,async (request,reply)=>{
     if(!manager(request))return managerRequired(reply);

@@ -17,7 +17,7 @@ type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replac
 type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean;
   rebaseSource?:{version:number;digest:string;earliestDue:string};rebasedSuccessor?:{id:string;dueOn:string};
   residentUpdateAvailable?:true;canReschedule?:true;rescheduleEarliestDue?:string;rescheduledSuccessor?:{id:string;dueOn:string};
-  canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
+  canReturnForCorrection?:boolean;correctionEarliestDue?:string;originalOfficerAvailable?:boolean;replacementOfficers?:{id:string;name:string}[];correctedSuccessor?:{id:string;dueOn:string};
   returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
 const forReview=(row:Row)=>row.yourRole==='author'&&row.state==='evidence_recorded';
@@ -34,7 +34,7 @@ type Pending={id:string;path:string;expectedUnitId:string|null;expectedCaseId:st
   {kind:'finish';body:{snapshotDigest:string;outcome:'accepted'|'superseded';reason:string;internalOnlyConfirmed:true}}|
   {kind:'reschedule';expectedScope:string|undefined;expectedSourceDigest:string|undefined;body:{snapshotDigest:string;reason:string;assigneeId:string;dueOn:string;internalOnlyConfirmed:true}}|
   {kind:'rebase';body:{snapshotDigest:string;sourceVersion:number;sourceDigest:string;scope:string;assigneeId:string;dueOn:string;reason:string;currentSourceConfirmed:true}}|
-  {kind:'correction';body:{snapshotDigest:string;reason:string;scope:string;dueOn:string;returnConfirmed:true}}
+  {kind:'correction';body:{snapshotDigest:string;reason:string;scope:string;dueOn:string;assigneeId?:string;returnConfirmed:true}}
 );
 const exactScope=(row:Row|undefined,draft:Pending):row is Row=>Boolean(row&&row.unitId===draft.expectedUnitId&&
   row.caseId===draft.expectedCaseId&&row.sourceVersion===draft.expectedSourceVersion);
@@ -42,7 +42,7 @@ function confirmsWrite(row:Row,draft:Pending,detail:boolean){
   if(draft.kind==='rebase')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&row.dueOn===draft.body.dueOn&&row.assignedOfficerId===draft.body.assigneeId&&(!detail||(row.scope===draft.body.scope&&row.sourceDigest===draft.body.sourceDigest));
   if(draft.kind==='reschedule')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&row.dueOn===draft.body.dueOn&&row.assignedOfficerId===draft.body.assigneeId&&(!detail||(row.scope===draft.expectedScope&&row.sourceDigest===draft.expectedSourceDigest));
   if(draft.kind==='correction')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&
-    row.dueOn===draft.body.dueOn&&(!detail||row.scope===draft.body.scope);
+    row.dueOn===draft.body.dueOn&&(!draft.body.assigneeId||row.assignedOfficerId===draft.body.assigneeId)&&(!detail||row.scope===draft.body.scope);
   if(row.id!==draft.id)return false;
   if(draft.kind==='open')return row.replacesId===draft.body.replacesId&&row.title===draft.body.title&&row.dueOn===draft.body.dueOn&&
     (!detail||(row.scope===draft.body.scope&&row.sourceDigest===draft.body.sourceDigest));
@@ -293,7 +293,7 @@ function Desk({tenantId}:{tenantId:string}){
       <label><input name="rescheduleConfirmed" type="checkbox" required disabled={locked}/> I confirm this replacement for the exact unstarted internal work, without notice or dispatch.</label><button type="submit" style={buttonStyles.secondary} disabled={locked}>Save replacement maintenance assignment</button></form>}
       {detail.rescheduledSuccessor&&<button type="button" disabled={locked} onClick={()=>choose(detail.rescheduledSuccessor!.id)}>Open rescheduled internal handoff due {detail.rescheduledSuccessor.dueOn}</button>}
       {detail.canReturnForCorrection&&detail.correctionEarliestDue&&current.snapshotDigest&&
-        <ReturnForm key={current.id+':'+current.snapshotDigest} earliestDue={detail.correctionEarliestDue} disabled={locked}
+        <ReturnForm key={current.id+':'+current.snapshotDigest} earliestDue={detail.correctionEarliestDue} originalOfficerAvailable={detail.originalOfficerAvailable!==false} replacementOfficers={detail.replacementOfficers??[]} disabled={locked}
           onSave={values=>{
             if(!pending.current&&current.unitId&&current.snapshotDigest)save({id:current.id,path:ref(current.id)+'/return-for-correction',
               kind:'correction',expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:current.sourceVersion,body:{snapshotDigest:current.snapshotDigest,...values,returnConfirmed:true}});
@@ -313,20 +313,21 @@ function Desk({tenantId}:{tenantId:string}){
   </section>;
 }
 
-function ReturnForm({earliestDue,disabled,onSave}:{earliestDue:string;disabled:boolean;
-  onSave:(values:{reason:string;scope:string;dueOn:string})=>void}){
+function ReturnForm({earliestDue,originalOfficerAvailable,replacementOfficers,disabled,onSave}:{earliestDue:string;originalOfficerAvailable:boolean;replacementOfficers:{id:string;name:string}[];disabled:boolean;
+  onSave:(values:{reason:string;scope:string;dueOn:string;assigneeId?:string})=>void}){
   const [confirmed,setConfirmed]=useState(false);
   return <form aria-label="Return exact work evidence for correction" style={field} onSubmit={event=>{
     event.preventDefault();if(disabled||!confirmed)return;
     const data=new FormData(event.currentTarget),text=(key:string)=>String(data.get(key)??'').trim();
     const reason=text('returnReason'),scope=text('correctedScope'),dueOn=text('correctedDue');
-    if(reason.length<8||scope.length<8||!dueOn)return;
-    onSave({reason,scope,dueOn});
+    const assigneeId=text('correctedOfficer');if(reason.length<8||scope.length<8||!dueOn||!assigneeId&&!originalOfficerAvailable)return;
+    onSave({reason,scope,dueOn,...(assigneeId?{assigneeId}:{})});
   }}>
     <h4 style={{margin:0}}>Return evidence for correction</h4>
-    <p style={{margin:0}}>The same internal officer gets the corrected scope. The original proof stays in history. Do not copy the resident complaint, identity or board notes.</p>
+    <p style={{margin:0}}>The same eligible internal officer or a deliberately selected eligible replacement gets only the corrected scope. The original proof stays in history. Do not copy the resident complaint, identity or board notes.</p>
     <label style={field}>Why the evidence needs correction<textarea name="returnReason" rows={3} required minLength={8} maxLength={600} disabled={disabled}/></label>
     <label style={field}>Corrected sanitized scope<textarea name="correctedScope" rows={3} required minLength={8} maxLength={600} disabled={disabled}/></label>
+    {replacementOfficers.length>0&&<label style={field}>Officer for corrected work<select name="correctedOfficer" defaultValue="" required={!originalOfficerAvailable} disabled={disabled}><option value="" disabled={!originalOfficerAvailable}>{originalOfficerAvailable?'Keep original eligible officer':'Choose an eligible replacement'}</option>{replacementOfficers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
     <label style={field}>Corrected work due date<input name="correctedDue" type="date" min={earliestDue} max="2099-12-31" required disabled={disabled}/></label>
     <label><input type="checkbox" required checked={confirmed} disabled={disabled} onChange={event=>setConfirmed(event.target.checked)}/>
       {' '}I am returning the exact evidence for a fresh internal check.</label>

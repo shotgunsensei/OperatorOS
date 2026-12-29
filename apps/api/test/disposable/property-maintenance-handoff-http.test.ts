@@ -234,6 +234,19 @@ test('Maintenance handoff returns exact incomplete proof atomically, preserves h
     const assignedNew=(await call('GET','/'+moved.id,reviewer)).json();assert.equal(assignedNew.canRecord,true);assert.equal(assignedNew.handoff.scope,body.scope);assert.equal(assignedNew.handoff.assignedOfficerId,undefined);
     assert.equal((await call('PUT','/'+moved.id+'/evidence',reviewer,{reference:'NEW-ASSIGNMENT',note:'New officer independently inspected the fixture.'})).statusCode,200);
     assert.equal((await call('PUT','/'+moved.id+'/reschedule',manager,reschedule)).statusCode,409);
+    const movedProof=(await call('GET','/'+moved.id,manager)).json();
+    const alternateCorrection={snapshotDigest:movedProof.handoff.snapshotDigest,assigneeId:alternate.id,dueOn:clock.date,scope:'Independently test both corrected fixture positions.',reason:'The previous submitted proof requires independent corrective work.',returnConfirmed:true};
+    const alternatePath='/'+moved.id+'/return-for-correction';
+    assert.ok(movedProof.replacementOfficers.some((o:{id:string})=>o.id===alternate.id));
+    assert.equal((await call('PUT',alternatePath,manager,{...alternateCorrection,assigneeId:vendor.id})).statusCode,409);
+    assert.equal((await call('PUT',alternatePath,reviewer,alternateCorrection)).statusCode,404);
+    const reassigned=await Promise.all([1,2].map(()=>call('PUT',alternatePath,manager,alternateCorrection)));assert.deepEqual(reassigned.map(r=>r.statusCode).sort(),[200,201],reassigned.map(r=>r.body).join('\n'));
+    const correctionSuccessor=reassigned[0].json().handoff;assert.deepEqual(reassigned[0].json(),reassigned[1].json());assert.equal(correctionSuccessor.assignedOfficerId,alternate.id);
+    const formerOfficer=(await call('GET','/'+moved.id,reviewer)).json();assert.equal(formerOfficer.handoff.evidenceRef,'NEW-ASSIGNMENT');assert.equal(formerOfficer.correctedSuccessor,undefined);assert.equal((await call('GET','/'+correctionSuccessor.id,reviewer)).statusCode,404);
+    const freshOfficer=(await call('GET','/'+correctionSuccessor.id,alternate)).json();assert.equal(freshOfficer.canRecord,true);assert.equal(freshOfficer.handoff.evidenceRef,null);assert.equal(freshOfficer.returnedFrom,undefined);assert.equal((await call('GET','/'+moved.id,alternate)).statusCode,404);
+    assert.equal((await call('PUT','/'+correctionSuccessor.id+'/evidence',alternate,{reference:'NEW-ASSIGNMENT',note:'Do not reuse the old proof.'})).statusCode,409);
+    assert.equal((await call('PUT','/'+correctionSuccessor.id+'/evidence',alternate,{reference:'ACTUAL-FRESH-CORRECTION',note:'Observed both positions independently.'})).statusCode,200);
+
 
   } finally {
     await app?.close();

@@ -10,7 +10,7 @@ type Handoff={handoff_id:string;case_id:string;unit_id:string|null;source_versio
   evidence_note:string|null;evidence_at:Date|null;outcome_note:string|null;outcome_at:Date|null;outcome_hash:string|null};
 type Open={caseId:string;sourceVersion:number;sourceDigest:string;replacesId:string|null;title:string;scope:string;dueOn:string;assigneeId:string};
 type Reschedule={snapshotDigest:string;assigneeId:string;dueOn:string;reason:string};
-type Correction={snapshotDigest:string;scope:string;dueOn:string;reason:string};
+type Correction={snapshotDigest:string;scope:string;dueOn:string;reason:string;assigneeId?:string};
 type Rebase={snapshotDigest:string;sourceVersion:number;sourceDigest:string;scope:string;dueOn:string;assigneeId:string;reason:string};
 type ResidentPublicationInput={sourceVersion:number;snapshotDigest:string;reviewDigest:string};
 type PublicationCase=Source&{reporter_id:string;reviewer_id:string;public_note:string|null};
@@ -28,11 +28,12 @@ const normalizeText=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase
 const correctionHash=(tenantId:string,r:Handoff,reason:string,scope:string,dueOn:string)=>hash([
   'hoa-maintenance-evidence-return-v1',tenantId,r.handoff_id,snapshot(r),r.author_id,reason,scope,dueOn,
 ]);
+const reassignedCorrectionHash=(tenant:string,r:Handoff,reason:string,scope:string,dueOn:string,assignee:string)=>hash(['hoa-maintenance-evidence-return-reassignment-v1',tenant,r.handoff_id,snapshot(r),r.author_id,reason,scope,dueOn,assignee]);
 const isCorrection=(tenantId:string,prior:Handoff,successor:Handoff)=>prior.state==='superseded'&&!!prior.evidence_at&&!!prior.outcome_note&&
   successor.replaces_id===prior.handoff_id&&successor.case_id===prior.case_id&&successor.unit_id===prior.unit_id&&
   successor.source_version===prior.source_version&&successor.source_digest===prior.source_digest&&successor.title===prior.title&&
-  successor.assignee_id===prior.assignee_id&&successor.author_id===prior.author_id&&
-  prior.outcome_hash===correctionHash(tenantId,prior,prior.outcome_note,successor.scope,successor.due_on);
+  successor.author_id===prior.author_id&&!!successor.assignee_id&&
+  prior.outcome_hash===(successor.assignee_id===prior.assignee_id?correctionHash(tenantId,prior,prior.outcome_note,successor.scope,successor.due_on):reassignedCorrectionHash(tenantId,prior,prior.outcome_note,successor.scope,successor.due_on,successor.assignee_id));
 const rescheduleHash=(tenant:string,r:Handoff,reason:string,assignee:string,dueOn:string)=>hash(['hoa-maintenance-reschedule-v1',tenant,r.handoff_id,snapshot(r),r.author_id,reason,assignee,dueOn]);
 const isReschedule=(tenant:string,prior:Handoff,next:Handoff)=>prior.state==='superseded'&&!prior.evidence_at&&!!prior.outcome_note&&!!next.assignee_id&&
   next.replaces_id===prior.handoff_id&&next.case_id===prior.case_id&&next.unit_id===prior.unit_id&&next.source_version===prior.source_version&&
@@ -267,8 +268,10 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
         const sourceCurrent=Boolean(current&&r.unit_id===current.unit_id&&r.source_version===current.version&&sourceDigest(current)===r.source_digest);
         const next=r.state==='superseded'?await replacement(db,actor.tenantId,r.handoff_id):null;
         const prior=r.replaces_id?await record(db,actor.tenantId,r.replaces_id,'plain'):null;
-        const canReturnForCorrection=Boolean(isAuthor&&sourceCurrent&&r.state==='evidence_recorded'&&r.assignee_id&&
-          await officer(db,actor.tenantId,r.assignee_id));
+        const correctionEligible=Boolean(isAuthor&&sourceCurrent&&r.state==='evidence_recorded'&&r.assignee_id);
+        const originalOfficerAvailable=correctionEligible&&await officer(db,actor.tenantId,r.assignee_id!);
+        const replacementOfficers=correctionEligible?(await db.query<{id:string;name:string}>(`SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.status='active' AND u.deleted_at IS NULL AND u.id<>$2 AND u.id<>$3 AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id) ORDER BY u.name,u.id LIMIT 100`,[actor.tenantId,actor.userId,r.assignee_id])).rows:[];
+        const canReturnForCorrection=correctionEligible&&(originalOfficerAvailable||replacementOfficers.length>0);
         const residentUpdateAvailable=isAuthor&&r.state==='accepted'&&(await db.query(`SELECT 1 FROM hoa_private_cases
           WHERE tenant_id=$1 AND case_id=$2 AND reviewer_id=$3 FOR SHARE`,[actor.tenantId,r.case_id,actor.userId])).rows.length===1;
         return {handoff:{...present(r),...(isAuthor?{assignedOfficerId:r.assignee_id}:{})},sourceCurrent,
@@ -278,9 +281,9 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
           ...(isAuthor&&next&&isReschedule(actor.tenantId,r,next)?{rescheduledSuccessor:{id:next.handoff_id,dueOn:next.due_on}}:{}),canRecord:isAssignee&&sourceCurrent&&r.state==='routed',
           canAccept:isAuthor&&sourceCurrent&&r.state==='evidence_recorded',canReturnForCorrection,
           ...(residentUpdateAvailable?{residentUpdateAvailable:true as const}:{}),
-          ...(canReturnForCorrection?{correctionEarliestDue:await utcToday(db)}:{}),
-          ...(next&&isCorrection(actor.tenantId,r,next)?{correctedSuccessor:{id:next.handoff_id,dueOn:next.due_on}}:{}),
-          ...(prior&&isCorrection(actor.tenantId,prior,r)?{returnedFrom:{id:prior.handoff_id,reason:prior.outcome_note}}:{}),
+          ...(canReturnForCorrection?{correctionEarliestDue:await utcToday(db),originalOfficerAvailable,replacementOfficers}:{}),
+          ...(next&&isCorrection(actor.tenantId,r,next)&&(isAuthor||next.assignee_id===actor.userId)?{correctedSuccessor:{id:next.handoff_id,dueOn:next.due_on}}:{}),
+          ...(prior&&isCorrection(actor.tenantId,prior,r)&&(isAuthor||prior.assignee_id===actor.userId)?{returnedFrom:{id:prior.handoff_id,reason:prior.outcome_note}}:{}),
           canSupersede:isAuthor&&(r.state==='routed'||r.state==='evidence_recorded'),canReplace:isAuthor&&r.state==='superseded'&&!next};
       });
     },
@@ -385,13 +388,14 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
       return managed(actor,async db=>{
         const r=await record(db,actor.tenantId,id,'write');
         if(!r||r.author_id!==actor.userId||r.assignee_id===actor.userId)throw missing();
-        if(snapshot(r)!==input.snapshotDigest||!r.unit_id||!r.evidence_at||!r.assignee_id||
-          !await isCurrent(db,actor.tenantId,r)||!await officer(db,actor.tenantId,r.assignee_id))throw conflict();
-        const seal=correctionHash(actor.tenantId,r,input.reason,input.scope,input.dueOn);
+        const assignee=input.assigneeId??r.assignee_id;
+        if(snapshot(r)!==input.snapshotDigest||!r.unit_id||!r.evidence_at||!r.assignee_id||!assignee||assignee===actor.userId||input.assigneeId===r.assignee_id||
+          !await isCurrent(db,actor.tenantId,r)||!await officer(db,actor.tenantId,assignee))throw conflict();
+        const seal=input.assigneeId?reassignedCorrectionHash(actor.tenantId,r,input.reason,input.scope,input.dueOn,assignee):correctionHash(actor.tenantId,r,input.reason,input.scope,input.dueOn);
         if(r.state==='superseded'){
           const saved=await replacement(db,actor.tenantId,id);
           if(!saved||r.outcome_hash!==seal||!isCorrection(actor.tenantId,r,saved))throw conflict();
-          return {created:false,handoff:metadata(saved)};
+          return {created:false,handoff:{...metadata(saved),...(input.assigneeId?{assignedOfficerId:saved.assignee_id}:{})}};
         }
         if(r.state!=='evidence_recorded'||normalizeText(r.scope)===normalizeText(input.scope)||input.dueOn<await utcToday(db))throw conflict();
         // Release the old active slot and insert the unique replacement in the same transaction.
@@ -403,8 +407,8 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
         const saved=await db.query<Handoff>(`
           INSERT INTO hoa_maintenance_handoffs(tenant_id,handoff_id,case_id,unit_id,source_version,source_digest,replaces_id,title,scope,due_on,assignee_id,author_id)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12) RETURNING ${fields}
-        `,[actor.tenantId,randomUUID(),r.case_id,r.unit_id,r.source_version,r.source_digest,r.handoff_id,r.title,input.scope,input.dueOn,r.assignee_id,actor.userId]);
-        return {created:true,handoff:metadata(saved.rows[0])};
+        `,[actor.tenantId,randomUUID(),r.case_id,r.unit_id,r.source_version,r.source_digest,r.handoff_id,r.title,input.scope,input.dueOn,assignee,actor.userId]);
+        return {created:true,handoff:{...metadata(saved.rows[0]),...(input.assigneeId?{assignedOfficerId:saved.rows[0].assignee_id}:{})}};
       });
     },
     finish(actor:PropertyActor,id:string,expected:string,outcome:'accepted'|'superseded',note:string){

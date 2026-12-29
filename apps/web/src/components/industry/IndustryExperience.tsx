@@ -1,9 +1,10 @@
 'use client';
 
-import { Component, lazy, Suspense, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { useTenant } from '@/components/TenantProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import AppLogo from '@/components/AppLogo';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import type { IndustrySlug } from '@/lib/auth';
 import { APP_IDENTITIES } from '@/lib/app-logos';
 import styles from './industry-experience.module.css';
@@ -62,20 +63,39 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
 }) {
   const workArea = useRef<HTMLDivElement>(null);
   const [showEarlierRecords, setShowEarlierRecords] = useState(false);
+  const [compact, setCompact] = useState(false);
+  // Presentation-only preference: no tenant, customer, work item or access state is stored.
+  const layoutKey = 'operatoros.industry.layout.' + slug;
+  useEffect(() => {
+    try { setCompact(window.localStorage.getItem(layoutKey) === 'compact'); }
+    catch { /* Layout remains usable if browser storage is blocked. */ }
+  }, [layoutKey]);
+  function toggleCompact() {
+    const next = !compact;
+    setCompact(next);
+    try { window.localStorage.setItem(layoutKey, next ? 'compact' : 'full'); }
+    catch { /* The current tab still honors the explicit choice. */ }
+  }
   const { name, title, detail } = identities[slug];
   const Workspace = workspaces[slug];
   const brand = APP_IDENTITIES[slug];
   const palette = { '--industry-accent': brand.accent, '--industry-canvas': brand.canvas,
     '--industry-secondary': brand.secondary, '--industry-face': brand.displayFont } as CSSProperties;
-  return <main className={styles.workspace} style={palette} data-industry={slug}>
+  return <main className={styles.workspace} style={palette} data-industry={slug} data-layout={compact ? 'compact' : 'full'}>
     <header className={styles.masthead}>
       <div className={styles.copy}>
-        <div className={styles.identity}><AppLogo name={name} slug={slug} size={30}/><span>{name}</span></div>
+        <div className={styles.headerControls}>
+          <div className={styles.identity}><AppLogo name={name} slug={slug} size={30}/><span>{name}</span></div>
+          <button type="button" className={styles.layoutToggle} onClick={toggleCompact} aria-pressed={compact} aria-label="Compact work area">
+            {compact ? <Maximize2 aria-hidden="true" size={16}/> : <Minimize2 aria-hidden="true" size={16}/>}
+            <span>{compact ? 'Full header' : 'Compact view'}</span>
+          </button>
+        </div>
         <h1>{title}</h1>
         <p>{detail}</p>
       </div>
       <div className={styles.print} aria-hidden="true">
-        {/* Local, intrinsically sized SVG with deliberately different art direction for each trade. */}
+        {/* Local editorial art with deliberately different direction for each trade. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={brand.hero} alt="" width={768} height={432} decoding="async"/>
       </div>

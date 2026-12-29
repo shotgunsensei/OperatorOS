@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
 
 import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from 'react';
 import { ClipboardList, HardHat, CalendarDays, FileCheck2, Wrench, FolderOpen, RefreshCw, Plus } from 'lucide-react';
@@ -712,6 +713,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
             {item.data.note && <p>{String(item.data.note)}</p>}
+            {canManage&&<ConstructionTurnoverSignoffIntake tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
               <label>Sign-off recorded for <input name="signer" required maxLength={120} /></label>
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record sign-off</button>

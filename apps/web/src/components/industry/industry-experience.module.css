@@ -69,3 +69,17 @@
 .desk :where(h2,h3,p){overflow-wrap:anywhere}
 @media(pointer:coarse){.desk :where(button,summary,input:not([type="checkbox"]):not([type="radio"]),select){min-height:44px}}
 @media(forced-colors:active){.desk button[type="submit"]:not(:disabled),.desk button[aria-pressed="true"]:not(:disabled){background:ButtonFace!important;color:ButtonText!important;border-color:ButtonText!important}}
+
+/* Workday layout preference: the same desk stays mounted; only decorative chrome changes. */
+.headerControls{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;flex-wrap:wrap}
+.layoutToggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;min-width:0;padding:7px 9px;border:1px solid currentColor;border-radius:6px;background:transparent;color:var(--ink);font:600 .76rem/1.2 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.layoutToggle:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.layoutToggle:hover{background:color-mix(in srgb,var(--ink) 12%,transparent)}
+.workspace[data-industry][data-layout="compact"] .masthead{grid-template-columns:minmax(0,1fr);border-radius:8px}
+.workspace[data-industry][data-layout="compact"] .copy{grid-column:1;grid-row:1;padding:8px 14px}
+.workspace[data-layout="compact"] .print,.workspace[data-layout="compact"] .copy p{display:none}
+.workspace[data-industry][data-layout="compact"] .identity{display:flex}
+.workspace[data-industry][data-layout="compact"] .masthead h1{margin:4px 0 0;font:650 clamp(1rem,1.6vw,1.3rem)/1.2 var(--industry-face);letter-spacing:-.015em}
+.workspace[data-layout="compact"]{gap:10px}
+@media(max-width:640px){.workspace[data-industry] .headerControls .identity{display:flex}.headerControls .identity span{font-size:.6rem}.layoutToggle{min-height:44px}.workspace[data-industry][data-layout="compact"] .copy{padding:6px 10px}.workspace[data-industry][data-layout="compact"] .headerControls{flex-wrap:wrap}}
+@media(forced-colors:active){.layoutToggle{border-color:ButtonText;color:ButtonText;background:ButtonFace}}

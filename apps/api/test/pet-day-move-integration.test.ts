@@ -149,6 +149,25 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+roomMove.commandId),200).receipt,roomReceipt);
     const relocated=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
     for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:destination.id,location:'Replacement room'});}
+    // Two exact same-day slots can exchange even when a sequential move would conflict.
+    const slotBooking=(p:any,startTime:string,duration:number)=>post('service_booking','Synthetic slot exchange',{petId:p.id,date:day(12),startTime,duration,staff:assigned.name,workerQualificationId:worker.id,serviceType:'walking',location:'Synthetic location',instruction:'PRIVATE operational note',followUp:''});
+    const swapA=await slotBooking(pet,'09:00',30),swapB=await slotBooking(pet2,'10:00',60),swapConflict=await slotBooking(thirdPet,'09:45',10);
+    const swapEndpoint=ops+'/slot-swap',swapPin={first:{visitId:swapA.id,version:swapA.version},second:{visitId:swapB.id,version:swapB.version},timeZone:range.timeZone};
+    check(await req('POST',swapEndpoint+'/preview',assigned,swapPin),404);
+    const proposed=check(await req('POST',swapEndpoint+'/preview',manager,swapPin),200);assert.deepEqual(proposed.entries.map((r:any)=>[r.from,r.to]),[['09:00','10:00'],['10:00','09:00']]);assert.doesNotMatch(JSON.stringify(proposed),/PRIVATE operational note|workerQualificationId|householdId/);
+    const swapCommand={...swapPin,reviewDigest:proposed.reviewDigest,commandId:randomUUID(),confirmed:true};
+    check(await req('POST',swapEndpoint,manager,swapCommand),409); // second longer visit overlaps third only after exchange
+    const beforeSwap=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[swapA.id,swapB.id]));assert.ok(beforeSwap.every(r=>r.version===1));assert.deepEqual(beforeSwap.find(r=>r.id===swapA.id)?.data,swapA.data);assert.deepEqual(beforeSwap.find(r=>r.id===swapB.id)?.data,swapB.data);
+    assert.equal(check(await req('GET',swapEndpoint+'/receipt?commandId='+swapCommand.commandId),200).receipt,null);
+    await patch(swapConflict,{status:'cancelled'});
+    const rechecked=check(await req('POST',swapEndpoint+'/preview',manager,swapPin),200),exactSwap={...swapCommand,commandId:randomUUID(),reviewDigest:rechecked.reviewDigest};
+    const swapReceipt=check(await req('POST',swapEndpoint,manager,exactSwap),200).receipt;
+    assert.deepEqual(check(await req('POST',swapEndpoint,manager,exactSwap),200).receipt,swapReceipt);
+    assert.deepEqual(check(await req('GET',swapEndpoint+'/receipt?commandId='+exactSwap.commandId),200).receipt,swapReceipt);
+    const afterSwap=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[swapA.id,swapB.id]));
+    for(const row of afterSwap){assert.equal(row.version,2);assert.equal(row.status,'booked');assert.deepEqual(row.data,{...(row.id===swapA.id?swapA.data:swapB.data),startTime:row.id===swapA.id?'10:00':'09:00'});}
+    assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_visit_slot_swap/);
+
 
 
   }finally{

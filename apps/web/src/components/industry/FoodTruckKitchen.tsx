@@ -7,6 +7,7 @@ import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenAct
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import FoodTruckKitchenDelay from './FoodTruckKitchenDelay';
 import FoodTruckKitchenDelayBatch from './FoodTruckKitchenDelayBatch';
+import FoodTruckKitchenStaffSwap from './FoodTruckKitchenStaffSwap';
 import FoodTruckKitchenReadyBatch from './FoodTruckKitchenReadyBatch';
 import {readReadyBatch,type KitchenReadyBatchMarker} from './food-kitchen-ready-batch';
 import FoodTruckExpo from './FoodTruckExpo';
@@ -119,6 +120,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [readyBatchBlocked,setReadyBatchBlocked]=useState(false);
+  const [staffEpoch,setStaffEpoch]=useState(0);
   const [actionError,setActionError]=useState('');
   const [status,setStatus]=useState('');
   const writing=useRef(false);
@@ -302,7 +304,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   }
   return <section aria-label={team(active.lane)+' queue'} style={panel}>
     <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
-    {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&<PrepAssignment tenant={tenant} active={active}/>}
+    {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&<><PrepAssignment key={'staff-'+staffEpoch} tenant={tenant} active={active}/><FoodTruckKitchenStaffSwap tenant={tenant} station={active.stationId} disabled={busy||offline} onBusy={onActionBusy} onRecorded={()=>{setStaffEpoch(v=>v+1);go(null);}}/></>}
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('active')}>Active tickets</button>
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('ready')}>Ready tickets</button>

@@ -442,6 +442,20 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   const managerQueue=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);assert.equal(managerQueue?.assignedToMe,false);assert.equal(managerQueue?.status,'in_progress');
   const operatorQueue=await app.inject({method:'GET',url:callerQueuePath,headers:operatorHeaders});assert.equal(operatorQueue.statusCode,200,operatorQueue.body);
   assert.equal(operatorQueue.json().work.find((r:Row)=>r.taskId===callerTask.id)?.assignedToMe,true);
+  const schedulePath=callerPath+'/'+callerTask.id+'/schedule';
+  const assignedState=(await app.inject({method:'GET',url:callerPath,headers:operatorHeaders})).json().tasks[0];
+  assert.equal(assignedState.dueAt,null);assert.equal(assignedState.priority,'high');
+  const dueAt=new Date(Date.now()+3600_000).toISOString();
+  const schedule={expectedUpdatedAt:assignedState.updatedAt,priority:'urgent',dueAt,confirmed:true};
+  const scheduleRequest=(payload:Row,h=operatorHeaders)=>app.inject({method:'PATCH',url:schedulePath,headers:h,payload});
+  assert.equal((await scheduleRequest({...schedule,expectedUpdatedAt:'2000-01-01T00:00:00.000Z'})).statusCode,409);
+  assert.equal((await scheduleRequest({...schedule,dueAt:'2000-01-01T00:00:00.000Z'})).statusCode,400);
+  assert.equal((await scheduleRequest({...schedule,confirmed:false})).statusCode,400);
+  const scheduled=await scheduleRequest(schedule);assert.equal(scheduled.statusCode,200,scheduled.body);assert.equal(scheduled.json().dueAt,dueAt);assert.equal(scheduled.json().priority,'urgent');
+  const currentWork=(await app.inject({method:'GET',url:callerQueuePath,headers:operatorHeaders})).json().work.find((r:Row)=>r.taskId===callerTask.id);
+  assert.equal(currentWork.dueAt,dueAt);assert.equal(currentWork.priority,'urgent');
+  assert.equal((await scheduleRequest(schedule)).statusCode,409);
+
   const replacement=await readDispatch();assert.equal(replacement.currentAssigneeId,assignedOperator.id);
   const reassigned=await doDispatch({reviewDigest:replacement.reviewDigest,assigneeId:owner.id,reason:'responsibility-changed',confirmed:true});assert.equal(reassigned.statusCode,200,reassigned.body);
   const ownerAssigned=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0];assert.equal(ownerAssigned.assignedToMe,true);
@@ -503,8 +517,8 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(result.status,'completed');assert.equal(result.outcome,'native-request-created');
   assert.equal(result.nativeReceipt.destination,'techdeck');assert.match(result.nativeReceipt.path,/^\/modules\/techdeck\/tickets\/[a-f0-9-]{36}$/);
   const ticketId=result.nativeReceipt.path.split('/').at(-1);
-  const ticket=(await db.execute(sql`SELECT title,description FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0];
-  assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/Code matched|code matched/);assert.match(String(ticket.description),/Synthetic business/);assert.match(String(ticket.description),/matched@example\.invalid/);assert.doesNotMatch(String(ticket.description),/synthetic-private-code-fingerprint/);
+  const ticket=(await db.execute(sql`SELECT title,description,priority FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0];
+  assert.equal(ticket.title,'Caller requested human follow-up');assert.equal(ticket.priority,'critical');assert.match(String(ticket.description),/Code matched|code matched/);assert.match(String(ticket.description),/Synthetic business/);assert.match(String(ticket.description),/matched@example\.invalid/);assert.doesNotMatch(String(ticket.description),/synthetic-private-code-fingerprint/);
   assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
   const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
   assert.equal(result.nativeReceipt.currentStatus,'open');assert.equal(result.nativeReceipt.reviewDigest,null);
