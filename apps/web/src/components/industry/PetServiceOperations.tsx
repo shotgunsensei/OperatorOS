@@ -16,6 +16,7 @@ import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetDailyHandoff} from './PetDailyHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
 import {PetTrainingOutcome} from './PetTrainingOutcome';
+import {PetPracticeProposal} from './PetPracticeProposal';
 import {PetCareFollowupVisit} from './PetCareFollowupVisit';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {PetCareQueue} from './PetCareQueue';
@@ -1032,6 +1033,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
                 <PetTrainingOutcome key={tenantId+':training-outcome:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} date={s(row,'date')} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&<PetPracticeProposal key={tenantId+':practice-proposal:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite&&row.status==='completed'&&row.data.returnRecordedAt&&<PetRecordedReturn data={row.data}/>}

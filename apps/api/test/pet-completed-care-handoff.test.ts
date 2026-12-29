@@ -82,6 +82,18 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     assert.equal(done.data.trainingTrialSourceId,imported.trainingTrialSourceId);assert.equal(done.data.trainingTrialGoalVersion,goal.version);assert.equal(done.data.shareProgress,false);
     assert.deepEqual([done.data.observedAttempts,done.data.observedSuccesses],[2,1]);
     const [unchangedGoal]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,goal.id));assert.equal(unchangedGoal.status,'working');assert.equal(unchangedGoal.version,goal.version);
+    const practicePath=ops+'/practice-proposal',practiceKey={visitId:done.id,visitVersion:done.version},practiceQuery=practicePath+'?'+new URLSearchParams({visitId:done.id,visitVersion:String(done.version)});
+    const proposedPractice={...practiceKey,action:'propose',commandId:randomUUID(),confirmed:true,topic:'synthetic-recall-practice',label:'Recall practice',instructions:'Use short calm practice sessions and pause for rest.',video:'',priorEditionId:null,priorEditionVersion:null};
+    check(await req('GET',practiceQuery,otherWorker),404);check(await req('POST',practicePath,manager,proposedPractice),409);
+    const proposed=check(await req('POST',practicePath,workerAccount,proposedPractice),200).proposal;assert.equal(proposed.status,'pending');assert.equal(proposed.edition,null);
+    assert.deepEqual(check(await req('POST',practicePath,workerAccount,proposedPractice),200).proposal,proposed);check(await req('POST',practicePath,workerAccount,{...proposedPractice,instructions:'Changed wording'}),409);
+    const reviewPractice={...practiceKey,action:'review',proposalId:proposed.id,proposalVersion:proposed.version,commandId:randomUUID(),confirmed:true,decision:'publish'};
+    check(await req('POST',practicePath,workerAccount,reviewPractice),409);
+    const beforePractice=check(await req('GET',ops),200).records;assert.equal(beforePractice.some((r:any)=>r.kind==='homework_edition'&&r.data.topic===proposedPractice.topic),false);
+    const publishedPractice=check(await req('POST',practicePath,manager,reviewPractice),200).proposal;assert.equal(publishedPractice.status,'approved');assert.equal(publishedPractice.edition.revision,1);assert.deepEqual(check(await req('POST',practicePath,manager,reviewPractice),200).proposal,publishedPractice);
+    check(await req('POST',practicePath,manager,{...reviewPractice,decision:'decline'}),409);
+    const libraryPractice=check(await req('GET',ops),200).records.filter((r:any)=>r.kind==='homework_edition'&&r.data.topic===proposedPractice.topic);assert.equal(libraryPractice.length,1);assert.equal(libraryPractice[0].id,publishedPractice.edition.id);assert.equal(libraryPractice[0].data.instructions,proposedPractice.instructions);
+    const [visitAfterPractice]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,done.id));assert.equal(visitAfterPractice.version,done.version);assert.deepEqual(visitAfterPractice.data,done.data);
     const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);assert.deepEqual([archivedTimeline.training.attempts,archivedTimeline.training.successes],[2,1]);
     check(await req('POST',timeline,workerAccount,{...next(finished.events.at(-1).id,'rest_break_provided'),visitVersion:done.version}),404);
     const earlyBooked=await post('service_booking','Synthetic interrupted training',{petId:pet.id,date,startTime:'11:30',duration:30,serviceType:'training',staff:workerAccount.name,location:'Synthetic location',instruction:'',followUp:'',workerQualificationId:worker.id});
