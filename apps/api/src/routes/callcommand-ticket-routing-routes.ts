@@ -8,6 +8,7 @@ import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {enqueueOutboxMessage} from '../lib/shared-notification-outbox.js';
 import {enqueueOutboundWebhook,validateOutboundWebhookUrl} from '../lib/shared-outbound-webhooks.js';
 import {sanitizeSharedMetadata} from '../lib/shared-service-safety.js';
+import {CALLCOMMAND_LIVE_BEHAVIORS,CALLCOMMAND_AFTER_HOURS,isWithinBusinessHours} from '../lib/callcommand-phase35.js';
 import {withCallCommandRoutingLock} from '../lib/callcommand-routing-controls.js';
 import {securityIdentityForCall,securityIdentityText} from '../lib/callcommand-security-confirmation-service.js';
 
@@ -149,6 +150,61 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     return receptionist(tx,tenant,params.id);
   });return saved??reply.code(409).send({error:'The receptionist, affected lines or unfinished live calls changed. Reload before editing.'});}
   catch{return reply.code(409).send({error:'The exact receptionist change could not be confirmed. Refresh before retrying.'});}
+ });
+ // Exact existing-line answering path; editing it is not provider activation.
+ // No new forwarding number, recording preference, SMS, or billing is changed.
+ const editableLive=['ai_receptionist','ai_screen_then_transfer'] as const;
+ const editableAfter=['voicemail','ai_intake','hangup'] as const;
+ async function answeringPolicy(tx:Tx,tenant:string,lineId:string,write=false){
+  const r=await tx.execute(sql`
+   SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,ch.timezone,ch.business_hours,ch.live_behavior,ch.after_hours_behavior,
+    ch.recording_enabled,ch.require_recording_consent,p.version AS profile_version,p.fallback_behavior,f.active_version AS flow_version
+   FROM callcommand_channels ch
+   JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id AND p.status='active' AND p.product_mode='general' AND p.deleted_at IS NULL
+   JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND f.status='active' AND f.product_mode='general' AND f.deleted_at IS NULL
+   WHERE ch.tenant_id=${tenant} AND ch.id=${lineId} AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.status<>'archived'
+    AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND ch.deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE OF ch,p,f`:sql``}`);
+  const line=r.rows[0];
+  if(!line||!version(line.version)||!version(line.profile_version)||!version(line.flow_version)||!uuid(line.profile_id)||!uuid(line.active_flow_id)||
+    !CALLCOMMAND_LIVE_BEHAVIORS.includes(line.live_behavior as typeof CALLCOMMAND_LIVE_BEHAVIORS[number])||
+    !CALLCOMMAND_AFTER_HOURS.includes(line.after_hours_behavior as typeof CALLCOMMAND_AFTER_HOURS[number])||
+    !await flow(tx,tenant,String(line.active_flow_id),Number(line.flow_version)))return null;
+  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
+    AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL ORDER BY created_at,id LIMIT 20 ${write?sql`FOR SHARE`:sql``}`);
+  const hours=line.business_hours as Record<string,unknown>|null;
+  const basis={lineId,lineVersion:Number(line.version),profileId:String(line.profile_id),profileVersion:Number(line.profile_version),
+    flowId:String(line.active_flow_id),flowVersion:Number(line.flow_version),timezone:String(line.timezone),businessHours:hours,
+    liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),fallbackBehavior:String(line.fallback_behavior),
+    recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,
+    verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
+  const {businessHours:_ordinaryHours,...visible}=basis;
+  return {...visible,digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,new Date(),basis.timezone)};
+ }
+ app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
+  try{const view=await withCallCommandRoutingLock(tenant,tx=>answeringPolicy(tx,tenant,params.id));return view??reply.code(404).send({error:'Assign a current receptionist and published workflow first.'});}
+  catch{return reply.code(409).send({error:'The saved answering policy could not be verified. Refresh and review.'});}
+ });
+ app.patch(root+'/lines/:id/answering-policy',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','liveBehavior','afterHoursBehavior','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !editableLive.includes(raw.liveBehavior as typeof editableLive[number])||!editableAfter.includes(raw.afterHoursBehavior as typeof editableAfter[number]))
+    return reply.code(400).send({error:'Review an exact supported answering and after-hours policy.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await answeringPolicy(tx,tenant,params.id,true);
+    if(!before||before.digest!==raw.digest||raw.liveBehavior==='ai_screen_then_transfer'&&!before.verifiedTargets.length)return null;
+    if(before.liveBehavior===raw.liveBehavior&&before.afterHoursBehavior===raw.afterHoursBehavior)return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
+      AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    const changed=await tx.execute(sql`UPDATE callcommand_channels SET live_behavior=${String(raw.liveBehavior)},after_hours_behavior=${String(raw.afterHoursBehavior)},
+      version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
+    if(!changed.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.answering_policy.updated',entityType:'channel',entityId:params.id,
+      metadata:{lineVersion:before.lineVersion+1,liveBehavior:raw.liveBehavior,afterHoursBehavior:raw.afterHoursBehavior}});
+    return answeringPolicy(tx,tenant,params.id);
+  });return saved??reply.code(409).send({error:'Line, workflow, verified targets or unfinished call changed, or a verified transfer target is required. Refresh and review.'});}
+  catch{return reply.code(409).send({error:'The exact saved answering policy could not be confirmed. Refresh before retrying.'});}
  });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});

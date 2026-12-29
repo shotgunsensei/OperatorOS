@@ -7,7 +7,7 @@ import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './
 import {TicketRouteEditor} from './CallCommandTicketRouting';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 type Row=Record<string,any>;
-type Stage='assignment'|'receptionist'|'destination'|'security'|'evidence';
+type Stage='assignment'|'receptionist'|'destination'|'security'|'answering'|'evidence';
 const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,borderRadius:8,padding:10,textAlign:'left' as const,whiteSpace:'normal' as const,cursor:'pointer'};
 const field={width:'100%',minHeight:44,boxSizing:'border-box' as const,border:'1px solid #39716d',background:semantic.bg,color:semantic.text,padding:9,borderRadius:8};
 
@@ -40,6 +40,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
         {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
           {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
+          {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow},
           {id:'destination',label:'2. Choose the ticket destination',ready:!!flow},
           {id:'security',label:'Optional: configure caller identity codes',ready:!!flow},
           {id:'evidence',label:'3. Review actual calls and readiness',ready:true}] as const).map(item=><button type="button" key={item.id}
@@ -53,6 +54,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         {!flows.some(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0)&&<a href={hrefFor('/workflows')}>Create and publish a workflow first</a>}
       </div>}
       {stage==='receptionist'&&canAdmin&&profile&&current&&<ReceptionistBehavior key={tenant+':'+line.id+':'+line.version+':'+profile.id} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='answering'&&canAdmin&&profile&&flow&&current&&<LineAnsweringPolicy key={tenant+':'+line.id+':'+line.version+':'+profile.id+':'+flow.activeVersion}
+        tenant={tenant} line={line} profileId={String(profile.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+        disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
       {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
         <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}/>
@@ -94,4 +98,62 @@ function ReceptionistBehavior({tenant,line,profileId,disabled,onRefresh}:{tenant
  <label>Receptionist voice<select style={field} value={edit.voiceId} disabled={busy||disabled} onChange={e=>change('voiceId',e.target.value)}>{voices.map(v=><option key={v} value={v}>{v}</option>)}</select></label><label>Fallback when assistance is unavailable<select style={field} value={edit.fallbackBehavior} disabled={busy||disabled} onChange={e=>change('fallbackBehavior',e.target.value)}>{fallbacks.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
  <label>After-hours instructions<textarea style={field} maxLength={4000} value={edit.afterHoursInstructions} disabled={busy||disabled} onChange={e=>change('afterHoursInstructions',e.target.value)}/></label><label>Voicemail greeting<textarea style={field} maxLength={2000} value={edit.voicemailGreeting} disabled={busy||disabled} onChange={e=>change('voicemailGreeting',e.target.value)}/></label>
  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the settings and all {view.affectedLines.length} affected saved business lines.</label><button type="button" style={button} disabled={busy||disabled||!confirmed||!edit.greeting.trim()||JSON.stringify(edit)===JSON.stringify(draft(view))} onClick={()=>void action(true)}>Save current receptionist behavior</button></>}{note&&<p role="status">{note}</p>}</section>;
+}
+
+
+type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
+ liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
+ recordingEnabled:boolean;recordingConsentRequired:boolean;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string}[]};
+const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
+const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
+function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
+ tenant:string;line:Row;profileId:string;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>;onHumanHelp:()=>void;
+}){
+ const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/answering-policy';
+ function valid(v:AnsweringView,expected:number){return !!v&&v.lineId===line.id&&v.lineVersion===expected&&v.profileId===profileId&&v.flowId===flowId&&v.flowVersion===flowVersion&&Number.isSafeInteger(v.profileVersion)&&
+  /^[a-f0-9]{64}$/.test(v.digest)&&typeof v.timezone==='string'&&typeof v.liveBehavior==='string'&&typeof v.afterHoursBehavior==='string'&&typeof v.fallbackBehavior==='string'&&
+  typeof v.alwaysOpen==='boolean'&&typeof v.businessHoursOpen==='boolean'&&typeof v.recordingEnabled==='boolean'&&typeof v.recordingConsentRequired==='boolean'&&
+  Array.isArray(v.verifiedTargets)&&v.verifiedTargets.length<=20&&v.verifiedTargets.every(t=>typeof t.id==='string'&&typeof t.label==='string'&&Number.isFinite(Date.parse(t.verifiedAt))&&Number.isFinite(Date.parse(t.updatedAt)));}
+ async function act(save=false){
+  if(active.current||disabled||getActiveTenantId()!==tenant||save&&(!confirmed||!view))return;
+  const c=new AbortController();active.current=c;setBusy(true);setNote('');const prior=view;
+  try{
+   const r=await fetch(path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
+     ...(save?{body:JSON.stringify({digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true})}:{})});
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   const v=await r.json();
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Exact saved answering policy unavailable.');
+   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&(v.liveBehavior!==live||v.afterHoursBehavior!==after||v.profileVersion!==prior!.profileVersion||
+      v.recordingEnabled!==prior!.recordingEnabled||v.recordingConsentRequired!==prior!.recordingConsentRequired))throw Error('Exact saved line change could not be verified. Refresh before another change.');
+   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);
+   if(save){setNote('Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
+  }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Answering policy unconfirmed.');}}
+  finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0);
+ return <section aria-label="Selected number answering policy" style={{display:'grid',gap:8,minWidth:0}}>
+  <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent, business hours or any provider settings.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act()}>Load exact answering policy</button>
+  {view&&<>
+   <strong>Saved line v{view.lineVersion} / workflow revision {view.flowVersion}</strong>
+   <p>{view.alwaysOpen?'Always-open schedule':'Business hours '+(view.businessHoursOpen?'open':'closed')+' at last check'} ({view.timezone}). Existing receptionist fallback: {view.fallbackBehavior.replaceAll('_',' ')}.</p>
+   <p>Recording {view.recordingEnabled?'enabled':'disabled'}; recording consent {view.recordingConsentRequired?'required':'not required'} (unchanged). Security Confirmation is a separate optional caller-routing step, not account authentication.</p>
+   <label>During business hours<select style={field} value={live} disabled={busy||disabled} onChange={e=>{setLive(e.target.value);setConfirmed(false);}}>
+    {!liveChoices.some(([id])=>id===live)&&<option value={live}>Current saved mode: {live.replaceAll('_',' ')}</option>}
+    {liveChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+   </select></label>
+   <label>Outside business hours<select style={field} value={after} disabled={busy||disabled} onChange={e=>{setAfter(e.target.value);setConfirmed(false);}}>
+    {!afterChoices.some(([id])=>id===after)&&<option value={after}>Current saved mode: {after.replaceAll('_',' ')}</option>}
+    {afterChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+   </select></label>
+   <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations eligible for the current runtime. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
+   {view.verifiedTargets.length>0&&<ul aria-label="Saved verified tenant transfer destinations" style={{margin:0,paddingInlineStart:20}}>{view.verifiedTargets.map(target=><li key={target.id}>{target.label}</li>)}</ul>}
+   <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
+   <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>
+   <button type="button" style={button} disabled={busy||disabled||!confirmed||!eligible||live===view.liveBehavior&&after===view.afterHoursBehavior} onClick={()=>void act(true)}>Save reviewed answering policy</button>
+  </>}{note&&<p role="status">{note}</p>}
+ </section>;
 }

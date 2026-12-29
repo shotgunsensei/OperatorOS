@@ -85,6 +85,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
+  const policy=route+'/lines/'+channel+'/answering-policy';
+  await call('GET',policy,403,undefined,staff);await call('GET',policy,404,undefined,foreign,foreign.currentTenantId);
+  const initialPolicy=await call('GET',policy,200);
+  assert.equal(initialPolicy.profileId,profile);assert.equal(initialPolicy.flowId,flowId);assert.equal(initialPolicy.alwaysOpen,true);
+  assert.equal(initialPolicy.verifiedTargets.length,0);
+  const nextPolicy={digest:initialPolicy.digest,liveBehavior:'ai_screen_then_transfer',afterHoursBehavior:'ai_intake',confirmed:true};
+  await call('PATCH',policy,409,nextPolicy);await call('PATCH',policy,403,nextPolicy,staff);
+  const target=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
+    VALUES (${tenant},${owner.id},'Synthetic verified help','external','+15550007789',NOW(),'active') RETURNING id`)).rows[0].id);
+  const eligible=await call('GET',policy,200);assert.equal(eligible.verifiedTargets.length,1);
+  assert.equal(eligible.verifiedTargets[0].id,target);assert.doesNotMatch(JSON.stringify(eligible),/15550007789/);
+  await call('PATCH',policy,409,nextPolicy);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',policy,409,{...nextPolicy,digest:eligible.digest});
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const answer=await call('PATCH',policy,200,{...nextPolicy,digest:eligible.digest});
+  assert.equal(answer.lineVersion,eligible.lineVersion+1);assert.equal(answer.liveBehavior,'ai_screen_then_transfer');assert.equal(answer.afterHoursBehavior,'ai_intake');
+  assert.equal(answer.profileVersion,eligible.profileVersion);assert.equal(answer.recordingEnabled,eligible.recordingEnabled);
+  const row=(await db.execute(sql`SELECT live_behavior,after_hours_behavior,recording_enabled,require_recording_consent FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0];
+  assert.deepEqual(row,{live_behavior:'ai_screen_then_transfer',after_hours_behavior:'ai_intake',recording_enabled:eligible.recordingEnabled,require_recording_consent:eligible.recordingConsentRequired});
+  await call('PATCH',policy,409,{...nextPolicy,digest:eligible.digest});await call('PATCH',policy,400,{...nextPolicy,digest:answer.digest,afterHoursBehavior:'forward'});
+  await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${target}`);
   const failure='/failure-followup/'+unchangedWebhookCall;
   await call('GET','/failure-followup/'+sim,404);
   await call('GET',failure,404,undefined,foreign,foreign.currentTenantId);
@@ -163,5 +185,5 @@ test('signed preferred published workflow route and reviewed external ticket que
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
   assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
