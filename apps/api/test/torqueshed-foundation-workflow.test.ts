@@ -3,6 +3,7 @@ process.env.APP_ENV ||= 'test';
 process.env.NODE_ENV ||= 'test';
 
 import { after, before, test } from 'node:test';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -491,4 +492,23 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   assert.equal(persisted.statusCode, 200, persisted.body);
   assert.equal(persisted.json().diagnostic.status, 'resolved');
   assert.equal(persisted.json().entries.length, 2);
+});
+
+
+test('TorqueShed owner completes exact maintenance reminder and schedules next interval from actual service',async()=>{
+ const base='/v1/modules/torqueshed',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const vehicle=check(await inject('POST',base+'/vehicles',ownerA,{year:2000,make:'Synthetic',model:'Service fixture',currentMileage:20000,visibility:'private'}),201);
+ const path=base+'/vehicles/'+vehicle.id;
+ const service=check(await inject('POST',path+'/service-records',ownerA,{title:'Synthetic completed oil service',kind:'maintenance',status:'completed',mileage:19000,occurredAt:'2026-01-01T12:00:00.000Z'}),201);
+ const reminder=check(await inject('POST',path+'/reminders',ownerA,{title:'Oil reminder',dueMileage:19000,intervalMiles:5000,intervalDays:30,dueAt:'2026-01-01T12:00:00.000Z'}),201);
+ const command=randomUUID(),endpoint=path+'/reminders/'+reminder.id+'/complete/'+command,input={expectedVersion:reminder.version,serviceId:service.id,serviceVersion:service.version,scheduleNext:true,reviewed:true};
+ try{
+  check(await inject('PUT',endpoint,viewer,input),403);check(await inject('PUT',endpoint,member,input),404);check(await inject('PUT',endpoint,ownerB,input),404);
+  check(await inject('PUT',endpoint,ownerA,{...input,serviceVersion:service.version+1}),409);
+  const result=check(await inject('PUT',endpoint,ownerA,input),201);assert.equal(result.completedVersion,reminder.version+1);assert.equal(result.nextDueMileage,24000);assert.equal(result.nextDueAt,'2026-01-31T12:00:00.000Z');
+  assert.deepEqual(check(await inject('PUT',endpoint,ownerA,input),200),result);check(await inject('PUT',endpoint,ownerA,{...input,scheduleNext:false}),409);
+  const detail=check(await inject('GET',path,ownerA),200);assert.equal(detail.vehicle.currentMileage,20000);assert.equal(detail.serviceRecords.length,1);
+  assert.equal(detail.reminders.find((r:any)=>r.id===reminder.id).status,'completed');const next=detail.reminders.find((r:any)=>r.id===result.nextReminderId);assert.equal(next.status,'open');assert.equal(next.dueMileage,24000);
+  check(await inject('PUT',path+'/reminders/'+next.id+'/complete/'+randomUUID(),ownerA,{...input,expectedVersion:next.version}),409);
+ }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_reminder_completion_v1' AND id=${command}`);}
 });

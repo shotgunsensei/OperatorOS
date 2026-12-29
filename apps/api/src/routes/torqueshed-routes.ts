@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { activityFeed } from '../schema.js';
+import {registerTorqueShedReminderCompletion} from './torqueshed-reminder-completion-routes.js';
 import {
   requireTenantMember,
   requireTenantModuleAccess,
@@ -208,6 +209,7 @@ function idempotencyKey(request: FastifyRequest): string | null {
 }
 
 export async function registerTorqueShedRoutes(app: FastifyInstance) {
+  registerTorqueShedReminderCompletion(app);
   app.get('/v1/modules/torqueshed/dashboard', { preHandler: readGuards }, async (request) => {
     const scope = sql`tenant_id = ${tenant(request)} AND archived_at IS NULL`;
     const owner = sql`(${canManage(request)} OR owner_user_id = ${user(request)} OR visibility IN ('tenant','public_build'))`;
