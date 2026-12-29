@@ -9,7 +9,7 @@ import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,r
 import {stockCountBatchInput,recordStockCountBatch} from '../lib/industry/food-stock-count-batch.js';
 import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-stock-waste-batch.js';
 import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
-import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
+import {listModifierRecipeCarryForward,loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
   reviewStockThreshold,reviseStockThreshold,stockThresholdInput,createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRecipeCarryForward,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
@@ -327,6 +327,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
       return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
     try{return await loadModifierRecipe(scope(request,p.data.stationId),p.data.menuId,q.data);}catch(error){return fail(request,reply,error);}
+  });
+  app.get(modifierPath+'/carry-forward',guard,async(request,reply)=>{
+    const p=menu.safeParse(request.params),q=modifierRecipeQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await listModifierRecipeCarryForward(scope(request,p.data.stationId),p.data.menuId,q.data);}catch(error){return fail(request,reply,error);}
   });
   app.put(modifierPath+'/:recipeId',guard,async(request,reply)=>{
     const p=recipe.safeParse(request.params),b=modifierRecipeInput.safeParse(request.body);

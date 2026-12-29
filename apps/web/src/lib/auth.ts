@@ -3941,6 +3941,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPrepRunMeasurement>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/measurement/'+encodeURIComponent(id),'PUT',input),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
     foodRegisterFetch<FoodPrepIngredientPlan>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-plan','POST',{lines},signal),
+  modifierRecipeCarryForward:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{stationId:string;menuId:string;itemId:string;variantId:string;modifierIds:string[];candidates:(FoodModifierRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string;sourceOptionNames:string[]})[]}>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes/carry-forward?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),
   modifierRecipe:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{recipe:FoodModifierRecipe|null}>(tenant,
     stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),
   publishModifierRecipe:(tenant:string,station:string,menu:string,id:string,input:FoodModifierRecipeInput)=>foodRegisterFetch<FoodModifierRecipe>(tenant,
