@@ -51,8 +51,8 @@ test('390px registered FieldNode status distinguishes a paired device from pendi
  const calls:string[]=[];
  await registerFieldNodeManagementGatewayRoutes(app,{config,trustProxy:false,now:Date.now,transport:async input=>{calls.push(input.method+' '+input.url.pathname);return {statusCode:200,contentType:'application/json',setCookies:[],body:JSON.stringify(input.url.origin===config.authorityOrigin?identity():nodes)};}});
  await app.ready();try{
-  await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.origin!==origin||u.pathname!=='/manage/device-status'||request.method()!=='GET')return route.abort();
-   const result=await app.inject({method:'GET',url:'/v1/modules/fieldnode/manage/device-status',headers:{host:u.hostname,accept:'text/html',cookie:'operatoros_session=synthetic-current; portal_session=synthetic-local'}});
+  await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.origin!==origin||!['/manage/device-status','/manage/device-status/attention','/manage/device-status/connected','/manage/device-status/pairing'].includes(u.pathname)||request.method()!=='GET')return route.abort();
+   const result=await app.inject({method:'GET',url:'/v1/modules/fieldnode'+u.pathname,headers:{host:u.hostname,accept:'text/html',cookie:'operatoros_session=synthetic-current; portal_session=synthetic-local'}});
    return route.fulfill({status:result.statusCode,contentType:'text/html',body:result.body});
   });
   await page.setViewportSize({width:390,height:844});const response=await page.goto(origin+'/manage/device-status');expect(response?.status()).toBe(200);
@@ -61,5 +61,15 @@ test('390px registered FieldNode status distinguishes a paired device from pendi
   await expect(desk.getByRole('button')).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(calls).toEqual(['GET /v1/modules/fieldnode/identity','GET /portal/nodes','GET /v1/modules/fieldnode/identity']);
+  await desk.getByRole('link',{name:'Needs attention',exact:true}).click();
+  await expect(desk.getByRole('heading',{name:'Unpaired storage appliance'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Paired workshop appliance'})).toHaveCount(0);
+  await expect(desk.getByRole('link',{name:'Needs attention',exact:true})).toHaveAttribute('aria-current','page');
+  await desk.getByRole('link',{name:'Reported connected',exact:true}).click();
+  await expect(desk.getByRole('heading',{name:'Paired workshop appliance'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Unpaired storage appliance'})).toHaveCount(0);
+  expect(calls).toEqual(Array.from({length:3},()=>['GET /v1/modules/fieldnode/identity','GET /portal/nodes','GET /v1/modules/fieldnode/identity']).flat());
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
  }finally{await app.close();}
 });

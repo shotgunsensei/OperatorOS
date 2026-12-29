@@ -468,6 +468,19 @@ test('central read-only status document uses only exact authorized portal invent
  assert.match(response.body,/Paired &lt;script&gt;unsafe&lt;\/script&gt;/);
  assert.doesNotMatch(response.body,/hidden-device-secret|<script>|<form|<button/);
  assert.deepEqual(f.calls.map(c=>[c.method,c.url.pathname]),[['GET','/v1/modules/fieldnode/identity'],['GET','/portal/nodes'],['GET','/v1/modules/fieldnode/identity']]);
+ for(const [view,expected,omitted] of [['attention','Pending appliance','Paired &lt;script&gt;'],['pairing','Pending appliance','Paired &lt;script&gt;'],['connected','Paired &lt;script&gt;','Pending appliance']]){
+   const from=f.calls.length;
+   const subset=await f.app.inject({method:'GET',url:path+'/'+view,headers:{...headers,accept:'text/html'}});
+   assert.equal(subset.statusCode,200);assert.equal(subset.headers['cache-control'],'no-store');
+   assert.ok(subset.body.includes(expected));assert.ok(!subset.body.includes(omitted));assert.match(subset.body,/1 of 2 currently visible records/);
+   assert.match(subset.body,/aria-current="page"/);assert.doesNotMatch(subset.body,/hidden-device-secret|<script>|<form|<button/);
+   assert.deepEqual(f.calls.slice(from).map(c=>[c.method,c.url.pathname]),[['GET','/v1/modules/fieldnode/identity'],['GET','/portal/nodes'],['GET','/v1/modules/fieldnode/identity']]);
+  }
+  const beforeDenied=f.calls.length;
+  assert.equal((await f.app.inject({method:'GET',url:path+'/unknown',headers})).statusCode,404);
+  assert.equal((await f.app.inject({method:'POST',url:path+'/attention',headers,payload:{}})).statusCode,404);
+  assert.equal((await f.app.inject({method:'GET',url:path+'/attention?site=Workshop',headers})).statusCode,404);
+  assert.equal(f.calls.length,beforeDenied);
  assert.equal((await f.app.inject({method:'POST',url:path,headers,payload:{}})).statusCode,404);
  assert.equal((await f.app.inject({method:'GET',url:path+'?anything=1',headers})).statusCode,404);
  assert.equal((await f.app.inject({method:'GET',url:path,headers:{...headers,host:'foreign.invalid'}})).statusCode,403);

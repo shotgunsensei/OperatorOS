@@ -162,7 +162,7 @@ export async function registerFieldNodeManagementGatewayRoutes(
       // Only the exact registered management document on its canonical host
       // negotiates HTML. JSON fetches, assets, device paths and unknown hosts
       // retain their existing response contract and status.
-      if (['GET','HEAD'].includes(request.method) && [prefix,`${prefix}/`,`${prefix}/device-status`].includes(request.url)
+      if (['GET','HEAD'].includes(request.method) && [prefix,`${prefix}/`,`${prefix}/device-status`,`${prefix}/device-status/attention`,`${prefix}/device-status/pairing`,`${prefix}/device-status/connected`].includes(request.url)
         && publicRequestAllowed(request,{publicOrigin:'https://fieldnode.operatoros.net'},dependencies.trustProxy)) {
         reply.header('Vary','Accept');
         if (fieldNodeAcceptsRecoveryHtml(request.headers.accept)) {
@@ -253,7 +253,7 @@ export async function registerFieldNodeManagementGatewayRoutes(
           if(result.statusCode!==200||result.setCookies.length)throw new FieldNodeGatewayError(result.statusCode===401||result.statusCode===403?result.statusCode:502,'FIELDNODE_UPSTREAM_INVALID');
           const checked=await readIdentity(config,cookies,lifetime.signal);
           if(lifetime.signal.aborted||fingerprint(checked)!==fingerprint(identity))throw new FieldNodeGatewayError(401,'FIELDNODE_IDENTITY_REJECTED',true);
-          const html=fieldNodeFleetStatusHtml(json(result,65536),dependencies.now());
+          const html=fieldNodeFleetStatusHtml(json(result,65536),dependencies.now(),path.fleetView);
           return reply.header('Content-Security-Policy',FIELDNODE_RECOVERY_CSP).header('X-Frame-Options','DENY').type('text/html; charset=utf-8').send(html);
         }
         const outgoingCookies = fieldNodeResponseCookies(result.setCookies);

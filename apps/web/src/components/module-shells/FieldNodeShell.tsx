@@ -30,6 +30,7 @@ export default function FieldNodeShell() {
         <article><MonitorCog size={21} aria-hidden="true" /><h2>Keep local access</h2><p>Continue using your appliance&apos;s local console while remote pairing is unavailable.</p></article>
       </div>
       <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage/device-status">Check registered device status <ArrowUpRight size={17} aria-hidden="true" /></Link>
+      <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage/device-status/attention">Review devices needing attention <ArrowUpRight size={17} aria-hidden="true" /></Link>
       <Link className={styles.introduction} prefetch={false} href="https://fieldnode.operatoros.net/manage">Open verified pairing and management <ArrowUpRight size={17} aria-hidden="true" /></Link>
       <Link className={styles.introduction} href={introduction}>About FieldNode and hardware purchasing <ArrowUpRight size={17} aria-hidden="true" /></Link>
     </section>
