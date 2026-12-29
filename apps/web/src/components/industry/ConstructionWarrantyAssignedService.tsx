@@ -69,6 +69,20 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
+function WarrantyRepairProofForm({busy,submit}:{busy:boolean;submit:(e:FormEvent<HTMLFormElement>)=>void}){
+ const [guided,setGuided]=useState(false),[observed,setObserved]=useState(''),[action,setAction]=useState(''),[verified,setVerified]=useState(''),[remaining,setRemaining]=useState(''),[summary,setSummary]=useState('');
+ const draft=[['Observed defect',observed],['Work performed',action],['Retest / observed result',verified],['Remaining limitation',remaining]].filter(([,v])=>v.trim()).map(([label,v])=>label+': '+v.trim()).join('\n');
+ const complete=!!observed.trim()&&!!action.trim()&&!!verified.trim()&&draft.length<=750;
+ return <form style={formStyle} onSubmit={submit}>
+  <section aria-label="Guided actual warranty repair" style={{...formStyle,border:'1px solid currentColor',borderRadius:8,padding:10}}><strong>Actual repair and retest</strong><p>Record observed condition, actual work, and actual check or why a retest was unavailable. No customer acceptance is inferred.</p>
+   <button type="button" style={buttonStyles.secondary} aria-expanded={guided} disabled={busy} onClick={()=>setGuided(old=>!old)}>{guided?'Hide repair guide':'Use guided repair report'}</button>
+   {guided&&<><label>Observed defect<textarea value={observed} maxLength={180} disabled={busy} onChange={e=>setObserved(e.target.value)}/></label><label>Work actually performed<textarea value={action} maxLength={220} disabled={busy} onChange={e=>setAction(e.target.value)}/></label><label>Actual retest or reason unavailable<textarea value={verified} maxLength={180} disabled={busy} onChange={e=>setVerified(e.target.value)}/></label><label>Remaining limitation (optional)<textarea value={remaining} maxLength={100} disabled={busy} onChange={e=>setRemaining(e.target.value)}/></label><button type="button" style={buttonStyles.secondary} disabled={!complete||!!summary.trim()||busy} onClick={()=>{setSummary(draft);setGuided(false);}}>Build editable repair summary</button>{summary.trim()&&<small>Clear the existing editable summary before rebuilding it.</small>}</>}
+  </section>
+  <label>Repair work completed <textarea name="repair" maxLength={750} required disabled={busy} value={summary} onChange={e=>setSummary(e.target.value)}/></label>
+  <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required disabled={busy}/></label>
+  <button type="submit" style={buttonStyles.secondary} disabled={busy||!summary.trim()}>Submit repair proof</button>
+ </form>;
+}
 export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId,onWorkPending}:{
   tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;focusVisitId?:string;onWorkPending?:(busy:boolean)=>void;
 }){
@@ -78,8 +92,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [message,setMessage]=useState('');
   const [working,setWorking]=useState(false);
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
+  const [unverifiedProof,setUnverifiedProof]=useState<{visit:Visit;attempt:ServiceUpdate}>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
-  useEffect(()=>{onWorkPending?.(working||!!unverifiedArrival||!!unverifiedAcceptance);},[working,unverifiedArrival,unverifiedAcceptance,onWorkPending]);
+  useEffect(()=>{onWorkPending?.(working||!!unverifiedArrival||!!unverifiedAcceptance||!!unverifiedProof);},[working,unverifiedArrival,unverifiedAcceptance,unverifiedProof,onWorkPending]);
   useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
   const ctrl=useRef<AbortController>();
   const saving=useRef(false);
@@ -99,7 +114,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   useEffect(()=>{
     const c=new AbortController();ctrl.current=c;request.current=undefined;saving.current=false;
-    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);setUnverifiedArrival(undefined);setUnverifiedAcceptance(undefined);
+    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);setUnverifiedArrival(undefined);setUnverifiedAcceptance(undefined);setUnverifiedProof(undefined);
     async function get<T>(path:string){
       if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
       const response=await fetch(path,{signal:c.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
@@ -133,6 +148,18 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     try{if(await checkArrival(unverifiedArrival,signal))return;}catch{/* A failed read cannot confirm arrival. */}
     finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
     if(!signal.aborted)setError('Could not verify this exact arrival. No second submission was sent.');
+  }
+  async function checkProof(original:Visit,attempt:ServiceUpdate,signal:AbortSignal){
+    const data=await api<{visits:Visit[]}>(base,{signal});
+    if(signal.aborted||!Array.isArray(data?.visits)||!confirmsSubmittedProof(data.visits,original,attempt,projectId,claimId))return false;
+    setVisits(data.visits);setUnverifiedProof(undefined);setMessage('Verified your original repair proof was saved. No second submission was sent.');return true;
+  }
+  async function recheckProof(){
+    if(!unverifiedProof||saving.current||!ctrl.current)return;
+    const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');
+    try{if(await checkProof(unverifiedProof.visit,unverifiedProof.attempt,signal))return;}catch{/* Never resubmit ambiguous proof. */}
+    finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
+    if(!signal.aborted)setError('Could not verify your exact repair proof. Keep the original submission and check again; no second submission was sent.');
   }
   async function checkAcceptance(original:Visit,attempt:ServiceUpdate,signal:AbortSignal){
     const data=await api<{visits:Visit[]}>(base,{signal});
@@ -222,6 +249,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             setVisits(undefined);setUnverifiedAcceptance({visit:recoverableVisit,attempt:recoverableAttempt});
             setError(recoverableAttempt.action==='decline'?'Could not verify the declined repair acknowledgment. Check the original response before recording another decision.':'Could not verify your exact acceptance. Check the original acceptance before resolving this callback.');
           }
+        }else if(recoverableVisit&&recoverableAttempt?.action==='submit_proof'&&mayHaveCommitted){
+          try{if(await checkProof(recoverableVisit,recoverableAttempt,signal))return;}catch{/* Read-only verification, never auto-retry. */}
+          if(!signal.aborted){setVisits(undefined);setUnverifiedProof({visit:recoverableVisit,attempt:recoverableAttempt});setError('Could not verify this exact repair proof. Check the original submission before continuing.');}
         }else if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
           const handback=recoverableAttempt.action==='hand_back';
           try{
@@ -322,6 +352,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
      {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {unverifiedArrival&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckArrival()}>Check original arrival</button>}
+    {unverifiedProof&&<section aria-label="Original repair proof awaiting confirmation" style={{...card,border:'1px solid currentColor'}}><strong>Original repair proof awaiting confirmation</strong><p>The submitted repair reference and summary are retained while the native receipt is checked. Do not submit a second repair report.</p><p>{String(unverifiedProof.attempt.proofReference)}: {String(unverifiedProof.attempt.repairSummary)}</p><button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void recheckProof()}>Check original repair proof</button></section>}
     {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
@@ -356,11 +387,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label>Internal detail <textarea name="detail" minLength={6} maxLength={300} required/></label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Send to internal review</button>
           </form></details>}
-        {canWrite&&visit.canSubmit&&<form style={formStyle} onSubmit={e=>proof(e,visit)}>
-          <label>Repair work completed <textarea name="repair" maxLength={750} required/></label>
-          <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required/></label>
-          <button type="submit" style={buttonStyles.secondary} disabled={working}>Submit repair proof</button>
-        </form>}
+        {canWrite&&visit.canSubmit&&<WarrantyRepairProofForm key={visit.id+':'+visit.version} busy={working} submit={e=>proof(e,visit)}/>}
         {canWrite&&canManage&&visit.canAccept&&<details><summary>Record service acceptance</summary>
           <form style={formStyle} onSubmit={e=>accept(e,visit)}>
             <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>
