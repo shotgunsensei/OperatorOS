@@ -889,6 +889,13 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const blocked=(await db.execute(sql`SELECT c.id,c.status,c.error_code,c.terminal_reconciled_at,l.status AS lease_status,l.release_reason FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id WHERE c.tenant_id=${t} AND c.provider_call_sid=${stalePayload.CallSid}`)).rows[0];
   assert.equal(blocked.status,'blocked');assert.equal(blocked.error_code,'CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED');assert.equal(blocked.lease_status,'released');assert.equal(blocked.release_reason,'security_confirmation_review_required');assert.equal(blocked.terminal_reconciled_at,null);
   assert.equal((await injectSigned(INCOMING_PATH,stalePayload)).body,staleIncoming.body);
+  const policyFailure='/v1/modules/callcommand-ai/product/failure-followup/'+String(blocked.id);
+  const policyReview=await app.inject({method:'GET',url:policyFailure,headers:authHeaders()});
+  assert.equal(policyReview.statusCode,200,policyReview.body);assert.equal(policyReview.json().failureKind,'local-configuration-blocked');assert.equal(policyReview.json().task,null);
+  const policyCreated=await app.inject({method:'POST',url:policyFailure,headers:authHeaders(),payload:{sourceVersion:policyReview.json().sourceVersion,failureKind:'local-configuration-blocked',confirmed:true}});
+  assert.equal(policyCreated.statusCode,201,policyCreated.body);assert.equal(policyCreated.json().task.status,'open');
+  assert.equal((await app.inject({method:'GET',url:policyFailure,headers:authHeaders(ownerB)})).statusCode,404);
+
   await db.execute(sql`UPDATE callcommand_flows SET active_version=1 WHERE tenant_id=${t} AND id=${f}`);
 
   const enrollmentBase=base+'/associations/enroll';
@@ -1014,6 +1021,18 @@ test('expired rejected realtime parent requires exact provider terminal evidence
 
     const blockedTerminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${blockedCall.id}`,{CallSid:blockedSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'4',Timestamp:new Date(Date.now()+5_000).toUTCString()});assert.equal(blockedTerminal.statusCode,200,blockedTerminal.body);
     const denied=(await db.execute(sql`SELECT status,error_code,provider_outcome FROM callcommand_calls WHERE id=${blockedCall.id}`)).rows[0];assert.equal(denied.status,'blocked');assert.equal(denied.error_code,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');assert.equal(denied.provider_outcome,'completed');
+    const capacityFailure='/v1/modules/callcommand-ai/product/failure-followup/'+String(blockedCall.id);
+    const capacityReview=await app.inject({method:'GET',url:capacityFailure,headers:authHeaders()});
+    assert.equal(capacityReview.statusCode,200,capacityReview.body);assert.equal(capacityReview.json().failureKind,'local-admission-refused');assert.equal(capacityReview.json().task,null);
+    const capacityInvestigationInput={sourceVersion:capacityReview.json().sourceVersion,failureKind:'local-admission-refused',confirmed:true};
+    const capacityInvestigation=await app.inject({method:'POST',url:capacityFailure,headers:authHeaders(),payload:capacityInvestigationInput});
+    assert.equal(capacityInvestigation.statusCode,201,capacityInvestigation.body);assert.equal(capacityInvestigation.json().task.status,'open');assert.equal(await beforeTask(),2);
+    const capacityReplay=await app.inject({method:'POST',url:capacityFailure,headers:authHeaders(),payload:capacityInvestigationInput});
+    assert.equal(capacityReplay.statusCode,200,capacityReplay.body);assert.equal(capacityReplay.json().task.id,capacityInvestigation.json().task.id);assert.equal(await beforeTask(),2);
+    assert.equal(calls,1,'Local refusal investigation never contacts provider or releases existing admitted call.');
+    const admissionWorkday=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/workday',headers:authHeaders()});
+    assert.equal(admissionWorkday.statusCode,200,admissionWorkday.body);assert.equal(admissionWorkday.json().work.find((x:Row)=>x.callId===String(blockedCall.id))?.failureKind,'local-admission-refused');
+
     const evidencePath='/v1/modules/callcommand-ai/product/ticket-routing/lines/'+channelId+'/evidence';
     const beforeEvidence=await app.inject({method:'GET',url:evidencePath,headers:authHeaders()});
     assert.equal(beforeEvidence.statusCode,200,beforeEvidence.body);
