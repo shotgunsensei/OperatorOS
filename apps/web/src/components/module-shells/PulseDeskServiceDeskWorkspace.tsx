@@ -26,6 +26,7 @@ import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import PulseDeskCallIntakeReview from './PulseDeskCallIntakeReview';
 import {PulseDeskAssignmentDesk} from './PulseDeskAssignmentDesk';
 import {PulseDeskWorkTime} from './PulseDeskWorkTime';
+import {PulseDeskKnowledgeOutcome} from './PulseDeskKnowledgeOutcome';
 import {PulseDeskKnowledgeDesk} from './PulseDeskKnowledgeDesk';
 import {PulseDeskFacilityWork} from './PulseDeskFacilityWork';
 import {PulseDeskSupplyFollowThrough} from './PulseDeskSupplyFollowThrough';
@@ -587,6 +588,7 @@ function TicketDetail({ tenantKey,facilityHref,routedIntakeId,onRefreshIntake,de
     {canWrite && <form className="pds-form" onSubmit={event => onReply(event, 'requester')}><textarea name="body" required aria-label="Requester-visible operational reply" placeholder="Requester-visible operational reply" /><label className="pds-ack">{PHI_WARNING}</label><button type="submit">Add requester-visible reply</button></form>}
     {canWrite && detail.capabilities.canViewInternal && <><form className="pds-form" onSubmit={event => onReply(event, 'internal')}><textarea name="body" required aria-label="Internal service-team note" placeholder="Internal service-team note" /><label className="pds-ack">Internal notes are never returned to requester/viewer roles. {PHI_WARNING}</label><button type="submit">Add internal note</button></form></>}
     {canWrite&&detail.capabilities.canViewInternal&&!ticket.archivedAt&&!['resolved','closed'].includes(ticket.status)&&<PulseDeskLinkedFacilityIntake key={tenantKey+':facility-intake:'+ticket.id+':'+ticket.version} tenantKey={tenantKey} ticket={ticket} busy={Boolean(busy)} operationsHref={facilityHref}/>}
+    {canWrite&&detail.capabilities.canViewInternal&&!ticket.archivedAt&&!['resolved','closed'].includes(ticket.status)&&<PulseDeskKnowledgeOutcome key={tenantKey+':knowledge-outcome:'+ticket.id+':'+ticket.version} tenantKey={tenantKey} ticket={ticket} busy={Boolean(busy)} onSaved={onRefreshIntake}/>}
     {canWrite&&detail.capabilities.canViewInternal&&!ticket.archivedAt&&<PulseDeskInternalHandoff key={tenantKey+':internal-handoff:'+ticket.id+':'+ticket.version} tenantKey={tenantKey} ticket={ticket} busy={Boolean(busy)} onSaved={onRefreshIntake}/>}
     {canWrite&&detail.capabilities.canViewInternal&&!ticket.archivedAt&&<PulseDeskWorkTime key={tenantKey+':work-time:'+ticket.id+':'+ticket.version} tenantKey={tenantKey} ticket={ticket} entries={detail.timeEntries??[]} busy={Boolean(busy)} onSaved={onRefreshIntake}/>}
     <section><h4>Activity timeline</h4>{detail.events.map(event => <article className="pds-timeline" key={event.id}><Tag size={13} /><span>{event.eventType.replaceAll('_', ' ')}</span><small>{formatDate(event.createdAt)}</small></article>)}</section>
