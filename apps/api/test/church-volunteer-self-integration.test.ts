@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
-import { and, inArray, eq } from 'drizzle-orm';
+import { and, inArray, eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -115,6 +115,13 @@ test('Linked Church volunteer account can act only on exact current own assignme
     assert.equal(check(await request('GET',staff),200).assignments.length,2);
     check(await request('POST',second,'/respond-batch',batch),404);
     const savedBatch=check(await request('POST',staff,'/respond-batch',batch),200);assert.equal(savedBatch.results.length,2);
+    assert.deepEqual(check(await request('POST',staff,'/respond-batch',batch),200),savedBatch);
+    assert.deepEqual(check(await request('GET',staff,'/batch-response-receipts/'+batch.batchId),200),savedBatch);
+    const legacyBatch=await db.execute(sql`UPDATE module_workflow_items SET data=(data-'commandJson'-'resultsJson')||
+      jsonb_build_object('command',(data->>'commandJson')::jsonb,'results',(data->>'resultsJson')::jsonb)
+      WHERE tenant_id=${tenant} AND module_slug=${slug} AND item_type='industry_v1:volunteer_self_batch_receipt'
+        AND data->>'batchId'=${batch.batchId} AND jsonb_typeof(data->'commandJson')='string' AND jsonb_typeof(data->'resultsJson')='string' RETURNING id`);
+    assert.equal(legacyBatch.rows.length,1);
     assert.deepEqual(check(await request('POST',staff,'/respond-batch',batch),200),savedBatch);
     assert.deepEqual(check(await request('GET',staff,'/batch-response-receipts/'+batch.batchId),200),savedBatch);
     check(await request('GET',second,'/batch-response-receipts/'+batch.batchId),404);
