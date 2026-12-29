@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'test';
 process.env.APP_ENV = 'test';
 
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import { after, before, test } from 'node:test';
 import cookie from '@fastify/cookie';
 import Fastify from 'fastify';
@@ -850,6 +850,19 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion+1}`,headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,404);
   const repeatRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)});assert.deepEqual(repeatRecovery.json().exports,exactRecovery.json().exports);
+  const [packageDocx,packagePdf]=['docx','pdf'].map(format=>exactRecovery.json().exports.find((r:any)=>r.format===format));
+  const approvedHash=reportApprove.json().contentHash,packagePath=`/v1/modules/snapproofos/reports/${reportId}/delivery-package`;
+  const query=new URLSearchParams({expectedVersion:String(approvedVersion),expectedContentHash:approvedHash,pdfId:packagePdf.id,pdfHash:packagePdf.exportHash,docxId:packageDocx.id,docxHash:packageDocx.exportHash});
+  const packageGet=(who=viewer,org=ownerA.currentTenantId,params=query)=>app.inject({method:'GET',url:packagePath+'?'+params,headers:headers(who,org)});
+  const packet=await packageGet();assert.equal(packet.statusCode,200,packet.body);assert.equal(packet.headers['cache-control'],'private, no-store');assert.equal(packet.headers['x-snapproof-report-sha256'],approvedHash);assert.equal(packet.headers['x-snapproof-pdf-id'],packagePdf.id);assert.equal(packet.headers['x-snapproof-docx-id'],packageDocx.id);assert.equal(packet.headers['x-snapproof-package-sha256'],createHash('sha256').update(packet.rawPayload).digest('hex'));
+  const contents=new Map<string,Buffer>();let cursor=0;while(packet.rawPayload.readUInt32LE(cursor)===0x04034b50){const size=packet.rawPayload.readUInt32LE(cursor+18),nameLength=packet.rawPayload.readUInt16LE(cursor+26),extra=packet.rawPayload.readUInt16LE(cursor+28),start=cursor+30+nameLength+extra;const name=packet.rawPayload.subarray(cursor+30,cursor+30+nameLength).toString('utf8');contents.set(name,packet.rawPayload.subarray(start,start+size));cursor=start+size;}
+  assert.deepEqual([...contents.keys()].sort(),['READ-ME.txt','approved-report-editable.docx','approved-report.pdf','manifest.json'].sort());
+  const manifest=JSON.parse(contents.get('manifest.json')!.toString());assert.equal(manifest.reportContentHash,approvedHash);assert.equal(manifest.reportVersion,approvedVersion);assert.equal(manifest.status,'approved');for(const [name,source] of [['approved-report.pdf',packagePdf],['approved-report-editable.docx',packageDocx]] as const){const bytes=contents.get(name)!;assert.equal(createHash('sha256').update(bytes).digest('hex'),source.exportHash);assert.equal(bytes.length,source.byteLength);assert.equal(manifest.files.find((r:any)=>r.name===name).exportId,source.id);}
+  assert.match(contents.get('READ-ME.txt')!.toString(),/NOT SENT/);assert.deepEqual((await packageGet()).rawPayload,packet.rawPayload);assert.equal((await packageGet(ownerB,ownerB.currentTenantId)).statusCode,404);
+  const stale=new URLSearchParams(query);stale.set('expectedVersion',String(approvedVersion+1));assert.equal((await packageGet(viewer,ownerA.currentTenantId,stale)).statusCode,404);
+  const swapped=new URLSearchParams(query);swapped.set('pdfId',packageDocx.id);swapped.set('docxId',packagePdf.id);assert.equal((await packageGet(viewer,ownerA.currentTenantId,swapped)).statusCode,404);
+  const pdfOnly=new URLSearchParams(query);pdfOnly.delete('docxId');pdfOnly.delete('docxHash');const pdfPacket=await packageGet(viewer,ownerA.currentTenantId,pdfOnly);assert.equal(pdfPacket.statusCode,200);assert.equal(pdfPacket.headers['x-snapproof-docx-id'],'none');
+  assert.deepEqual((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)})).json().exports,exactRecovery.json().exports);
   const shared = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${reportId}/share-links`,
