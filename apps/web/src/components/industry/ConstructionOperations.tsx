@@ -1,5 +1,6 @@
 'use client';
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
+import {ConstructionProjectSelections} from './ConstructionProjectSelections';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
 import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
 import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
@@ -388,6 +389,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </div>
           <small style={soft}>Counts reflect loaded project records, not an official authority or legal sign-off.</small>
           {canManage&&<ConstructionSiteContacts key={'site-contacts:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={()=>void reload()}/>}
+          {canManage&&<ConstructionProjectSelections key={'project-selections:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onPlanned={()=>void reload()}/>}
           {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
           {canWrite && !canManage && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
         </section>

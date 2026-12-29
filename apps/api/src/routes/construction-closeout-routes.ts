@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,listTurnoverSetupWork,applyTurnoverSetupWork,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview,turnoverSignoffCommand,readTurnoverSignoffIntake,applyTurnoverSignoffIntake} from '../lib/industry/construction-closeout-store.js';
 
+import {registerConstructionProjectSelections} from './construction-project-selections-routes.js';
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
@@ -53,6 +54,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   const privateProof=constructionPrivateProofAccess(options);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionProjectHold(app,hasManagerAccess);
+  registerConstructionProjectSelections(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);
   registerConstructionCrewDispatchRoutes(app,hasManagerAccess);
