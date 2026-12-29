@@ -341,6 +341,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await db.execute(sql`SELECT forward_phone_e164 FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].forward_phone_e164,null);
   await call('PATCH',clearPath,409,{digest:reviewedDormant.digest,confirmed:true});
   assert.deepEqual((await call('GET',retirement,200)).directForwardReferences,[]);
+  // Reviewed direct forwarding uses only a unique currently verified external
+  // destination id. No caller/provider actions; recording policy is unchanged.
+  await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=false WHERE tenant_id=${tenant} AND id=${channel}`);
+  const directReview=await call('GET',policy,200);
+  assert.equal(directReview.directForwardSetupAvailable,true);assert.equal(directReview.verifiedTargets.find((r:any)=>r.id===target).directEligible,true);
+  const directBody={digest:directReview.digest,liveBehavior:'forward_only',afterHoursBehavior:'forward',directTargetId:target,confirmed:true};
+  await call('PATCH',policy,403,directBody,staff);
+  await call('PATCH',policy,409,{...directBody,directTargetId:randomUUID()});
+  await call('PATCH',policy,400,{...directBody,directTargetId:'+15550007789'});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',policy,409,directBody);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const directSaved=await call('PATCH',policy,200,directBody);
+  assert.equal(directSaved.directForward.targetId,target);assert.equal(directSaved.lineVersion,directReview.lineVersion+1);
+  assert.equal(directSaved.liveBehavior,'forward_only');assert.equal(directSaved.afterHoursBehavior,'forward');assert.equal(directSaved.recordingEnabled,false);assert.doesNotMatch(JSON.stringify(directSaved),/15550007789/);
+  await call('PATCH',policy,409,directBody);
+  const restoredModes=await call('PATCH',policy,200,{digest:directSaved.digest,liveBehavior:cleared.liveBehavior,afterHoursBehavior:cleared.afterHoursBehavior,confirmed:true});
+  assert.equal(restoredModes.directForward.canClear,true);
+  await call('PATCH',clearPath,200,{digest:restoredModes.digest,confirmed:true});
+  await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=${eligible.recordingEnabled} WHERE tenant_id=${tenant} AND id=${channel}`);
+  assert.deepEqual((await call('GET',retirement,200)).directForwardReferences,[]);
+
   const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));
   assert.doesNotMatch(JSON.stringify(blockedTarget),/15550007789/);
   await call('POST',retirement,409,{digest:blockedTarget.digest,confirmed:true});

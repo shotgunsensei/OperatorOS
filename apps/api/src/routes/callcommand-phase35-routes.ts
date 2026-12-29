@@ -1485,7 +1485,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       }
       const twiml = open||consentBehavior!==null
         ? buildIncomingTwiml({ greeting:`${channel.greeting}${!open?' We are currently closed.':''}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:consentBehavior!==null,consentAction:consent,gatherAction:gather,behavior:consentBehavior??String(channel.live_behavior),forwardPhone:verifiedForward,recordingCallback:recording })
-        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
+        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:verifiedForward,gatherAction:gather,recordingCallback:recording });
       return sendTwiml(reply,twiml);
   }
 
