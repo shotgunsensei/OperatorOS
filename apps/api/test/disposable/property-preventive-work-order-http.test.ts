@@ -439,6 +439,24 @@ test('signed preventive action creates one ordinary internal work order with exa
     const due=await api.inject({method:'GET',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer)});assert.equal(due.statusCode,200,due.body);assert.equal(due.json().canCreate,true);
     const newOrder=await api.inject({method:'PUT',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer),payload:{sourceDigest:due.json().sourceDigest,internalOrderConfirmed:true}});assert.equal(newOrder.statusCode,201,newOrder.body);
     const actualNew=(await databasePool.query('SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,newOrder.json().workOrderId])).rows[0].data;assert.equal(actualNew.assetId,candidate.id);assert.equal(actualNew.assetVersion,candidate.version);
+    const [retiringAsset]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:reviewer.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Decommissioned synthetic alarm',status:'active',data:{unitId:unit.id,assetTag:'DECOMMISSIONED-ALARM',locationKind:'unit',locationDetail:'Fixture alarm',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}).returning();
+    const retiringPlan=randomUUID(),retiringDue=days(-1);assert.equal((await call('PUT','/'+retiringPlan,manager,{...seed,assetLabel:'Standalone alarm',firstDue:retiringDue,intervalDays:7})).statusCode,201);
+    const retiringBase='/v1/modules/'+slug+'/preventive-work-orders/'+retiringPlan;
+    const retiringCall=(method:'GET'|'PUT'|'POST',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:retiringBase+path,headers:signed(who),payload});
+    const retiringBinding=(await retiringCall('GET','/asset-binding',reviewer)).json();
+    assert.equal((await retiringCall('PUT','/asset-binding',reviewer,{assetId:retiringAsset.id,assetVersion:retiringAsset.version,planDigest:retiringBinding.planDigest,confirmed:true})).statusCode,201);
+    assert.equal((await retiringCall('GET','/retirement',reviewer)).statusCode,409);
+    const assetRetirement=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+retiringAsset.id,headers:signed(reviewer),payload:{expectedVersion:retiringAsset.version,status:'retired',data:{retiredReason:'Verified fixture alarm permanently decommissioned.'}}});assert.equal(assetRetirement.statusCode,200,assetRetirement.body);
+    const retirementReviewResponse=await retiringCall('GET','/retirement',reviewer);assert.equal(retirementReviewResponse.statusCode,200,retirementReviewResponse.body);
+    const retirementCommand={sourceDigest:retirementReviewResponse.json().sourceDigest,assetVersion:assetRetirement.json().version,reason:'Inspection no longer applies to the retired fixture.',confirmed:true};
+    assert.equal((await retiringCall('PUT','/retirement',vendor,retirementCommand)).statusCode,403);
+    assert.equal((await retiringCall('PUT','/retirement',reviewer,{...retirementCommand,assetVersion:retirementCommand.assetVersion+1})).statusCode,409);
+    const retiredPair=await Promise.all([1,2].map(()=>retiringCall('PUT','/retirement',reviewer,retirementCommand)));assert.deepEqual(retiredPair.map(r=>r.statusCode).sort(),[200,201],retiredPair.map(r=>r.body).join('\n'));assert.deepEqual(retiredPair[0].json().receipt,retiredPair[1].json().receipt);
+    assert.deepEqual((await retiringCall('POST','/retirement/recover',reviewer,retirementCommand)).json().receipt,retiredPair[0].json().receipt);
+    const retiredSchedule=(await call('GET','',manager)).json().plans.find((r:any)=>r.id===retiringPlan);assert.equal(retiredSchedule.retired,true);assert.equal(retiredSchedule.timing,'blocked');assert.equal(retiredSchedule.nextDue,retiringDue);
+    assert.equal((await call('PUT','/'+retiringPlan+'/completions/'+retiringDue,manager,{observation:'Retired schedule cannot be completed.'})).statusCode,409);
+    assert.equal((await retiringCall('GET','/occurrences/'+retiringDue,reviewer)).json().canCreate,false);
+
 
   } finally {
     await app?.close();
