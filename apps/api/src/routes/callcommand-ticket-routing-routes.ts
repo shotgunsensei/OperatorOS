@@ -1137,6 +1137,38 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   const reviewDigest=!row&&original.outcome==='queued'&&consistent&&['delivered','dead_letter'].includes(status)?digest([tenant,actor,facts]):null;
   return {...facts,operatorReportedTicket,reviewDigest};
  }
+ // Workday for original actor-owned external requests still awaiting
+ // independent review. Never reveal target addresses, redacted body, remote
+ // reference or credentials here, and never contact or retry a transport.
+ app.get(root+'/external-delivery-workday',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req);
+  const limit=50;
+  const found=await db.execute(sql`SELECT receipt.id,receipt.data->>'callId' AS call_id,receipt.created_at,ch.name AS line_name
+    FROM module_workflow_items receipt JOIN callcommand_calls c ON c.tenant_id=receipt.tenant_id AND c.id::text=receipt.data->>'callId'
+    JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+    WHERE receipt.tenant_id=${tenant} AND receipt.created_by_user_id=${actor} AND receipt.module_slug=${lane} AND receipt.item_type=${receiptKind}
+    AND receipt.status='recorded' AND receipt.deleted_at IS NULL AND receipt.data->>'destination' IN ('email','webhook')
+    AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+    AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+    AND NOT EXISTS(SELECT 1 FROM module_workflow_items reviewed WHERE reviewed.tenant_id=receipt.tenant_id AND reviewed.created_by_user_id=${actor}
+      AND reviewed.module_slug=${lane} AND reviewed.item_type=${remoteReviewKind} AND reviewed.deleted_at IS NULL AND reviewed.status='recorded'
+      AND reviewed.data->>'originalReceiptId'=receipt.id::text AND reviewed.data->>'callId'=c.id::text AND reviewed.data->>'deliveryId'=receipt.data->>'deliveryId')
+    ORDER BY receipt.created_at DESC,receipt.id DESC LIMIT ${limit+1}`);
+  const work=[],seen=new Set<string>();
+  for(const row of found.rows.slice(0,limit)){
+   if(!uuid(row.call_id)||!uuid(row.id)||seen.has(row.call_id))return reply.code(409).send({error:'Ambiguous original external ticket receipt; review the original saved call.'});
+   seen.add(row.call_id);
+   const state=await deliveryState(db,tenant,actor,row.call_id);
+   if(!state||state.receiptId!==row.id)return reply.code(409).send({error:'Original external ticket receipt changed or is unavailable. Refresh the workday.'});
+   if(state.operatorReportedTicket)continue;
+   work.push({callId:state.callId,receiptId:state.receiptId,destination:state.destination,originalOutcome:state.originalOutcome,
+    transportStatus:state.transportStatus,attempts:state.attempts,maxAttempts:state.maxAttempts,updatedAt:state.updatedAt,transportAcceptedAt:state.transportAcceptedAt,
+    independentReviewAvailable:!!state.reviewDigest,remoteTicketConfirmed:false,createdAt:new Date(String(row.created_at)).toISOString(),lineName:String(row.line_name??'Business number')});
+  }
+  const order=['dead_letter','unverified','delivered','disabled','cancelled','retry','processing','pending','recorded'];
+  work.sort((a,b)=>order.indexOf(a.transportStatus)-order.indexOf(b.transportStatus)||b.createdAt.localeCompare(a.createdAt));
+  return {items:work,truncated:found.rows.length>limit};
+ });
  app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
    if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});

@@ -179,6 +179,39 @@ export function CallTicketReviewWorkday({disabled,hrefFor}:{disabled:boolean;hre
  </section>;
 }
 const transportDescriptions:Record<string,string>={pending:'Waiting in the transport queue.',processing:'A transport worker is processing the request.',retry:'Transport is waiting for its next recorded attempt.',delivered:'Transport reports acceptance. This is not confirmation that the other system created a ticket.',recorded:'Recorded in test mode; nothing was delivered externally.',disabled:'Transport was disabled; no delivery confirmation.',dead_letter:'Transport failed or stopped. Review the connection and verify with the receiving system before taking further action.',cancelled:'Request cancelled or suppressed; no transport acceptance confirmed.',unverified:'The original transport evidence could not be verified.'};
+type ExternalDeliveryWorkdayItem={callId:string;receiptId:string;destination:'email'|'webhook';originalOutcome:'queued'|'suppressed';transportStatus:string;attempts:number|null;maxAttempts:number|null;updatedAt:string|null;transportAcceptedAt:string|null;independentReviewAvailable:boolean;remoteTicketConfirmed:false;createdAt:string;lineName:string};
+export function ExternalTicketDeliveryWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),[items,setItems]=useState<ExternalDeliveryWorkdayItem[]|null>(null),[busy,setBusy]=useState(false),[truncated,setTruncated]=useState(false),[note,setNote]=useState('');
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setItems(null);setBusy(false);setTruncated(false);setNote('');};const hide=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant]);
+ async function load(){
+  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();controller.current=c;setBusy(true);setItems(null);setNote('');
+  try{
+   const r=await fetch(root+'/external-delivery-workday',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),v=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!Array.isArray(v.items)||v.items.length>50||typeof v.truncated!=='boolean'||v.items.some((x:ExternalDeliveryWorkdayItem)=>!x||
+     !/^[a-f0-9-]{36}$/i.test(x.callId)||!/^[a-f0-9-]{36}$/i.test(x.receiptId)||!external(x.destination)||!['queued','suppressed'].includes(x.originalOutcome)||
+     !Object.hasOwn(transportDescriptions,x.transportStatus)||x.remoteTicketConfirmed!==false||typeof x.independentReviewAvailable!=='boolean'||x.independentReviewAvailable&&!['dead_letter','delivered'].includes(x.transportStatus)||
+     typeof x.lineName!=='string'||!Number.isFinite(Date.parse(x.createdAt))||x.updatedAt!==null&&!Number.isFinite(Date.parse(x.updatedAt)))||
+     new Set(v.items.map((x:ExternalDeliveryWorkdayItem)=>x.callId)).size!==v.items.length)throw Error('Could not verify original external requests. Refresh before relying on this workday.');
+   setItems(v.items);setTruncated(v.truncated);
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Original external delivery workday unavailable.');}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Original external requests awaiting review" style={{...panel,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <h3 style={{margin:0}}>External ticket delivery follow-up</h3><p>Review your original email/API requests that have no independent external ticket report. Failed transport and accepted-but-unverified requests appear first in the latest results. No request is resent and another system is never contacted here.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>Load original external delivery workday</button>
+  {items&&<><p>{items.length} original requests shown{truncated?' (latest 50; use original call history for earlier requests)':''}.</p>
+   {!items.length&&<p>No original external requests are waiting for your review.</p>}
+   {items.map(item=><article key={item.receiptId} style={{...cardStyle,padding:9,display:'grid',gap:6,minWidth:0}}>
+    <strong>{item.lineName} - {item.destination==='email'?'Email intake':'Signed HTTPS API'}</strong><span>{item.transportStatus.replaceAll('_',' ')} · {new Date(item.createdAt).toLocaleString()}</span>
+    <p style={{margin:0}}>{transportDescriptions[item.transportStatus]}</p>{item.attempts!==null&&<small>Recorded attempts: {item.attempts} / {item.maxAttempts}</small>}
+    <a style={button} href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>{item.independentReviewAvailable?'Open original call to review delivery or independently found ticket':'Open original call and delivery evidence'}</a>
+   </article>)}</>}{note&&<p role="status">{note}</p>}
+ </section>;
+}
 type OperatorReportedTicket={receiptId:string;reference:string;reportedAt:string;assurance:'operator-reported-only'};
 type DeliveryState={receiptId:string;deliveryId:string;destination:string;transportStatus:string;attempts:number|null;maxAttempts:number|null;updatedAt:string|null;transportAcceptedAt:string|null;reviewDigest?:string|null;operatorReportedTicket?:OperatorReportedTicket|null};
 const validRemoteReference=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z][A-Za-z0-9_-]{2,39}$/.test(v);
