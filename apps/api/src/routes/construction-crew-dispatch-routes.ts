@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {readConstructionResources,writeConstructionResource,ResourceScheduleError} from '../lib/industry/construction-resource-scheduling.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
@@ -44,6 +45,15 @@ const handoff=z.discriminatedUnion('action',[
 const reviewedCompletion=handoffBase.extend({offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
   reviewId:uuid,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/),workOn:handoffDay,
   reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),note:z.string().trim().min(1).max(550)});
+const allocation=z.object({requestId:uuid,resourceId:uuid,expectedResourceVersion:version,appointmentId:uuid,expectedAppointmentVersion:version,startsAt:instant,endsAt:instant}).strict();
+const resourceCommand=z.discriminatedUnion('action',[
+ z.object({action:z.literal('register'),requestId:uuid,code:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/).transform(v=>v.toUpperCase()),name:z.string().trim().min(2).max(120),category:z.enum(['equipment','vehicle','shared_space'])}).strict(),
+ allocation.extend({action:z.literal('reserve')}),allocation.extend({action:z.literal('replace'),previousSlotId:uuid,expectedSlotVersion:version,reason}),
+ z.object({action:z.literal('unavailable'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,startsAt:instant,endsAt:instant,reason}).strict(),
+ z.object({action:z.literal('release'),requestId:uuid,slotId:uuid,expectedSlotVersion:version,reason}).strict(),
+ z.object({action:z.literal('retire'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,reason}).strict(),
+]);
+function resourceFailure(reply:FastifyReply,e:unknown){if(e instanceof ResourceScheduleError)return reply.code(e.status).send({error:e.message,code:'PERMIT_RESOURCE_SCHEDULE_REJECTED'});throw e;}
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_CREW_DISPATCH_INVALID',error:'Check the crew appointment request.'});
 function failure(reply:FastifyReply,e:unknown){
@@ -125,6 +135,16 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       r.log.error('Unexpected error in protected cross-job crew week.');
       return reply.code(500).send({error:'The recorded crew week could not be checked.'});
     }
+  });
+  app.get(base+'/resources',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const p=project.safeParse(r.params),ctx=(r as any).tenantContext;
+   if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource scheduling unavailable.'});
+   if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readConstructionResources(scope(r,p.data.projectId));}catch(e){return resourceFailure(reply,e);}
+  });
+  app.post(base+'/resources',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+   const p=project.safeParse(r.params),c=resourceCommand.safeParse(r.body),ctx=(r as any).tenantContext;
+   if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource scheduling unavailable.'});
+   if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);try{return await writeConstructionResource(scope(r,p.data.projectId),c.data);}catch(e){return resourceFailure(reply,e);}
   });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);

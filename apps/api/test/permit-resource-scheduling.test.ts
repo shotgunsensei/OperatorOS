@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('signed exclusive resource lifecycle checks exact current crew slot and refuses cross-job conflict atomically',async()=>{
+ await ensureSchemaReady();const app=(await import('fastify')).default();const cookie=(await import('@fastify/cookie')).default;const {signToken}=await import('../src/lib/auth.js');const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+ type Actor=Awaited<ReturnType<typeof createTestUser>>;const actors:Actor[]=[],members:{tenantId:string;userId:string}[]=[];let mod:Awaited<ReturnType<typeof createTestModule>>|undefined;
+ const base='/v1/modules/permit-warranty';const call=(actor:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>app.inject({method,url:base+path,headers:{authorization:'Bearer '+signToken({userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'}),'x-tenant-id':actor.currentTenantId},payload});
+ const expectStatus=(reply:Awaited<ReturnType<typeof call>>,status:number)=>{assert.equal(reply.statusCode,status,reply.body);return reply.json();};
+ try{const owner=await createTestUser(),foreign=await createTestUser(),first=await createTestUser(),second=await createTestUser();actors.push(owner,foreign,first,second);const worker={...first,currentTenantId:owner.currentTenantId},worker2={...second,currentTenantId:owner.currentTenantId};
+  mod=await createTestModule('permit-warranty');await db.insert(tenantModules).values([owner,foreign].map(u=>({tenantId:u.currentTenantId,moduleId:mod!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
+  members.push(...[worker,worker2].map(u=>({tenantId:owner.currentTenantId,userId:u.id})));await db.insert(tenantUsers).values(members.map(m=>({...m,role:'member' as const})));await db.insert(tenantUserModuleAccess).values(members.map(m=>({...m,moduleId:mod!.id,accessLevel:'user' as const})));
+  await app.register(cookie);await registerIndustryOperationsRoutes(app);await app.ready();
+  const day=new Date(Date.now()+48*3600000).toISOString().slice(0,10),startsAt=day+'T09:00:00.000Z',endsAt=day+'T11:00:00.000Z';
+  const record=async(kind:string,title:string,data:Record<string,string>)=>expectStatus(await call(owner,'POST','/industry-operations',{kind,title,data}),201);
+  const project=(title:string)=>record('project',title,{site:'Synthetic worksite',owner:'Synthetic contractor',targetDate:day});const job1=await project('East job'),job2=await project('West job');
+  const milestone=(projectId:string,title:string)=>record('crew_milestone',title,{projectId,crew:'Field crew',workArea:'Exterior',start:day,due:day,blocker:'',completed:'',completionNote:'',proofRef:''});const m1=await milestone(job1.id,'East scope'),m2=await milestone(job2.id,'West scope');
+  const c1='/projects/'+job1.id+'/crew-dispatch',c2='/projects/'+job2.id+'/crew-dispatch',r1=c1+'/resources',r2=c2+'/resources';
+  const assign=async(path:string,id:string,assigneeId:string)=>expectStatus(await call(owner,'POST',path,{requestId:randomUUID(),milestoneId:id,assigneeId,startsAt,endsAt,assignmentNote:'Synthetic work'}),201).appointment;
+  const a=await assign(c1,m1.id,worker.id),b=await assign(c2,m2.id,worker2.id);
+  const register={action:'register',requestId:randomUUID(),name:'Scissor lift unit 1',code:'lift-001',category:'equipment'};const one=expectStatus(await call(owner,'POST',r1,register),200).resource;assert.equal(one.code,'LIFT-001');
+  const replay=expectStatus(await call(owner,'POST',r1,register),200);assert.equal(replay.replayed,true);assert.equal(replay.resource.id,one.id);
+  expectStatus(await call(owner,'POST',r1,{...register,requestId:randomUUID()}),409);expectStatus(await call(worker,'POST',r1,register),404);expectStatus(await call(worker,'GET',r1),404);expectStatus(await call(foreign,'GET',r1),404);
+  const two=expectStatus(await call(owner,'POST',r1,{...register,requestId:randomUUID(),name:'Scissor lift unit 2',code:'LIFT-002'}),200).resource;
+  const command=(resource:any,appointment:any)=>({action:'reserve',requestId:randomUUID(),resourceId:resource.id,expectedResourceVersion:resource.version,appointmentId:appointment.id,expectedAppointmentVersion:appointment.version,startsAt,endsAt});
+  const cmd=command(one,a);expectStatus(await call(owner,'POST',r2,cmd),404);expectStatus(await call(owner,'POST',r1,{...cmd,expectedAppointmentVersion:a.version+1}),409);expectStatus(await call(owner,'POST',r1,{...cmd,endsAt:day+'T10:30:00.000Z'}),409);
+  const firstHold=expectStatus(await call(owner,'POST',r1,cmd),200).slot;assert.equal(firstHold.appointmentId,a.id);assert.equal(firstHold.resourceId,one.id);
+  const heldReplay=expectStatus(await call(owner,'POST',r1,cmd),200);assert.equal(heldReplay.replayed,true);assert.equal(heldReplay.slot.id,firstHold.id);
+  expectStatus(await call(owner,'POST',r2,command(one,b)),409);const availability=expectStatus(await call(owner,'GET',r2),200);assert.equal(availability.appointments[0].availability.find((v:any)=>v.resourceId===one.id).status,'conflict');assert.ok(!availability.slots.some((s:any)=>s.id===firstHold.id));
+  const work=expectStatus(await call(worker,'GET',c1),200).appointments[0];assert.deepEqual(work.resourceAllocations,[{code:one.code,name:one.name,startsAt,endsAt}]);assert.ok(!expectStatus(await call(worker2,'GET',c1),200).appointments.length);
+  const outage=expectStatus(await call(owner,'POST',r2,{action:'unavailable',requestId:randomUUID(),resourceId:two.id,expectedResourceVersion:two.version,startsAt,endsAt,reason:'Scheduled maintenance'}),200).slot;
+  const replace={...command(two,a),action:'replace',previousSlotId:firstHold.id,expectedSlotVersion:firstHold.version,reason:'Use alternate actual lift'};
+  expectStatus(await call(owner,'POST',r1,replace),409);assert.equal(expectStatus(await call(owner,'GET',r1),200).slots.find((s:any)=>s.id===firstHold.id).status,'held');
+  const release=(slot:any,reason:string)=>({action:'release',requestId:randomUUID(),slotId:slot.id,expectedSlotVersion:slot.version,reason});
+  expectStatus(await call(owner,'POST',r2,release(outage,'Maintenance ended')),200);const replacement=expectStatus(await call(owner,'POST',r1,replace),200).slot;assert.equal(replacement.replacesId,firstHold.id);assert.equal(replacement.resourceId,two.id);const current=expectStatus(await call(owner,'GET',r1),200);assert.equal(current.slots.find((s:any)=>s.id===firstHold.id).replacementId,replacement.id);assert.equal(current.slots.find((s:any)=>s.id===firstHold.id).status,'replaced');
+  const secondHold=expectStatus(await call(owner,'POST',r2,command(one,b)),200).slot;
+  expectStatus(await call(owner,'PATCH',c1+'/'+a.id,{action:'cancel',expectedVersion:a.version,reason:'Cancel planned appointment'}),409);
+  expectStatus(await call(owner,'POST',r1,release(secondHold,'Wrong job')),404);
+  const releaseReplacement=release(replacement,'Resource returned to allocation pool');expectStatus(await call(owner,'POST',r1,releaseReplacement),200);assert.equal(expectStatus(await call(owner,'POST',r1,releaseReplacement),200).replayed,true);
+  expectStatus(await call(owner,'PATCH',c1+'/'+a.id,{action:'cancel',expectedVersion:a.version,reason:'Cancel planned appointment'}),200);
+  expectStatus(await call(owner,'POST',r2,{action:'retire',requestId:randomUUID(),resourceId:one.id,expectedResourceVersion:one.version,reason:'Remove from inventory'}),409);
+  expectStatus(await call(owner,'POST',r2,release(secondHold,'Released after work')),200);expectStatus(await call(owner,'POST',r2,{action:'retire',requestId:randomUUID(),resourceId:one.id,expectedResourceVersion:one.version,reason:'Remove from inventory'}),200);
+  await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),eq(tenantUserModuleAccess.userId,worker2.id),eq(tenantUserModuleAccess.moduleId,mod.id)));
+  expectStatus(await call(owner,'POST',r2,command(two,b)),409);assert.equal(expectStatus(await call(owner,'GET',r2),200).withheld,1);
+  const slots=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'construction_resource_slot_v1')));assert.equal(slots.length,4);assert.equal(slots.filter(s=>s.status==='held').length,0);
+ }finally{await app.close();for(const m of members){await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,m.tenantId),eq(tenantUserModuleAccess.userId,m.userId)));await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,m.tenantId),eq(tenantUsers.userId,m.userId)));}
+  const ids=actors.map(u=>u.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const u of [...actors].reverse())await cleanupUser(u.id);if(mod)await cleanupModule(mod.id);
+ }
+});

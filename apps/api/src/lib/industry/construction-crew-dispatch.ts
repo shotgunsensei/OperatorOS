@@ -4,6 +4,7 @@ import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {constructionContract} from './construction.js';
+import {crewResourceLabels} from './construction-resource-scheduling.js';
 import {z} from 'zod';
 
 const slug='permit-warranty';
@@ -41,6 +42,12 @@ async function milestone(tx:Tx,s:Scope,id:string){
   if(r.status==='complete'||r.status==='blocked')throw blocked('Only scheduled or in-progress milestones can receive a crew appointment.');
   return r;
 }
+// A manager explicitly releases the exact named resources before changing the
+// native crew slot. Ordinary appointments without resource holds are unchanged.
+async function requireReleasedResources(tx:Tx,s:Scope,id:string){
+ const [held]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_resource_slot_v1'),eq(items.status,'held'),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`)).limit(1);
+ if(held)throw blocked('Release this appointment’s named resource allocations in the resource desk before changing its slot.');
+}
 async function getAppointment(tx:Tx,s:Scope,id:string){
   const [row]=await tx.select().from(items).where(and(matchDispatch(s),eq(items.id,id))).limit(1);
   if(!row||(!s.manager&&row.data.assigneeId!==s.actorId))throw missing();
@@ -67,7 +74,8 @@ export async function listCrewDispatch(s:Scope){
     const relevant=rows.filter(row=>row.status==='scheduled'&&graph.current.has(String(row.data.milestoneId)));
     const blockedIds=new Set<string>();
     for(const row of relevant)if(!(await configuredReadiness(tx,s,String(row.data.milestoneId),graph)).ready)blockedIds.add(row.id);
-    return rows.map(row=>view(row,s,blockedIds.has(row.id)));
+    const allocations=await crewResourceLabels(tx,s,rows);
+    return rows.map(row=>({...view(row,s,blockedIds.has(row.id)),...allocations.get(row.id)}));
   });
 }
 export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement){
@@ -91,6 +99,7 @@ async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replace
       (replacing.expectedMilestoneVersion===undefined?!active(old.status):
         old.status!=='field_blocked'||m.version!==replacing.expectedMilestoneVersion||old.data.fieldBlockedBy===s.actorId)))
       throw blocked('This appointment changed. Reload before replacing it.');
+    if(old)await requireReleasedResources(tx,s,old.id);
     if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
       throw blocked('Choose a future successor visit.');
     if(replacing?.reviewSha256){
@@ -235,6 +244,7 @@ export async function changeCrew(s:Scope,id:string,c:Action){
     if(row.version!==c.expectedVersion)throw blocked('This appointment changed. Reload before retrying.');
     if(c.action==='acknowledge'&&row.data.assigneeId!==s.actorId)throw new DispatchError(403,'Only the assigned worker can acknowledge this appointment.');
     if(!active(row.status)||(c.action==='acknowledge'&&row.status!=='scheduled'))throw blocked('This appointment is no longer at that stage.');
+    if(c.action==='cancel')await requireReleasedResources(tx,s,row.id);
     const dependency=c.action==='acknowledge'?await configuredReadiness(tx,s,String(row.data.milestoneId),await dependencyGraph(tx,s)):null;
     if(dependency&&!dependency.ready)throw blocked('The recorded milestone predecessor is not complete. This dispatch is still unconfirmed.');
     const proof=dependency?.completion[0];
