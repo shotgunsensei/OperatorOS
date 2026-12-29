@@ -435,6 +435,8 @@ try {
       'e2e/pulsedesk-equipment-issue.spec.ts',
       'e2e/pulsedesk-linked-facility-intake.spec.ts',
       'e2e/pulsedesk-assignment-desk.spec.ts',
+      'e2e/pulsedesk-knowledge-outcome.spec.ts',
+      'e2e/studyforge-folder-workbench-component.spec.ts',
       'e2e/techdeck-native-dispatch-focus.spec.ts',
       'e2e/torqueshed-measurement-bay-component.spec.ts',
       'e2e/brandforge-offer-workbench-component.spec.ts',
