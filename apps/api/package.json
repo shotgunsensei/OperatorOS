@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=../../.env.local --import tsx --watch src/index.ts",
-    "build": "pnpm --dir ../../packages/sdk build && tsc",
+    "build": "pnpm --dir ../../packages/sdk build && node --max-old-space-size=4096 node_modules/typescript/bin/tsc",
     "start": "node --conditions=production dist/apps/api/src/index.js",
     "typecheck": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit",
     "security:rotate-seed-credentials": "tsx src/scripts/rotate-seed-credentials.ts",
