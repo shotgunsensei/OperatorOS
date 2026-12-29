@@ -101,8 +101,24 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     const saved=await response.json();expect(saved).toMatchObject({orderId:order,drawerId:drawer,receiptId:paid.wire.receiptId,lanes:[{lane:'hot',revision:1},{lane:'cold',revision:3}]});
     expect((await call('PUT',packingPath+'/'+randomUUID(),{...changedPacking,expectedRevision:2,bags:'standard'},f.session)).status).toBe(409);
     await board.getByLabel('Show assembled orders').check();await expect(card).toContainText('Assembly confirmed');
+    const walkup=board.getByRole('region',{name:'Walk-up customer order handoff'});
+    await walkup.getByRole('button',{name:'Review walk-up handoff '+order.slice(-6).toUpperCase()}).click();
+    await expect(walkup.getByRole('button',{name:'Record physical walk-up handoff'})).toBeDisabled();
+    await walkup.getByRole('checkbox',{name:/I physically handed this exact assembled order/}).check();
+    const handoffResponse=manager.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/walk-up-handoff'));
+    await walkup.getByRole('button',{name:'Record physical walk-up handoff'}).click();const handoff=await handoffResponse;
+    expect(handoff.status()).toBe(201);const handoffWire=await handoff.json();
+    expect(handoffWire).toMatchObject({orderId:order,drawerId:drawer,receiptId:paid.wire.receiptId,assemblyId:saved.id,basis:saved.basis});
+    await expect(card).toContainText('Physical walk-up handoff recorded');
+    const handoffPath=expo+'/'+drawer+'/'+order+'/'+handoffWire.id+'/walk-up-handoff',handoffInput=handoff.request().postDataJSON();
+    expect(await call('GET',handoffPath)).toEqual({status:200,wire:handoffWire});
+    expect((await call('GET',handoffPath,undefined,f.session)).status).toBe(404);
+    expect((await call('GET',handoffPath,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    expect(await call('PUT',handoffPath,handoffInput)).toEqual({status:200,wire:handoffWire});
+    expect((await call('PUT',expo+'/'+drawer+'/'+order+'/'+randomUUID()+'/walk-up-handoff',handoffInput)).status).toBe(409);
+
     await cold.getByRole('button',{name:'Ready tickets'}).click();await cold.getByRole('button',{name:'Recall to prep'}).click();await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
-    await board.getByRole('button',{name:'Refresh expo orders'}).click();await expect(card).toContainText('Earlier assembly retained');await expect(card).toContainText('Preparing');
+    await board.getByRole('button',{name:'Refresh expo orders'}).click();await expect(card).toContainText('Earlier assembly retained');await expect(card).toContainText('Preparing');await expect(card).toContainText('Physical walk-up handoff recorded');
     const original=await call('PUT',expo+'/'+drawer+'/'+order+'/'+saved.id,{basis:saved.basis,observed:true});expect(original).toEqual({status:200,wire:saved});
     const paidOriginal=await call('GET',root+'/drawers/'+drawer+'/receipts/'+paid.wire.receiptId,undefined,f.session);
     expect(paidOriginal.wire.totalCents).toBe(891);expect(paidOriginal.wire.tenders).toHaveLength(1);

@@ -9,7 +9,7 @@ import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabil
 import {packingInput,readPacking,recordPacking,PackingError} from '../lib/industry/food-kitchen-packing.js';
 import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
+import {assembleFoodExpo,assembleFoodExpoBatch,recordExpoWalkUpHandoff,readExpoWalkUpHandoff,expoWalkUpInput,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
@@ -220,6 +220,21 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
     const {tenantContext,user}=context(request);
     try{const result=await assembleFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.get(root+'/:stationId/expo/:drawerId/:orderId/:commandId/walk-up-handoff',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact walk-up handoff is unavailable.'});
+    const p=expoPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readExpoWalkUpHandoff({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/:drawerId/:orderId/:commandId/walk-up-handoff',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for physical walk-up handoff.'});
+    const p=expoPath.safeParse(request.params),b=expoWalkUpInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await recordExpoWalkUpHandoff({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
       return reply.code(result.created?201:200).send(result.value);}
     catch(error){return expoFailure(request,reply,error);}
   });

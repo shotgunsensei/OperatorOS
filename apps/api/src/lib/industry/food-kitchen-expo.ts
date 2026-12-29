@@ -6,7 +6,7 @@ import {expoPackingEvidence,projectPacking} from './food-kitchen-packing.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenant:string;station:string;actor:string};
-const kind='private_food_expo_assembly_v1';
+const kind='private_food_expo_assembly_v1',walkUpKind='private_food_expo_walk_up_handoff_v1';
 const id=z.string().uuid();
 const lane=z.enum(['hot','cold']);
 const text=z.string().min(1).max(100);
@@ -19,8 +19,11 @@ export const expoAssemblyInput=z.object({basis:basisHash,observed:z.literal(true
 const assemblyData=z.object({stationId:id,drawerId:id,orderId:id,receiptId:id,basis:basisHash,actorId:id,assembledAt:z.string().datetime(),
   lanes:z.array(z.object({lane,revision:z.number().int().min(1),readyAt:z.string().datetime()}).strict()).min(1).max(2)}).strict();
 type AssemblyData=z.infer<typeof assemblyData>;
+export const expoWalkUpInput=z.object({basis:basisHash,assemblyId:id,expectedActorId:id,observedHandoff:z.literal(true)}).strict();
+const walkUpData=z.object({stationId:id,drawerId:id,orderId:id,receiptId:id,assemblyId:id,basis:basisHash,actorId:id,handedOffAt:z.string().datetime()}).strict();
+
 type RecordRow={id:string;actorId:string;data:unknown;status:string;version:number};
-type Source={receiptId:string;orderId:string;drawerId:string;paidAt:Date|string;channel:string;quote:unknown;quoteMatches:boolean;refunded:boolean;terminal:boolean;prep:unknown;latest:RecordRow|null;packingEvidence:unknown};
+type Source={receiptId:string;orderId:string;drawerId:string;paidAt:Date|string;channel:string;quote:unknown;quoteMatches:boolean;refunded:boolean;terminal:boolean;prep:unknown;latest:RecordRow|null;packingEvidence:unknown;drawerOpen:boolean;walkUp:RecordRow|null};
 export class FoodExpoError extends Error{constructor(readonly code:'EXPO_NOT_FOUND'|'EXPO_CHANGED'|'EXPO_ALREADY_ASSEMBLED'|'EXPO_CONFLICT'){super(code);}}
 const missing=()=>new FoodExpoError('EXPO_NOT_FOUND');
 const changed=()=>new FoodExpoError('EXPO_CHANGED');
@@ -31,6 +34,13 @@ function savedRecord(row:RecordRow|null|undefined){
   if(!d.success||!id.safeParse(row.id).success||row.status!=='assembled'||row.version!==1||row.actorId!==d.data.actorId)throw changed();
   return {id:row.id,...d.data};
 }
+function savedWalkUp(row:RecordRow|null|undefined){
+ if(!row)return null;
+ const parsed=walkUpData.safeParse(row.data);
+ if(!parsed.success||!id.safeParse(row.id).success||row.actorId!==parsed.data.actorId||row.status!=='handed_off'||row.version!==1)throw changed();
+ return {id:row.id,...parsed.data};
+}
+const walkUpScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${walkUpKind} AND deleted_at IS NULL`;
 const privateScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${kind} AND deleted_at IS NULL`;
 async function authorize(tx:Tx,s:Scope,write:boolean){
   const selected=(await tx.execute<{role:string}>(sql`SELECT m.role FROM food_register_stations st
@@ -51,6 +61,11 @@ const from=sql`FROM food_register_drawers d JOIN food_register_cash_postings p O
   JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id`;
 function sourceFields(s:Scope){return sql`p.receipt_id AS "receiptId",o.id AS "orderId",d.id AS "drawerId",p.posted_at AS "paidAt",
   o.create_request->>'channel' AS channel,p.receipt_quote AS quote,(p.receipt_quote=o.quote) AS "quoteMatches",
+  d.closed_at IS NULL AS "drawerOpen",
+  (SELECT jsonb_build_object('id',w.id,'actorId',w.created_by_user_id,'status',w.status,'version',w.version,'data',w.data)
+    FROM module_workflow_items w WHERE w.tenant_id=${s.tenant} AND w.module_slug='food-truck-ops' AND w.item_type=${walkUpKind} AND w.deleted_at IS NULL
+    AND w.data->>'stationId'=d.station_id AND w.data->>'drawerId'=d.id AND w.data->>'orderId'=o.id AND w.data->>'receiptId'=p.receipt_id
+    ORDER BY w.created_at DESC,w.id DESC LIMIT 1) AS "walkUp",
   ${expoPackingEvidence} AS "packingEvidence",
   EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) AS refunded,
   EXISTS(SELECT 1 FROM food_register_pickup_display e WHERE e.tenant_id=p.tenant_id AND e.station_id=d.station_id AND e.receipt_id=p.receipt_id AND e.terminal_action IS NOT NULL) AS terminal,
@@ -63,9 +78,10 @@ function sourceFields(s:Scope){return sql`p.receipt_id AS "receiptId",o.id AS "o
 function project(s:Scope,row:Source){
   const paidAt=new Date(row.paidAt).toISOString(),saved=savedRecord(row.latest);
   const quote=soldQuote.safeParse(row.quote),prep=z.array(prepRow).max(2).safeParse(row.prep);
-  const base={stationId:s.station,drawerId:row.drawerId,orderId:row.orderId,receiptId:row.receiptId,paidAt,previous:saved};
+  const walkUp=savedWalkUp(row.walkUp);
+  const base={stationId:s.station,drawerId:row.drawerId,orderId:row.orderId,receiptId:row.receiptId,paidAt,previous:saved,walkUpHandoff:walkUp};
   if(!row.quoteMatches||!quote.success||!prep.success||!['walk-up','pickup'].includes(row.channel))
-    return {...base,channel:row.channel,lanes:[],counterItems:[],basis:null,status:'review-required' as const};
+    return {...base,channel:row.channel,lanes:[],counterItems:[],basis:null,status:'review-required' as const,canWalkUpHandoff:false};
   const expected=quote.data.lines.map(l=>({prepLane:l.prepLane,line:{name:l.name,variantName:l.variantName,quantity:l.quantity,allergyNotes:l.allergyNotes,modifiers:l.modifiers.map(m=>m.name)}}));
   const lanes=(['hot','cold'] as const).flatMap(l=>{
     const lines=expected.filter(x=>x.prepLane===l).map(x=>x.line),actual=prep.data.find(p=>p.lane===l);
@@ -82,7 +98,7 @@ function project(s:Scope,row:Source){
     receiptId:row.receiptId,paidAt,channel:row.channel,lanes,counterItems,...(packing?{packing}:{})})).digest('hex'):null;
   const status=row.refunded?'refunded' as const:row.terminal?'pickup-ended' as const:lanes.some(l=>l.state==='review-required'||l.state==='offline-review')?'review-required' as const:
     !basis?'preparing' as const:saved?.basis===basis?'assembled' as const:'ready-to-assemble' as const;
-  return {...base,channel:row.channel,lanes,counterItems,basis,status,...(packing?{packing}:{})};
+  return {...base,channel:row.channel,lanes,counterItems,basis,status,canWalkUpHandoff:row.drawerOpen&&row.channel==='walk-up'&&status==='assembled'&&!walkUp,...(packing?{packing}:{})};
 }
 export async function readFoodExpo(s:Scope,after?:string){
   return db.transaction(async tx=>{
@@ -95,7 +111,7 @@ export async function readFoodExpo(s:Scope,after?:string){
       FROM (SELECT 1) seed LEFT JOIN page ON true ORDER BY page."paidAt" DESC,page."receiptId" DESC`);
     if(!page.rows[0]?.cursorValid)throw missing();
     const rows=page.rows.filter(r=>r.receiptId).slice(0,25).map(row=>project(s,row));
-    return {stationId:s.station,orders:rows,nextCursor:page.rows.length>25?rows.at(-1)?.receiptId??null:null};
+    return {stationId:s.station,currentActorId:s.actor,orders:rows,nextCursor:page.rows.length>25?rows.at(-1)?.receiptId??null:null};
   });
 }
 async function assembleFoodExpoInTx(tx:Tx,s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
@@ -112,7 +128,7 @@ async function assembleFoodExpoInTx(tx:Tx,s:Scope,drawer:string,order:string,com
     const rows=(await tx.execute<Source>(sql`SELECT ${sourceFields(s)} ${from} WHERE ${sourceScope(s)} AND d.id=${drawer} AND o.id=${order} LIMIT 2`)).rows;
     if(rows.length!==1)throw missing();
     const current=project(s,rows[0]);
-    if(current.basis!==input.basis||!current.basis)throw changed();
+    if(current.basis!==input.basis||!current.basis||current.walkUpHandoff)throw changed();
     if(current.status==='assembled')throw new FoodExpoError('EXPO_ALREADY_ASSEMBLED');
     if(current.status!=='ready-to-assemble')throw changed();
     const data:AssemblyData={stationId:s.station,drawerId:drawer,orderId:order,receiptId:current.receiptId,basis:input.basis,actorId:s.actor,
@@ -124,6 +140,33 @@ async function assembleFoodExpoInTx(tx:Tx,s:Scope,drawer:string,order:string,com
 }
 export async function assembleFoodExpo(s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
   return db.transaction(async tx=>{await authorize(tx,s,true);return assembleFoodExpoInTx(tx,s,drawer,order,commandId,input);});
+}
+async function originalWalkUp(tx:Tx,s:Scope,drawer:string,order:string,command:string){
+ const r=savedWalkUp((await tx.execute<RecordRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
+   WHERE ${walkUpScope(s)} AND id=${command}`)).rows[0]);
+ if(r&&(r.actorId!==s.actor||r.stationId!==s.station||r.drawerId!==drawer||r.orderId!==order))throw missing();
+ return r;
+}
+export async function readExpoWalkUpHandoff(s:Scope,drawer:string,order:string,command:string){
+ return db.transaction(async tx=>{await authorize(tx,s,false);const r=await originalWalkUp(tx,s,drawer,order,command);if(!r)throw missing();return r;});
+}
+export async function recordExpoWalkUpHandoff(s:Scope,drawer:string,order:string,command:string,input:z.infer<typeof expoWalkUpInput>){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,true);
+  if(input.expectedActorId!==s.actor)throw missing();
+  const previous=await originalWalkUp(tx,s,drawer,order,command);
+  if(previous){if(previous.basis!==input.basis||previous.assemblyId!==input.assemblyId)throw new FoodExpoError('EXPO_CONFLICT');return {created:false,value:previous};}
+  const locked=await tx.execute(sql`SELECT id FROM food_register_drawers WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${drawer} AND closed_at IS NULL FOR SHARE`);
+  if(locked.rows.length!==1)throw missing();
+  const rows=(await tx.execute<Source>(sql`SELECT ${sourceFields(s)} ${from} WHERE ${sourceScope(s)} AND d.id=${drawer} AND o.id=${order} LIMIT 2`)).rows;
+  if(rows.length!==1)throw missing();const current=project(s,rows[0]);
+  if(!current.canWalkUpHandoff||current.channel!=='walk-up'||current.status!=='assembled'||current.walkUpHandoff||current.basis!==input.basis||current.previous?.id!==input.assemblyId)throw changed();
+  const data=walkUpData.parse({stationId:s.station,drawerId:drawer,orderId:order,receiptId:current.receiptId,assemblyId:input.assemblyId,basis:input.basis,actorId:s.actor,handedOffAt:new Date().toISOString()});
+  const saved=savedWalkUp((await tx.execute<RecordRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+   VALUES (${command},${s.tenant},${s.actor},'food-truck-ops',${walkUpKind},'Private walk-up order handoff','handed_off',${JSON.stringify(data)}::jsonb,1)
+   ON CONFLICT(id) DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0]);
+  if(!saved)throw new FoodExpoError('EXPO_CONFLICT');return {created:true,value:saved};
+ });
 }
 const batchKind='private_food_expo_assembly_batch_v1';
 const batchEntry=z.object({drawerId:id,orderId:id,commandId:id,basis:basisHash,observed:z.literal(true)}).strict();
