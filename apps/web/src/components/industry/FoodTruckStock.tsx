@@ -4,7 +4,7 @@ import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'rea
 import { foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
   type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderDeliveryBatch from './FoodTruckReorderDeliveryBatch';
-import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
+import FoodTruckReorderWorksheet,{type PrepReorderTarget} from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
 import FoodTruckStockCountBatch from './FoodTruckStockCountBatch';
 import FoodTruckStockWasteBatch from './FoodTruckStockWasteBatch';
@@ -55,6 +55,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
   const [spotCountRequest,setSpotCountRequest]=useState(0);
   const [prepCountRequest,setPrepCountRequest]=useState<{requestId:string;ingredients:FoodCountRunBasis[]}>();
+  const [prepReorderTarget,setPrepReorderTarget]=useState<PrepReorderTarget>();
   const [countDraft,setCountDraft]=useState(false);
   const [recountReceipt,setRecountReceipt]=useState('');
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
@@ -133,6 +134,19 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
     setPrepCountRequest({requestId:crypto.randomUUID(),ingredients:rows.map(row=>({id:row.id,name:row.name,unit:row.unit,revision:row.revision}))});
     setNotice(rows.length===1?'Current ingredient selected for physical recount. No stock changed. Recalculate prep needs after recording the actual measurement.':
       rows.length+' current ingredients selected for physical recount. No stock changed. Recalculate prep needs after recording actual measurements.');
+  });
+  const openPrepReorder=(item:FoodPrepIngredientPlan['ingredients'][number])=>void run(async()=>{
+    if(disabled||countDraft||pending||getActiveTenantId()!==tenant||!navigator.onLine||item.shortage===null||item.shortage<=0)return;
+    const [review,page]=await Promise.all([api.stockThresholdReview(tenant,station,item.ingredientId),api.stockIngredients(tenant,station)]);
+    const row=review.ingredient;
+    const current=page.ingredients.find(i=>i.id===row.id);
+    if(getActiveTenantId()!==tenant||review.stationId!==station||row.id!==item.ingredientId||row.name!==item.name||row.unit!==item.unit||
+      row.revision!==item.revision||row.onHand!==item.onHand||(current&&(current.revision!==row.revision||current.onHand!==row.onHand||current.lowStockAt!==row.lowStockAt)))
+      throw Error('Recorded prep ingredient changed. Recalculate the current plan before using its target.');
+    setStock({...page,ingredients:current?page.ingredients:[row,...page.ingredients]});
+    setHistory(null);setSelected(row.id);setKind('count');
+    setPrepReorderTarget({requestId:crypto.randomUUID(),ingredientId:row.id,name:row.name,unit:row.unit,revision:row.revision,onHand:row.onHand!,required:item.required});
+    setNotice('Exact prep requirement is ready for a private reorder review. No purchase or stock change recorded.');
   });
   const loadWaste=()=>void run(async()=>{
     setWaste(null);
@@ -338,7 +352,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
             setStock(null);setHistory(null);setWaste(null);loadStock();
           }}/>}
       </section>
-      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled} onAvailabilityReview={onAvailabilityReview} onCountReview={countDraft?undefined:openPrepCount}/>
+      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled} onAvailabilityReview={onAvailabilityReview} onCountReview={countDraft?undefined:openPrepCount} onReorderReview={countDraft?undefined:openPrepReorder}/>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>
           <label>Ingredient name<input style={field} name="name" required maxLength={80} disabled={disabled}/></label>
@@ -351,7 +365,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
         <FoodTruckStockCountBatch ingredients={stock.ingredients} disabled={disabled} record={countBatch}/>
         <FoodTruckStockWasteBatch ingredients={stock.ingredients} disabled={disabled} record={wasteBatch}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{
-          setSelected(event.currentTarget.value);setKind('count');setHistory(null);
+          setSelected(event.currentTarget.value);setKind('count');setHistory(null);setPrepReorderTarget(undefined);
         }}><option value="">Choose an ingredient</option>{stock.ingredients.map(i=><option key={i.id} value={i.id}>{i.name} · {i.unit}</option>)}</select></label>
         {current&&<section style={panel} aria-label="Ingredient stock">
           <h3>{current.name}</h3>
@@ -370,7 +384,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
             <button style={button} disabled={disabled}>Save stock movement</button>
           </form>
           <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision+':'+current.lowStockAt}
-            tenant={tenant} station={station} ingredient={current.id}/>
+            tenant={tenant} station={station} ingredient={current.id} prepTarget={prepReorderTarget?.ingredientId===current.id?prepReorderTarget:undefined}/>
           <button type="button" style={button} disabled={disabled} onClick={()=>showHistory()}>View stock movement history</button>
           {history?.movements.length===0&&<p>No stock movements recorded.</p>}
           {history&&<ul>{history.movements.map(m=><li key={m.id}>

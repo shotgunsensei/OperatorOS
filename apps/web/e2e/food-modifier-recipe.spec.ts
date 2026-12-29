@@ -155,6 +155,21 @@ test('manager publishes complete exact option recipe on phone; held cash sale de
     await cashier.getByRole('button',{name:'Hide receipt'}).click();
     const currentBeans=(await balances()).ingredients.find((i:{id:string})=>i.id===beans);
     expect((await write(stockRoot+'/ingredients/'+beans+'/movements/'+crypto.randomUUID(),{kind:'count',quantity:0,revision:currentBeans.revision,reason:'Physical depleted count'})).status).toBe(201);
+    await prep.getByRole('button',{name:'Recheck ingredient balances'}).click();
+    await expect(results).toContainText('Recorded shortfall 90 g');
+    await results.getByRole('button',{name:'Review replenishment for Beans stock'}).click();
+    const reorder=stock.getByRole('region',{name:'Private reorder worksheet'});
+    await reorder.getByRole('button',{name:'Load reorder worksheets'}).click();
+    await reorder.getByRole('button',{name:'Use reviewed prep requirement (90 g) as target'}).click();
+    const reorderForm=reorder.getByRole('form',{name:'Build reorder worksheet'});
+    await expect(reorderForm.getByLabel('Target quantity (g)')).toHaveValue('90');
+    await reorderForm.getByLabel('Internal source reference').fill('SYN-PREP-90');
+    await reorderForm.getByLabel('Private planning note').fill('Reviewed planned service needs');
+    await reorderForm.getByRole('button',{name:'Save reorder worksheet'}).click();
+    await expect(reorder).toContainText('Private worksheet saved. No stock was changed.');
+    await expect(reorder).toContainText('90 g planned · 0 on hand → target 90 · threshold 5');
+    expect((await balances()).ingredients.find((i:{id:string})=>i.id===beans).onHand).toBe(0);
+
     await hold('Beans');await cashier.getByLabel('Cash received').fill('6.00');await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
     const third=cashier.getByRole('article',{name:'Receipt',exact:true});await expect(third).toContainText('$5.67');
     const thirdReceipt=(await third.getByText(/^Receipt [a-f0-9-]{36}$/).innerText()).slice(8);
