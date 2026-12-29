@@ -3,8 +3,8 @@ import type {FastifyInstance} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
-import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
-import {normalizeConsignmentBin} from './consignment-bin-transfer.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+import {normalizeConsignmentBin,parseConsignmentBinTransfer,recordConsignmentBinTransfer} from './consignment-bin-transfer.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
@@ -89,7 +89,35 @@ export async function recordLocationReview(tx:Tx,{tenantId,actorId}:{tenantId:st
   const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:reviewKind,status:'reviewed',title:'Independent location variance review',data:{...data,sku:line.sku,expectedBin:line.binCode,expectedStatus:line.status,originalOutcome:line.outcome,recordedOn:new Date().toISOString().slice(0,10)}}).returning();
   await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:reviewKind,entityId:record.id,action:'consignment_location_variance_reviewed',metadata:{moduleSlug:slug,countId:source.id,stockId:item.id,outcome:data.outcome}});return {record,replay:false};
 }
-export function registerConsignmentLocationCount(app:FastifyInstance,manager:(r:unknown)=>boolean){
+type Correction={requestId:string;countId:string;reviewId:string;stockId:string;expectedVersion:number;sku:string;from:string;to:string;reason:string;reviewed:true};
+function correctionInput(v:unknown):Correction|null{try{const d=exact(v,['requestId','countId','reviewId','stockId','expectedVersion','sku','from','to','reason','reviewed']);if(!id(d.requestId)||!id(d.countId)||!id(d.reviewId)||!id(d.stockId)||!version(d.expectedVersion)||d.expectedVersion>=2147483647||d.reviewed!==true)return null;const from=normalizeConsignmentBin(d.from),to=normalizeConsignmentBin(d.to);if(from===to)return null;return {requestId:d.requestId,countId:d.countId,reviewId:d.reviewId,stockId:d.stockId,expectedVersion:d.expectedVersion,sku:text(d.sku,1,48),from,to,reason:text(d.reason,10,140),reviewed:true};}catch{return null;}}
+const correctionDigest=(tenant:string,user:string,c:Correction)=>createHash('sha256').update(JSON.stringify([tenant,user,c])).digest('hex');
+async function correctionOriginal(tx:Tx,tenant:string,requestId:string){return tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityType,'consignment_location_correction'),eq(activityFeed.entityId,requestId),eq(activityFeed.action,'consignment_location_correction_recorded'))).limit(2);}
+async function correctionView(tx:Tx,tenant:string,user:string,row:typeof activityFeed.$inferSelect){
+ try{const c=correctionInput(JSON.parse(String(row.metadata?.command)));if(!c||row.tenantId!==tenant||row.userId!==user||row.entityId!==c.requestId||row.metadata?.digest!==correctionDigest(tenant,user,c)||!id(row.metadata?.movementId))return null;
+ const [move]=await tx.select().from(items).where(and(...lane(tenant),eq(items.itemType,'industry_v1:bin_transfer'),eq(items.id,row.metadata.movementId),eq(items.status,'recorded'))).limit(1);
+ if(!move||move.version!==1||move.createdByUserId!==user||move.data.stockId!==c.stockId||move.data.expectedVersion!==c.expectedVersion||move.data.newVersion!==c.expectedVersion+1||move.data.sku!==c.sku||move.data.expectedFrom!==c.from||move.data.destination!==c.to||move.data.reference!=='COUNT-CORRECTION-'+c.requestId.toUpperCase())return null;
+ return {receiptId:row.id,requestId:c.requestId,countId:c.countId,reviewId:c.reviewId,stockId:c.stockId,sku:c.sku,from:c.from,to:c.to,priorVersion:c.expectedVersion,newVersion:c.expectedVersion+1,movementId:move.id};
+ }catch{return null;}
+}
+export function registerConsignmentLocationCount(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
+ const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],correctionPath='/v1/modules/consignment/industry-operations/location-count-bin-correction',actor=(r:unknown)=>{const a=r as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:a.tenantContext.tenantId,user:a.user.id};};
+ app.get(correctionPath,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const q=r.query as {requestId?:unknown};if(!q||Object.keys(q).length!==1||!id(q.requestId))return reply.code(400).send({error:'Use original correction reference.'});const {tenant,user}=actor(r),requestId=q.requestId;const result=await db.transaction(async tx=>{const rows=await correctionOriginal(tx,tenant,requestId);return rows.length===1?correctionView(tx,tenant,user,rows[0]):null;},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Original bin correction not confirmed.'});});
+ app.post(correctionPath,{preHandler:guards,bodyLimit:1800},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const c=correctionInput(r.body);if(!c)return reply.code(400).send({error:'Review original counted tag, independent finding and actual physical bin.'});const {tenant,user}=actor(r);
+ try{const result=await db.transaction(async tx=>{await lock(tx,tenant);const prior=await correctionOriginal(tx,tenant,c.requestId);if(prior.length){const saved=prior.length===1&&prior[0].metadata?.digest===correctionDigest(tenant,user,c)?await correctionView(tx,tenant,user,prior[0]):null;if(!saved)throw Error('LOCATION_CHANGED');return {status:200,body:saved};}
+ if(!consignmentLocationCountEnabled())throw Error('LOCATION_CHANGED');
+ const scope=lane(tenant),[source]=await tx.select().from(items).where(and(...scope,eq(items.itemType,count),eq(items.id,c.countId),eq(items.status,'recorded'))).limit(1);
+ const [review]=await tx.select().from(items).where(and(...scope,eq(items.itemType,reviewKind),eq(items.id,c.reviewId),eq(items.status,'reviewed'))).limit(1);
+ if(!source||!review||source.version!==1||review.version!==1||source.createdByUserId===user||review.createdByUserId!==user||review.data.countId!==source.id||review.data.stockId!==c.stockId||review.data.expectedVersion!==c.expectedVersion||review.data.sku!==c.sku||review.data.expectedBin!==c.from||review.data.observedBin!==c.to||review.data.outcome!=='located_elsewhere')throw Error('LOCATION_CHANGED');
+ let line:Row&Observation|undefined;try{const rows=JSON.parse(String(source.data.lines));if(Array.isArray(rows)&&rows.length===source.data.expectedCount&&rows.length<=12&&new Set(rows.map(r=>r.id)).size===rows.length)line=rows.find(r=>r.id===c.stockId);}catch{/* invalid source */}
+ if(!line||!['missing','misplaced'].includes(line.outcome)||line.version!==c.expectedVersion||line.sku!==c.sku||line.binCode!==c.from||line.status!==source.data.stage||source.data.bin!==c.from||review.data.expectedStatus!==line.status||review.data.originalOutcome!==line.outcome)throw Error('LOCATION_CHANGED');
+ const tags=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stock,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${c.sku.toUpperCase()}`)).limit(2),item=tags[0];
+ if(tags.length!==1||!item||item.itemType!==stock||item.id!==c.stockId||item.version!==c.expectedVersion||item.status!==line.status||item.data.sku!==c.sku||item.data.binCode!==c.from)throw Error('LOCATION_CHANGED');
+ const cmd=parseConsignmentBinTransfer({stockId:c.stockId,expectedVersion:c.expectedVersion,expectedFrom:c.from,destination:c.to,sku:c.sku,reference:'COUNT-CORRECTION-'+c.requestId.toUpperCase(),reason:'Reviewed count correction: '+c.reason,reviewed:true});
+ const moved=await recordConsignmentBinTransfer(tx,{tenantId:tenant,actorId:user},cmd,()=>Error('LOCATION_CHANGED'),()=>Error('LOCATION_CHANGED'));if(moved.replay)throw Error('LOCATION_CHANGED');
+ const [saved]=await tx.insert(activityFeed).values({tenantId:tenant,userId:user,action:'consignment_location_correction_recorded',entityType:'consignment_location_correction',entityId:c.requestId,metadata:{moduleSlug:slug,command:JSON.stringify(c),digest:correctionDigest(tenant,user,c),movementId:moved.record.id}}).returning();const body=await correctionView(tx,tenant,user,saved);if(!body)throw Error('LOCATION_CHANGED');return {status:201,body};
+ });return reply.code(result.status).send(result.body);}catch(e){if(e instanceof Error&&e.message==='LOCATION_CHANGED')return reply.code(409).send({error:'Exact independent located-elsewhere review or stock changed, or location counts are disabled. No correction recorded.',code:'LOCATION_CORRECTION_CHANGED'});return reply.code(503).send({error:'Original location correction not confirmed. Recover original request before another change.'});}});
+
  app.get('/v1/modules/consignment/industry-operations/location-count-preview',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
   if(!consignmentLocationCountEnabled())return {state:'disabled'};
