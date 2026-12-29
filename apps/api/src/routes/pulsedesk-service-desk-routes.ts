@@ -1404,15 +1404,50 @@ async function createSupplyRequest(request: FastifyRequest, reply: FastifyReply)
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+const supplyCancelCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),confirmedUnordered:z.literal(true)}).strict();
+const supplyCancelReceipt=supplyCancelCommand.extend({savedVersion:z.number().int().positive(),priorStatus:z.enum(['requested','approved']),quantity:z.number().int().positive()}).strict();
+async function exactSupplyCancellation(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+ const input=write?supplyCancelCommand.safeParse(request.body):z.object({commandId:z.string().uuid()}).strict().safeParse(request.query);
+ if(!z.string().uuid().safeParse(id).success||!input.success||write&&Object.keys(request.query as object).length)return reply.code(400).send({error:'Confirm the exact current unordered supply request.'});
+ const out=await db.transaction(async tx=>{
+  const [row]=await tx.select().from(pulsedeskSupplyRequests).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),isNull(pulsedeskSupplyRequests.archivedAt))).limit(1).for('update');
+  if(!row)return null;
+  const existing=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_supply_request'),eq(activityFeed.entityId,id),eq(activityFeed.action,'exact_supply_cancellation'),sql`${activityFeed.metadata}->>'commandId'=${input.data.commandId}`)).limit(2);
+  const result=(event:typeof activityFeed.$inferSelect,current:typeof row)=>{
+   const r=supplyCancelReceipt.safeParse(event.metadata);
+   if(!r.success||event.userId!==actor||r.data.savedVersion!==r.data.expectedVersion+1||current.status!=='cancelled'||current.version!==r.data.savedVersion||current.quantity!==r.data.quantity)throw new PulseDeskServiceDeskError('Exact cancellation evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   if(write&&r.data.expectedVersion!==(input.data as z.infer<typeof supplyCancelCommand>).expectedVersion)throw new PulseDeskServiceDeskError('Exact cancellation command changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   return {tenantId:t,request:current,receipt:{id:event.id,...r.data,recordedAt:event.createdAt}};
+  };
+  if(existing.length===1)return result(existing[0],row);
+  if(existing.length>1)throw new PulseDeskServiceDeskError('Exact cancellation evidence ambiguous','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  if(!write)return null;
+  const cmd=supplyCancelCommand.parse(input.data);
+  if(row.version!==cmd.expectedVersion||(row.status!=='requested'&&row.status!=='approved'))throw new PulseDeskServiceDeskError('Only the exact unordered supply request can be cancelled','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  const [saved]=await tx.update(pulsedeskSupplyRequests).set({status:'cancelled',version:row.version+1,updatedByUserId:actor,updatedAt:new Date()}).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),eq(pulsedeskSupplyRequests.version,row.version),isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+  if(!saved)throw new PulseDeskServiceDeskError('Supply request changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  const data=supplyCancelReceipt.parse({...cmd,priorStatus:row.status,savedVersion:saved.version,quantity:row.quantity});
+  const [event]=await tx.insert(activityFeed).values({tenantId:t,userId:actor,action:'exact_supply_cancellation',entityType:'pulsedesk_supply_request',entityId:id,metadata:data}).returning();
+  return result(event,saved);
+ });
+ return out?reply.send(out):notFound(reply,'supply cancellation');
+}
 async function updateSupplyRequest(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body); const { id } = request.params as { id: string };
+    if(body.status==='cancelled')throw new PulseDeskServiceDeskError('Use exact supply cancellation','PULSEDESK_VERSION_CONFLICT','status',409);
+    const status=body.status===undefined?null:pulseDeskEnum(body.status,'status',['requested','approved','ordered','received'] as const);
+    const previous=status==='approved'?'requested':status==='ordered'?'approved':status==='received'?'ordered':null;
+    const allowed=status?(previous?[status,previous]:[status]):['requested','approved','ordered'];
+
     const [row] = await db.update(pulsedeskSupplyRequests).set({
-      ...(body.status !== undefined ? { status: pulseDeskEnum(body.status, 'status', ['requested', 'approved', 'ordered', 'received', 'cancelled'] as const) } : {}),
+      ...(status ? { status } : {}),
       ...(body.quantity !== undefined ? { quantity: pulseDeskInteger(body.quantity, 'quantity', 1, 100000) } : {}),
       ...(body.urgency !== undefined ? { urgency: pulseDeskEnum(body.urgency, 'urgency', PULSEDESK_TICKET_PRIORITIES) } : {}),
       updatedByUserId: user(request), updatedAt: new Date(), version: sql`${pulsedeskSupplyRequests.version} + 1`,
-    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), sql`${pulsedeskSupplyRequests.status} not in ('received','cancelled')`, inArray(pulsedeskSupplyRequests.status,allowed), ...(body.quantity!==undefined?[eq(pulsedeskSupplyRequests.status,'requested')]:[]), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
     if (!row) throw new PulseDeskServiceDeskError('Supply request changed or was not found', 'PULSEDESK_VERSION_CONFLICT', 'expectedVersion', 409);
     await audit(db, { tenantId: tenant(request), userId: user(request), action: 'updated', entityType: 'supply_request', entityId: id, metadata: { status: row.status, version: row.version } });
     return row;
@@ -1932,6 +1967,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/supply-requests', { preHandler: readGuards }, listSupplyRequests);
   app.post('/v1/modules/pulsedesk/supply-requests', { preHandler: writeGuards }, createSupplyRequest);
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
+  app.get('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
   app.post('/v1/modules/pulsedesk/facility-requests', { preHandler: writeGuards }, createFacilityRequest);
   app.get('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply));
