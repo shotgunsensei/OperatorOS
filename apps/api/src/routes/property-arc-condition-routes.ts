@@ -21,6 +21,9 @@ function dateOnly(){
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const opening=z.object({caseId:uuid,revision:z.number().int().min(1).max(10000),decisionHash:digest,
   title:z.string().trim().min(4).max(120),directive:z.string().trim().min(8).max(600),inspectorId:uuid,dueOn:dateOnly(),internalOnlyConfirmed:z.literal(true)}).strict();
+const plan=z.object({caseId:uuid,revision:z.number().int().min(1).max(10000),decisionHash:digest,
+  conditions:z.array(opening.pick({title:true,directive:true,inspectorId:true,dueOn:true})).min(2).max(5),
+  internalOnlyConfirmed:z.literal(true)}).strict();
 const inspection=z.object({expectedCount:z.number().int().min(0).max(20),snapshotDigest:digest,inspectedOn:dateOnly(),
   outcome:z.enum(['satisfied_internally','needs_reinspection']),nextDue:dateOnly().nullable(),
   referenceCode:z.string().trim().min(4).max(100).regex(/^[A-Za-z][A-Za-z0-9_. -]+$/),finding:z.string().trim().min(8).max(600),
@@ -66,6 +69,23 @@ export function registerPropertyArcConditionRoutes(app:FastifyInstance,service=p
       empty.parse(request.query);const result=await service.open(actor(request),conditionPath.parse(request.params).conditionId,opening.parse(request.body));
       return reply.code(result.created?201:200).send(result.condition);
     }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/plans/:requestId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const result=await service.openPlan(actor(request),requestId,plan.parse(request.body));
+      return reply.code(result.created?201:200).send(result);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/inspection-round',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({entries:z.array(z.object({conditionId:uuid,attemptId:uuid,inspection}).strict()).min(2).max(10)}).strict().parse(request.body);const result=await service.inspectRound(actor(request),entries);
+      return reply.code(result.created?201:200).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/visit-inspections', {...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({entries:z.array(z.object({conditionId:uuid,attemptId:uuid,inspection}).strict()).min(2).max(10)}).strict().parse(request.body);
+      return reply.code(201).send(await service.inspectVisit(actor(request),entries));}
+    catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:conditionId/inspections/:attemptId',write,async(request,reply)=>{
     try{

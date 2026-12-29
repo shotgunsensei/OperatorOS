@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
-import { moduleWorkflowItems as items, tenantUsers } from '../../schema.js';
+import { moduleWorkflowItems as items, tenantUsers,users } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -13,10 +13,10 @@ const scope=(tenantId:string,kind:string)=>[
 export async function enforceChurchSmallGroupCreate({tx,tenantId,slug,kind,next,badState,notFound}:Input) {
   if(slug!=='church-ops')return;
   if(kind==='church_small_group') {
-    const [leader]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(
+    const [leader]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
       eq(tenantUsers.tenantId,tenantId),eq(tenantUsers.userId,String(next.data.leaderUserId)),
-      inArray(tenantUsers.role,['owner','admin','member']),
-    )).limit(1);
+      inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt),
+    )).limit(1).for('share');
     if(!leader)throw notFound();
     return;
   }
@@ -35,7 +35,7 @@ export async function enforceChurchSmallGroupCreate({tx,tenantId,slug,kind,next,
     )).limit(1);
     if(prior)throw badState('This person is already assigned to this small group.');
   } else {
-    const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,kind),
+    const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,kind),ne(items.status,'cancelled'),
       sql`(${items.data} ->> 'groupId') = ${groupId}`,sql`(${items.data} ->> 'date') = ${String(next.data.date)}`,
       sql`(${items.data} ->> 'time') = ${String(next.data.time)}`,
     )).limit(1);

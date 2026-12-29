@@ -247,6 +247,44 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
     403,
   );
 
+  const assignmentPath=`/v1/modules/faultlinelab/assignments/${assignmentId}`;
+  const ownAssignment=await inject('GET',assignmentPath,viewer);
+  assert.equal(ownAssignment.statusCode,200,ownAssignment.body);
+  assert.equal(ownAssignment.json().assignment.challengeVersionNumber,assignmentResponse.json().assignment.challengeVersionNumber);
+  assert.match(String(ownAssignment.headers['cache-control']),/no-store/);
+  const teamAssignments=await inject('GET','/v1/modules/faultlinelab/assignments?scope=tenant',ownerA);
+  assert.ok(teamAssignments.json().assignments.some((r:any)=>r.id===assignmentId));
+  assert.equal((await inject('GET',assignmentPath,ownerB)).statusCode,404);
+  const deadline={expectedVersion:assignmentResponse.json().assignment.version,dueAt:'2028-01-15T15:00:00.000Z'};
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',viewer,deadline)).statusCode,403);
+  const scheduled=await inject('PATCH',assignmentPath+'/deadline',ownerA,deadline);
+  assert.equal(scheduled.statusCode,200,scheduled.body);
+  assert.equal(new Date(scheduled.json().assignment.dueAt).toISOString(),deadline.dueAt);
+  assert.equal(scheduled.json().assignment.instructions,assignmentResponse.json().assignment.instructions);
+  assert.equal(scheduled.json().assignment.assigneeUserId,viewer.id);
+  assert.equal(scheduled.json().assignment.challengeVersionNumber,assignmentResponse.json().assignment.challengeVersionNumber);
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',ownerA,deadline)).statusCode,409);
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',ownerA,{expectedVersion:scheduled.json().assignment.version,dueAt:null,assigneeUserId:ownerB.id})).statusCode,422);
+  const cleared=await inject('PATCH',assignmentPath+'/deadline',ownerA,{expectedVersion:scheduled.json().assignment.version,dueAt:null});
+  assert.equal(cleared.statusCode,200,cleared.body);
+  assert.equal(cleared.json().assignment.dueAt,null);
+  const brief={expectedVersion:cleared.json().assignment.version,title:'Updated training project',instructions:'Review system logs and document the observed evidence.'};
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',viewer,brief)).statusCode,403);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerB,brief)).statusCode,404);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,{...brief,assigneeUserId:ownerB.id})).statusCode,422);
+  const changedBrief=await inject('PATCH',assignmentPath+'/brief',ownerA,brief);
+  assert.equal(changedBrief.statusCode,200,changedBrief.body);assert.match(String(changedBrief.headers['cache-control']),/no-store/);
+  const currentBrief=changedBrief.json().assignment;
+  assert.equal(currentBrief.version,brief.expectedVersion+1);assert.equal(currentBrief.title,brief.title);assert.equal(currentBrief.instructions,brief.instructions);
+  for(const key of ['assigneeUserId','challengeId','challengeVersionNumber','status','dueAt','completedSessionId','completedAt'])assert.deepEqual(currentBrief[key],cleared.json().assignment[key]);
+  const learnerBrief=await inject('GET',assignmentPath,viewer);
+  assert.equal(learnerBrief.json().assignment.instructions,brief.instructions);assert.equal(learnerBrief.json().assignment.version,currentBrief.version);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,brief)).statusCode,409);
+  assert.equal((await inject('PATCH',assignmentPath+'/brief',ownerA,{...brief,expectedVersion:currentBrief.version})).statusCode,409);
+  const audits=await db.execute(sql`SELECT details FROM admin_audit_logs WHERE tenant_id=${ownerA.currentTenantId} AND action='faultlinelab_assignment_brief_changed'`);
+  assert.equal(audits.rows.length,1);assert.ok(!JSON.stringify(audits.rows[0]).includes(brief.instructions));
+
+
   const draftResponse = await inject(
     'POST',
     '/v1/modules/faultlinelab/authoring/challenges',
@@ -275,6 +313,25 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
   );
   assert.equal(staleUpdate.statusCode, 409, staleUpdate.body);
   assert.equal(staleUpdate.json().code, 'FAULTLINE_VERSION_CONFLICT');
+  const authorPath=`/v1/modules/faultlinelab/authoring/challenges/${draft.id}`;
+  const nextContent={...source.content,description:source.content.description+' Reviewed draft revision.'};
+  const revised=await inject('PATCH',authorPath,ownerA,{expectedVersion:draft.version,content:nextContent,changeNote:'Review changed briefing'});
+  assert.equal(revised.statusCode,200,revised.body);
+  const exactPath=authorPath+'/revisions/1?expectedChallengeVersion='+revised.json().challenge.version;
+  const historical=await inject('GET',exactPath,ownerA);assert.equal(historical.statusCode,200,historical.body);assert.equal(historical.headers['cache-control'],'no-store');
+  assert.equal(historical.json().revision.contentSha256,faultlineContentHash(source.content));assert.deepEqual(historical.json().revision.content,source.content);
+  assert.equal((await inject('GET',exactPath,viewer)).statusCode,403);assert.equal((await inject('GET',exactPath,ownerB)).statusCode,404);
+  assert.equal((await inject('GET',authorPath+'/revisions/1?expectedChallengeVersion='+draft.version,ownerA)).statusCode,409);
+  const duplicate=await inject('PATCH',authorPath,ownerA,{expectedVersion:revised.json().challenge.version,content:historical.json().revision.content,changeNote:'Exact existing historical content'});
+  assert.equal(duplicate.statusCode,409,duplicate.body);
+  const restored=await inject('PATCH',authorPath,ownerA,{expectedVersion:revised.json().challenge.version,content:{...historical.json().revision.content,description:source.content.description+' Recovered and clarified.'},changeNote:'Restore and revise historical content'});
+  assert.equal(restored.statusCode,200,restored.body);assert.equal(restored.json().challenge.currentVersionNumber,3);
+  assert.notEqual(restored.json().contentHash,historical.json().revision.contentSha256);assert.equal(restored.json().challenge.status,'draft');
+  const fork=await inject('POST','/v1/modules/faultlinelab/authoring/challenges',ownerA,{slug:'phase10a-recovered-fork',title:'Recovered personal copy',category:source.category,difficulty:source.difficulty,content:historical.json().revision.content,scope:'personal',changeNote:'Exact earlier content recovered into separate draft'});
+  assert.equal(fork.statusCode,201,fork.body);assert.equal(fork.json().contentHash,historical.json().revision.contentSha256);assert.equal(fork.json().challenge.status,'draft');
+  const unchangedPrior=await inject('GET',authorPath+'/revisions/2?expectedChallengeVersion='+restored.json().challenge.version,ownerA);
+  assert.equal(unchangedPrior.statusCode,200,unchangedPrior.body);assert.equal(unchangedPrior.json().revision.content.description,nextContent.description);
+
 
   await assert.rejects(
     db.execute(sql`

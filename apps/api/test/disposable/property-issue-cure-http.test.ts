@@ -35,19 +35,19 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<6;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    for(let index=0;index<7;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate,replacement]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -67,7 +67,7 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
     assert.equal(restricted.statusCode,200,restricted.body);
@@ -134,11 +134,36 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal((await call('PUT',failed,manager,body)).statusCode,201);
     assert.equal((await call('PUT',failed+'/route',manager,route)).statusCode,200);
     assert.equal((await call('PUT',failed+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const appealId=randomUUID();
+    const appeal=await call('PUT',failed+'/evidence/'+appealId,alternate,{kind:'appeal_record',sourceRef:'SYNTHETIC-APPEAL-04',
+      notes:'Private appeal evidence: the observation is disputed.'});
+    assert.equal(appeal.statusCode,201,appeal.body);
     const unreviewed=(await call('GET',failed,reviewer)).json().current;
-    const marked=await call('PUT',failed+'/resolve',reviewer,{revision:unreviewed.revision,digest:unreviewed.digest,
-      outcome:'insufficient_evidence',reason:'No reliable post-repair measurement is in the record.',internalOnlyConfirmed:true});
+    const appealPath=failed+'/appeal-disposition';
+    const appealCommand={revision:unreviewed.revision,digest:unreviewed.digest,appealEvidenceId:appealId,
+      outcome:'insufficient_evidence',reason:'No reliable post-repair measurement is in the record.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,appealEvidenceId:unreviewed.evidence[0].id})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,digest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,outcome:'cure_recorded'})).statusCode,409);
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,internalOnlyConfirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',appealPath,alternate,appealCommand)).statusCode,404);
+    assert.equal((await call('PUT',appealPath,vendor,appealCommand)).statusCode,403);
+    assert.equal((await call('PUT',appealPath,outsider,appealCommand,outsider.currentTenantId)).statusCode,404);
+    const marked=await call('PUT',appealPath,reviewer,appealCommand);
     assert.equal(marked.statusCode,200,marked.body);
-    const beforeReinspection=marked.json();
+    const beforeReinspection=marked.json().issue;
+    const disposition=marked.json().appealDisposition;
+    assert.equal(disposition.appealEvidenceId,appealId);assert.equal(disposition.resolutionHash,beforeReinspection.resolutionHash);
+    assert.doesNotMatch(JSON.stringify(disposition),/Private appeal evidence|SYNTHETIC-APPEAL-04|No reliable|reviewerId/);
+    assert.deepEqual((await call('PUT',appealPath,reviewer,appealCommand)).json(),marked.json());
+    assert.equal((await call('PUT',appealPath,reviewer,{...appealCommand,reason:'Attempt to revise an internal decision.'})).statusCode,409);
+    assert.deepEqual((await call('GET',failed,manager)).json().appealDisposition,disposition);
+    assert.equal((await call('GET',failed,resident)).json().appealDisposition,undefined);
+    assert.equal((await call('GET',failed,vendor)).statusCode,403);
+    const markers=await databasePool.query<{id:string;data:unknown}>(`SELECT id,data FROM module_workflow_items WHERE tenant_id=$1
+      AND module_slug=$2 AND item_type='private_hoa_issue_appeal_disposition_v1'`,[tenant,slug]);
+    assert.equal(markers.rows.length,1);assert.deepEqual(markers.rows[0].data,disposition);
+
     const newPlan='Measure and photograph the fictional guard rail attachment during a fresh internal inspection.';
     const plan={revision:beforeReinspection.revision,digest:beforeReinspection.digest,resolutionHash:beforeReinspection.resolutionHash,
       dueOn:today,plan:newPlan,confirmed:true};
@@ -192,9 +217,25 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
     assert.equal(generic.statusCode,200,generic.body);
     assert.ok(!generic.body.includes(links.rows[0].id)&&!generic.body.includes(newPlan));
+    assert.ok(!generic.body.includes(markers.rows[0].id)&&!generic.body.includes(appealId));
     const genericEdit=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+links.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not alter private lineage'}});
     assert.equal(genericEdit.statusCode,404,genericEdit.body);
+    const readyPath='/'+randomUUID();assert.equal((await call('PUT',readyPath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',readyPath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',readyPath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const readyBasis=(await call('GET',readyPath,reviewer)).json().current;
+    const readyOutcome=await call('PUT',readyPath+'/resolve',reviewer,{...fresh,revision:readyBasis.revision,digest:readyBasis.digest,outcome:'insufficient_evidence'});
+    assert.equal(readyOutcome.statusCode,200,readyOutcome.body);
+    const direct={...plan,revision:readyOutcome.json().revision,digest:readyOutcome.json().digest,resolutionHash:readyOutcome.json().resolutionHash,routing:{investigatorId:alternate.id,reviewerId:reviewer.id}};
+    assert.equal((await call('PUT',readyPath+'/reinspection',manager,{...direct,routing:{investigatorId:resident.id,reviewerId:reviewer.id}})).statusCode,409);
+    assert.equal((await call('GET',readyPath,manager)).json().reinspection.canOpen,true);
+    const assignedDirect=await Promise.all([1,2].map(()=>call('PUT',readyPath+'/reinspection',manager,direct)));
+    assert.deepEqual(assignedDirect.map(r=>r.statusCode).sort(),[200,201],assignedDirect.map(r=>r.body).join('\n'));
+    const directly=assignedDirect[0].json().issue;assert.equal(directly.status,'routed');assert.equal(directly.investigatorId,alternate.id);assert.equal(directly.reviewerId,reviewer.id);
+    const nativeDirect=(await call('GET','/'+directly.id,manager)).json();assert.equal(nativeDirect.current.revision,2);assert.deepEqual(nativeDirect.current.evidence,[]);assert.equal(nativeDirect.predecessor.id,readyPath.slice(1));
+    assert.equal((await call('GET','/'+directly.id,reviewer)).json().canResolve,false);assert.equal((await call('GET','/'+directly.id,alternate)).json().canAdd,true);
+    assert.equal((await call('PUT',readyPath+'/reinspection',manager,{...direct,routing:{investigatorId:reviewer.id,reviewerId:alternate.id}})).statusCode,409);
     const active='/'+randomUUID();
     assert.equal((await call('PUT',active,manager,body)).statusCode,201);
     assert.equal((await call('PUT',active+'/route',manager,route)).statusCode,200);
@@ -207,6 +248,121 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal(beforeArchive.current.revision,3);
     assert.equal(beforeArchive.current.evidence.length,1);
     assert.equal(beforeArchive.canAdd,true);
+    const recusalId=randomUUID(),recusalPath='/'+recusalId;
+    assert.equal((await call('PUT',recusalPath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',recusalPath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const recusalBasis=(await call('GET',recusalPath,reviewer)).json();
+    assert.equal(recusalBasis.canRecuse,true);assert.equal(recusalBasis.current.revision,3);
+    const recusal={revision:3,reason:'A possible conflict requires withdrawal from independent review.',confirmed:true};
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',manager,recusal)).statusCode,404);
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,{...recusal,revision:2})).statusCode,409);
+    const released=await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal);
+    assert.deepEqual(released.json(),{id:recusalId,unitId:unit.id,revision:4,reviewerRecused:true});assert.equal(released.statusCode,200);
+    assert.deepEqual((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal)).json(),released.json());
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,{...recusal,reason:'A changed retry must not rewrite this record.'})).statusCode,409);
+    const former=(await call('GET',recusalPath,reviewer)).json();
+    assert.equal(former.current.summary,undefined);assert.equal(former.current.evidence,undefined);assert.equal(former.canResolve,false);
+    assert.equal((await call('GET',recusalPath,alternate)).json().recusals,undefined);
+    const author=(await call('GET',recusalPath,manager)).json();
+    assert.equal(author.canRoute,true);assert.equal(author.current.investigatorId,alternate.id);assert.equal(author.current.reviewerId,null);
+    assert.deepEqual(author.recusals,[{reviewerId:reviewer.id,reason:recusal.reason,returnedRevision:4}]);
+    assert.deepEqual(author.current.evidence,recusalBasis.current.evidence);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:alternate.id,reviewerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:reviewer.id,reviewerId:replacement.id})).statusCode,409);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:alternate.id,reviewerId:replacement.id})).statusCode,200);
+    const replacementView=(await call('GET',recusalPath,replacement)).json();
+    assert.equal(replacementView.canResolve,true);assert.equal(replacementView.recusals,undefined);
+    assert.equal(replacementView.current.reviewerId,replacement.id);assert.deepEqual(replacementView.current.evidence,recusalBasis.current.evidence);
+    assert.equal((await call('GET',recusalPath,reviewer)).json().current.evidence,undefined);
+    assert.deepEqual((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal)).json(),released.json());
+    const recusalMarkers=await databasePool.query<{id:string}>(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_issue_reviewer_recusal_v1'`,[tenant]);
+    assert.equal(recusalMarkers.rows.length,1);
+    const genericAfterRecusal=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.ok(!genericAfterRecusal.body.includes(recusalMarkers.rows[0].id)&&!genericAfterRecusal.body.includes(recusal.reason));
+    const changeId=randomUUID(),changePath='/'+changeId;
+    assert.equal((await call('PUT',changePath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',changePath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',changePath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const changeBasis=(await call('GET',changePath,manager)).json();assert.equal(changeBasis.canReplaceInvestigator,true);
+    const change={revision:changeBasis.current.revision,digest:changeBasis.current.digest,oldInvestigatorId:alternate.id,newInvestigatorId:replacement.id,reason:'Current investigator unavailable for correction visit.',confirmed:true};
+    assert.equal((await call('PUT',changePath+'/replace-investigator',reviewer,change)).statusCode,404);
+    assert.equal((await call('PUT',changePath+'/replace-investigator',manager,{...change,newInvestigatorId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',changePath+'/replace-investigator',manager,{...change,digest:'0'.repeat(64)})).statusCode,409);
+    const replaced=await call('PUT',changePath+'/replace-investigator',manager,change);assert.equal(replaced.statusCode,200,replaced.body);
+    assert.deepEqual((await call('PUT',changePath+'/replace-investigator',manager,change)).json(),replaced.json());
+    assert.equal((await call('GET',changePath,alternate)).json().current.evidence,undefined);
+    assert.equal((await call('PUT',changePath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,404);
+    const newInvestigator=(await call('GET',changePath,replacement)).json();assert.equal(newInvestigator.canAdd,true);assert.deepEqual(newInvestigator.current.evidence,changeBasis.current.evidence);
+    const protectedChange=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});assert.ok(!protectedChange.body.includes(change.reason));
+    assert.equal(newInvestigator.investigatorReplacements,undefined);assert.equal(newInvestigator.current.reviewerId,reviewer.id);
+    assert.equal((await call('PUT',changePath+'/evidence/'+randomUUID(),replacement,{kind:'cure_check',sourceRef:'REPLACEMENT-CURE',notes:'The replacement officer observed the corrected issue.'})).statusCode,201);
+    const newBasis=(await call('GET',changePath,reviewer)).json().current;
+    assert.equal((await call('PUT',changePath+'/resolve',reviewer,{revision:newBasis.revision,digest:newBasis.digest,outcome:'cure_recorded',reason:'Independent review confirmed actual cure.',internalOnlyConfirmed:true})).statusCode,200);
+    const followPath='/'+randomUUID();
+    assert.equal((await call('PUT',followPath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',followPath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',followPath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const followBasis=(await call('GET',followPath,manager)).json();
+    assert.equal(followBasis.canRescheduleFollowUp,true);
+    const followCommand={revision:followBasis.current.revision,digest:followBasis.current.digest,oldDueOn:followBasis.current.dueOn,newDueOn:'2098-01-02',reason:'Internal review rescheduled for staff availability.',internalOnlyConfirmed:true};
+    const followRoute=followPath+'/internal-follow-up';
+    assert.equal((await call('PUT',followRoute,reviewer,followCommand)).statusCode,404);
+    assert.equal((await call('POST',followRoute+'/recover',manager,followCommand)).statusCode,409);
+    assert.equal((await call('PUT',followRoute,manager,{...followCommand,digest:'0'.repeat(64)})).statusCode,409);
+    const followSaved=await Promise.all([call('PUT',followRoute,manager,followCommand),call('PUT',followRoute,manager,followCommand)]);
+    assert.deepEqual(followSaved.map(r=>r.statusCode),[200,200],followSaved.map(r=>r.body).join('\n'));
+    assert.deepEqual(followSaved[0].json(),followSaved[1].json());
+    assert.deepEqual((await call('POST',followRoute+'/recover',manager,followCommand)).json(),followSaved[0].json());
+    assert.equal((await call('POST',followRoute+'/recover',manager,{...followCommand,reason:'Different internal scheduling reason.'})).statusCode,409);
+    const followAfter=(await call('GET',followPath,manager)).json();
+    assert.equal(followAfter.current.dueOn,followCommand.newDueOn);
+    assert.equal(followAfter.current.reviewerId,followBasis.current.reviewerId);
+    assert.equal(followAfter.current.investigatorId,followBasis.current.investigatorId);
+    assert.deepEqual(followAfter.current.evidence,followBasis.current.evidence);
+    assert.equal(followAfter.current.ownerReceiptId,followBasis.current.ownerReceiptId);
+    assert.equal(followAfter.current.revision,followBasis.current.revision+1);
+    assert.equal(followAfter.followUpHistory.length,1);
+    assert.equal(followAfter.followUpHistory[0].reason,followCommand.reason);
+    const followReviewer=(await call('GET',followPath,reviewer)).json();
+    assert.equal(followReviewer.current.dueOn,followCommand.newDueOn);
+    assert.equal(followReviewer.followUpHistory,undefined);
+    assert.equal(followReviewer.canRescheduleFollowUp,undefined);
+    assert.equal((await call('PUT',followPath+'/resolve',reviewer,{revision:followBasis.current.revision,digest:followBasis.current.digest,outcome:'insufficient_evidence',reason:'Stale reviewed source.',internalOnlyConfirmed:true})).statusCode,409);
+    const followNext={revision:followAfter.current.revision,digest:followAfter.current.digest,oldDueOn:followAfter.current.dueOn,newDueOn:'2098-01-09',reason:'Internal team follow-up moved again.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',followRoute,manager,followNext)).statusCode,200);
+    assert.equal((await call('POST',followRoute+'/recover',manager,followCommand)).statusCode,409);
+    assert.equal((await call('GET',followPath,manager)).json().followUpHistory.length,2);
+    const privateFollow=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.ok(!privateFollow.body.includes(followCommand.reason));
+    const newRound='/'+randomUUID();
+    assert.equal((await call('PUT',newRound,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',newRound+'/route',manager,route)).statusCode,200);
+    const roundPaths=['/'+directly.id,newRound],roundRows=[];
+    for(const path of roundPaths){const read=(await call('GET',path,alternate)).json();assert.equal(read.canFieldRound,true);roundRows.push(read.current);}
+    const entries=roundRows.map((row,i)=>({issueId:row.id,unitId:row.unitId,revision:row.revision,digest:row.digest,evidenceId:randomUUID(),kind:i===0?'observation':'cure_check',sourceRef:'FIELD-ROUND-'+i,notes:'Separately observed physical issue '+i}));
+    const round={entries,eachObservedConfirmed:true},roundPath='/field-observation-round';
+    assert.equal((await call('PUT',roundPath,manager,round)).statusCode,404);
+    assert.equal((await call('PUT',roundPath,reviewer,round)).statusCode,404);
+    assert.equal((await call('POST',roundPath+'/recover',alternate,round)).statusCode,409);
+    assert.equal((await call('PUT',roundPath,alternate,{...round,entries:[entries[0],{...entries[1],digest:'0'.repeat(64)}]})).statusCode,409);
+    for(const path of roundPaths)assert.equal((await call('GET',path,alternate)).json().current.evidence.length,0);
+    const savedRound=await Promise.all([call('PUT',roundPath,alternate,round),call('PUT',roundPath,alternate,round)]);
+    assert.deepEqual(savedRound.map(r=>r.statusCode).sort(),[200,201],savedRound.map(r=>r.body).join('\n'));
+    assert.deepEqual(savedRound[0].json(),savedRound[1].json());assert.deepEqual((await call('POST',roundPath+'/recover',alternate,round)).json(),savedRound[0].json());
+    const reviewRows=[];
+    for(const path of roundPaths){const reviewed=(await call('GET',path,reviewer)).json();assert.equal(reviewed.canResolve,true);assert.equal(reviewed.current.outcome,null);assert.equal(reviewed.current.evidence.length,1);reviewRows.push(reviewed.current);}
+    const reviewedEntries=reviewRows.map((r,i)=>({issueId:r.id,unitId:r.unitId,revision:r.revision,digest:r.digest,outcome:i===0?'insufficient_evidence':'cure_recorded',reason:'Separate independent review '+i}));
+    const reviewRound={entries:reviewedEntries,eachIndependentlyReviewed:true},reviewPath='/independent-review-round';
+    assert.equal((await call('PUT',reviewPath,alternate,reviewRound)).statusCode,404);
+    assert.equal((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).statusCode,409);
+    assert.equal((await call('PUT',reviewPath,reviewer,{...reviewRound,entries:[{...reviewedEntries[0],outcome:'cure_recorded'},reviewedEntries[1]]})).statusCode,409);
+    for(const path of roundPaths)assert.equal((await call('GET',path,reviewer)).json().current.outcome,null);
+    const settled=await Promise.all([call('PUT',reviewPath,reviewer,reviewRound),call('PUT',reviewPath,reviewer,reviewRound)]);
+    assert.deepEqual(settled.map(r=>r.statusCode).sort(),[200,201],settled.map(r=>r.body).join('\n'));assert.deepEqual(settled[0].json(),settled[1].json());
+    assert.deepEqual((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).json(),settled[0].json());
+    for(const [i,path] of roundPaths.entries()){const result=(await call('GET',path,reviewer)).json();assert.equal(result.current.outcome,reviewedEntries[i].outcome);assert.equal(result.current.evidence.length,1);}
+
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();

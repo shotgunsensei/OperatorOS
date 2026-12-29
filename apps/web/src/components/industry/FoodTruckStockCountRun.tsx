@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useId,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import FoodTruckStockMeasurePad from './FoodTruckStockMeasurePad';
 import type {FoodStockIngredient} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -111,6 +112,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
       </div>}
       <label>Measured quantity ({current.unit})<input style={field} value={measured} onChange={event=>setMeasured(event.currentTarget.value)}
         required inputMode="numeric" maxLength={9} disabled={disabled||changed}/></label>
+      <FoodTruckStockMeasurePad name={current.name} unit={current.unit} value={measured} change={setMeasured} disabled={disabled||changed}/>
       <button type="submit" style={button} disabled={disabled||changed||!/^\d{1,9}$/.test(measured)}>Record count and next</button>
       <button type="button" style={button} disabled={disabled} onClick={skipCurrent} aria-describedby={skipNote}>
         Skip ingredient without recording

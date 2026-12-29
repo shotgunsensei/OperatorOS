@@ -2,12 +2,20 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionSubcontractorReviewDesk } from './ConstructionSubcontractorReviewDesk';
+import { ConstructionFieldDay } from './ConstructionFieldDay';
+import { ConstructionMyWorkOrders } from './ConstructionMyWorkOrders';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
+import { ConstructionWarrantyClock } from './ConstructionWarrantyClock';
+import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
+import { ConstructionWarrantyReviewWork } from './ConstructionWarrantyReviewWork';
+import { ConstructionWarrantyResolutionWork } from './ConstructionWarrantyResolutionWork';
+import { ConstructionMyWarrantyService } from './ConstructionMyWarrantyService';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
@@ -17,15 +25,27 @@ import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDea
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionMilestonePreview } from './ConstructionMilestonePreview';
+import { ConstructionCrewReviewWork } from './ConstructionCrewReviewWork';
+import { ConstructionPersonalCrewWork } from './ConstructionPersonalCrewWork';
 import { ConstructionCrewAgenda } from './ConstructionCrewAgenda';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
+import { ConstructionMissingPacketWork } from './ConstructionMissingPacketWork';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
+import { ConstructionPunchAgenda } from './ConstructionPunchAgenda';
 import { ConstructionPunchList } from './ConstructionPunchList';
+import { ConstructionProjectHold } from './ConstructionProjectHold';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
+import { ConstructionPreinspectionDailyReview } from './ConstructionPreinspectionDailyReview';
+import { ConstructionPreinspectionPlanningWork } from './ConstructionPreinspectionPlanningWork';
+import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
+import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReviewWork';
+import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
+import { ConstructionTurnoverSetup } from './ConstructionTurnoverSetup';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
+import { ConstructionCloseoutReviewWork } from './ConstructionCloseoutReviewWork';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
@@ -57,8 +77,22 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [inspectionMove,setInspectionMove]=useState<{tenant:string;project:string;inspection:string;version:number;notice:string}>();
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
+  const [showCallbackDaily,setShowCallbackDaily]=useState(false);
+  const [showCloseoutReviewWork,setShowCloseoutReviewWork]=useState(false);
+  const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
+  const [showWarrantyReview,setShowWarrantyReview]=useState(false),[warrantyReviewPending,setWarrantyReviewPending]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
+  const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
+  const [showPersonalCrew,setShowPersonalCrew]=useState(false);
+  const [showMyWarrantyService,setShowMyWarrantyService]=useState(false);
+  const [showFieldDay,setShowFieldDay]=useState(false),[fieldDayPending,setFieldDayPending]=useState(false);
+  const [showCrewReview,setShowCrewReview]=useState(false);
+  const [showPunchAgenda,setShowPunchAgenda]=useState(false);
+  const [showMyCorrections,setShowMyCorrections]=useState(false);
+  const [showCorrectionReviews,setShowCorrectionReviews]=useState(false);
+  const [showPreinspectionDaily,setShowPreinspectionDaily]=useState(false);
+  const [showPreinspectionPlanning,setShowPreinspectionPlanning]=useState(false);
   const [showEquipmentWorkbench,setShowEquipmentWorkbench]=useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
@@ -68,6 +102,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [unitEstimate,setUnitEstimate]=useState('');
   const [activeServiceClaim,setActiveServiceClaim]=useState('');
   const [showWorkOrders,setShowWorkOrders]=useState(false);
+  const [showMyWorkOrders,setShowMyWorkOrders]=useState(false);
+  const [showSubcontractorReviews,setShowSubcontractorReviews]=useState(false);
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -202,10 +238,26 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </select></label>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
           onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionPlanning} onClick={()=>setShowPreinspectionPlanning(v=>!v)}>{showPreinspectionPlanning?'Hide readiness planning':'Plan readiness for upcoming inspections'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
+        <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} disabled={fieldDayPending} onClick={()=>setShowFieldDay(v=>!v)}>{showFieldDay?'Hide my field day':'My field day'}</button>
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWarrantyService} onClick={()=>setShowMyWarrantyService(v=>!v)}>{showMyWarrantyService?'Hide my warranty visits':'My assigned warranty visits'}</button>
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
           onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
           onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyReview} disabled={warrantyReviewPending} onClick={()=>setShowWarrantyReview(v=>!v)}>{showWarrantyReview?'Hide warranty visit review':'Review warranty visits across jobs'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
         {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
@@ -221,7 +273,34 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showCloseoutReviewWork&&canManage&&<ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/>}
+    {showWarrantyReview&&canManage&&<ConstructionWarrantyReviewWork key={'warranty-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} onPending={setWarrantyReviewPending}/>}
+    {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
+    {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {showMissingPacketWork&&canManage&&<ConstructionMissingPacketWork key={'missing-packet:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openPermit={(job,id)=>{setProjectId(job);setSelectedPermit(id);setPacketPermit(id);setTab('field');setShowMissingPacketWork(false);setJump({id});}}/>}
+    {showPreinspectionPlanning&&canManage&&<ConstructionPreinspectionPlanningWork key={'prep-planning:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionPlanning(false);setJump({id});}}/>}
+    {showPreinspectionDaily&&canManage&&<ConstructionPreinspectionDailyReview key={'prep-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionDaily(false);setJump({id});}}/>}
+    {showPunchAgenda&&<ConstructionPunchAgenda key={'punch-agenda:'+tenantId} tenantId={tenantId} canWrite={canWrite} canManage={canManage}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowPunchAgenda(false);setJump({id});}}/>}
+    {showCorrectionReviews&&canManage&&<ConstructionCorrectionReviewWork key={'correction-reviews:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowCorrectionReviews(false);setJump({id});}}/>}
+    {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
+    {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
+    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} canWrite={canWrite} onWorkPending={setFieldDayPending} open={task=>{
+      setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
+      setTab(task.kind==='warranty'?'warranty':task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      if(task.kind==='warranty')setActiveServiceClaim(task.targetId);
+      if(task.kind==='scope')setShowWorkOrders(true);
+    }}/>}
+    {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}
+    {showMyWarrantyService&&<ConstructionMyWarrantyService key={'my-warranty:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,claim)=>{setProjectId(job);setTab('warranty');setActiveServiceClaim(claim);setShowMyWarrantyService(false);setJump({id:claim});}}/>}
+    {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
+    {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
@@ -254,7 +333,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
           <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
           <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
-          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
+          {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
+          {canWrite && !canManage && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
         </section>
         <section style={panel} aria-label="Open commitments">
           <h3>Next commitments ({waiting.length})</h3>
@@ -282,7 +362,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
         </button>
         {showWorkOrders&&<ConstructionSubcontractorOrders key={'work-orders:'+tenantId+':'+selected.id}
-          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}/>}
+          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} focusId={jump?.id}/>}
         {history?.milestones.length===0 && <p>No crew work is scheduled for this project.</p>}
         <div style={grid}>
           {history?.milestones.map(m=><article key={m.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
@@ -499,6 +579,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
                 ? inspectionMove.notice:undefined}
               onSaved={confirmed=>{setInspectionMove({...confirmed,tenant:tenantId,project:selected.id,inspection:item.id});void reload();}}
               onClose={()=>setInspectionMove(current=>current?.tenant===tenantId&&current.project===selected.id&&current.inspection===item.id?undefined:current)}/>}
+            {canManage&&<ConstructionPreinspectionPlan key={'prep:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite} nativeRevision={item.version+':'+String(permits.find(p=>p.id===item.data.permitId)?.version)+':'+(history?.attempts.filter(a=>a.data.inspectionId===item.id).map(a=>a.id+':'+a.version).join(',')??'')+':'+(history?.evidence.filter(e=>e.data.inspectionId===item.id).map(e=>e.id+':'+e.version).join(',')??'')}/> }
             {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}
               target={readinessJump?.tenantId===tenantId&&readinessJump.projectId===selected.id&&readinessJump.inspectionId===item.id
                 ?readinessJump.correction:undefined}
@@ -564,18 +645,19 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
-        {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&history&&<ConstructionHomeownerScheduleStage key={'homeowner-stage:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones} openNative={()=>{setTab('estimates');void reload();}}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} projectVersion={selected.version}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
             setSelectedPermit('');setPacketPermit('');setJump({id:issue.id??'add-turnover'});}}/>}
-        {canManage && <ConstructionPrivateCloseout key={tenantId+':'+selected.id}
+        {canManage && <ConstructionPrivateCloseout key={'private-closeout:'+tenantId+':'+selected.id}
           tenantId={tenantId} projectId={selected.id} canAttest={canWrite&&canManage}/>}
         <div className={bench.jobBanner}><span className={bench.eyebrow}>OWNER HANDOFF</span><h3>Turnover checklist</h3>
           <p>Take a dated copy of the permits, inspection findings, source references, sign-offs and callbacks for this job.</p>
           <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('turnover-packet',selected.id,turnoverPacket(selected,records,new Date().toISOString()))}>Download draft turnover checklist</button>
         </div>
+        {canManage&&<ConstructionTurnoverSetup key={'turnover-setup:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
         <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
         <div style={grid}>
           {checklist.map(item => <article key={item.id}>
@@ -597,10 +679,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </div>
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
-        {canManage&&<HomeownerDefectIntake key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
-        {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&<HomeownerDefectIntake key={'homeowner-defect:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
+        {canManage&&<ConstructionWarrantyDuplicates key={'warranty-duplicates:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
-        {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
+        {canManage&&<ConstructionEquipmentWarranty key={'equipment-warranty:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
+        {canManage&&<ConstructionWarrantyClock key={'clock:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} openClaim={id=>{setJump({id});void reload();}}/>}
         <h3>Warranty callback queue</h3>
         <details className={bench.history}><summary>Coverage register ({history?.terms.length ?? 0})</summary>
           <p>Enter the actual dates and terms from a trade's warranty. Dates help triage callbacks; they do not determine whether a claim is covered.</p>

@@ -459,8 +459,28 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(publicationBypass.statusCode, 409, publicationBypass.body);
   assert.equal(publicationBypass.json().code, 'BRANDFORGE_PUBLICATION_CONFIRMATION_REQUIRED');
 
+  const calendarPath = `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}`;
+  const calendarOwner = headers(ownerA, ownerA.currentTenantId);
+  const calendarPlan = { expectedVersion: 1, title:'Revised launch email', description:'Review approved copy before sending externally.', channel:'Email', scheduledAt:'2026-08-16T15:00:00.000Z',status:'scheduled' };
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:headers(viewer,ownerA.currentTenantId),payload:calendarPlan})).statusCode,403);
+  const planEdit = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan});
+  assert.equal(planEdit.statusCode,200,planEdit.body);
+  assert.match(String(planEdit.headers['cache-control']),/no-store/);
+  assert.equal(planEdit.json().version,2);
+  assert.equal(planEdit.json().scheduledAt,calendarPlan.scheduledAt);
+  assert.equal(planEdit.json().description,calendarPlan.description);
+  assert.equal(planEdit.json().brandId,brandId);
+  assert.equal(planEdit.json().campaignId,campaignId);
+  assert.equal(planEdit.json().copyAssetId,copy.json().id);
+  assert.equal(planEdit.json().itemType,'email');
+  const planRead = await app.inject({method:'GET',url:calendarPath,headers:calendarOwner});
+  assert.equal(planRead.statusCode,200,planRead.body);
+  assert.match(String(planRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(planRead.json(),planEdit.json());
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan})).statusCode,409);
   const publicationRequest = {
-    expectedVersion: 1,
+    expectedVersion: 2,
     externalPublicationConfirmed: true,
     externalReference: 'provider-post:launch-email-2026-08-15',
     idempotencyKey: 'brandforge-publication-email-0001',
@@ -474,6 +494,11 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(published.statusCode, 200, published.body);
   assert.equal(published.json().calendarItem.status, 'published');
   assert.equal(published.json().externalPublication.performedByOperatorOS, false);
+  const immutablePlan = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:{expectedVersion:3,title:'Attempt to overwrite published record'}});
+  assert.equal(immutablePlan.statusCode,409,immutablePlan.body);
+  assert.equal(immutablePlan.json().code,'BRANDFORGE_PUBLICATION_IMMUTABLE');
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:calendarOwner})).json().title,calendarPlan.title);
+
   const publishedReplay = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}/record-publication`,
@@ -567,6 +592,23 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   });
   assert.equal(offer.statusCode, 201, offer.body);
 
+  const offerPath='/v1/modules/brandforgeos/offers/'+offer.json().id;
+  const offerOwner=headers(ownerA,ownerA.currentTenantId);
+  const offerPositioning={expectedVersion:offer.json().version,name:offer.json().name,description:'Verified service benefit',priceLabel:'Starting at a quoted rate',offerType:'service',targetAudience:'Operations managers',callToAction:'Request scoped review',urgency:'Available during the review window',status:'draft'};
+  const positioned=await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning});
+  assert.equal(positioned.statusCode,200,positioned.body);
+  assert.equal(positioned.json().price_label,offerPositioning.priceLabel);
+  assert.equal(positioned.json().target_audience,offerPositioning.targetAudience);
+  assert.equal(positioned.json().call_to_action,offerPositioning.callToAction);
+  assert.equal(positioned.json().brand_id,brandId);
+  assert.equal(positioned.json().status,'draft');
+  const offerRead=await app.inject({method:'GET',url:offerPath,headers:offerOwner});
+  assert.equal(offerRead.statusCode,200,offerRead.body);assert.match(String(offerRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(offerRead.json(),positioned.json());
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:offerPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:headers(viewer,ownerA.currentTenantId),payload:offerPositioning})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:{...offerPositioning,expectedVersion:positioned.json().version,brandId:brandId}})).statusCode,400);
   const task = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/campaigns/${campaignId}/tasks`,
@@ -582,6 +624,25 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   });
   assert.equal(completedTask.statusCode, 200, completedTask.body);
   assert.equal(completedTask.json().status, 'done');
+  const taskEditUrl=`/v1/modules/brandforgeos/campaigns/${campaignId}/tasks/${task.json().id}`;
+  const taskEditInput={expectedVersion:completedTask.json().version,title:'Review launch brief',description:'Check brand approvals before copy handoff.',priority:'urgent',status:'blocked',dueAt:'2028-01-15T15:00:00.000Z'};
+  const taskEdited=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:taskEditInput});
+  assert.equal(taskEdited.statusCode,200,taskEdited.body);
+  assert.equal(taskEdited.json().description,taskEditInput.description);
+  assert.equal(taskEdited.json().priority,'urgent');
+  assert.equal(taskEdited.json().completed_at,null);
+  assert.equal(taskEdited.json().assignee_user_id,ownerA.id);
+  assert.equal(new Date(taskEdited.json().due_at).toISOString(),taskEditInput.dueAt);
+  const taskRead=await app.inject({method:'GET',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(taskRead.statusCode,200,taskRead.body);
+  assert.equal(taskRead.json().version,taskEditInput.expectedVersion+1);
+  assert.match(String(taskRead.headers['cache-control']),/no-store/);
+  const staleTask=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:taskEditInput});
+  assert.equal(staleTask.statusCode,409,staleTask.body);
+  const foreignTask=await app.inject({method:'GET',url:taskEditUrl,headers:headers(ownerB,ownerB.currentTenantId)});
+  assert.ok([403,404].includes(foreignTask.statusCode),foreignTask.body);
+  const unauthorizedTask=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:{...taskEditInput,expectedVersion:taskEdited.json().version,assigneeUserId:ownerB.id}});
+  assert.equal(unauthorizedTask.statusCode,400,unauthorizedTask.body);
   const foreignAssignee = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/campaigns/${campaignId}/tasks`,
@@ -634,6 +695,23 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   assert.equal(production.json().tasks.length, 1);
   assert.equal(production.json().comments.length, 1);
   assert.equal(production.json().landingPages.length, 1);
+  const draftCreate=await app.inject({method:'POST',url:`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages`,headers:headers(ownerA,ownerA.currentTenantId),
+    payload:{title:'Private visual draft',slug:'private-draft',status:'draft',content:{headline:'Old headline',retained:{block:'keep'}},seo:{title:'Old SEO',canonical:'retained'}}});
+  assert.equal(draftCreate.statusCode,201,draftCreate.body);const draft=draftCreate.json();
+  const draftPath=`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages/${draft.id}`,own=headers(ownerA,ownerA.currentTenantId);
+  const clean=await app.inject({method:'GET',url:draftPath,headers:own});assert.equal(clean.statusCode,200,clean.body);assert.equal(clean.headers['cache-control'],'no-store');
+  const edit={expectedVersion:draft.version,title:'New private draft',headline:'Updated headline',subheadline:'Clear value proposition',body:'Native saved copy',ctaLabel:'Learn more',seoTitle:'Updated SEO',seoDescription:'Description'};
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:headers(viewer,ownerA.currentTenantId),payload:edit})).statusCode,403);
+  assert.equal((await app.inject({method:'GET',url:draftPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:own,payload:{...edit,status:'published'}})).statusCode,400);
+  const publishedEdit=await app.inject({method:'PATCH',url:`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages/${landing.json().id}`,headers:own,payload:{...edit,expectedVersion:landing.json().version}});
+  assert.equal(publishedEdit.statusCode,409,publishedEdit.body);
+  const savedDraft=await app.inject({method:'PATCH',url:draftPath,headers:own,payload:edit});assert.equal(savedDraft.statusCode,200,savedDraft.body);
+  assert.equal(savedDraft.json().version,draft.version+1);assert.equal(savedDraft.json().status,'draft');assert.equal(savedDraft.json().published_at,null);
+  assert.equal(savedDraft.json().content.headline,edit.headline);assert.deepEqual(savedDraft.json().content.retained,{block:'keep'});assert.equal(savedDraft.json().seo.canonical,'retained');
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:own,payload:edit})).statusCode,409);
+  assert.deepEqual((await app.inject({method:'GET',url:draftPath,headers:own})).json(),savedDraft.json());
+
 
   const templates = await app.inject({
     method: 'GET',
@@ -644,6 +722,29 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   assert.ok(templates.json().templates.length >= 6);
   assert.ok(templates.json().templates.some((item: any) => item.is_premium && !item.usable));
 
+  const templatesRoot='/v1/modules/brandforgeos/templates';
+  const lockedTemplate=templates.json().templates.find((r:any)=>r.is_premium&&!r.usable);
+  assert.deepEqual(lockedTemplate.content,{});
+  assert.equal((await app.inject({method:'GET',url:templatesRoot+'/'+lockedTemplate.id,headers:own})).statusCode,403);
+  const builtIn=templates.json().templates.find((r:any)=>r.is_global&&r.usable);
+  const builtInRead=await app.inject({method:'GET',url:templatesRoot+'/'+builtIn.id,headers:own});
+  assert.equal(builtInRead.statusCode,200,builtInRead.body);
+  const customTemplate=await app.inject({method:'POST',url:templatesRoot,headers:own,payload:{name:'Reusable internal launch brief',category:'campaign',templateType:'campaign',description:'Original notes',content:{brief:'Original campaign contents',sections:['Audience','Channels'],internalRetained:{a:1}},tags:['launch']}});
+  assert.equal(customTemplate.statusCode,201,customTemplate.body);
+  const templatePath=templatesRoot+'/'+customTemplate.json().id;
+  const templateEdit={expectedVersion:customTemplate.json().version,name:'Reviewed launch brief',category:'launch',description:'Updated reusable scope',brief:'Use verified campaign claims and actual channel plan.'};
+  const revisedTemplate=await app.inject({method:'PATCH',url:templatePath+'/brief',headers:own,payload:templateEdit});
+  assert.equal(revisedTemplate.statusCode,200,revisedTemplate.body);
+  assert.deepEqual(revisedTemplate.json().content,{brief:templateEdit.brief,sections:['Audience','Channels'],internalRetained:{a:1}});
+  assert.deepEqual(revisedTemplate.json().tags,['launch']);
+  const templateRead=await app.inject({method:'GET',url:templatePath,headers:own});
+  assert.equal(templateRead.statusCode,200,templateRead.body);
+  assert.match(String(templateRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(templateRead.json(),revisedTemplate.json());
+  assert.equal((await app.inject({method:'PATCH',url:templatePath+'/brief',headers:own,payload:templateEdit})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:templatePath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:templatePath+'/brief',headers:headers(viewer,ownerA.currentTenantId),payload:templateEdit})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:templatesRoot+'/'+builtIn.id+'/brief',headers:own,payload:{...templateEdit,expectedVersion:builtIn.version}})).statusCode,409);
   const deniedIntegration = await app.inject({
     method: 'POST',
     url: '/v1/modules/brandforgeos/integrations/salesforce/connect',

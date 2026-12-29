@@ -8,12 +8,15 @@ import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
-import { OutCallRehearsal } from './VoiceRehearsal';
-import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
+import { OutCallExactCancellation } from './OutCallExactCancellation';
+import { OutCallWorkQueue } from './OutCallWorkQueue';
+import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
 import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
+type ProfileReview={tenantId:string;userId:string;profile:{id:string;name:string;message:string;voice:string;language:string;version:number;active:boolean};
+ outstanding:{id:string;status:string;scheduledAt:string}[];hasMore:boolean;linkedActiveTriggers:number;canEdit:boolean;providerContacted:false};
 type Workspace = {
   settings: Row | null;
   profiles: Row[];
@@ -36,6 +39,11 @@ const button: React.CSSProperties = {
   color: '#fff', fontWeight: 700, cursor: 'pointer',
 };
 const outCallLink = '#c4b5fd';
+const privateProfilePresets=[
+  {name:'Personal break',message:'This is your scheduled personal reminder. Take a few minutes for yourself if you need a break.'},
+  {name:'Step outside',message:'This is your personal reminder to step outside for a little fresh air when you are ready.'},
+  {name:'Time check',message:'This is your scheduled time check. Review your plans and decide what you need to do next.'}
+] as const;
 
 function outCallTabStorage():Storage|null {
   try{return window.sessionStorage;}catch{return null;}
@@ -57,7 +65,9 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [verificationOrigin,setVerificationOrigin]=useState<'requested'|'existing'|null>(null);
   const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
+  const [pendingProfile,setPendingProfile]=useState<{tenantId:string;userId:string;name:string;message:string}|null>(null);
   const [editingProfileId, setEditingProfileId] = useState('');
+  const [profileReview,setProfileReview]=useState<ProfileReview>();
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
   const [editingTriggerId, setEditingTriggerId] = useState('');
   const [runAt, setRunAt] = useState('');
@@ -71,6 +81,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const pendingOwnerKey=useRef<string|null>(null);
   const [scheduleStorageBlocked,setScheduleStorageBlocked]=useState(false);
   const [scheduleUnresolved, setScheduleUnresolved] = useState(false);
+  const [acceptedCallback,setAcceptedCallback]=useState<{id:string;tenantId:string;userId:string;scheduledAt:string;status:string}>();
   const [olderCalls, setOlderCalls] = useState<Row[]>([]);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -83,16 +94,18 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       const next = await moduleShellApi.outcall.workspace() as Workspace;
       if(!requestedTenant||getActiveTenantId()!==requestedTenant||(next.settings&&next.settings.tenantId!==requestedTenant))
         throw new Error('Organization changed. Reopen OutCall in the correct workspace.');
-      if (recordId && !next.calls.some(call => call.id === recordId)) {
-        const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
-        setOlderCalls([record.call]);
-      }
       latestSettings.current=next.settings;
       const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
       if(ownerKey!==pendingOwnerKey.current){
-        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;
+        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});setPendingProfile(null);
+        setOlderCalls([]);setOlderHasMore(null);setUncheckedCancellation(null);confirmedCancellations.current.clear();
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
+      }
+      if (recordId && !next.calls.some(call => call.id === recordId)) {
+        const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
+        if(getActiveTenantId()!==requestedTenant||pendingOwnerKey.current!==ownerKey||record.call?.id!==recordId)throw Error('Exact call ownership changed. Reopen the workspace.');
+        setOlderCalls([record.call]);
       }
       if(ownerKey){
         const saved=readPendingOutCall(outCallTabStorage(),ownerKey);
@@ -175,12 +188,16 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     setVerificationCode('');setError('');setNotice('');
   }
   const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
+  const confirmed=acceptedCallback&&acceptedCallback.tenantId===getActiveTenantId()&&acceptedCallback.tenantId===workspace.settings?.tenantId&&acceptedCallback.userId===workspace.settings?.userId?acceptedCallback:undefined;
+  const guidedSchedule=view==='overview'&&canWrite&&(completedChecks===4||scheduleUnresolved||!!confirmed);
+  const scheduleForm=guidedSchedule||['schedules','reminders'].includes(view);
+  const selectedProfile=workspace.profiles.find(row=>row.id===scheduleProfile);
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
     : !providerReady ? (hasProfile ? { href: '#outcall-readiness', label: 'See what is blocking calling' } : prepareProfile)
       : !verified ? { href: hrefFor('/verification'), label: 'Verify my mobile' }
         : !hasProfile ? prepareProfile
-          : { href: hrefFor('/schedules'), label: 'Open verified-self call setup' };
+          : { href: guidedSchedule?'#outcall-schedule':hrefFor('/schedules'), label: 'Open verified-self call setup' };
   const calls = [...workspace.calls, ...olderCalls.filter(row => !workspace.calls.some(current => current.id === row.id))];
   const selectedCall = calls.find(item => item.id === recordId) ?? null;
 
@@ -193,11 +210,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
   async function cancelOrCheck(row: Row, checkOnly: boolean) {
     if (!canWrite || busy || (checkOnly ? uncheckedCancellation !== row.id : uncheckedCancellation !== null)) return;
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current;
+    if(!tenant||!owner)return;
+    const current=()=>getActiveTenantId()===tenant&&pendingOwnerKey.current===owner;
     setBusy(`cancel-${row.id}`); setError(''); setNotice('');
     try {
       const result = (checkOnly
         ? await moduleShellApi.outcall.callRecord(row.id)
         : await moduleShellApi.outcall.cancel(row.id)) as { call?: Row } | null;
+      if(!current())return;
       const call = result?.call;
       if (!call || call.id !== row.id || !['scheduled', 'processing', 'completed', 'failed', 'canceled'].includes(call.status) || (call.status === 'canceled' && !Number.isFinite(Date.parse(call.canceledAt))) || (!checkOnly && call.status !== 'canceled')) {
         throw new Error('The exact call status could not be verified.');
@@ -208,6 +229,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         : call.status === 'scheduled' ? 'This call is still scheduled. You can choose Cancel call again.'
           : `This call was not canceled. Current status: ${callStatus(call)}.`);
     } catch {
+      if(!current())return;
       setUncheckedCancellation(row.id);
       setNotice(checkOnly ? 'The exact call status could not be verified.' : 'Cancellation not confirmed. Check the call before taking another action.');
     } finally {
@@ -218,12 +240,78 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   async function loadOlderCalls() {
     if (loadingOlder || !calls.length) return;
     setLoadingOlder(true);
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current;
     try {
       const page = await moduleShellApi.outcall.callsPage(String(calls.at(-1)!.id)) as { calls: Row[]; hasMore: boolean };
+      if(getActiveTenantId()!==tenant||pendingOwnerKey.current!==owner)return;
       setOlderCalls(previous => [...previous, ...page.calls.filter(row => !previous.some(current => current.id === row.id))]);
       setOlderHasMore(page.hasMore);
     } catch (e) { setError(errorMessage(e)); }
     finally { setLoadingOlder(false); }
+  }
+
+  async function readProfileReview(id:string){
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current,identity=latestSettings.current?.userId;
+    if(!tenant||!owner||typeof identity!=='string')throw Error('Reopen OutCall in the verified owner workspace.');
+    const data=await moduleShellApi.outcall.profileEditReview(id) as ProfileReview;
+    if(getActiveTenantId()!==tenant||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==identity||data.tenantId!==tenant||data.userId!==identity||
+      data.providerContacted!==false||data.profile?.id!==id||!Number.isSafeInteger(data.profile.version)||data.profile.version<1||
+      typeof data.profile.name!=='string'||typeof data.profile.message!=='string'||typeof data.profile.voice!=='string'||typeof data.profile.language!=='string'||
+      !Array.isArray(data.outstanding)||data.outstanding.length>20||data.outstanding.some(r=>!r.id||!Number.isFinite(Date.parse(r.scheduledAt)))||
+      typeof data.hasMore!=='boolean'||!Number.isSafeInteger(data.linkedActiveTriggers)||data.linkedActiveTriggers<0||typeof data.canEdit!=='boolean'||
+      data.canEdit&&(data.outstanding.length>0||data.hasMore||!data.profile.active))
+      throw Error('The exact owner-bound profile review could not be verified.');
+    return data;
+  }
+  async function enterProfileEdit(row:Row){
+    await run('profile-review',async()=>{
+      const data=await readProfileReview(String(row.id));setProfileReview(data);setEditingProfileId(data.profile.id);
+      setProfile({name:data.profile.name,message:data.profile.message});
+    },'Current profile reviewed. No call or trigger was changed.');
+  }
+  async function recoverNewProfile(draft:{tenantId:string;userId:string;name:string;message:string}){
+    const owner=pendingOwnerKey.current;
+    const fresh=await moduleShellApi.outcall.workspace() as Workspace;
+    if(!owner||getActiveTenantId()!==draft.tenantId||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==draft.userId||fresh.settings?.tenantId!==draft.tenantId||fresh.settings?.userId!==draft.userId)throw Error('Reopen the correct owner workspace before checking this draft.');
+    const matches=fresh.profiles.filter(p=>p.tenantId===draft.tenantId&&p.userId===draft.userId&&p.name===draft.name&&p.message===draft.message&&p.version===1&&p.active===true&&typeof p.id==='string');
+    if(matches.length!==1)throw Error('Exact saved profile not yet confirmed. No new profile or call was requested by this check.');
+    const current=await readProfileReview(matches[0].id);
+    if(current.profile.name!==draft.name||current.profile.message!==draft.message||current.profile.version!==1||!current.profile.active)throw Error('The current profile no longer matches this draft.');
+    setPendingProfile(null);setProfile({name:'',message:''});setEditingProfileId('');
+  }
+  async function saveNewProfile(){
+    const tenantId=getActiveTenantId(),userId=latestSettings.current?.userId,owner=pendingOwnerKey.current;
+    if(!tenantId||typeof userId!=='string'||!owner||pendingProfile)throw Error('Review the current owner workspace before creating a profile.');
+    const draft={tenantId,userId,name:profile.name.trim(),message:profile.message.trim()};
+    if(!draft.name||draft.name.length>120||!draft.message||draft.message.length>800)throw Error('Enter a valid private profile name and message.');
+    if(workspace?.profiles.some(p=>String(p.name).toLowerCase()===draft.name.toLowerCase()))throw Error('That profile name already exists. Review that existing profile rather than creating another.');
+    try{
+      const result=await moduleShellApi.outcall.createProfile({name:draft.name,message:draft.message}) as {profile:Row};
+      const saved=result.profile;
+      if(getActiveTenantId()!==tenantId||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==userId||!saved||saved.tenantId!==tenantId||saved.userId!==userId||typeof saved.id!=='string'||saved.name!==draft.name||saved.message!==draft.message||saved.version!==1||saved.active!==true)throw Error('Exact saved private profile could not be confirmed.');
+      setProfile({name:'',message:''});setEditingProfileId('');
+    }catch(e){
+      if(getActiveTenantId()===tenantId&&pendingOwnerKey.current===owner&&latestSettings.current?.userId===userId){setPendingProfile(draft);throw Error(errorMessage(e)+' Check the exact saved profile before another creation; no call was requested.');}
+      throw e;
+    }
+  }
+
+  async function saveReviewedProfile(){
+    const existing=profileReview,draft={name:profile.name.trim(),message:profile.message.trim()};
+    if(!editingProfileId||!existing?.canEdit||existing.profile.id!==editingProfileId)throw Error('Review the exact available profile before saving.');
+    const input={...draft,voice:existing.profile.voice,language:existing.profile.language,expectedVersion:existing.profile.version};
+    const matches=(p:ProfileReview['profile'])=>p.id===editingProfileId&&p.version===input.expectedVersion+1&&p.name===draft.name&&p.message===draft.message&&p.voice===input.voice&&p.language===input.language;
+    try{
+      const result=await moduleShellApi.outcall.updateProfile(editingProfileId,input) as {tenantId:string;userId:string;profile:ProfileReview['profile']};
+      if(getActiveTenantId()!==existing.tenantId||latestSettings.current?.userId!==existing.userId||result.tenantId!==existing.tenantId||result.userId!==existing.userId||!matches(result.profile))
+        throw Error('Exact saved profile could not be confirmed.');
+    }catch(e){
+      // Never automatically repeat an uncertain edit: read the exact current profile.
+      const current=await readProfileReview(editingProfileId);
+      setProfileReview(current);
+      if(!matches(current.profile)){setProfile({name:current.profile.name,message:current.profile.message});throw Error(errorMessage(e)+' The current profile was refreshed; review it before saving again.');}
+    }
+    setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});
   }
 
   async function exportData() {
@@ -287,8 +375,6 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {providerReady && workspace.provider.name === 'twilio' && <p style={{ color: semantic.textMuted, marginBottom: 0 }}>The configured resource policy permits requests, but this screen has not tested Twilio authentication or delivery. If a verification or callback fails, review the provider connection with support before retrying.</p>}
       </section>
 
-      {view === 'overview' && <OutCallRehearsal nextAction={nextAction} canWrite={canWrite} />}
-
       {view === 'overview' && <details className={styles.moreSteps}>
         <summary>All callback setup pages</summary>
         <nav className={styles.nextSteps} aria-label="Prepare your callback">
@@ -298,8 +384,11 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         </nav>
       </details>}
 
-      {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
-
+      {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+        <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
+      {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load} canWrite={canWrite}/>}
+      {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Verified mobile</h2>
@@ -352,24 +441,38 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {view === 'contacts' && <section id="outcall-profiles" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Rescue profile</h2>
           <p style={{ color: semantic.textMuted }}>OutCall has no arbitrary contact address book. Every profile can call only your independently verified mobile number.</p>
-          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite} />
-          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite} />
-          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy}
+          {profileReview&&editingProfileId===profileReview.profile.id&&<section aria-label="Reviewed saved profile" style={{...cardStyle,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
+            <strong>Editing current profile: {profileReview.profile.name} / version {profileReview.profile.version}</strong>
+            <p>{profileReview.linkedActiveTriggers} active private triggers use this profile. Future triggers use the currently saved message; no phrase or message is sent here.</p>
+            {profileReview.outstanding.length>0&&<><p>Outstanding requests must be checked or canceled before changing this profile. {profileReview.hasMore?'Showing first 20.':''}</p>
+              {profileReview.outstanding.map(row=><Link key={row.id} href={hrefFor('/calls/'+encodeURIComponent(row.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>{row.status} / {new Date(row.scheduledAt).toLocaleString()} / Open request {row.id.slice(-8)}</Link>)}</>}
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy}
+             onClick={()=>void enterProfileEdit({id:editingProfileId})}>Refresh current profile review</button>
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy}
+             onClick={()=>{setEditingProfileId('');setProfileReview(undefined);setProfile({name:'',message:''});}}>Stop editing profile</button>
+          </section>}
+          {!editingProfileId&&!pendingProfile&&<section aria-label="Private callback profile starter choices" style={{...cardStyle,display:'grid',gap:space.sm,minWidth:0}}>
+            <strong>Prepare a neutral personal reminder</strong><p>Choose wording for your own verified mobile, then review or edit it before saving. No call, schedule, or trigger is created.</p>
+            <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}>{privateProfilePresets.map(item=><button type="button" key={item.name} style={{...button,minHeight:44,whiteSpace:'normal',background:semantic.bg,color:semantic.text,border:'1px solid '+semantic.border}} disabled={!canWrite||!!busy||!!profile.name.trim()||!!profile.message.trim()} onClick={()=>setProfile({name:item.name,message:item.message})}>Use {item.name.toLowerCase()}</button>)}</div>
+            {(profile.name||profile.message)&&<small>Finish or clear this unsaved draft before choosing another.</small>}
+            {(profile.name||profile.message)&&<button type="button" style={{...button,background:semantic.bg,color:semantic.text}} disabled={!!busy} onClick={()=>setProfile({name:'',message:''})}>Clear unsaved profile draft</button>}
+          </section>}
+          {pendingProfile&&<section aria-label="Unconfirmed private profile" style={{...cardStyle,minWidth:0}}><p>The exact saved profile is not confirmed. Recheck the saved record without creating another or requesting a call.</p><button type="button" style={{...button,minHeight:44}} disabled={!!busy||!canWrite} onClick={()=>run('profile-recheck',()=>recoverNewProfile(pendingProfile),'Exact saved private profile confirmed. No call or trigger changed.')}>Check exact saved profile</button><button type="button" style={{...button,background:semantic.bg,color:semantic.text}} disabled={!!busy} onClick={()=>{setPendingProfile(null);setProfile({name:'',message:''});}}>Close unconfirmed draft</button></section>}
+          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite||!!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit} />
+          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite||!!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit} />
+          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy||!!pendingProfile||!!editingProfileId&&!profileReview?.canEdit||!profile.name.trim()||!profile.message.trim()}
             onClick={() => run('profile', async () => {
-              if (editingProfileId) await moduleShellApi.outcall.updateProfile(editingProfileId, profile);
-              else await moduleShellApi.outcall.createProfile(profile);
+              if (editingProfileId){await saveReviewedProfile();return;}
+              else await saveNewProfile();
               setEditingProfileId('');
               setProfile({ name: '', message: '' });
             }, editingProfileId ? 'Rescue profile updated.' : 'Rescue profile created.')}>
             <Plus size={16} /> {editingProfileId ? 'Save profile' : 'Create profile'}
           </button>
           <ActionList rows={workspace.profiles} empty="No rescue profiles yet." render={row => `${row.name} · ${row.language}`}
-            secondaryActionLabel="Edit profile" onSecondaryAction={row => {
-              setEditingProfileId(String(row.id));
-              setProfile({ name: String(row.name ?? ''), message: String(row.message ?? '') });
-            }}
-            secondaryActionEnabled={canWrite}
-            actionLabel="Remove profile" actionEnabled={canWrite} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
+            secondaryActionLabel="Edit profile" onSecondaryAction={row => void enterProfileEdit(row)}
+            secondaryActionEnabled={canWrite&&!busy&&!pendingProfile}
+            actionLabel="Remove profile" actionEnabled={canWrite&&!busy&&!pendingProfile} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
         </section>}
 
         {view === 'campaigns' && <section id="outcall-triggers" tabIndex={-1} style={cardStyle}>
@@ -400,15 +503,22 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             actionLabel="Remove trigger" actionEnabled={canWrite} onAction={row => run(`trigger-${row.id}`, () => moduleShellApi.outcall.deleteTrigger(row.id), 'Private trigger removed.')} />
         </section>}
 
-        {['schedules', 'calls', 'reminders', 'history'].includes(view) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
+        {(scheduleForm||['calls','history'].includes(view)) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
-          {['schedules', 'reminders'].includes(view) && <>
+          {scheduleForm && <>
+          {confirmed&&<section aria-label="Confirmed callback request" style={{...cardStyle,marginBottom:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere'}}>
+            <strong>Existing callback request accepted</strong>
+            <p style={{margin:0}}>Scheduled for {new Date(confirmed.scheduledAt).toLocaleString()}. This is a saved request, not confirmation of telephone delivery.</p>
+            <Link href={hrefFor('/calls/'+encodeURIComponent(confirmed.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>Open accepted callback and check outcome</Link>
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy||scheduleUnresolved} onClick={()=>{setAcceptedCallback(undefined);setRunAt('');setQuickRunAt(null);setNotice('');}}>Prepare a separate callback</button>
+          </section>}
+          {!confirmed&&verified&&selectedProfile&&<div style={{...cardStyle,marginBottom:space.sm,overflowWrap:'anywhere'}} aria-label="Current callback selection"><strong>Current selection</strong><p style={{margin:0}}>{workspace.settings?.phoneMasked} / {String(selectedProfile.name??'Named profile')}</p><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small></div>}
           {scheduleStorageBlocked&&<p role="status">Callback recovery storage is unavailable or inconsistent. No new callback will be requested until this is resolved.</p>}
           {scheduleUnresolved&&pendingSchedule.current&&<p role="status">Original request: {pendingSchedule.current.basis.phoneMasked} · {pendingSchedule.current.request.runAt?new Date(pendingSchedule.current.request.runAt).toLocaleString():'as soon as accepted'}. Check its record before changing the request.</p>}
           {verified&&<p>Verified callback destination: {workspace.settings?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
           <label>Rescue profile for callback<select aria-label="Rescue profile for callback" style={{...input,marginBottom:10}} value={scheduleProfile}
-            disabled={!canWrite||!!busy||scheduleUnresolved} onChange={event=>setScheduleProfile(event.target.value)}>
+            disabled={!canWrite||!!busy||scheduleUnresolved||!!confirmed} onChange={event=>setScheduleProfile(event.target.value)}>
             <option value="">Choose a rescue profile</option>
             {scheduleProfile&&!scheduleProfileValid&&<option value={scheduleProfile} disabled>Previously selected profile unavailable</option>}
             {workspace.profiles.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
@@ -428,6 +538,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                   setScheduleStorageBlocked(true);
                   throw new Error('Original callback exists, but the local recovery marker could not be cleared. No additional call was requested.');
                 }
+                const acceptedRecord=(receipt as {call:{id:string;scheduledAt:string;status:string}}).call;
+                setAcceptedCallback({id:acceptedRecord.id,scheduledAt:acceptedRecord.scheduledAt,status:acceptedRecord.status,tenantId:original.basis.tenantId,userId:original.basis.userId});
                 pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
                 setNotice('Original callback request confirmed. No additional call was requested; check delivery history for its current status.');
                 await load();
@@ -437,18 +549,19 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             }}><Clock3 size={16}/>Check original callback</button>}
           {scheduleUnresolved&&!originalScopeValid&&<p role="status">The original verified account or mobile changed. Do not make a replacement callback request until the original is checked.</p>}
           {scheduleProfile&&!scheduleProfileValid&&<p role="status">The selected profile is no longer available. {scheduleUnresolved?'Only the same uncertain request may be retried.':'Choose another profile before requesting a call.'}</p>}
-          <fieldset className={styles.timeChoices} disabled={!canWrite||scheduleUnresolved||!!busy}>
+          <fieldset className={styles.timeChoices} disabled={!canWrite||scheduleUnresolved||!!busy||!!confirmed}>
             <legend>When to call</legend>
             <div className={styles.quickTimes} aria-label="Quick callback time choices">
               <button type="button" aria-pressed={!runAt} onClick={()=>{setRunAt('');setQuickRunAt(null);}}>Now</button>
               {[5,10,15,30].map(minutes=><button key={minutes} type="button" onClick={()=>{const draft=callbackQuickMinute(minutes);setRunAt(draft.local);setQuickRunAt(draft.iso);}}>In {minutes} min</button>)}
             </div>
             <label>Or choose a date and time<input type="datetime-local" aria-describedby="outcall-time-preview" style={input} value={runAt} onChange={event=>{setRunAt(event.target.value);setQuickRunAt(null);}} /></label>
-            <p id="outcall-time-preview" aria-live="polite">{timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
+            <p id="outcall-time-preview" aria-live="polite">{confirmed?'The accepted callback is shown above. Prepare a separate request to change these choices.':timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
           </fieldset>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
+            disabled={!!confirmed||!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
+              if(confirmed)throw new Error('Open the accepted callback or explicitly prepare a separate request.');
               const retry = pendingSchedule.current !== null;
               if(!retry&&(!scheduleProfileValid||!callbackScope))throw new Error('Choose the exact rescue profile and verified mobile before requesting a call.');
               const draft=callbackTimeDraft(runAt,quickRunAt);
@@ -466,12 +579,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                 throw new Error('Could not preserve the exact callback request in this tab. No new call was requested.');
               }
               pendingSchedule.current=original;setScheduleUnresolved(true);setScheduleStorageBlocked(false);
+              let acceptedRecord:{id:string;scheduledAt:string;status:string};
               try {
                 const receipt=await moduleShellApi.outcall.schedule({...original.request,expectedPhoneMasked:original.basis.phoneMasked,
                   expectedPhoneVerifiedAt:new Date(original.basis.phoneVerifiedAt).toISOString()});
                 if(pendingSchedule.current!==original||!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId())||
                   !exactOutCallScheduleReceipt(original.basis,original.request,receipt))
                   throw new Error('The exact callback receipt could not be confirmed. Retry the same call request; do not create another.');
+                const c=(receipt as {call:{id:string;scheduledAt:string;status:string}}).call;
+                acceptedRecord={id:c.id,scheduledAt:c.scheduledAt,status:c.status};
               } catch (failure) {
                 const status = (failure as { status?: number }).status;
                 // An initial, definitive rejection permits correcting the
@@ -488,19 +604,25 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                 setScheduleStorageBlocked(true);
                 throw new Error('The original callback was accepted, but the recovery marker could not be cleared. Check the original record before requesting another.');
               }
+              setAcceptedCallback({...acceptedRecord,tenantId:original.basis.tenantId,userId:original.basis.userId});
               pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
             }, 'Durable call request scheduled.')}>
-            {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
+            {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {confirmed?'Callback request accepted':scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}
-          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it.</small></article>}
-          <ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
+          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small></article>}
+          {selectedCall&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+            <OutCallExactCancellation key={workspace.settings.userId+':'+selectedCall.id} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId}
+              id={String(selectedCall.id)} canWrite={canWrite} profileName={workspace.profiles.find(p=>p.id===selectedCall.profileId)?.name}
+              onConfirmed={call=>{reflectCallStatus(call);void load();}}/>}
+          {recordId&&<Link href={hrefFor('/calls')} style={{color:outCallLink}}>Back to all callback requests</Link>}
+          {view!=='overview'&&!recordId&&<ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}
             actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled' && row.id !== uncheckedCancellation}
             actionEnabled={canWrite && !busy && uncheckedCancellation === null}
             onAction={row => void cancelOrCheck(row, false)}
-            extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />
-          {uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
-          {(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
+            extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />}
+          {view!=='overview'&&!recordId&&uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
+          {view!=='overview'&&!recordId&&(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
         </section>}
       </div>
 
@@ -533,7 +655,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 function callStatus(call: Row): string {
   return call.failureCode === 'OUTCALL_PROVIDER_OUTCOME_UNKNOWN'
     ? 'Outcome unconfirmed — do not place a replacement call; contact support'
-    : String(call.providerStatus || call.status).replaceAll('_', ' ');
+    : call.provider==='test'&&call.status==='completed'?'Test completed (no real phone call)':String(call.providerStatus || call.status).replaceAll('_', ' ');
 }
 
 function Status({ ok, text }: { ok: boolean; text: string }) {

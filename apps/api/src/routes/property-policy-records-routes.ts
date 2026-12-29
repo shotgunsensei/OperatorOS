@@ -24,6 +24,8 @@ const batch=z.object({documents:z.array(z.object({documentId:uuid,revision,diges
   officerId:uuid,purpose:z.string().trim().min(10).max(600)}).strict();
 const move=z.object({expectedVersion:revision,state:z.enum(['working','closed','withdrawn']),note:z.string().trim().min(5).max(600),
   responseRef:reference.nullable()}).strict();
+const transfer=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),officerId:uuid,
+  reason:z.string().trim().min(8).max(600),closedEventId:uuid.optional(),transferConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&!auth.tenantContext.viaPlatformRole&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -73,6 +75,40 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return await service.preparationReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/requests/:requestId/recall-receipt',read,async(request,reply)=>{
+    try{const {expectedVersion}=receiptQuery.parse(request.query);
+      return await service.preparedRecallReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId/recalls/:eventId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const input=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid,
+        reason:z.string().trim().min(8).max(600),recallConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.recallPrepared(actor(request),requestId,eventId,input);
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
+  app.put(base+'/requests/:requestId/replace-source/:eventId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params),result=await service.replaceRequestSource(actor(request),requestId,eventId,replacement.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/requests/:requestId/replace-source/:eventId/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);return (await service.recoverRequestSource(actor(request),requestId,eventId,replacement.parse(request.body))).receipt;}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId/transfers/:eventId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const result=await service.transferRequest(actor(request),requestId,eventId,transfer.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/requests/:requestId/transfers/:eventId/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      return (await service.recoverTransfer(actor(request),requestId,eventId,transfer.parse(request.body))).receipt;}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/request-batches/:batchId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params);
       const result=await service.openBatch(actor(request),batchId,batch.parse(request.body));
@@ -84,6 +120,24 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       empty.parse(request.query);const result=await service.open(actor(request),requestPath.parse(request.params).requestId,open.parse(request.body));
       return reply.code(result.created?201:200).send(result.request);
     }catch(error){return sendError(reply,request,error);}
+  });
+  const startCohort=z.object({entries:z.array(z.object({requestId:uuid,eventId:uuid,expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),note:z.string().trim().min(5).max(600)}).strict()).min(2).max(5),eachSourceReviewed:z.literal(true)}).strict();
+  app.put(base+'/preparation-start-cohort',{...write,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);const p=startCohort.parse(request.body);const result=await service.startPreparationCohort(actor(request),p.entries);return reply.code(result.created?201:200).send({receipts:result.receipts});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/preparation-start-cohort/recover',{...read,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);const p=startCohort.parse(request.body);return {receipts:(await service.startPreparationCohort(actor(request),p.entries,true)).receipts};}
+    catch(error){return sendError(reply,request,error);}
+  });
+  const closeCohort=z.object({entries:z.array(z.object({requestId:uuid,eventId:uuid,expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),note:z.string().trim().min(5).max(600),responseRef:reference}).strict()).min(2).max(5),eachPreparationConfirmed:z.literal(true)}).strict();
+  app.put(base+'/preparation-closure-cohort',{...write,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);const p=closeCohort.parse(request.body);const result=await service.closePreparationCohort(actor(request),p.entries);return reply.code(result.created?201:200).send({receipts:result.receipts});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/preparation-closure-cohort/recover',{...read,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);const p=closeCohort.parse(request.body);return {receipts:(await service.closePreparationCohort(actor(request),p.entries,true)).receipts};}
+    catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/requests/:requestId/events/:eventId',write,async(request,reply)=>{
     try{

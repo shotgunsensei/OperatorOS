@@ -55,6 +55,16 @@ const camel = (row: unknown) =>
       .map(([key, value]) => [camelKey(key), value]),
   );
 const list = (rows: unknown[]) => rows.map(camel);
+// The general read/export projection deliberately removes the tenant column.
+// Only these authenticated create-command receipts must carry the actual
+// stored tenant binding so the client can reject a stale/mis-scoped response.
+function privateJobMutationReceipt(row:unknown,request:FastifyRequest,jobId:string){
+  const stored=row as Row|undefined;
+  if(!stored||stored.tenant_id!==tenant(request)||stored.created_by_user_id!==actor(request)||stored.case_id!==jobId)
+    throw new InputError('The exact private job mutation receipt could not be verified.','SNAPPROOF_MUTATION_RECEIPT_UNVERIFIED',409);
+  return {...camel(stored),tenantId:stored.tenant_id};
+}
+
 
 function body(request: FastifyRequest): Row {
   if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body))
@@ -623,6 +633,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
   app.get(`${base}/jobs/:id`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const jobId = identifier(request);
       const jobRow = await job(tenant(request), jobId);
@@ -630,7 +641,9 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         return reply.code(404).send({ error: 'Job not found', code: 'SNAPPROOF_JOB_NOT_FOUND' });
       const [findings, notes, parts, labor, files, reports] = await Promise.all([
         db.execute(
-          sql`SELECT * FROM snapproof_findings WHERE tenant_id=${tenant(request)} AND case_id=${jobId} AND deleted_at IS NULL ORDER BY sort_order,created_at`,
+          sql`SELECT f.*,r.payload->'findingResolution' AS resolution_evidence FROM snapproof_findings f LEFT JOIN LATERAL (
+            SELECT c.payload FROM snapproof_custody_events c WHERE c.tenant_id=f.tenant_id AND c.case_id=f.case_id AND c.event_type='case_updated' AND c.payload->'findingResolution'->>'findingId'=f.id
+            ORDER BY c.sequence_number DESC LIMIT 1) r ON f.status='resolved' WHERE f.tenant_id=${tenant(request)} AND f.case_id=${jobId} AND f.deleted_at IS NULL ORDER BY f.sort_order,f.created_at`,
         ),
         db.execute(
           sql`SELECT * FROM snapproof_comments WHERE tenant_id=${tenant(request)} AND case_id=${jobId} ORDER BY created_at`,
@@ -661,6 +674,56 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       return fail(reply, error);
     }
   });
+  type GuideReviewTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+  const evidenceReviewLimit=500;
+  async function guideReadiness(tx:GuideReviewTx,t:string,jobId:string,moduleId:string){
+    const parent=await tx.execute(sql`SELECT * FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`),j=parent.rows[0] as Row|undefined;
+    if(!j)throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+    const context=j.source_context??{},raw=Array.isArray(context.templateSections)?context.templateSections:[],templateVersion=Number(context.templateVersion??1);
+    const valid=typeof j.template_id==='string'&&Number.isSafeInteger(templateVersion)&&templateVersion>=1&&raw.length>=1&&raw.length<=40&&raw.every((x:Row)=>x&&typeof x.key==='string'&&/^[a-z0-9_-]+$/i.test(x.key)&&typeof x.label==='string'&&x.label.trim()&&typeof x.guidance==='string'&&x.guidance.trim())&&new Set(raw.map((x:Row)=>x.key)).size===raw.length;
+    if(!valid)throw new InputError('This job has no exact reviewable attached capture guide.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
+    const read=await tx.execute(sql`SELECT e.id,e.version,e.status,e.attachment_sha256,e.privacy_metadata,a.id AS attachment_id,a.version AS attachment_version,a.sha256,a.scan_status,a.deleted_at AS attachment_deleted_at,a.blob_purged_at,a.module_id,a.object_type,a.object_id
+      FROM snapproof_evidence_items e JOIN shared_attachments a ON a.tenant_id=e.tenant_id AND a.id=e.attachment_id
+      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.deleted_at IS NULL ORDER BY e.id LIMIT ${evidenceReviewLimit+1} FOR SHARE OF e,a`);
+    if(read.rows.length>evidenceReviewLimit)throw new InputError('Too many captured files for this bounded review. Inspect the job evidence individually.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
+    const rows=read.rows as Row[];
+    const steps=raw.map((step:Row)=>{
+      const digest=sha256Json([step.key,step.label,step.guidance]),linked=rows.filter(f=>{const p=f.privacy_metadata?.captureGuide;return p?.templateId===j.template_id&&p.templateVersion===templateVersion&&p.stepKey===step.key&&p.stepDigest===digest;});
+      const clean=linked.filter(f=>f.scan_status==='clean'&&!f.attachment_deleted_at&&!f.blob_purged_at&&f.module_id===moduleId&&f.object_type==='snapproof_evidence'&&f.object_id===jobId&&f.sha256===f.attachment_sha256&&['captured','in_review','verified'].includes(f.status));
+      return {stepKey:step.key,label:step.label,cleanCount:clean.length,otherCount:linked.length-clean.length};
+    });
+    const fingerprint=sha256Json([jobId,j.version,j.status,j.job_status,j.template_id,templateVersion,raw,rows.map(f=>[f.id,f.version,f.status,f.attachment_sha256,f.attachment_id,f.attachment_version,f.sha256,f.scan_status,f.attachment_deleted_at?.toString()??null,f.blob_purged_at?.toString()??null,f.module_id,f.object_type,f.object_id,f.privacy_metadata?.captureGuide??null])]);
+    const receiptRows=await tx.execute(sql`SELECT id,actor_user_id,payload FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND event_type='case_updated' AND payload ? 'guideCompletion' ORDER BY sequence_number DESC LIMIT 1`);
+    const receipt=receiptRows.rows[0] as Row|undefined;
+    return {job:j,receipt,view:{jobId,version:Number(j.version),jobStatus:j.job_status,proofStatus:j.status,templateId:j.template_id,templateVersion,templateName:typeof context.templateName==='string'?context.templateName:'Attached capture guide',steps,missing:steps.filter((x:Row)=>x.cleanCount===0).length,reviewDigest:fingerprint,canComplete:j.job_status==='in_progress'&&['draft','collecting'].includes(j.status)&&steps.every((x:Row)=>x.cleanCount>0)}};
+  }
+  app.get(`${base}/jobs/:id/guide-readiness`,{preHandler:adminGuards},async(request,reply)=>{
+    try{reply.header('Cache-Control','private, no-store');const id=identifier(request),mid=await snapModuleId();return await db.transaction(async tx=>(await guideReadiness(tx,tenant(request),id,mid)).view);}
+    catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/jobs/:id/guide-readiness`,{preHandler:adminGuards},async(request,reply)=>{
+    try{
+      reply.header('Cache-Control','private, no-store');
+      const input=body(request),id=identifier(request),mid=await snapModuleId(),t=tenant(request),a=actor(request);
+      if(input.confirmed!==true||typeof input.expectedVersion!=='number'||input.expectedActorId!==a||input.expectedTenantId!==t)throw new InputError('Confirm actual field work with the exact current account and guide.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+      const expectedVersion=integer(input.expectedVersion,'expectedVersion',1,2147483646),reviewDigest=text(input.reviewDigest,'reviewDigest',64,true)!,commandId=text(input.commandId,'commandId',36,true)!;
+      if(!/^[a-f0-9]{64}$/.test(reviewDigest)||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(commandId))throw new InputError('Invalid reviewed guide command');
+      return await db.transaction(async tx=>{
+        const c=await guideReadiness(tx,t,id,mid),old=c.receipt?.payload?.guideCompletion;
+        if(old?.commandId===commandId){
+          if(c.receipt?.actor_user_id!==a||old.reviewDigest!==reviewDigest||old.expectedVersion!==expectedVersion||old.completedVersion!==expectedVersion+1)throw new InputError('Exact completion command changed.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+          return {jobId:id,receiptId:c.receipt.id,...old,currentStatus:c.job.job_status};
+        }
+        if(c.job.version!==expectedVersion||c.view.reviewDigest!==reviewDigest||!c.view.canComplete)throw new InputError('Current job or linked evidence changed; review again before marking field work complete.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+        const updated=await tx.execute(sql`UPDATE snapproof_cases SET job_status='completed',completed_at=COALESCE(completed_at,NOW()),version=version+1,updated_at=NOW() WHERE tenant_id=${t} AND id=${id} AND version=${expectedVersion} AND job_status='in_progress' AND status IN ('draft','collecting') AND deleted_at IS NULL RETURNING version`);
+        if(!updated.rows[0])throw new InputError('Current field job changed.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+        const completion={commandId,expectedVersion,reviewDigest,completedVersion:expectedVersion+1};
+        const receipt=await appendCustody({tenantId:t,caseId:id,actorUserId:a,eventType:'case_updated',payload:{fields:['job_status','completed_at'],guideCompletion:completion,proofStatusUnchanged:c.job.status}},tx);
+        return {jobId:id,receiptId:receipt.id,...completion,currentStatus:'completed'};
+      });
+    }catch(error){return fail(reply,error);}
+  });
+
   app.patch(`${base}/jobs/:id`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = body(request);
@@ -690,36 +753,72 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
 
+  async function reviewedFindingEvidence(tx:GuideReviewTx,t:string,jobId:string,evidenceId:string,expectedVersion:number|undefined,expectedHash:string|null,moduleId:string){
+    const result=await tx.execute(sql`SELECT e.id,e.version,e.attachment_sha256,e.status,a.scan_status,a.sha256,a.deleted_at,a.blob_purged_at,a.module_id,a.object_type,a.object_id
+      FROM snapproof_evidence_items e JOIN shared_attachments a ON a.tenant_id=e.tenant_id AND a.id=e.attachment_id
+      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.id=${evidenceId} AND e.deleted_at IS NULL LIMIT 1 FOR SHARE OF e,a`);
+    const e=result.rows[0] as Row|undefined;
+    if(!e||e.module_id!==moduleId||e.object_type!=='snapproof_evidence'||e.object_id!==jobId||e.deleted_at||e.blob_purged_at||e.sha256!==e.attachment_sha256||expectedVersion!==undefined&&(e.version!==expectedVersion||e.attachment_sha256!==expectedHash||e.scan_status!=='clean'||!['captured','in_review','verified'].includes(e.status)))
+      throw new InputError('Exact same-job evidence changed or is not clean-scanned. Review the current captured file.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+    return {evidenceId:e.id,evidenceVersion:e.version,sha256:e.attachment_sha256};
+  }
   app.post(`${base}/jobs/:id/findings`, { preHandler: writeGuards }, async (request, reply) => {
     try {
-      const input = body(request);
-      const jobId = identifier(request);
-      if (!(await job(tenant(request), jobId)))
-        return reply.code(404).send({ error: 'Job not found', code: 'SNAPPROOF_JOB_NOT_FOUND' });
-      const issue = text(input.issue ?? input.title, 'issue', 200, true)!;
-      const cause = text(input.cause ?? input.description, 'cause', 10000, true)!;
-      const result = await db.execute(
-        sql`INSERT INTO snapproof_findings(tenant_id,case_id,evidence_id,created_by_user_id,title,description,issue,cause,resolution,recommendation,category,severity,sort_order) VALUES (${tenant(request)},${jobId},${text(input.evidenceId, 'evidenceId', 36)},${actor(request)},${issue},${cause},${issue},${cause},${text(input.resolution, 'resolution', 10000)},${text(input.recommendation, 'recommendation', 10000)},${text(input.category, 'category', 60)},${enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},${integer(input.sortOrder, 'sortOrder', 0, 100000, 0)}) RETURNING *`,
-      );
-      await activity(
-        request,
-        'finding',
-        String(result.rows[0]!.id),
-        'created',
-        `Finding ${issue} added`,
-        { jobId },
-      );
-      return reply.code(201).send({ finding: camel(result.rows[0]) });
-    } catch (error) {
-      return fail(reply, error);
-    }
+      const input=body(request),jobId=identifier(request),t=tenant(request),a=actor(request),moduleId=await snapModuleId();
+      const evidenceId=text(input.evidenceId,'evidenceId',36),expectedVersion=input.expectedEvidenceVersion===undefined?undefined:integer(input.expectedEvidenceVersion,'expectedEvidenceVersion',1),expectedHash=text(input.expectedEvidenceSha256,'expectedEvidenceSha256',64);
+      if((expectedVersion!==undefined||expectedHash!==null)&&(!evidenceId||expectedVersion===undefined||typeof input.expectedEvidenceVersion!=='number'||!expectedHash||!/^[a-f0-9]{64}$/.test(expectedHash)))throw new InputError('Choose exact linked evidence and revision');
+      const findingId=input.commandId===undefined?randomUUID():text(input.commandId,'commandId',36,true)!;
+      if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(findingId))throw new InputError('Invalid finding command');
+      if(input.commandId!==undefined&&(input.expectedActorId!==a||input.expectedTenantId!==t))throw new InputError('Current finding account changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+      const issue=text(input.issue??input.title,'issue',200,true)!,cause=text(input.cause??input.description,'cause',10000,true)!,resolution=text(input.resolution,'resolution',10000),recommendation=text(input.recommendation,'recommendation',10000),category=text(input.category,'category',60),severity=enumeration(input.severity,'severity',['info','low','medium','high','critical'] as const,'medium'),sortOrder=integer(input.sortOrder,'sortOrder',0,100000,0);
+      const result=await db.transaction(async tx=>{
+        const parent=await tx.execute(sql`SELECT status FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`);
+        if(!parent.rows[0])throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const existing=await tx.execute(sql`SELECT * FROM snapproof_findings WHERE id=${findingId} AND tenant_id=${t} AND case_id=${jobId} AND created_by_user_id=${a} AND deleted_at IS NULL AND version=1 AND status='open' AND evidence_id IS NOT DISTINCT FROM ${evidenceId} AND issue=${issue} AND cause=${cause} AND resolution IS NOT DISTINCT FROM ${resolution} AND recommendation IS NOT DISTINCT FROM ${recommendation} AND category IS NOT DISTINCT FROM ${category} AND severity=${severity} AND sort_order=${sortOrder}`);
+        if(existing.rows[0]){if(expectedVersion!==undefined){const witness=await tx.execute(sql`SELECT 1 FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND actor_user_id=${a} AND event_type='finding_added' AND payload->>'findingId'=${findingId} AND payload->'evidence'=${JSON.stringify({evidenceId,evidenceVersion:expectedVersion,sha256:expectedHash})}::jsonb`);if(witness.rows.length!==1)throw new InputError('Exact linked finding command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);}return {row:existing.rows[0],replayed:true};}
+        if(!['draft','collecting','rejected'].includes(String(parent.rows[0].status)))throw new InputError('Findings cannot be added in this proof state','SNAPPROOF_CASE_STATE_CONFLICT',409);
+        const evidence=evidenceId?await reviewedFindingEvidence(tx,t,jobId,evidenceId,expectedVersion,expectedHash,moduleId):null;
+        const inserted=await tx.execute(sql`INSERT INTO snapproof_findings(id,tenant_id,case_id,evidence_id,created_by_user_id,title,description,issue,cause,resolution,recommendation,category,severity,sort_order) VALUES (${findingId},${t},${jobId},${evidenceId},${a},${issue},${cause},${issue},${cause},${resolution},${recommendation},${category},${severity},${sortOrder}) ON CONFLICT(id) DO NOTHING RETURNING *`);
+        if(!inserted.rows[0])throw new InputError('Exact finding command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        await appendCustody({tenantId:t,caseId:jobId,evidenceId,actorUserId:a,eventType:'finding_added',payload:{findingId,title:issue,severity,...(evidence?{evidence}:{})}},tx);
+        return {row:inserted.rows[0],replayed:false};
+      });
+      if(!result.replayed)await activity(request,'finding',findingId,'created','Finding added',{jobId});
+      return reply.header('Cache-Control','private, no-store').code(result.replayed?200:201).send({finding:privateJobMutationReceipt(result.row,request,jobId)});
+    }catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/findings/:id/review-resolution`,{preHandler:adminGuards},async(request,reply)=>{
+    try{
+      reply.header('Cache-Control','private, no-store');const input=body(request),findingId=identifier(request),t=tenant(request),a=actor(request),moduleId=await snapModuleId();
+      if(input.confirmed!==true||input.expectedActorId!==a||input.expectedTenantId!==t||typeof input.expectedVersion!=='number'||typeof input.expectedEvidenceVersion!=='number')throw new InputError('Confirm the actual reviewed correction with the current account.');
+      const jobId=text(input.jobId,'jobId',36,true)!,version=integer(input.expectedVersion,'expectedVersion',1,2147483646),evidenceId=text(input.evidenceId,'evidenceId',36,true)!,evidenceVersion=integer(input.expectedEvidenceVersion,'expectedEvidenceVersion',1),sha=text(input.expectedEvidenceSha256,'expectedEvidenceSha256',64,true)!,resolution=text(input.resolution,'resolution',10000,true)!,commandId=text(input.commandId,'commandId',36,true)!;
+      if(!/^[a-f0-9]{64}$/.test(sha)||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(commandId))throw new InputError('Invalid reviewed resolution command.');
+      return await db.transaction(async tx=>{
+        const parent=await tx.execute(sql`SELECT status FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`);
+        if(!parent.rows[0])throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const found=await tx.execute(sql`SELECT * FROM snapproof_findings WHERE id=${findingId} AND tenant_id=${t} AND case_id=${jobId} AND deleted_at IS NULL FOR UPDATE`),f=found.rows[0] as Row|undefined;
+        if(!f)throw new InputError('Finding not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const exact={commandId,findingId,expectedVersion:version,resolvedVersion:version+1,evidenceId,evidenceVersion,sha256:sha};
+        if(f.status==='resolved'){
+          const prior=await tx.execute(sql`SELECT id FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND actor_user_id=${a} AND event_type='case_updated' AND payload->'findingResolution'=${JSON.stringify(exact)}::jsonb`);
+          if(prior.rows.length!==1||f.resolved_by_user_id!==a||f.version!==version+1||f.resolution!==resolution)throw new InputError('Finding already resolved or command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+          return {finding:camel(f),receiptId:prior.rows[0].id,commandId};
+        }
+        if(!['draft','collecting','rejected'].includes(String(parent.rows[0].status))||!['open','accepted'].includes(f.status)||f.version!==version)throw new InputError('Proof or finding changed. Review again.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        if(f.evidence_id===evidenceId)throw new InputError('Choose separate corrective evidence, not the original finding file.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        await reviewedFindingEvidence(tx,t,jobId,evidenceId,evidenceVersion,sha,moduleId);
+        const saved=await tx.execute(sql`UPDATE snapproof_findings SET status='resolved',resolution=${resolution},resolved_by_user_id=${a},resolved_at=NOW(),version=version+1,updated_at=NOW() WHERE tenant_id=${t} AND id=${findingId} AND case_id=${jobId} AND version=${version} RETURNING *`);
+        const receipt=await appendCustody({tenantId:t,caseId:jobId,evidenceId,actorUserId:a,eventType:'case_updated',payload:{fields:['finding_status','resolution'],findingResolution:exact}},tx);
+        return {finding:camel(saved.rows[0]),receiptId:receipt.id,commandId};
+      });
+    }catch(error){return fail(reply,error);}
   });
   app.patch(`${base}/findings/:id`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = body(request);
       const findingId = identifier(request);
       const result = await db.execute(
-        sql`UPDATE snapproof_findings SET issue=COALESCE(${text(input.issue, 'issue', 200)},issue),title=COALESCE(${text(input.issue, 'issue', 200)},title),cause=COALESCE(${text(input.cause, 'cause', 10000)},cause),description=COALESCE(${text(input.cause, 'cause', 10000)},description),resolution=CASE WHEN ${'resolution' in input} THEN ${text(input.resolution, 'resolution', 10000)} ELSE resolution END,recommendation=CASE WHEN ${'recommendation' in input} THEN ${text(input.recommendation, 'recommendation', 10000)} ELSE recommendation END,severity=COALESCE(${input.severity === undefined ? null : enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},severity),sort_order=COALESCE(${input.sortOrder === undefined ? null : integer(input.sortOrder, 'sortOrder', 0, 100000)},sort_order),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING *`,
+        sql`UPDATE snapproof_findings SET issue=COALESCE(${text(input.issue, 'issue', 200)},issue),title=COALESCE(${text(input.issue, 'issue', 200)},title),cause=COALESCE(${text(input.cause, 'cause', 10000)},cause),description=COALESCE(${text(input.cause, 'cause', 10000)},description),resolution=CASE WHEN ${'resolution' in input} THEN ${text(input.resolution, 'resolution', 10000)} ELSE resolution END,recommendation=CASE WHEN ${'recommendation' in input} THEN ${text(input.recommendation, 'recommendation', 10000)} ELSE recommendation END,severity=COALESCE(${input.severity === undefined ? null : enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},severity),sort_order=COALESCE(${input.sortOrder === undefined ? null : integer(input.sortOrder, 'sortOrder', 0, 100000)},sort_order),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND status IN ('open','accepted') AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING *`,
       );
       if (!result.rows[0])
         return reply.code(409).send({
@@ -736,7 +835,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     try {
       const findingId = identifier(request);
       const result = await db.execute(
-        sql`UPDATE snapproof_findings SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING id`,
+        sql`UPDATE snapproof_findings SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND status IN ('open','accepted') AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING id`,
       );
       if (!result.rows[0])
         return reply.code(409).send({
@@ -809,7 +908,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           noteType === 'customer_facing' ? 'Customer-facing note added' : 'Internal note added',
           { jobId, voice: Boolean(saved.audioAttachmentId) },
         );
-        return reply.code(201).send({ note: camel(saved.row) });
+        return reply.header('Cache-Control','private, no-store').code(201).send({ note: privateJobMutationReceipt(saved.row,request,jobId) });
       } catch (error) {
         return fail(reply, error);
       }
@@ -862,7 +961,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       await activity(request, 'part', String(result.rows[0]!.id), 'created', 'Part added to job', {
         jobId,
       });
-      return reply.code(201).send({ part: camel(result.rows[0]) });
+      return reply.header('Cache-Control','private, no-store').code(201).send({ part: privateJobMutationReceipt(result.rows[0],request,jobId) });
     } catch (error) {
       return fail(reply, error);
     }
@@ -917,7 +1016,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         'Labor added to job',
         { jobId },
       );
-      return reply.code(201).send({ labor: camel(result.rows[0]) });
+      return reply.header('Cache-Control','private, no-store').code(201).send({ labor: privateJobMutationReceipt(result.rows[0],request,jobId) });
     } catch (error) {
       return fail(reply, error);
     }
@@ -994,8 +1093,27 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
                 stripped: false,
                 sourceSha256: createHash('sha256').update(parsed.content!).digest('hex'),
               };
+        const suppliedPrivacy=sanitizeContext(input.privacyMetadata,'privacyMetadata');
+        if('captureGuide' in suppliedPrivacy||'captureGuideRecovery' in suppliedPrivacy)throw new InputError('Capture guide linkage is verified by the server.');
+        function parseCaptureGuide(guideInput:unknown){
+          if(!guideInput||typeof guideInput!=='object'||Array.isArray(guideInput)||Object.keys(guideInput).sort().join(',')!=='stepDigest,stepKey,templateId,templateVersion')throw new InputError('Choose the exact capture guide step.');
+          const g=guideInput as Row,templateId=text(g.templateId,'templateId',36,true)!,stepKey=text(g.stepKey,'stepKey',64,true)!,stepDigest=text(g.stepDigest,'stepDigest',64,true)!;
+          if(typeof g.templateVersion!=='number'||!Number.isSafeInteger(g.templateVersion)||g.templateVersion<1||!/^[a-z0-9_-]+$/i.test(stepKey)||!/^[a-f0-9]{64}$/.test(stepDigest))throw new InputError('Choose the exact capture guide step.');
+          return {templateId,templateVersion:g.templateVersion as number,stepKey,stepDigest};
+        }
+        const captureGuide=input.guideStep===undefined?undefined:parseCaptureGuide(input.guideStep);
+        const recovery=input.guideRecovery;
+        let originalGuide:ReturnType<typeof parseCaptureGuide>|undefined;
+        if(recovery!==undefined){
+          if(!recovery||typeof recovery!=='object'||Array.isArray(recovery)||Object.keys(recovery).sort().join(',')!=='confirmed,originalGuide'||recovery.confirmed!==true||!captureGuide||!mutation||typeof input.capturedAt!=='string')throw new InputError('Review the exact held capture before recovery.');
+          originalGuide=parseCaptureGuide(recovery.originalGuide);
+          if(originalGuide.templateId!==captureGuide.templateId||originalGuide.stepKey!==captureGuide.stepKey||originalGuide.stepDigest!==captureGuide.stepDigest||originalGuide.templateVersion>=captureGuide.templateVersion)
+            throw new InputError('Only an unchanged step in a newer revision of the same job guide may be recovered.','SNAPPROOF_CAPTURE_GUIDE_CHANGED',409);
+        }
         const privacy = {
-          ...sanitizeContext(input.privacyMetadata, 'privacyMetadata'),
+          ...suppliedPrivacy,
+          ...(captureGuide?{captureGuide}:{}),
+          ...(originalGuide?{captureGuideRecovery:originalGuide}:{}),
           exifPolicy:
             parsed.evidenceType === 'photo' ? 'strip-app1-before-storage' : 'not-applicable',
           exifStripped: scrubbed.stripped,
@@ -1003,20 +1121,23 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         };
         const caption = text(input.caption, 'caption', 500);
         const sortOrder = integer(input.sortOrder, 'sortOrder', 0, 100000, 0);
-        const captureIntentSha256 = sha256Json({
+        const captureIntent = {
           jobId, title: parsed.title, evidenceType: parsed.evidenceType,
           description: parsed.description, sourceType: parsed.sourceType,
           sourceReference: parsed.sourceReference, captureContext: parsed.captureContext,
           capturedAt: input.capturedAt === undefined ? null : parsed.capturedAt.toISOString(),
           originalName: parsed.originalName, declaredMimeType: parsed.declaredMimeType,
           caption, sortOrder, privacy,
-        });
+        };
+        const captureIntentSha256=sha256Json(captureIntent);
+        let originalIntentSha256:string|undefined;
+        if(originalGuide){const {captureGuideRecovery:_recovery,...oldPrivacy}=privacy;void _recovery;originalIntentSha256=sha256Json({...captureIntent,privacy:{...oldPrivacy,captureGuide:originalGuide}});}
         const moduleId = await snapModuleId();
         const saved = await db.transaction(async (tx) => {
           // Serialize with proof approval/archive before storing a new file.
           // This alias must honor the same edit states as case evidence capture.
           const parent = await tx.execute(sql`
-            SELECT status FROM snapproof_cases
+            SELECT status,template_id,source_context FROM snapproof_cases
             WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL
             FOR UPDATE
           `);
@@ -1035,7 +1156,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
               const previous = replay.rows[0] as Row;
               const previousPrivacy = previous.privacy_metadata ?? {};
               const sameIntent = previousPrivacy.clientMutationIntentSha256
-                ? previousPrivacy.clientMutationIntentSha256 === captureIntentSha256
+                ? (previousPrivacy.clientMutationIntentSha256 === captureIntentSha256||!!originalIntentSha256&&previousPrivacy.clientMutationIntentSha256===originalIntentSha256)
                 : previous.attachment_sha256 === createHash('sha256').update(scrubbed.content).digest('hex')
                   && previous.title === parsed.title && previous.evidence_type === parsed.evidenceType
                   && previous.description === parsed.description && previous.source_type === parsed.sourceType
@@ -1049,6 +1170,12 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
               }
               return { row: previous, attachment: null, replayed: true };
             }
+          }
+          if(captureGuide){
+            const current=parent.rows[0] as Row, context=current.source_context??{},steps=Array.isArray(context.templateSections)?context.templateSections:[];
+            const matching=steps.filter((x:Row)=>x&&x.key===captureGuide!.stepKey&&typeof x.label==='string'&&typeof x.guidance==='string');
+            if(current.template_id!==captureGuide.templateId||Number(context.templateVersion??1)!==captureGuide.templateVersion||matching.length!==1||sha256Json([matching[0].key,matching[0].label,matching[0].guidance])!==captureGuide.stepDigest)
+              throw new InputError('The attached capture guide changed. Keep the original file; review the current job before capturing again.','SNAPPROOF_CAPTURE_GUIDE_CHANGED',409);
           }
           const attachment = await createAttachment(
             {
@@ -1070,7 +1197,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           await appendCustody({
             tenantId: tenant(request), caseId: jobId, evidenceId: String(result.rows[0]!.id),
             actorUserId: actor(request), eventType: 'evidence_captured',
-            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256 },
+            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256, ...(captureGuide?{captureGuide}:{}),...(originalGuide?{captureGuideRecovery:originalGuide}:{}) },
           }, tx);
           return { row: result.rows[0]!, attachment, replayed: false };
         });
@@ -1187,7 +1314,22 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
 
-  app.get(`${base}/templates`, { preHandler: readGuards }, async (request) => {
+  function captureGuideSections(input: Row) {
+      if (!Array.isArray(input.sections) || input.sections.length < 1 || input.sections.length > 40)
+        throw new InputError('Provide 1 to 40 capture steps');
+      const sections = input.sections.map((step: unknown, index: number) => {
+        if (!step || typeof step !== 'object' || Array.isArray(step)) throw new InputError('Invalid capture step');
+        const value = step as Row;
+        const key = text(value.key, 'step key', 64, true)!;
+        if (!/^[a-z0-9_-]+$/i.test(key)) throw new InputError('Invalid capture step key');
+        return { key, label: text(value.label, 'step '+(index+1)+' label', 160, true)!, guidance: text(value.guidance, 'step '+(index+1)+' guidance', 2000, true)! };
+      });
+      if (new Set(sections.map(step => step.key)).size !== sections.length) throw new InputError('Capture step keys must be unique');
+      return sections;
+  }
+
+  app.get(`${base}/templates`, { preHandler: readGuards }, async (request,reply) => {
+    reply.header('Cache-Control','private, no-store');
     const result = await db.execute(
       sql`SELECT * FROM snapproof_templates WHERE (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL ORDER BY is_system DESC,name`,
     );
@@ -1196,17 +1338,34 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
   app.post(`${base}/templates`, { preHandler: adminGuards }, async (request, reply) => {
     try {
       const input = body(request);
-      const sections = Array.isArray(input.sections) ? input.sections : null;
-      if (!sections || sections.length > 40)
-        throw new InputError('sections must be an array with at most 40 entries');
+      const sections = captureGuideSections(input);
+      const templateId = input.templateId === undefined ? randomUUID() : text(input.templateId, 'templateId', 36, true)!;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(templateId)) throw new InputError('Invalid template command ID');
+      const name = text(input.name, 'name', 160, true)!, description = text(input.description, 'description', 5000), industry = text(input.industry, 'industry', 80), icon = text(input.icon, 'icon', 80), jobType = text(input.defaultJobType, 'defaultJobType', 80) ?? 'field_service';
       const result = await db.execute(
-        sql`INSERT INTO snapproof_templates(tenant_id,created_by_user_id,name,description,industry,icon,default_job_type,sections,is_system) VALUES (${tenant(request)},${actor(request)},${text(input.name, 'name', 160, true)},${text(input.description, 'description', 5000)},${text(input.industry, 'industry', 80)},${text(input.icon, 'icon', 80)},${text(input.defaultJobType, 'defaultJobType', 80) ?? 'field_service'},${JSON.stringify(sections)}::jsonb,FALSE) RETURNING *`,
+        sql`INSERT INTO snapproof_templates(id,tenant_id,created_by_user_id,name,description,industry,icon,default_job_type,sections,is_system) VALUES (${templateId},${tenant(request)},${actor(request)},${name},${description},${industry},${icon},${jobType},${JSON.stringify(sections)}::jsonb,FALSE) ON CONFLICT (id) DO NOTHING RETURNING *`,
       );
-      return reply.code(201).send({ template: camel(result.rows[0]) });
+      if (result.rows[0]) return reply.code(201).send({ template: camel(result.rows[0]) });
+      const exact = await db.execute(sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND tenant_id=${tenant(request)} AND created_by_user_id=${actor(request)} AND NOT is_system AND archived_at IS NULL AND version=1 AND name=${name} AND description IS NOT DISTINCT FROM ${description} AND industry IS NOT DISTINCT FROM ${industry} AND icon IS NOT DISTINCT FROM ${icon} AND default_job_type=${jobType} AND sections=${JSON.stringify(sections)}::jsonb`);
+      if (!exact.rows[0]) throw new InputError('Template command cannot be reused. Review the current guide list.', 'SNAPPROOF_TEMPLATE_COMMAND_CONFLICT', 409);
+      return reply.send({ template: camel(exact.rows[0]) });
     } catch (error) {
       return fail(reply, error);
     }
   });
+  app.patch(`${base}/templates/:id`, { preHandler: adminGuards }, async (request, reply) => {
+    try {
+      const input=body(request),templateId=identifier(request);
+      if(typeof input.expectedVersion!=='number')throw new InputError('Choose the exact guide revision');
+      const version=integer(input.expectedVersion,'expectedVersion',1,2147483646);
+      const sections=captureGuideSections(input),name=text(input.name,'name',160,true)!,description=text(input.description,'description',5000),jobType=text(input.defaultJobType,'defaultJobType',80,true)!;
+      const result=await db.execute(sql`UPDATE snapproof_templates SET name=${name},description=${description},default_job_type=${jobType},sections=${JSON.stringify(sections)}::jsonb,version=version+1,updated_at=NOW()
+        WHERE id=${templateId} AND tenant_id=${tenant(request)} AND NOT is_system AND archived_at IS NULL AND version=${version} RETURNING *`);
+      if(!result.rows[0])throw new InputError('The exact organization guide changed or is unavailable. Reload before editing.','SNAPPROOF_TEMPLATE_EDIT_CONFLICT',409);
+      return reply.header('Cache-Control','private, no-store').send({template:camel(result.rows[0])});
+    }catch(error){return fail(reply,error);}
+  });
+
   app.post(
     `${base}/jobs/:id/apply-template`,
     { preHandler: writeGuards },
@@ -1215,35 +1374,38 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         const input = body(request);
         const jobId = identifier(request);
         const templateId = text(input.templateId, 'templateId', 36, true)!;
-        const template: Row | undefined = findSnapProofStarterTemplate(templateId) ?? (await db.execute(
-          sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL LIMIT 1`,
+        const requestedTemplateVersion=input.expectedTemplateVersion;
+        if(requestedTemplateVersion!==undefined&&typeof requestedTemplateVersion!=='number')throw new InputError('expectedTemplateVersion is invalid');
+        const exactTemplateVersion=requestedTemplateVersion===undefined?undefined:integer(requestedTemplateVersion,'expectedTemplateVersion',1);
+        const outcome=await db.transaction(async tx=>{
+        const template: Row | undefined = findSnapProofStarterTemplate(templateId) ?? (await tx.execute(
+          sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL LIMIT 1 FOR SHARE`,
         )).rows[0];
-        if (!template)
-          return reply
-            .code(404)
-            .send({ error: 'Template not found', code: 'SNAPPROOF_TEMPLATE_NOT_FOUND' });
+        if (!template) throw new InputError('Template not found','SNAPPROOF_TEMPLATE_NOT_FOUND',404);
+        const templateVersion=Number(template.version??1);
+        if(exactTemplateVersion!==undefined&&exactTemplateVersion!==templateVersion||!template.is_system&&templateVersion>1&&exactTemplateVersion===undefined)
+          throw new InputError('Capture guide revision changed; reload and review the current guide.','SNAPPROOF_TEMPLATE_EDIT_CONFLICT',409);
         const requestedVersion = input.expectedVersion;
         if (requestedVersion !== undefined && typeof requestedVersion !== 'number')
           throw new InputError('expectedVersion is invalid');
         const expectedVersion = requestedVersion === undefined ? undefined : integer(requestedVersion, 'expectedVersion', 1);
         const versionGuard = expectedVersion === undefined ? sql`` : sql` AND version=${expectedVersion}`;
-        const result = await db.execute(
-          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(template.sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting')${versionGuard} RETURNING *`,
+        const snapshot=JSON.stringify({templateSections:template.sections,templateVersion,templateName:template.name});
+        const result = await tx.execute(
+          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=source_context || ${snapshot}::jsonb,version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting')${versionGuard} RETURNING *`,
         );
-        if (!result.rows[0])
-          return reply.code(409).send({
-            error: expectedVersion === undefined ? 'Template cannot be applied to this job' : 'The job changed or is unavailable. Reload Templates and review the current guide before replacing it.',
-            code: 'SNAPPROOF_TEMPLATE_APPLY_BLOCKED',
-          });
+        if (!result.rows[0])throw new InputError(expectedVersion===undefined?'Template cannot be applied to this job':'The job changed or is unavailable. Reload Templates and review the current guide before replacing it.','SNAPPROOF_TEMPLATE_APPLY_BLOCKED',409);
+        return {job:jobView(result.rows[0] as Row),template:camel(template)};
+        });
         await activity(
           request,
           'job',
           jobId,
           'template_applied',
-          `Template ${template.name} applied`,
-          { templateId },
+          `Template ${outcome.template.name} applied`,
+          { templateId, templateVersion:outcome.template.version??1 },
         );
-        return { job: jobView(result.rows[0] as Row), template: camel(template) };
+        return outcome;
       } catch (error) {
         return fail(reply, error);
       }
@@ -1491,6 +1653,20 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       return fail(reply, error);
     }
   });
+  // Recover existing report-specific artifacts even when the organization-wide 100-row history is full.
+  app.get(`${base}/reports/:id/exports`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    try {
+      const reportId=identifier(request),q=request.query as Row;
+      if(Object.keys(q).length!==1||typeof q.expectedVersion!=='string'||!/^\d{1,10}$/.test(q.expectedVersion)||Number(q.expectedVersion)<1||Number(q.expectedVersion)>2147483647)throw new InputError('Review an exact approved report version.');
+      const expectedVersion=Number(q.expectedVersion);
+      const found=await db.execute(sql`SELECT id,case_id,version,content_hash FROM snapproof_reports WHERE tenant_id=${tenant(request)} AND id=${reportId} AND status='approved' AND version=${expectedVersion} LIMIT 1`);
+      const report=found.rows[0] as Row|undefined;
+      if(!report)return reply.code(404).send({error:'Exact approved report not found.',code:'SNAPPROOF_APPROVED_REPORT_NOT_FOUND'});
+      const records=await db.execute(sql`SELECT id,case_id,report_id,format,export_hash,content_type,filename,byte_length,created_at FROM snapproof_exports WHERE tenant_id=${tenant(request)} AND case_id=${report.case_id} AND report_id=${reportId} AND format IN ('pdf','docx') AND content IS NOT NULL AND provenance->>'reportContentHash'=${report.content_hash} ORDER BY created_at DESC,id DESC LIMIT 101`);
+      return {reportId,jobId:report.case_id,reportVersion:report.version,exports:list(records.rows.slice(0,100)),truncated:records.rows.length>100};
+    }catch(error){return fail(reply,error);}
+  });
   app.get(`${base}/exports`, { preHandler: readGuards }, async (request) => {
     const result = await db.execute(
       sql`SELECT id,case_id,report_id,format,export_hash,content_type,filename,byte_length,created_at FROM snapproof_exports WHERE tenant_id=${tenant(request)} ORDER BY created_at DESC LIMIT 100`,
@@ -1529,6 +1705,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
   });
 
   app.get(`${base}/reports/:id/share-links`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     try {
       const reportId = identifier(request);
       const result = await db.execute(
@@ -1578,6 +1755,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     },
   );
   app.delete(`${base}/share-links/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     try {
       const linkId = identifier(request);
       const result = await db.execute(

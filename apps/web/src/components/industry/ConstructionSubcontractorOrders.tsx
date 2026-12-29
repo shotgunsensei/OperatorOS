@@ -1,5 +1,6 @@
 'use client';
 
+import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -44,8 +45,8 @@ function exactOrderHistory(value:Order,prior:Order){
 }
 
 
-export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;
+export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite,focusId}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;focusId?:string;
 }){
   const [queue,setQueue]=useState<Queue>();
   const [error,setError]=useState('');
@@ -83,6 +84,12 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     })();
     return()=>ctrl.abort();
   },[base,tenantId,rev]);
+  useEffect(()=>{
+    if(!focusId||!queue?.orders.some(o=>o.id===focusId))return;
+    setFilter('all');setSearch('');
+    const frame=requestAnimationFrame(()=>document.getElementById('construction-record-'+focusId)?.focus());
+    return()=>cancelAnimationFrame(frame);
+  },[focusId,queue]);
   async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown,requestId:string)=>boolean,verifyMessage='The exact withdrawal receipt was not confirmed.'){
     if(!controller.current||busy.current)return;
     const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
@@ -250,11 +257,12 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <p>Schedule an active named crew appointment on this job before issuing a work order.</p>)}
     {queue?.orders.map(o=><article key={o.id} hidden={!shown.has(o.id)} style={{...formStyle,display:shown.has(o.id)?formStyle.display:'none',
       borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
-      <h5>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
+      <h5 id={'construction-record-'+o.id} tabIndex={-1}>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
       <p>{String(o.data.trade)} · {String(o.data.assigneeName)} · {String(o.data.workRole)} · Due {String(o.data.due)}</p>
       <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>
       {o.data.receiptId&&<p>Recorded response: {status[String(o.data.response)]??String(o.data.response)}
         {o.data.responseNote?' · '+String(o.data.responseNote):''}</p>}
+      {(o.status==='acknowledged'||canManage&&['superseded','withdrawn'].includes(o.status))&&typeof o.data.editionSha256==='string'&&<ConstructionWorkOrderCompletion key={tenantId+projectId+o.id+o.version} tenantId={tenantId} projectId={projectId} orderId={o.id} orderVersion={o.version} editionSha256={o.data.editionSha256} canWrite={canWrite} disabled={working}/>}
       {o.data.clarificationReceiptId&&<p><strong>Manager clarification:</strong> {String(o.data.clarificationAnswer)}.
         {' '}This new edition requires a fresh worker response.</p>}
       {canWrite&&o.canResolveClarification&&<details><summary>Answer this exact worker question</summary>

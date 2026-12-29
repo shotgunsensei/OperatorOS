@@ -10,7 +10,7 @@ const base='/v1/modules/'+slug+'/vendor-closeout-reviews';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
 const reviewPath=z.object({reviewId:uuid}).strict();
 const empty=z.object({}).strict();
-const quote=z.object({jobId:uuid,quoteReference:z.string().trim().min(2).max(100),quoteCents:z.number().int().min(1).max(100000000)}).strict();
+const quote=z.object({jobId:uuid,quoteReference:z.string().trim().min(2).max(100),quoteCents:z.number().int().min(1).max(100000000),assignmentPin:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const invoice=z.object({invoiceReference:z.string().trim().min(2).max(100),invoiceCents:z.number().int().min(0).max(100000000),
   varianceReason:z.string().trim().min(5).max(300).nullable()}).strict();
 const confirm=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true)}).strict();
@@ -49,6 +49,13 @@ export function registerPropertyVendorCloseoutRoutes(app:FastifyInstance,service
   app.get(base+'/:reviewId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.read(actor(request),reviewPath.parse(request.params).reviewId);}
     catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/confirm-batch',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const body=z.object({entries:z.array(z.object({id:uuid,digest:confirm.shape.digest}).strict()).min(2).max(20),internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.reviewBatch(actor(request),body.entries);
+    }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
     try{

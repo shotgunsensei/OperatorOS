@@ -37,7 +37,13 @@ test.beforeAll(async () => {
 });
 
 async function fixture(page: Page, options: { built?: boolean; owner?: boolean; paid?: boolean; holdFirst?: boolean; wrongTenant?: boolean } = {}) {
-  const origin = new URL(test.info().project.use.baseURL as string).origin;
+  const configured = test.info().project.use.baseURL ?? (options.built ? process.env.E2E_APP_URL : 'http://127.0.0.1:5125');
+  if (!configured) throw new Error('Exact local browser fixture origin is required');
+  const target = new URL(configured);
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
+  const exactHost = process.env.E2E_PRODUCTION_HOSTS === '1' && target.origin === 'https://app.operatoros.net';
+  if ((!loopback && !exactHost) || target.username || target.password || target.search || target.hash || target.pathname !== '/') throw new Error('Tool-product fixture requires the verified local or mapped canonical origin');
+  const origin = target.origin;
   // Only satisfy the local middleware's cookie-presence check; the fixture
   // still replaces auth/API responses and grants no real authenticated access.
   if (options.built) await page.context().addCookies([
@@ -78,13 +84,20 @@ async function fixture(page: Page, options: { built?: boolean; owner?: boolean; 
     else if (path === '/tools/catalog') {
       body = readiness();
       if (hold) { hold = false; pending = { route, body }; return; }
+    } else if(path==='/tools/officeexit/delivery-readiness') {
+      status=owner?200:403;
+      body=owner?{tenantId:selected,checkedAt:'2026-12-29T12:00:00Z',configuration:{checkoutConfigured:false,linkingConfigured:false,deliveryConfigured:false,artifactConfigured:false},orders:[{purchaseId:'00000000-0000-4000-8000-000000000001',revision:2,purchaseState:'paid',mode:'live',policyReviewRequired:false,purchaseUpdatedAt:'2026-12-29T11:00:00Z',deliveryState:'dead',deliveryAttempts:20,deliveryUpdatedAt:'2026-12-29T11:30:00Z'}]}:{code:'TOOL_PURCHASE_OWNER_REQUIRED'};
     } else if (path === '/modules' || path === '/me/modules') body = { modules: [{ module: { id: 'pool', slug: 'ninja-pool-hall', name: 'Operator Pool Hall', status: 'live', category: 'support', ord: 1 }, unlocked: true, cta: 'open', access_source: 'plan' }] };
     else if (path.includes('trial')) body = { trial: null };
     else if (path.includes('subscription')) body = { subscription: options.paid ? { status: 'active' } : null };
     else { status = 404; body = { error: 'No synthetic fixture for endpoint' }; }
     return route.fulfill({ status, json: body });
   });
-  await page.goto(options.built ? '/app?page=apps' : '/component-probe');
+  await page.goto(new URL(options.built ? '/app?page=apps' : '/component-probe',origin).href);
+  if (options.built) {
+    expect(new URL(page.url()).searchParams.get('page')).toBe('apps');
+    if (exactHost) expect(new URL(page.url()).pathname).toBe('/');
+  }
   await expect(page.getByTestId('independent-tools-catalog')).toBeVisible();
   return {
     requests,
@@ -113,11 +126,14 @@ for (const paid of [false, true]) {
     await expect(page.getByTestId('independent-tool-officeexit')).toContainText('All ten current OfficeExit 2026 features, including Publisher Rescue');
     await expect(page.getByTestId('independent-tool-officeexit')).toContainText('No per-user, device or site limits');
     await expect(catalog).toContainText('Future major-version coverage has not been decided');
-    await expect(catalog.getByRole('button')).toHaveCount(0);
+    await expect(catalog.getByRole('button',{name:'Check OfficeExit delivery readiness'})).toHaveCount(1);
+    await expect(catalog.getByRole('button',{name:/purchase|checkout|download|activate/i})).toHaveCount(0);
     await expect(catalog.getByRole('link')).toHaveCount(0);
     await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
     await expect(page.getByTestId('module-card-ninja-pool-hall')).toBeVisible();
-    expect(h.requests.filter(request => request.path === '/tools/catalog').every(request => request.tenant === 'tenant-A')).toBe(true);
+    const catalogReads = h.requests.filter(request => request.path === '/tools/catalog');
+    expect(catalogReads.length).toBeGreaterThan(0);
+    expect(catalogReads.every(request => request.tenant === 'tenant-A')).toBe(true);
     h.clean();
   });
 }
@@ -171,3 +187,16 @@ for (const width of [390, 1440]) {
     expect(result.violations).toEqual([]); h.clean();
   });
 }
+
+test('owner checks exact delivery failure and prepares private support reference at 390px, with no checkout or send',async({page})=>{
+  await page.setViewportSize({width:390,height:844});const h=await fixture(page);
+  await page.getByRole('button',{name:'Check OfficeExit delivery readiness'}).click();
+  await expect(page.getByText('Automatic delivery attempts exhausted',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Prepare private support reference'}).click();
+  await expect(page.getByLabel('Exact support reference')).toHaveValue(/Purchase reference: 00000000-0000-4000-8000-000000000001/);
+  await expect(page.getByLabel('Exact support reference')).toHaveValue(/No live OfficeExit access/);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  h.changeRole();await h.invoke('tenant-refresh');
+  await expect(page.getByRole('button',{name:'Check OfficeExit delivery readiness'})).toHaveCount(0);
+  await expect(page.getByLabel('Exact support reference')).toHaveCount(0);h.clean();
+});

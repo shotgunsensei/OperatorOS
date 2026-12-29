@@ -123,3 +123,150 @@ test('native customer job creation is exact, actor-bound, replay safe and tenant
   assert.equal(noKey.statusCode, 201, noKey.body);
   assert.notEqual(noKey.json().id, job.id);
 });
+
+
+test('native dispatch assigns exact active team member and checks overlapping recorded appointments',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Dispatch Customer'),base='/v1/modules/tradeflowkit/jobs';
+ const create=async(title:string)=>{const r=await app.inject({method:'POST',url:base,headers:headers(ownerA,tenant),payload:{customerId:customer.id,title,priority:'normal'}});assert.equal(r.statusCode,201,r.body);const job=r.json();const scheduled=await app.inject({method:'PATCH',url:base+'/'+job.id,headers:headers(ownerA,tenant),payload:{expectedVersion:job.version,status:'scheduled'}});assert.equal(scheduled.statusCode,200,scheduled.body);return scheduled.json();};
+ const first=await create('First dispatch job'),second=await create('Second dispatch job');
+ const path=(job:any)=>base+'/'+job.id+'/dispatch',get=(job:any,user=ownerA,scope=tenant)=>app.inject({method:'GET',url:path(job),headers:headers(user,scope)}),post=(job:any,payload:object,user=ownerA,scope=tenant)=>app.inject({method:'POST',url:path(job),headers:headers(user,scope),payload});
+ const roster=await get(first);assert.equal(roster.statusCode,200,roster.body);assert.ok(roster.json().team.some((m:any)=>m.id===ownerB.id));assert.ok(!roster.json().team.some((m:any)=>m.id===viewer.id));assert.equal((await get(first,viewer)).statusCode,403);assert.equal((await get(first,ownerB,ownerB.currentTenantId)).statusCode,404);
+ const command={customerId:customer.id,expectedVersion:first.version,assignedToUserId:ownerB.id,scheduledStart:'2026-12-31T13:00:00.000Z',scheduledEnd:'2026-12-31T14:00:00.000Z',reviewed:true};
+ assert.equal((await post(first,{...command,assignedToUserId:viewer.id})).statusCode,409);assert.equal((await post(first,command,viewer)).statusCode,403);assert.equal((await post(first,command,ownerB,ownerB.currentTenantId)).statusCode,404);
+ const saved=await post(first,command);assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().assignedToUserId,ownerB.id);assert.equal(saved.json().status,'scheduled');assert.equal(saved.json().version,first.version+1);assert.equal((await post(first,command)).statusCode,409);assert.equal((await get(first)).json().scheduledStart,command.scheduledStart);
+ const overlap=await post(second,{...command,expectedVersion:second.version});assert.equal(overlap.statusCode,409,overlap.body);assert.equal(overlap.json().code,'DISPATCH_SCHEDULE_CONFLICT');assert.equal(overlap.json().conflicts[0].id,first.id);
+ const adjacent=await post(second,{...command,expectedVersion:second.version,scheduledStart:'2026-12-31T14:00:00.000Z',scheduledEnd:'2026-12-31T15:00:00.000Z'});assert.equal(adjacent.statusCode,200,adjacent.body);
+ const audit=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${first.id} and entity_type='tradeflowkit_job' and action='dispatch_updated'`);assert.equal(audit.rows[0].count,1);
+ const unassigned=await create('Dispatch unscheduled job'),carry=await create('Dispatch carry-in job'),openEnded=await create('Dispatch open-ended job'),outside=await create('Dispatch outside day');
+ for(const [j,start,end] of [[carry,'2026-12-30T23:00:00.000Z','2026-12-31T01:00:00.000Z'],[openEnded,'2026-12-31T15:00:00.000Z',null],[outside,'2027-01-01T00:00:00.000Z','2027-01-01T02:00:00.000Z']] as const){const p=await app.inject({method:'PATCH',url:base+'/'+j.id,headers:headers(ownerA,tenant),payload:{expectedVersion:j.version,scheduledStart:start,scheduledEnd:end}});assert.equal(p.statusCode,200,p.body);}
+ const dayPath='/v1/modules/tradeflowkit/dispatch-day?from='+encodeURIComponent('2026-12-31T00:00:00.000Z')+'&through='+encodeURIComponent('2027-01-01T00:00:00.000Z');
+ const board=await app.inject({method:'GET',url:dayPath,headers:headers(ownerA,tenant)});assert.equal(board.statusCode,200,board.body);const d=board.json();
+ assert.ok([first.id,second.id,carry.id,openEnded.id].every(id=>d.scheduled.some((j:any)=>j.id===id)));assert.ok(!d.scheduled.some((j:any)=>j.id===outside.id));assert.ok(d.unscheduled.some((j:any)=>j.id===unassigned.id));assert.ok(d.scheduled.find((j:any)=>j.id===first.id).assigneeName);
+ const foreignDay=await app.inject({method:'GET',url:dayPath,headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(foreignDay.statusCode,200,foreignDay.body);assert.ok(!foreignDay.json().scheduled.some((j:any)=>j.id===first.id));
+ const taskResponse=await app.inject({method:'POST',url:base+'/'+first.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Inspect actual equipment',priority:'normal',assignedToUserId:ownerB.id}});assert.equal(taskResponse.statusCode,201,taskResponse.body);const task=taskResponse.json();
+ const startPath=base+'/'+first.id+'/field-start',startCall=(method:'GET'|'POST',user=ownerB,payload?:object,scope=tenant,path=startPath)=>app.inject({method,url:path,headers:headers(user,scope),...(payload?{payload}:{})});
+ const basis=await startCall('GET');assert.equal(basis.statusCode,200,basis.body);assert.ok(basis.json().tasks.some((t:any)=>t.id===task.id));assert.equal((await startCall('GET',ownerA)).statusCode,404);
+ const start={requestId:crypto.randomUUID(),jobVersion:saved.json().version,customerId:customer.id,scheduledStart:command.scheduledStart,scheduledEnd:command.scheduledEnd,observation:'Arrived and verified equipment access',task:{id:task.id,version:task.version},reviewed:true};
+ assert.equal((await startCall('POST',viewer,start)).statusCode,403);assert.equal((await startCall('POST',ownerA,start)).statusCode,409);assert.equal((await startCall('POST',ownerB,start,ownerB.currentTenantId)).statusCode,409);assert.equal((await startCall('POST',ownerB,{...start,task:{...start.task,version:99}})).statusCode,409);
+ const result=await startCall('POST',ownerB,start);assert.equal(result.statusCode,201,result.body);assert.equal(result.json().task.newVersion,task.version+1);assert.equal((await startCall('POST',ownerB,{...start,observation:'Different arrival observation'})).statusCode,409);assert.deepEqual((await startCall('POST',ownerB,start)).json(),result.json());assert.deepEqual((await startCall('GET',ownerB,undefined,tenant,startPath+'?requestId='+start.requestId)).json(),result.json());
+ const detail=(await app.inject({method:'GET',url:base+'/'+first.id,headers:headers(ownerB,tenant)})).json();assert.equal(detail.job.status,'in_progress');assert.equal(detail.job.version,start.jobVersion+1);assert.equal(detail.job.scheduledEnd,start.scheduledEnd);assert.ok(detail.job.internalNotes.includes(start.observation));assert.equal(detail.tasks.find((t:any)=>t.id===task.id).status,'in_progress');
+
+
+});
+
+test('native reviewed closeout records exact completed work checklist and actor-bound original outcome',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Closeout Customer'),base='/v1/modules/tradeflowkit/jobs';
+ const created=await app.inject({method:'POST',url:base,headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Closeout exact work',priority:'normal'}});assert.equal(created.statusCode,201,created.body);const id=created.json().id;
+ const open=await app.inject({method:'PATCH',url:base+'/'+id,headers:headers(ownerA,tenant),payload:{expectedVersion:1,status:'in_progress',internalNotes:'Original dispatch note'}});assert.equal(open.statusCode,200,open.body);
+ const task=await app.inject({method:'POST',url:base+'/'+id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Verify completed work',priority:'normal'}});assert.equal(task.statusCode,201,task.body);
+ const path=base+'/'+id+'/closeout',get=(actor=ownerA,scope=tenant,url=path)=>app.inject({method:'GET',url,headers:headers(actor,scope)}),post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});
+ const first=(await get()).json();assert.equal(first.canClose,false);assert.equal(first.tasks.length,1);const commandId='00000000-0000-4000-8000-000000000271';
+ assert.equal((await post({commandId,digest:first.digest,reviewed:true})).statusCode,409);
+ const taskDone=await app.inject({method:'PATCH',url:'/v1/modules/tradeflowkit/tasks/'+task.json().id,headers:headers(ownerA,tenant),payload:{expectedVersion:task.json().version,status:'completed'}});assert.equal(taskDone.statusCode,200,taskDone.body);
+ const current=(await get()).json();assert.equal(current.canClose,true);assert.notEqual(current.digest,first.digest);assert.equal((await post({commandId,digest:first.digest,reviewed:true})).statusCode,409);
+ const command={commandId,digest:current.digest,reviewed:true,workSummary: 'Verified work completed; office review remaining.'};assert.equal((await post(command,viewer)).statusCode,403);assert.equal((await get(ownerB,ownerB.currentTenantId)).statusCode,404);
+ const result=await post(command);assert.equal(result.statusCode,200,result.body);const saved=result.json();assert.equal(saved.status,'done');assert.equal(saved.newVersion,3);assert.match(saved.workSummaryDigest,/^[a-f0-9]{64}$/);assert.equal(saved.workSummary,undefined);assert.deepEqual(saved.taskBasis,[{id:task.json().id,version:taskDone.json().version,status:'completed'}]);
+ assert.equal((await post({...command,workSummary:'Different claim must not be accepted'})).statusCode,409);const replay=await post(command);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved);
+ const recovered=await get(ownerA,tenant,path+'?commandId='+commandId);assert.equal(recovered.statusCode,200,recovered.body);assert.deepEqual(recovered.json(),saved);
+ assert.equal((await get(ownerB,tenant,path+'?commandId='+commandId)).statusCode,404);assert.equal((await post(command,ownerB,tenant)).statusCode,409);
+ const native=await app.inject({method:'GET',url:base+'/'+id,headers:headers(ownerA,tenant)});assert.equal(native.json().job.status,'done');assert.match(native.json().job.internalNotes,/^Original dispatch note\n\nField work handoff/);assert.ok(native.json().job.internalNotes.endsWith(command.workSummary));
+ const count=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${id} and action='reviewed_closeout'`);assert.equal(count.rows[0].count,1);
+});
+
+test('native exact sent quote follow-up creates one internal self-assigned task without delivery or billing',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Internal Quote Client'),base='/v1/modules/tradeflowkit';
+ const jobResponse=await app.inject({method:'POST',url:base+'/jobs',headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Quote follow-up work',priority:'normal'}});assert.equal(jobResponse.statusCode,201,jobResponse.body);const job=jobResponse.json();
+ const draft=await app.inject({method:'POST',url:base+'/quotes',headers:headers(ownerA,tenant),payload:{customerId:customer.id,jobId:job.id,lineItems:[{description:'Service quote',quantity:1,unitPriceCents:5000}]}});assert.equal(draft.statusCode,201,draft.body);const q=draft.json();
+ const path=base+'/quotes/'+q.id+'/internal-followup',requestId='00000000-0000-4000-8000-000000004601',dueOn=new Date(Date.now()+86400000).toISOString().slice(0,10);
+ const post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});const get=(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:path+'?requestId='+requestId,headers:headers(actor,scope)});
+ const initial={requestId,version:q.version,customerId:customer.id,jobId:job.id,totalCents:q.totalCents,dueOn,reviewed:true};assert.equal((await post(initial)).statusCode,409);
+ const sent=await app.inject({method:'POST',url:base+'/quotes/'+q.id+'/transition',headers:headers(ownerA,tenant),payload:{expectedVersion:q.version,status:'sent'}});assert.equal(sent.statusCode,200,sent.body);
+ const current=sent.json(),command={...initial,version:current.version};
+ assert.equal((await post(command,viewer)).statusCode,403);assert.equal((await post(command,ownerB,ownerB.currentTenantId)).statusCode,404);assert.equal((await post({...command,totalCents:1})).statusCode,409);
+ const created=await post(command);assert.equal(created.statusCode,201,created.body);const receipt=created.json();assert.equal(receipt.assignedToUserId,ownerA.id);assert.equal(receipt.jobId,job.id);assert.equal(receipt.quoteId,q.id);
+ const replay=await post(command);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),receipt);assert.deepEqual((await get()).json(),receipt);assert.equal((await get(ownerB,tenant)).statusCode,404);
+ const duplicate=await post({...command,requestId:'00000000-0000-4000-8000-000000004602'});assert.equal(duplicate.statusCode,409,duplicate.body);assert.equal(duplicate.json().taskId,receipt.taskId);
+ const native=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:headers(ownerA,tenant)});assert.equal(native.statusCode,200,native.body);assert.equal(native.json().tasks.length,1);assert.equal(native.json().tasks[0].id,receipt.taskId);assert.equal(native.json().tasks[0].status,'todo');
+ const quoteState=await db.execute(sql`select status,version,total_cents from tradeflowkit_quotes where id=${q.id}`);assert.deepEqual(quoteState.rows,[{status:'sent',version:current.version,total_cents:5000}]);
+ const billed=await db.execute(sql`select count(*)::int count from tradeflowkit_invoices where tenant_id=${tenant} and source_quote_id=${q.id}`);assert.equal(billed.rows[0].count,0);
+ const outcomePath=base+'/tasks/'+receipt.taskId+'/quote-followup-outcome',review=async(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:outcomePath,headers:headers(actor,scope)}),outcome=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:outcomePath,headers:headers(actor,scope),payload});
+ const nativeTaskPath=base+'/tasks/'+receipt.taskId;
+ const originalTask=(await app.inject({method:'GET',url:nativeTaskPath,headers:headers(ownerA,tenant)})).json();
+ for(const payload of [{expectedVersion:originalTask.version,status:'completed'},{expectedVersion:originalTask.version,dueAt:new Date(Date.now()+7*86400000).toISOString()},{expectedVersion:originalTask.version,assignedToUserId:ownerB.id}]){
+  const bypass=await app.inject({method:'PATCH',url:nativeTaskPath,headers:headers(ownerA,tenant),payload});assert.equal(bypass.statusCode,409,bypass.body);assert.equal(bypass.json().code,'QUOTE_FOLLOWUP_REVIEW_REQUIRED');
+ }
+ const archive=await app.inject({method:'DELETE',url:nativeTaskPath,headers:headers(ownerA,tenant),payload:{expectedVersion:originalTask.version}});assert.equal(archive.statusCode,409,archive.body);assert.equal(archive.json().code,'QUOTE_FOLLOWUP_REVIEW_REQUIRED');
+ assert.deepEqual((await app.inject({method:'GET',url:nativeTaskPath,headers:headers(ownerA,tenant)})).json(),originalTask);
+ const ordinary=await app.inject({method:'POST',url:base+'/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Ordinary task remains editable',priority:'normal'}});assert.equal(ordinary.statusCode,201,ordinary.body);
+ const ordinaryPath=base+'/tasks/'+ordinary.json().id,ordinaryDone=await app.inject({method:'PATCH',url:ordinaryPath,headers:headers(ownerA,tenant),payload:{expectedVersion:ordinary.json().version,status:'completed'}});assert.equal(ordinaryDone.statusCode,200,ordinaryDone.body);
+ assert.equal((await app.inject({method:'DELETE',url:ordinaryPath,headers:headers(ownerA,tenant),payload:{expectedVersion:ordinaryDone.json().version}})).statusCode,200);
+ const firstReview=await review();assert.equal(firstReview.statusCode,200,firstReview.body);const firstBasis=firstReview.json();assert.equal(firstBasis.canReschedule,true);assert.equal(firstBasis.canComplete,false);
+ assert.equal((await review(ownerB,tenant)).statusCode,404);assert.equal((await review(ownerB,ownerB.currentTenantId)).statusCode,404);assert.equal((await review(viewer)).statusCode,403);
+ const actionId='00000000-0000-4000-8000-000000004603',rescheduledDue=new Date(Date.now()+2*86400000).toISOString().slice(0,10),reschedule={requestId:actionId,digest:firstBasis.digest,action:'reschedule',dueOn:rescheduledDue,observation:'Reviewed current sent quote; decision not recorded.',reviewed:true};
+ assert.equal((await outcome({...reschedule,action:'complete',dueOn:null})).statusCode,409);const moved=await outcome(reschedule);assert.equal(moved.statusCode,201,moved.body);assert.equal(moved.json().dueOn,rescheduledDue);assert.equal(moved.json().newVersion,2);
+ assert.deepEqual((await outcome(reschedule)).json(),moved.json());const movedRead=await app.inject({method:'GET',url:outcomePath+'?requestId='+actionId,headers:headers(ownerA,tenant)});assert.deepEqual(movedRead.json(),moved.json());
+ const accepted=await app.inject({method:'POST',url:base+'/quotes/'+q.id+'/transition',headers:headers(ownerA,tenant),payload:{expectedVersion:current.version,status:'accepted'}});assert.equal(accepted.statusCode,200,accepted.body);
+ const lastBasis=(await review()).json();assert.equal(lastBasis.canReschedule,false);assert.equal(lastBasis.canComplete,true);
+ assert.equal((await outcome({...reschedule,requestId:'00000000-0000-4000-8000-000000004604'})).statusCode,409);
+ const completion={requestId:'00000000-0000-4000-8000-000000004605',digest:lastBasis.digest,action:'complete',dueOn:null,observation:'Reviewed independently recorded accepted quote; close internal review.',reviewed:true};
+ const done=await outcome(completion);assert.equal(done.statusCode,201,done.body);assert.equal(done.json().status,'completed');assert.equal(done.json().newVersion,3);
+ const taskDetail=await app.inject({method:'GET',url:base+'/tasks/'+receipt.taskId,headers:headers(ownerA,tenant)});assert.equal(taskDetail.json().status,'completed');assert.equal(taskDetail.json().version,3);
+
+});
+
+test('native assigned work board starts blocks and completes exact tasks only after prerequisite work',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'My Work Client'),base='/v1/modules/tradeflowkit';
+ const create=await app.inject({method:'POST',url:base+'/jobs',headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Assigned field work',priority:'normal'}});assert.equal(create.statusCode,201,create.body);const job=create.json();
+ const makeTask=async(title:string,user=ownerA)=>{const r=await app.inject({method:'POST',url:base+'/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title,assignedToUserId:user.id,priority:'high'}});assert.equal(r.statusCode,201,r.body);return r.json();};
+ const pre=await makeTask('Prerequisite'),task=await makeTask('Actual field service'),otherTask=await makeTask('Colleague task',ownerB);
+ const dep=await app.inject({method:'POST',url:base+'/tasks/'+task.id+'/dependencies',headers:headers(ownerA,tenant),payload:{dependsOnTaskId:pre.id}});assert.equal(dep.statusCode,201,dep.body);
+ const board=async(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:base+'/my-work',headers:headers(actor,scope)}),path=base+'/tasks/'+task.id+'/my-work-action';
+ const d=(await board()).json();assert.ok(d.rows.some((r:any)=>r.id===task.id&&!r.dependenciesReady));assert.ok(!d.rows.some((r:any)=>r.id===otherTask.id));assert.ok((await board(ownerB,tenant)).json().rows.some((r:any)=>r.id===otherTask.id));
+ const actionId='00000000-0000-4000-8000-000000005101',command={requestId:actionId,taskVersion:1,taskStatus:'todo',jobId:job.id,jobVersion:job.version,customerId:customer.id,action:'begin',observation:'Physically reviewed assigned task progress.',reviewed:true};
+ const post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});assert.equal((await post(command)).statusCode,409);assert.equal((await post(command,ownerB,tenant)).statusCode,404);assert.equal((await post(command,viewer)).statusCode,403);
+ const blocked=await post({...command,action:'block'});assert.equal(blocked.statusCode,201,blocked.body);assert.equal(blocked.json().status,'blocked');
+ const prerequisite=await app.inject({method:'PATCH',url:base+'/tasks/'+pre.id,headers:headers(ownerA,tenant),payload:{expectedVersion:1,status:'completed'}});assert.equal(prerequisite.statusCode,200,prerequisite.body);
+ const start={...command,requestId:'00000000-0000-4000-8000-000000005102',taskVersion:2,taskStatus:'blocked'};const started=await post(start);assert.equal(started.statusCode,201,started.body);assert.equal(started.json().status,'in_progress');
+ const done={...command,requestId:'00000000-0000-4000-8000-000000005103',taskVersion:3,taskStatus:'in_progress',action:'complete'};const completed=await post(done);assert.equal(completed.statusCode,201,completed.body);assert.equal(completed.json().newVersion,4);assert.equal(completed.json().status,'completed');assert.deepEqual((await post(done)).json(),completed.json());
+ const recovered=await app.inject({method:'GET',url:path+'?requestId='+done.requestId,headers:headers(ownerA,tenant)});assert.deepEqual(recovered.json(),completed.json());assert.ok(!(await board()).json().rows.some((r:any)=>r.id===task.id));
+ const native=await app.inject({method:'GET',url:base+'/tasks/'+task.id,headers:headers(ownerA,tenant)});assert.equal(native.json().status,'completed');assert.ok(native.json().completedAt);
+});
+test('native exact job revenue desk creates one reviewed multi-line draft without changing job or payments',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Reviewed revenue customer'),other=await createCustomer(ownerB,ownerB.currentTenantId,'Other revenue customer');
+ const job=(await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs',headers:{...headers(ownerA,tenant),'idempotency-key':'revenue-job-create-1'},payload:{customerId:customer.id,title:'Retained native job',priority:'normal'}})).json();
+ const path='/v1/modules/tradeflowkit/jobs/'+job.id+'/revenue-desk';
+ const local=await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Labor scope',description:'Internal private work description',priority:'normal'}});
+ assert.equal(local.statusCode,201,local.body);
+ const otherJob=(await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs',headers:{...headers(ownerA,tenant),'idempotency-key':'revenue-other-job-create-1'},payload:{customerId:customer.id,title:'Other native job',priority:'normal'}})).json();
+ const unrelated=await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs/'+otherJob.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Unrelated job work',priority:'normal'}});
+ assert.equal(unrelated.statusCode,201,unrelated.body);
+ const command={requestId:crypto.randomUUID(),customerId:customer.id,jobVersion:job.version,lineItems:[{description:'Labor',quantity:2,unitPriceCents:1500},{description:'Materials',quantity:1,unitPriceCents:400}],taxRateBps:500,notes:'Reviewed draft only',reviewed:true};
+ const call=(user:any,scope:string,method:'GET'|'POST',url=path,payload?:unknown)=>app.inject({method,url,headers:headers(user,scope),...(payload?{payload}:{})});
+ assert.equal((await call(viewer,tenant,'POST',path,command)).statusCode,403);
+ assert.equal((await call(ownerB,ownerB.currentTenantId,'GET')).statusCode,404);
+ assert.equal((await call(ownerA,tenant,'POST',path,{...command,customerId:other.id})).statusCode,409);
+ assert.equal((await call(ownerA,tenant,'POST',path,{...command,jobVersion:99})).statusCode,409);
+ const [created,duplicate]=await Promise.all([call(ownerA,tenant,'POST',path,command),call(ownerA,tenant,'POST',path,command)]);
+ assert.ok([200,201].includes(created.statusCode),created.body);assert.ok([200,201].includes(duplicate.statusCode),duplicate.body);
+ const receipt=created.json();assert.equal(receipt.quoteId,duplicate.json().quoteId);assert.equal(receipt.totalCents,3570);assert.equal(receipt.status,'draft');
+ const recovered=await call(ownerA,tenant,'GET',path+'/receipt?requestId='+command.requestId);assert.equal(recovered.statusCode,200);assert.equal(recovered.json().quoteId,receipt.quoteId);
+ const board=(await call(ownerA,tenant,'GET')).json();assert.equal(board.job.version,job.version);assert.equal(board.job.status,job.status);assert.equal(board.quotes.length,1);assert.equal(board.quotes[0].id,receipt.quoteId);assert.deepEqual(board.invoices,[]);assert.deepEqual(board.workItems,[{id:local.json().id,version:local.json().version,title:'Labor scope',status:local.json().status}]);assert.equal(board.workItemsTruncated,false);
+});
+test('native accepted quote execution handoff atomically creates actual scoped job tasks once',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Accepted scope customer');
+ const call=(method:'GET'|'POST',url:string,payload?:object,user=ownerA,scope=tenant)=>app.inject({method,url,headers:headers(user,scope),...(payload?{payload}:{})});
+ const quoteBase='/v1/modules/tradeflowkit/quotes',items=[{description:'Replace filter',quantity:2,unitPriceCents:1500},{description:'Inspect system',quantity:1,unitPriceCents:400}];
+ const created=await call('POST',quoteBase,{customerId:customer.id,lineItems:items});assert.equal(created.statusCode,201,created.body);let quote=created.json();
+ const sent=await call('POST',quoteBase+'/'+quote.id+'/transition',{expectedVersion:quote.version,status:'sent'});assert.equal(sent.statusCode,200,sent.body);quote=sent.json();
+ const accepted=await call('POST',quoteBase+'/'+quote.id+'/transition',{expectedVersion:quote.version,status:'accepted'});assert.equal(accepted.statusCode,200,accepted.body);quote=accepted.json();
+ const linked=await call('POST',quoteBase+'/'+quote.id+'/job',{expectedVersion:quote.version,title:'Accepted native field work'});assert.equal(linked.statusCode,201,linked.body);const linkedJob=linked.json(),scheduledStart=new Date(Date.now()+3600000).toISOString(),scheduledEnd=new Date(Date.now()+7200000).toISOString();
+ const dispatched=await call('POST','/v1/modules/tradeflowkit/jobs/'+linkedJob.id+'/dispatch',{customerId:customer.id,expectedVersion:linkedJob.version,assignedToUserId:ownerB.id,scheduledStart,scheduledEnd,reviewed:true});assert.equal(dispatched.statusCode,200,dispatched.body);const job={...linkedJob,version:dispatched.json().version};
+ const path=quoteBase+'/'+quote.id+'/execution-handoff',command={requestId:crypto.randomUUID(),quoteVersion:quote.version+1,jobId:job.id,jobVersion:job.version,customerId:customer.id,totalCents:3400,lines:items.map((l,i)=>({...l,ordinal:i+1,title:i?'Inspect and verify operation':'Install two replacement filters'})),assignSelf:false,reviewed:true,jobAssignment:{assignedToUserId:ownerB.id,dueAt:scheduledEnd}};
+ assert.equal((await call('POST',path,command,viewer)).statusCode,403);assert.equal((await call('POST',path,command,ownerB,ownerB.currentTenantId)).statusCode,409);
+ assert.equal((await call('POST',path,{...command,jobVersion:99})).statusCode,409);assert.equal((await call('POST',path,{...command,lines:[command.lines[0],{...command.lines[1],quantity:2}]})).statusCode,409);
+ assert.equal((await call('POST',path,{...command,jobAssignment:{assignedToUserId:ownerA.id,dueAt:scheduledEnd}})).statusCode,409);assert.equal((await call('POST',path,{...command,jobAssignment:{assignedToUserId:ownerB.id,dueAt:scheduledStart}})).statusCode,409);
+ const [a,b]=await Promise.all([call('POST',path,command),call('POST',path,command)]);assert.ok([200,201].includes(a.statusCode),a.body);assert.ok([200,201].includes(b.statusCode),b.body);const result=a.json();assert.deepEqual(result,b.json());assert.equal(result.tasks.length,2);assert.equal(result.assignedToUserId,ownerB.id);assert.equal(result.dueAt,scheduledEnd);
+ assert.equal((await call('POST',path,{...command,requestId:crypto.randomUUID()})).statusCode,409);
+ const read=await call('GET',path+'?requestId='+command.requestId);assert.equal(read.statusCode,200);assert.deepEqual(read.json(),result);
+ const detail=(await call('GET','/v1/modules/tradeflowkit/jobs/'+job.id)).json();assert.equal(detail.job.version,job.version);assert.equal(detail.job.status,job.status);const tasks=detail.tasks.filter((t:any)=>result.tasks.some((r:any)=>r.id===t.id));assert.equal(tasks.length,2);assert.ok(tasks.every((t:any)=>t.assignedToUserId===ownerB.id&&t.dueAt===scheduledEnd));assert.equal(detail.job.assignedToUserId,ownerB.id);
+});

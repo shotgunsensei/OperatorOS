@@ -166,7 +166,7 @@ async function lists(tenantId: string, userId: string, includeAnswerKey = false)
       FROM studyforge_questions WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY quiz_id,position LIMIT 1000`),
     db.execute(sql`SELECT * FROM studyforge_quiz_attempts WHERE tenant_id=${tenantId} AND user_id=${userId} ORDER BY completed_at DESC LIMIT 200`),
     db.execute(sql`SELECT * FROM studyforge_plans WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`),
-    db.execute(sql`SELECT s.* FROM studyforge_plan_sessions s JOIN studyforge_plans p
+    db.execute(sql`SELECT s.*,s.scheduled_for::text AS scheduled_for FROM studyforge_plan_sessions s JOIN studyforge_plans p
       ON p.tenant_id=s.tenant_id AND p.id=s.plan_id
       WHERE s.tenant_id=${tenantId} AND p.deleted_at IS NULL ORDER BY s.plan_id,s.position LIMIT 1000`),
     db.execute(sql`SELECT * FROM studyforge_card_progress WHERE tenant_id=${tenantId} AND user_id=${userId} ORDER BY due_at LIMIT 1000`),
@@ -756,13 +756,27 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
       const input = parseSessionCompletion(request.body);
       const { tenantId, userId } = context(request);
       const id = String((request.params as any).id);
-      const result = await db.execute(sql`UPDATE studyforge_plan_sessions SET
-        completed_at=CASE WHEN ${input.completed} THEN NOW() ELSE NULL END,
-        completed_by_user_id=CASE WHEN ${input.completed} THEN ${userId} ELSE NULL END,
-        version=version+1,updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND id=${id} AND version=${input.expectedVersion} RETURNING *`);
-      if (!result.rows[0]) return await scoped('session', tenantId, id) ? conflict(reply, 'study session') : notFound(reply, 'study session');
-      return reply.send({ session: camel(result.rows[0] as Row) });
+      const outcome = await db.transaction(async tx => {
+        // Lock the existing parent before completion; a draft, archived or concurrently
+        // withdrawn plan never authorizes a new completion or reopen.
+        const source = await tx.execute(sql`SELECT p.id,p.status FROM studyforge_plans p
+          JOIN studyforge_plan_sessions s ON s.tenant_id=p.tenant_id AND s.plan_id=p.id
+          WHERE p.tenant_id=${tenantId} AND s.id=${id} AND p.deleted_at IS NULL FOR SHARE OF p`);
+        if (!source.rows[0]) return {state:'missing' as const};
+        if ((source.rows[0] as Row).status !== 'published') return {state:'unpublished' as const};
+        const result = await tx.execute(sql`UPDATE studyforge_plan_sessions SET
+          completed_at=CASE WHEN ${input.completed} THEN NOW() ELSE NULL END,
+          completed_by_user_id=CASE WHEN ${input.completed} THEN ${userId} ELSE NULL END,
+          version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND id=${id} AND version=${input.expectedVersion}
+            AND plan_id=${String((source.rows[0] as Row).id)} RETURNING *`);
+        if (!result.rows[0]) return {state:'changed' as const};
+        return {state:'saved' as const,session:camel(result.rows[0] as Row)};
+      });
+      if(outcome.state==='missing')return notFound(reply,'study session');
+      if(outcome.state==='unpublished')return conflict(reply,'study plan');
+      if(outcome.state==='changed')return conflict(reply,'study session');
+      return reply.send({session:outcome.session});
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;

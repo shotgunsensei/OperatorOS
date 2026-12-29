@@ -34,18 +34,24 @@ export function careChecklistSubmission(form:FormData):IndustryData{
 
 export function PetCareChecklist({canShare,inputStyle,recovered}:{canShare:boolean;inputStyle:CSSProperties;recovered?:CareObservations}){
   const [enabled,setEnabled]=useState(Boolean(recovered));
+  const [choices,setChoices]=useState<CareObservations>(recovered??{careWater:'',careActivity:'',careCondition:''});
   return <fieldset style={{display:'grid',gap:8}}>
     <legend>Care checklist</legend>
-    <label><input type="checkbox" name="includeCareChecklist" checked={enabled} onChange={event=>setEnabled(event.target.checked)}/>
+    <label><input type="checkbox" name="includeCareChecklist" checked={enabled} onChange={event=>{setEnabled(event.target.checked);if(!event.target.checked)setChoices({careWater:'',careActivity:'',careCondition:''});}}/>
       Record the care I provided on this visit</label>
     {enabled&&<>
       <p>The assigned account and recorded time are added when this completion is saved. This is an internal attestation, not a signature from the owner.</p>
-      {fields.map(({id,label,options})=><label key={id} style={{display:'grid',gap:4}}>{label}
-        <select name={id} aria-label={label} defaultValue={recovered?.[id]??''} required style={inputStyle}>
+      {fields.map(({id,label,options})=><div key={id} style={{display:'grid',gap:6}}>
+        <div role="group" aria-label={label+' quick observations'} style={{display:'flex',flexWrap:'wrap',gap:6}}>
+          {Object.entries(options).map(([value,description])=><button type="button" key={value} aria-label={label+': '+description} aria-pressed={choices[id]===value}
+            style={{...inputStyle,width:'auto',flex:'1 1 100px',minHeight:44,borderColor:choices[id]===value?'#67b89e':undefined,outline:choices[id]===value?'2px solid #67b89e':undefined}}
+            onClick={()=>setChoices(current=>({...current,[id]:value}))}>{description}</button>)}
+        </div>
+        <label style={{display:'grid',gap:4}}>{label}<select name={id} aria-label={label} value={choices[id]} onChange={event=>setChoices(current=>({...current,[id]:event.target.value}))} required style={inputStyle}>
           <option value="" disabled>Choose an observation</option>
           {Object.entries(options).map(([value,description])=><option value={value} key={value}>{description}</option>)}
-        </select>
-      </label>)}
+        </select></label>
+      </div>)}
       {canShare&&<label><input type="checkbox" name="shareCareChecklist"/> Include these observations and the timestamp in the owner report</label>}
     </>}
   </fieldset>;

@@ -1,0 +1,21 @@
+import {test,expect} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px manager reviews exact item-specific split cohort and confirms receipts',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const fixture=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentSplitCohort';
+ const tenant='synthetic-tenant',party='00000000-0000-4000-8000-000000000001',agreement='00000000-0000-4000-8000-000000000002';
+ const ops={records:[{id:party,tenantId:tenant,kind:'consignor',status:'active',title:'Synthetic consignor',data:{}},{id:agreement,tenantId:tenant,kind:'consignor_agreement',status:'recorded',version:1,data:{consignorId:party,effectiveOn:'2026-01-01',consignorShareBps:6000}}],consignmentSplitCohort:true,loading:false,refreshRequired:false,create:async(payload,verify)=>{const r=await fetch('/cohort',{method:'POST',body:JSON.stringify(payload)}),saved=await r.json();if(!verify(saved))throw Error('Receipt mismatch');return saved;},reload(){}};
+ createRoot(document.getElementById('root')).render(<C ops={ops} canEdit={true}/>);`},write:false,bundle:true,outfile:'split-cohort.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ let posts=0;await page.route('**/*',route=>{const u=new URL(route.request().url());if(u.origin!=='https://desk.invalid')return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+ if(u.pathname==='/cohort'){posts++;const d=route.request().postDataJSON();expect(d.kind).toBe('intake_split_cohort');expect(d.data.agreementVersion).toBe(1);const lines=JSON.parse(d.data.rows);expect(lines.map((l:{exceptionShareBps:number})=>l.exceptionShareBps)).toEqual([5500,6500]);const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+ return route.fulfill({json:{id:id(3),tenantId:'synthetic-tenant',kind:'intake_split_cohort',status:'recorded',version:1,data:{...d.data,itemCount:2,agreementEffectiveOn:'2026-01-01',receiptRows:JSON.stringify(lines.map((l:object,i:number)=>({...l,receiptId:id(4+i),stockId:id(6+i)})))}}});}return route.abort();});
+ await page.goto('https://desk.invalid');await page.addScriptTag({content:fixture.outputFiles.find(f=>f.path.endsWith('.js'))!.text});await page.getByText('Receive a reviewed multi-item split cohort',{exact:true}).click();await page.getByRole('combobox',{name:/Cohort consignor/}).selectOption('00000000-0000-4000-8000-000000000001');
+ for(const i of [1,2]){await page.getByLabel('Cohort title '+i).fill('Synthetic item '+i);await page.getByLabel('Cohort tag '+i).fill('COHORT-A');await page.getByLabel('Cohort asking price '+i+' (USD)').fill('12.50');await page.getByLabel('Cohort consignor share '+i+' (%)').fill(i===1?'55':'65');}
+ await page.getByLabel('Cohort evidence reference').fill('SYN-COHORT');await page.getByLabel('Cohort exception reason').fill('Reviewed exact written item exceptions.');
+ await page.getByRole('button',{name:'Review exact cohort'}).click();await expect(page.getByRole('alert')).toContainText('unique');
+ await page.getByLabel('Cohort tag 2').fill('COHORT-B');await page.getByRole('button',{name:'Review exact cohort'}).click();
+ const review=page.getByRole('region',{name:'Exact cohort review'});await expect(review).toContainText('55.00%');await expect(review).toContainText('65.00%');expect(posts).toBe(0);await review.getByRole('checkbox').check();await review.getByRole('button',{name:'Receive all reviewed cohort items'}).click();
+ await expect(page.getByRole('status')).toContainText('Exact cohort and all item receipts confirmed');expect(posts).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

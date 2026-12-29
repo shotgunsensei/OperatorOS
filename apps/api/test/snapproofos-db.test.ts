@@ -409,8 +409,134 @@ test('SnapProofOS replaces only the reviewed job guide revision', async () => {
   assert.equal(current.version, version + 1);
   assert.deepEqual(current.sourceContext.templateSections, saved.sourceContext.templateSections);
   assert.equal(current.sourceContext.templateSections.length, 3);
+  const industry=await apply('builtin-sp-food-shift-close-1',current.version);assert.equal(industry.statusCode,200,industry.body);
+  assert.equal(industry.json().job.templateId,'builtin-sp-food-shift-close-1');
+  const industryRead=await app.inject({method:'GET',url:`${base}/jobs/${jobId}`,headers:requestHeaders});
+  assert.equal(industryRead.statusCode,200,industryRead.body);
+  assert.equal(industryRead.json().job.sourceContext.templateSections[1].label,'Stock and cleanup exceptions');
+  assert.match(industryRead.json().job.sourceContext.templateSections[2].guidance,/native register close/i);
+
 });
 
+test('organization administrator creates and reuses exact private capture guide, without cross-tenant or viewer writes', async () => {
+  const base='/v1/modules/snapproofos', requestHeaders=headers(ownerA, ownerA.currentTenantId);
+  const templateId='8d711e9d-1101-405d-8b0b-098c174a0001';
+  const payload={templateId,name:'Reviewed custom field guide',description:'Reusable synthetic instructions',defaultJobType:'field_service',icon:'clipboard',sections:[{key:'before',label:'Baseline',guidance:'Record observed condition'},{key:'after',label:'Verification',guidance:'Record checks actually run'}]};
+  const create=(input:Record<string,unknown>,h=requestHeaders)=>app.inject({method:'POST',url:base+'/templates',headers:h,payload:input});
+  assert.equal((await create(payload,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+  assert.equal((await create({...payload,sections:[payload.sections[0],payload.sections[0]]})).statusCode,400);
+  const saved=await create(payload);assert.equal(saved.statusCode,201,saved.body);
+  assert.equal(saved.json().template.id,templateId);assert.deepEqual(saved.json().template.sections,payload.sections);
+  const replay=await create(payload);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json().template,saved.json().template);
+  assert.equal((await create({...payload,name:'Changed'})).statusCode,409);
+  assert.equal((await create(payload,headers(ownerB,ownerB.currentTenantId))).statusCode,409);
+  const other=await app.inject({method:'GET',url:base+'/templates',headers:headers(ownerB,ownerB.currentTenantId)});assert.equal(other.statusCode,200);assert.equal(other.json().templates.some((x:Record<string,unknown>)=>x.id===templateId),false);
+  const job=await app.inject({method:'POST',url:base+'/jobs',headers:requestHeaders,payload:{title:'Synthetic custom guide job'}});
+  assert.equal(job.statusCode,201,job.body);
+  const applied=await app.inject({method:'POST',url:base+'/jobs/'+job.json().job.id+'/apply-template',headers:requestHeaders,payload:{templateId,expectedVersion:job.json().job.version}});
+  assert.equal(applied.statusCode,200,applied.body);assert.deepEqual(applied.json().job.sourceContext.templateSections,payload.sections);
+  const revision={expectedVersion:1,name:'Revised field guide',description:'Reviewed instructions',defaultJobType:'field_service',sections:[payload.sections[1],payload.sections[0]]};
+  const update=(input:Record<string,unknown>,h=requestHeaders,id=templateId)=>app.inject({method:'PATCH',url:base+'/templates/'+id,headers:h,payload:input});
+  assert.equal((await update(revision,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+  assert.equal((await update(revision,headers(ownerB,ownerB.currentTenantId))).statusCode,409);
+  const revised=await update(revision);assert.equal(revised.statusCode,200,revised.body);assert.equal(revised.json().template.version,2);assert.deepEqual(revised.json().template.sections,revision.sections);
+  assert.equal((await update(revision)).statusCode,409);
+  const oldJob=await app.inject({method:'GET',url:base+'/jobs/'+job.json().job.id,headers:requestHeaders});
+  assert.equal(oldJob.statusCode,200,oldJob.body);assert.deepEqual(oldJob.json().job.sourceContext,applied.json().job.sourceContext);assert.equal(oldJob.json().job.version,applied.json().job.version);
+  const attach=(expectedTemplateVersion?:number)=>app.inject({method:'POST',url:base+'/jobs/'+job.json().job.id+'/apply-template',headers:requestHeaders,payload:{templateId,expectedVersion:applied.json().job.version,expectedTemplateVersion}});
+  assert.equal((await attach(1)).statusCode,409);assert.equal((await attach()).statusCode,409);
+  const replacement=await attach(2);assert.equal(replacement.statusCode,200,replacement.body);
+  assert.equal(replacement.json().job.sourceContext.templateVersion,2);assert.equal(replacement.json().job.sourceContext.templateName,revision.name);
+  assert.deepEqual(replacement.json().job.sourceContext.templateSections,revision.sections);
+});
+test('guided mobile capture binds real private file to exact attached step and preserves replay across guide replacement',async()=>{
+  const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId);
+  const made=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic guided field job'}});assert.equal(made.statusCode,201,made.body);
+  const id=made.json().job.id,apply=(templateId:string,expectedVersion:number)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/apply-template',headers:h,payload:{templateId,expectedVersion}});
+  const attached=await apply('builtin-sp-install-1',made.json().job.version);assert.equal(attached.statusCode,200,attached.body);
+  const job=attached.json().job,step=job.sourceContext.templateSections[0],{sha256Json}=await import('../src/lib/snapproofos.js');
+  const guideStep={templateId:job.templateId,templateVersion:job.sourceContext.templateVersion,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])};
+  const payload={title:'Actual synthetic baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-synthetic-file-1',guideStep};
+  const upload=(p:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/files',headers:h,payload:p});
+  assert.equal((await upload({...payload,guideStep:{...guideStep,stepDigest:'0'.repeat(64)}})).statusCode,409);
+  assert.equal((await upload({...payload,guideStep:undefined,privacyMetadata:{captureGuide:guideStep}})).statusCode,400);
+  const saved=await upload(payload);assert.equal(saved.statusCode,201,saved.body);assert.deepEqual(saved.json().file.privacyMetadata.captureGuide,guideStep);
+  const moved=await apply('builtin-sp-warranty-1',job.version);assert.equal(moved.statusCode,200,moved.body);
+  const replay=await upload(payload);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().file.id,saved.json().file.id);
+  assert.equal((await upload({...payload,clientMutationId:'guided-synthetic-file-2'})).statusCode,409);
+  const current=await app.inject({method:'GET',url:base+'/jobs/'+id,headers:h});assert.equal(current.statusCode,200,current.body);
+  assert.equal(current.json().files.length,1);assert.deepEqual(current.json().files[0].privacyMetadata.captureGuide,guideStep);
+  assert.equal(current.json().job.templateId,'builtin-sp-warranty-1');
+});
+test('explicit held guided capture recovery preserves same bytes and original step, disallows changed instructions and duplicates',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId),templateId='8d711e9d-1101-405d-8b0b-098c174a0002',step={key:'before',label:'Before',guidance:'Observe exact condition'};
+ const created=await app.inject({method:'POST',url:base+'/templates',headers:h,payload:{templateId,name:'Recovery guide',sections:[step],defaultJobType:'field_service'}});assert.equal(created.statusCode,201,created.body);
+ const job=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic held guide recovery'}});assert.equal(job.statusCode,201,job.body);
+ const id=job.json().job.id,apply=(expectedVersion:number,expectedTemplateVersion:number)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/apply-template',headers:h,payload:{templateId,expectedVersion,expectedTemplateVersion}});
+ const first=await apply(job.json().job.version,1);assert.equal(first.statusCode,200,first.body);
+ const {sha256Json}=await import('../src/lib/snapproofos.js'),old={templateId,templateVersion:1,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])},current={...old,templateVersion:2};
+ const payload={title:'Original private held file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'held-guide-recovery-1',guideStep:old};
+ const upload=(p:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/files',headers:h,payload:p});
+ const earlier=await upload({...payload,clientMutationId:'held-guide-original-saved'});assert.equal(earlier.statusCode,201,earlier.body);
+ const revision=await app.inject({method:'PATCH',url:base+'/templates/'+templateId,headers:h,payload:{expectedVersion:1,name:'Recovery guide revised',defaultJobType:'field_service',sections:[step]}});assert.equal(revision.statusCode,200,revision.body);
+ const moved=await apply(first.json().job.version,2);assert.equal(moved.statusCode,200,moved.body);
+ assert.equal((await upload(payload)).statusCode,409);
+ const recovery={...payload,guideStep:current,guideRecovery:{originalGuide:old,confirmed:true}};
+ assert.equal((await upload({...recovery,guideRecovery:{originalGuide:{...old,stepDigest:'0'.repeat(64)},confirmed:true}})).statusCode,409);
+ const originalReplay=await upload({...recovery,clientMutationId:'held-guide-original-saved'});assert.equal(originalReplay.statusCode,200,originalReplay.body);assert.equal(originalReplay.json().file.id,earlier.json().file.id);assert.deepEqual(originalReplay.json().file.privacyMetadata.captureGuide,old);
+ const saved=await upload(recovery);assert.equal(saved.statusCode,201,saved.body);assert.deepEqual(saved.json().file.privacyMetadata.captureGuide,current);assert.deepEqual(saved.json().file.privacyMetadata.captureGuideRecovery,old);
+ assert.equal(saved.json().file.attachmentSha256,earlier.json().file.attachmentSha256);
+ const replay=await upload(recovery);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().file.id,saved.json().file.id);
+ const result=await app.inject({method:'GET',url:base+'/jobs/'+id,headers:h});assert.equal(result.statusCode,200,result.body);assert.equal(result.json().files.length,2);
+});
+test('manager guided field closeout checks current linked clean evidence and records native completion separately from proof approval',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId),templateId='8d711e9d-1101-405d-8b0b-098c174a0003',step={key:'before',label:'Before',guidance:'Observe exact baseline'};
+ const template=await app.inject({method:'POST',url:base+'/templates',headers:h,payload:{templateId,name:'Closeout guide',sections:[step],defaultJobType:'field_service'}});assert.equal(template.statusCode,201,template.body);
+ const made=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic reviewed field completion'}});assert.equal(made.statusCode,201,made.body);
+ const id=made.json().job.id,url=base+'/jobs/'+id,attached=await app.inject({method:'POST',url:url+'/apply-template',headers:h,payload:{templateId,expectedVersion:made.json().job.version,expectedTemplateVersion:1}});assert.equal(attached.statusCode,200,attached.body);
+ const started=await app.inject({method:'PATCH',url,headers:h,payload:{status:'in_progress'}});assert.equal(started.statusCode,200,started.body);
+ const read=(headers=h)=>app.inject({method:'GET',url:url+'/guide-readiness',headers});
+ const initial=await read();assert.equal(initial.statusCode,200,initial.body);assert.equal(initial.json().missing,1);assert.equal(initial.json().canComplete,false);
+ assert.equal((await read(headers(viewer,ownerA.currentTenantId))).statusCode,403);
+ assert.equal((await read(headers(ownerB,ownerB.currentTenantId))).statusCode,404);
+ const {sha256Json}=await import('../src/lib/snapproofos.js'),guideStep={templateId,templateVersion:1,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])};
+ const captured=await app.inject({method:'POST',url:url+'/files',headers:h,payload:{title:'Synthetic actual baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-closeout-file',guideStep}});assert.equal(captured.statusCode,201,captured.body);
+ const pending=await read();assert.equal(pending.json().canComplete,false);assert.equal(pending.json().steps[0].otherCount,1);
+ // Synthetic scanner outcome fixture only; no real malware scanner/provider is claimed.
+ await db.execute(sql`UPDATE shared_attachments SET scan_status='clean',version=version+1 WHERE id=${captured.json().file.attachmentId} AND tenant_id=${ownerA.currentTenantId}`);
+ const clean=await read();assert.equal(clean.statusCode,200,clean.body);assert.equal(clean.json().canComplete,true);assert.equal(clean.json().steps[0].cleanCount,1);
+ const complete=(v:Record<string,any>)=>app.inject({method:'POST',url:url+'/guide-readiness',headers:h,payload:{commandId:'8d711e9d-1101-405d-8b0b-098c174a0004',expectedVersion:v.version,reviewDigest:v.reviewDigest,expectedActorId:ownerA.id,expectedTenantId:ownerA.currentTenantId,confirmed:true}});
+ assert.equal((await complete(pending.json())).statusCode,409);
+ const saved=await complete(clean.json());assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().currentStatus,'completed');assert.equal(saved.json().completedVersion,clean.json().version+1);
+ const replay=await complete(clean.json());assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved.json());
+ const reopened=await app.inject({method:'GET',url,headers:h});assert.equal(reopened.statusCode,200,reopened.body);assert.equal(reopened.json().job.status,'completed');assert.equal(reopened.json().job.proofStatus,started.json().job.proofStatus);assert.equal(reopened.json().files.length,1);
+});
+test('evidence linked finding review pins exact same-job files and preserves original issue when manager resolves actual correction',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId);
+ const make=async(title:string)=>{const r=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title}});assert.equal(r.statusCode,201,r.body);return r.json().job;};
+ const job=await make('Synthetic issue job'),other=await make('Synthetic unrelated job');
+ async function file(j:string,key:string){
+  const r=await app.inject({method:'POST',url:base+'/jobs/'+j+'/files',headers:h,payload:{title:key,fileType:'document',originalName:key+'.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:key}});
+  assert.equal(r.statusCode,201,r.body);const f=r.json().file;
+  // Synthetic scan state for exact isolated fixture, not an actual scanner.
+  await db.execute(sql`UPDATE shared_attachments SET scan_status='clean' WHERE id=${f.attachmentId} AND tenant_id=${ownerA.currentTenantId}`);return f;
+ }
+ const original=await file(job.id,'original-finding-proof'),corrective=await file(job.id,'corrective-finding-proof'),foreign=await file(other.id,'different-job-proof');
+ const pin=(f:any)=>({evidenceId:f.id,expectedEvidenceVersion:f.version,expectedEvidenceSha256:f.attachmentSha256});
+ const identity={expectedActorId:ownerA.id,expectedTenantId:ownerA.currentTenantId},create={...identity,...pin(original),commandId:'8d711e9d-1101-405d-8b0b-098c174a0005',issue:'Observed loose fitting',cause:'Observed fastening issue',severity:'medium'};
+ const add=(payload:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+job.id+'/findings',headers:h,payload});
+ assert.equal((await add({...create,...pin(foreign)})).statusCode,409);assert.equal((await add({...create,expectedEvidenceVersion:original.version+1})).statusCode,409);
+ const made=await add(create);assert.equal(made.statusCode,201,made.body);const f=made.json().finding;assert.equal(f.evidenceId,original.id);assert.equal(f.tenantId,ownerA.currentTenantId);assert.equal(f.createdByUserId,ownerA.id);assert.equal(f.caseId,job.id);assert.match(String(made.headers['cache-control']),/private, no-store/);
+ const replay=await add(create);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().finding.id,f.id);assert.deepEqual(replay.json().finding,f);
+ const command={...identity,...pin(corrective),jobId:job.id,expectedVersion:f.version,commandId:'8d711e9d-1101-405d-8b0b-098c174a0006',resolution:'Reviewed replacement and recorded follow-up check',confirmed:true};
+ const resolve=(payload:Record<string,unknown>,headers=h)=>app.inject({method:'POST',url:base+'/findings/'+f.id+'/review-resolution',headers,payload});
+ assert.equal((await resolve(command,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+ assert.equal((await resolve({...command,...pin(original)})).statusCode,409);assert.equal((await resolve({...command,...pin(foreign)})).statusCode,409);
+ const done=await resolve(command);assert.equal(done.statusCode,200,done.body);assert.equal(done.json().finding.status,'resolved');assert.equal(done.json().finding.evidenceId,original.id);assert.equal(done.json().finding.resolvedByUserId,ownerA.id);
+ const retried=await resolve(command);assert.equal(retried.statusCode,200,retried.body);assert.equal(retried.json().receiptId,done.json().receiptId);
+ const refreshed=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:h});assert.equal(refreshed.statusCode,200,refreshed.body);assert.equal(refreshed.json().findings.length,1);assert.equal(Object.hasOwn(refreshed.json().findings[0],'tenantId'),false);assert.equal(refreshed.json().findings[0].resolutionEvidence.evidenceId,corrective.id);assert.equal(refreshed.json().job.proofStatus,job.proofStatus);
+ assert.equal((await app.inject({method:'PATCH',url:base+'/findings/'+f.id,headers:h,payload:{resolution:'Rewrite after reviewed resolution'}})).statusCode,409);
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',
@@ -512,6 +638,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     payload: { body: 'Internal margin note must never appear publicly.', noteType: 'internal' },
   });
   assert.equal(internalNote.statusCode, 201, internalNote.body);
+  assert.equal(internalNote.json().note.tenantId,ownerA.currentTenantId);
+  assert.equal(internalNote.json().note.createdByUserId,ownerA.id);
+  assert.equal(internalNote.json().note.caseId,jobId);
+  assert.match(String(internalNote.headers['cache-control']),/private, no-store/);
   const voiceBytes = Buffer.from('ID3voice-note-test', 'ascii');
   const voiceNote = await app.inject({
     method: 'POST',
@@ -545,6 +675,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   });
   assert.equal(part.statusCode, 201, part.body);
   assert.equal(Number(part.json().part.totalPriceCents), 12000);
+  assert.equal(part.json().part.tenantId,ownerA.currentTenantId);
+  assert.equal(part.json().part.createdByUserId,ownerA.id);
+  assert.equal(part.json().part.caseId,jobId);
+  assert.match(String(part.headers['cache-control']),/private, no-store/);
   const labor = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/jobs/${jobId}/labor`,
@@ -553,6 +687,10 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   });
   assert.equal(labor.statusCode, 201, labor.body);
   assert.equal(Number(labor.json().labor.totalCents), 18000);
+  assert.equal(labor.json().labor.tenantId,ownerA.currentTenantId);
+  assert.equal(labor.json().labor.createdByUserId,ownerA.id);
+  assert.equal(labor.json().labor.caseId,jobId);
+  assert.match(String(labor.headers['cache-control']),/private, no-store/);
 
   const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
   const filePayload = {
@@ -709,6 +847,14 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
       assert.equal(download.rawPayload.subarray(0, 5).toString('ascii'), '%PDF-');
     else assert.equal(download.rawPayload.readUInt32LE(0), 0x04034b50);
   }
+  const approvedVersion=reportApprove.json().version,recoveryPath=`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion}`;
+  const exactRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(viewer,ownerA.currentTenantId)});
+  assert.equal(exactRecovery.statusCode,200,exactRecovery.body);assert.equal(exactRecovery.headers['cache-control'],'private, no-store');
+  assert.equal(exactRecovery.json().reportId,reportId);assert.equal(exactRecovery.json().jobId,jobId);assert.equal(exactRecovery.json().reportVersion,approvedVersion);
+  assert.deepEqual(exactRecovery.json().exports.map((r:any)=>r.format).sort(),['docx','pdf']);assert.ok(exactRecovery.json().exports.every((r:any)=>r.caseId===jobId&&r.reportId===reportId&&/^[a-f0-9]{64}$/.test(r.exportHash)));
+  assert.equal((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion+1}`,headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,404);
+  const repeatRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)});assert.deepEqual(repeatRecovery.json().exports,exactRecovery.json().exports);
   const shared = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${reportId}/share-links`,
@@ -777,5 +923,7 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal(persisted.statusCode, 200, persisted.body);
   assert.equal(persisted.json().job.customerName, 'Field Proof Customer');
   assert.equal(persisted.json().parts.length, 1);
+  assert.equal(Object.hasOwn(persisted.json().parts[0],'tenantId'),false);
   assert.equal(persisted.json().labor.length, 1);
+  assert.equal(Object.hasOwn(persisted.json().labor[0],'tenantId'),false);
 });

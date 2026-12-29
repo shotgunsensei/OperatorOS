@@ -13,6 +13,10 @@ import { BrandForgeCompletePanel, type BrandForgeCompleteTab } from './BrandForg
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import { buildBrandForgeWorkflowFocus } from '@/lib/companion-workflow';
 import BrandSvgConceptExporter from './BrandSvgConceptExporter';
+import BrandForgeCreativeHandoff from './BrandForgeCreativeHandoff';
+import BrandForgeTaskWorkday from './BrandForgeTaskWorkday';
+import BrandForgeLandingDraftDesk from './BrandForgeLandingDraftDesk';
+import BrandForgeCalendarWorkbench from './BrandForgeCalendarWorkbench';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
 import { ErrorState } from '@/components/ExperiencePrimitives';
@@ -354,13 +358,14 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
             />
           )}
           {tab === 'personas' && <PersonasPanel personas={personas} saving={saving} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'campaigns' && <CampaignsPanel campaigns={campaigns} brands={brands} personas={personas} requestedCampaignId={requestedCampaign.id} exactRoute={requestedCampaign.requested} onOpenCampaign={openCampaign} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'campaigns' && <CampaignsPanel tenantId={tenantKey} campaigns={campaigns} brands={brands} personas={personas} requestedCampaignId={requestedCampaign.id} exactRoute={requestedCampaign.requested} onOpenCampaign={openCampaign} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'copy-studio' && tenantKey && <BrandForgeCreativeHandoff key={tenantKey} tenantId={tenantKey} assets={copyAssets} campaigns={campaigns} canWrite={canWrite} disabled={saving} onSaved={asset=>setCopyAssets(current=>current.map(item=>item.id===asset.id?asset:item))}/>}
           {tab === 'copy-studio' && <CopyPanel assets={copyAssets} brands={brands} campaigns={campaigns} generations={generations} saving={saving} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'calendar' && <CalendarPanel items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'calendar' && <CalendarPanel key={tenantKey} tenantId={tenantKey} onChanged={row=>setCalendar(current=>current.map(item=>item.id===row.id?row:item))} items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'analytics' && <AnalyticsPanel dashboard={dashboard} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'ai-workflows' && <GenerationPanel generations={generations} brands={brands} campaigns={campaigns} provider={provider} contract={completeData.contract} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'settings' && <SettingsPanel workspace={workspace} saving={saving} mutate={mutate} canWrite={canWrite} />}
-          {(['offers', 'strategy', 'templates', 'integrations', 'reports', 'activity', 'admin'] as BrandForgeCompleteTab[]).includes(tab as BrandForgeCompleteTab) && <BrandForgeCompletePanel tab={tab as BrandForgeCompleteTab} data={completeData} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} canAdmin={canAdmin} />}
+          {(['offers', 'strategy', 'templates', 'integrations', 'reports', 'activity', 'admin'] as BrandForgeCompleteTab[]).includes(tab as BrandForgeCompleteTab) && <BrandForgeCompletePanel tab={tab as BrandForgeCompleteTab} data={completeData} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} canAdmin={canAdmin} tenantId={tenantKey} onOfferChanged={row=>setCompleteData(current=>({...current,offers:(current.offers??[]).map((item:any)=>item.id===row.id?row:item)}))} onTemplateChanged={row=>setCompleteData(current=>({...current,templates:(current.templates??[]).map((item:any)=>item.id===row.id?row:item)}))} />}
         </>
       )}
     </div>
@@ -594,7 +599,7 @@ function PersonasPanel({ personas, saving, mutate, canWrite }: { personas: Brand
   );
 }
 
-function CampaignsPanel({ campaigns, brands, personas, requestedCampaignId, exactRoute, onOpenCampaign, saving, mutate, canWrite }: { campaigns: BrandForgeCampaign[]; brands: BrandForgeBrand[]; personas: BrandForgePersona[]; requestedCampaignId: string | null; exactRoute: boolean; onOpenCampaign: (id: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function CampaignsPanel({ tenantId, campaigns, brands, personas, requestedCampaignId, exactRoute, onOpenCampaign, saving, mutate, canWrite }: { tenantId?: string; campaigns: BrandForgeCampaign[]; brands: BrandForgeBrand[]; personas: BrandForgePersona[]; requestedCampaignId: string | null; exactRoute: boolean; onOpenCampaign: (id: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [name, setName] = useState('');
   const [objective, setObjective] = useState('');
   const [targetAudience, setTargetAudience] = useState('');
@@ -956,29 +961,7 @@ function CampaignsPanel({ campaigns, brands, personas, requestedCampaignId, exac
                     </button>
                   </fieldset>
                 </form>
-                {production.tasks.map((task: any) => (
-                  <div key={task.id} style={{ borderTop: `1px solid ${semantic.border}`, padding: '9px 0' }}>
-                    <strong>{task.title}</strong>
-                    <div style={{ color: semantic.textMuted, fontSize: 12 }}>
-                      {task.priority} · {task.status}
-                    </div>
-                    <button
-                      disabled={!canWrite}
-                      style={{ ...subtleButton, marginTop: 6 }}
-                      onClick={() =>
-                        void mutate(async () => {
-                          await moduleShellApi.brandforgeos.updateCampaignTask(task.id, {
-                            expectedVersion: task.version,
-                            status: task.status === 'done' ? 'todo' : 'done',
-                          });
-                          await refresh();
-                        })
-                      }
-                    >
-                      {task.status === 'done' ? 'Reopen' : 'Complete'}
-                    </button>
-                  </div>
-                ))}
+                {tenantId&&selectedId&&<BrandForgeTaskWorkday key={tenantId+':'+selectedId} tenantId={tenantId} campaignId={selectedId} tasks={production.tasks} canWrite={canWrite} disabled={saving} onSaved={row=>setProduction((current:any)=>({...current,tasks:current.tasks.map((task:any)=>task.id===row.id?row:task)}))}/>}
               </section>
               <section>
                 <h4>Collaboration</h4>
@@ -1015,7 +998,8 @@ function CampaignsPanel({ campaigns, brands, personas, requestedCampaignId, exac
                     </button>
                   </fieldset>
                 </form>
-                {production.landingPages.map((page: any) => (
+                {tenantId&&<BrandForgeLandingDraftDesk key={tenantId+':'+selectedId} tenantId={tenantId} campaignId={selectedId} pages={production.landingPages} canWrite={canWrite} disabled={saving} onSaved={page=>setProduction((current:any)=>({...current,landingPages:current.landingPages.map((row:any)=>row.id===page.id?page:row)}))}/> }
+                {production.landingPages.filter((page:any)=>!tenantId||page.status!=='draft').map((page: any) => (
                   <div key={page.id} style={{ borderTop: `1px solid ${semantic.border}`, padding: '9px 0' }}>
                     <strong>{page.title}</strong>
                     <div style={{ color: semantic.textMuted, fontSize: 12 }}>
@@ -1179,7 +1163,7 @@ function calendarMonthInLocalTime(date: Date) {
   return String(date.getFullYear()).padStart(4, '0') + '-' + String(date.getMonth() + 1).padStart(2, '0');
 }
 
-function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, saving, mutate, canWrite }: { items: BrandForgeCalendarItem[]; brands: BrandForgeBrand[]; campaigns: BrandForgeCampaign[]; assets: BrandForgeCopyAsset[]; month: string; setMonth: (value: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function CalendarPanel({ tenantId, onChanged, items, brands, campaigns, assets, month, setMonth, saving, mutate, canWrite }: { tenantId?: string; onChanged: (row:BrandForgeCalendarItem)=>void; items: BrandForgeCalendarItem[]; brands: BrandForgeBrand[]; campaigns: BrandForgeCampaign[]; assets: BrandForgeCopyAsset[]; month: string; setMonth: (value: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
   const [campaignId, setCampaignId] = useState('');
@@ -1221,6 +1205,11 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
   const monthItems = filtered.filter((item) => calendarMonthInLocalTime(new Date(item.scheduledAt)) === month);
   return (
     <Panel id="brandforgeos-calendar" title="Content calendar" description="Plan in month or list view, filter the schedule, and surface overdue campaign work from the dates your team saved.">
+      {tenantId && <BrandForgeCalendarWorkbench tenantId={tenantId} rows={items} campaigns={campaigns} assets={assets} canWrite={canWrite} disabled={saving} onChanged={row=>{
+        onChanged(row);
+        setMonth(calendarMonthInLocalTime(new Date(row.scheduledAt)));
+        setPublicationDrafts(current=>{const next={...current};delete next[row.id];return next;});
+      }} />}
       <CreateGrid onSubmit={submit} canWrite={canWrite}>
         <Field label="Deliverable title" value={title} onChange={setTitle} required />
         <label style={{ color: semantic.textMuted, fontSize: 12 }}>
@@ -1361,7 +1350,7 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
                     {isOverdue(item) ? ' · Overdue' : ''}
                   </div>
                 </div>
-                <div style={{ display: 'grid', gap: 8, minWidth: 260 }}>
+                <div style={{ display: 'grid', gap: 8, minWidth: 0, width: 'min(100%, 320px)' }}>
                   {item.status === 'scheduled' && (
                     <div style={{ display: 'grid', gap: 7 }}>
                       <input

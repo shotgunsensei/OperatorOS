@@ -17,9 +17,12 @@ const draft=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),expect
   summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable(),
   previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const assignment=z.object({reviewerId:uuid}).strict();
+const routeRound=z.object({entries:z.array(z.object({caseId:uuid,unitId:uuid,revision:z.number().int().min(1).max(10000),draftId:uuid,reviewerId:uuid}).strict()).min(2).max(8),routingOnlyConfirmed:z.literal(true)}).strict();
+const replaceUnavailable=z.object({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),replacementId:uuid,reason:z.string().trim().min(8).max(260),unchangedEvidenceConfirmed:z.literal(true)}).strict();
 const recusal=z.object({reason:z.string().trim().min(5).max(300)}).strict();
 const decision=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true),
   outcome:z.enum(['recommended','not_recommended','more_information']),reason:z.string().trim().min(5).max(600)}).strict();
+const decisionRound=z.object({entries:z.array(decision.extend({caseId:uuid,unitId:uuid,revision:z.number().int().min(1).max(10000)})).min(2).max(8)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -57,6 +60,26 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
     try{empty.parse(request.query);return await service.read(actor(request),meetingPath.parse(request.params).caseId);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/decision-round',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.decisionRoundQueue(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/decision-round',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);return reply.code(201).send(await service.decideRound(actor(request),decisionRound.parse(request.body).entries));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/decision-round/verify',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.decideRound(actor(request),decisionRound.parse(request.body).entries,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/routing-round',write,async(request,reply)=>{
+    try{empty.parse(request.query);return reply.code(201).send(await service.routeRound(actor(request),routeRound.parse(request.body).entries));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/routing-round/verify',write,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.routeRound(actor(request),routeRound.parse(request.body).entries,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:caseId/drafts/:draftId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
@@ -69,6 +92,12 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
     try{
       empty.parse(request.query);const {caseId,revision}=versionPath.parse(request.params);
       return await service.assign(actor(request),caseId,revision,assignment.parse(request.body).reviewerId);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:caseId/revisions/:revision/replace-unavailable',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {caseId,revision}=versionPath.parse(request.params);const input=replaceUnavailable.parse(request.body);
+      const result=await service.replaceUnavailable(actor(request),caseId,revision,input.requestId,input.digest,input.replacementId,input.reason);
+      return reply.code(result.created?201:200).send(result.packet);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:caseId/revisions/:revision/recuse',write,async(request,reply)=>{

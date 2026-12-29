@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
 import {matchConsignmentTag} from './consignment-label';
+import ConsignmentCameraScan from './ConsignmentCameraScan';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const endOfHold=(item:IndustryRecord)=>typeof item.data.holdUntil==='string'?Date.parse(item.data.holdUntil):NaN;
@@ -99,6 +100,7 @@ export default function ConsignmentCheckoutTagScanner({stock,tenantId,canEdit,ba
       </label>
       <button type="submit" style={buttonStyles.secondary} disabled={!entered.trim()||saving||!canEdit}>Find checkout tag</button>
     </form>
+    <ConsignmentCameraScan tenantId={tenantId} disabled={!canEdit||saving} onTag={tag=>{if(!canEdit||savingNow.current)return;const found=matchConsignmentTag(stock,tag);setEntered(tag);setLookup({tag,basis:found.length===1&&found[0].tenantId===tenantId?evidence(found[0]):null});setNotice('');}}/>
     {notice&&<p role="status" style={{margin:0}}>{notice}</p>}
     {lookup&&<div role="status">
       {matches.length===0?'No exact tag match.':matches.length>1?'Multiple items share this tag. Nothing can be added.':

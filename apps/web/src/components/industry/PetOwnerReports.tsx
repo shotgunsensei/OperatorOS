@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import PetHouseholdEntry from './PetHouseholdEntry';
 import {PetOwnerPractice} from './PetOwnerPractice';
+import {PetOwnerSummaryRevision} from './PetSummaryRevision';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
@@ -139,6 +140,50 @@ function CorrectionHandoff({tenantId,releaseId,reportDigest,manager}:{tenantId:s
  </section>;
 }
 
+const followTopics={report_clarification:'Clarification about this report',future_scheduling_question:'Question about future scheduling',service_experience:'Service experience'} as const;
+type FollowTopic=keyof typeof followTopics;
+type FollowView={tenantId:string;releaseId:string;reportDigest:string;request:{id:string;topic:FollowTopic;requestedAt:string}|null;decision:{id:string;choice:'owner_withdrawn'|'manager_reviewed';recordedAt:string}|null};
+export function PetReportFollowup({tenantId,releaseId,reportDigest,manager}:{tenantId:string;releaseId:string;reportDigest:string;manager:boolean}){
+ const {user,captureIdentity}=useAuth(),[saved,setSaved]=useState<{v:FollowView;expires:number;current:()=>boolean}|null>(null),[topic,setTopic]=useState<FollowTopic|''>(''),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const scope=JSON.stringify([tenantId,user?.id,releaseId,reportDigest,manager]),latest=useRef(scope);latest.current=scope;const pending=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setSaved(null);setTopic('');setConfirm(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);const timer=setInterval(()=>setSaved(old=>old&&old.expires>Date.now()?old:null),1000);return()=>{pending.current?.abort();clearInterval(timer);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ const view=saved&&saved.current()&&saved.expires>Date.now()?saved.v:null;
+ async function run(action:'read'|'ask'|'withdraw'|'review'){
+  if(!user||pending.current||getActiveTenantId()!==tenantId||!navigator.onLine||action!=='read'&&(!confirm||!view||view.decision)||action==='ask'&&(manager||!topic||view?.request)||action==='withdraw'&&(manager||!view?.request)||action==='review'&&(!manager||!view?.request))return;
+  const pin={releaseId,reportDigest},prior=view?.request,ctl=new AbortController(),identity=captureIdentity(user),live=()=>!ctl.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+  pending.current=ctl;setBusy(true);setSaved(null);setConfirm(false);setMessage('');
+  const path=manager?'/admin/follow-up':'/follow-up';
+  async function call(suffix:string,body?:object){if(!live())throw Error();const r=await fetch(endpoint+path+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();return r.json() as Promise<FollowView>;}
+  try{if(action!=='read')try{await call(action==='withdraw'?'/withdraw':'',{...pin,confirmed:true,...(action==='ask'?{topic}:{requestId:prior!.id})});}catch{/* Never auto-repeat a write. */}
+   const v=await call('?'+new URLSearchParams(pin));
+   if(v.tenantId!==tenantId||v.releaseId!==releaseId||v.reportDigest!==reportDigest||v.request!==null&&(!uuid(v.request?.id)||!Object.hasOwn(followTopics,v.request.topic)||!Number.isFinite(Date.parse(v.request.requestedAt)))||v.decision!==null&&(!v.request||!uuid(v.decision?.id)||!['owner_withdrawn','manager_reviewed'].includes(v.decision.choice)||!Number.isFinite(Date.parse(v.decision.recordedAt))))throw Error();
+   if(live()){setSaved({v,expires:Date.now()+60_000,current:live});setTopic('');if(action!=='read'){const exact=action==='ask'?v.request?.topic===topic:v.request?.id===prior?.id&&v.decision?.choice===(action==='withdraw'?'owner_withdrawn':'manager_reviewed');setMessage(exact?'Exact report follow-up action recorded. Nothing was sent externally.':'Action not confirmed; review the current report before trying again.');}}
+  }catch{if(live())setMessage('Exact report follow-up unavailable. Reopen the current released report.');}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
+ }
+ if(!user||getActiveTenantId()!==tenantId)return null;
+ const actionable=!!view&&!view.decision&&(manager?!!view.request:true);
+ return <section aria-label="Household report follow-up" style={panel}><h4 style={{margin:0}}>Report follow-up</h4><p>Request human review of this exact report. This is an internal work item, not an emergency or a new appointment. Nothing is sent outside the portal. One request per report; reviewed does not mean resolved.</p>
+ <button type="button" style={button} disabled={busy} onClick={()=>void run('read')}>Check report follow-up</button>
+ {view&&<>{view.request?<><strong>{followTopics[view.request.topic]}</strong><p>Requested {view.request.requestedAt}</p><p>{view.decision?.choice==='owner_withdrawn'?'Withdrawn by requester':view.decision?.choice==='manager_reviewed'?'Manager reviewed; no resolution or contact confirmed':'Waiting for manager review'}</p></>:manager?<p>No follow-up has been requested for this report.</p>:<label style={label}>Follow-up topic<select style={field} value={topic} onChange={e=>{setTopic(e.target.value as FollowTopic|'');setConfirm(false);}}><option value="">Choose a topic</option>{Object.entries(followTopics).map(([key,text])=><option key={key} value={key}>{text}</option>)}</select></label>}
+ {actionable&&<><label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> {manager?'I personally reviewed this exact request.':view.request?'I withdraw this exact unanswered request.':'I want the business to review this report.'}</label><button type="button" style={button} disabled={busy||!confirm||!manager&&!view.request&&!topic} onClick={()=>void run(manager?'review':view.request?'withdraw':'ask')}>{manager?'Record manager review':view.request?'Withdraw pending follow-up':'Request report follow-up'}</button></>}
+ </>}{message&&<p role="status">{message}</p>}</section>;
+}
+
+type QueueEntry={releaseId:string;reportDigest:string;requestId:string;topic:FollowTopic;requestedAt:string;petName:string;date:string};
+export function PetReportFollowupQueue({tenantId,ready}:{tenantId:string;ready:boolean}){
+ const {user,captureIdentity}=useAuth(),[enabled,setEnabled]=useState(false),[savedRows,setRows]=useState<{entries:QueueEntry[];current:()=>boolean;expires:number}|null>(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const scope=JSON.stringify([tenantId,user?.id,ready]),latest=useRef(scope);latest.current=scope;const pending=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setRows(null);setSelected('');setBusy(false);setMessage('');};clear();setEnabled(false);const ctl=new AbortController();if(user&&ready&&getActiveTenantId()===tenantId){const identity=captureIdentity(user);void request(tenantId,'/admin/availability',ctl.signal).then(result=>{const v=result as {enabled:boolean;tenantId:string};if(identity()&&!ctl.signal.aborted&&latest.current===scope&&v.enabled&&v.tenantId===tenantId)setEnabled(true);}).catch(()=>{});}
+ const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);const timer=setInterval(clear,60_000);return()=>{ctl.abort();pending.current?.abort();clearInterval(timer);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ async function load(){if(!enabled||!ready||!user||pending.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const ctl=new AbortController(),identity=captureIdentity(user),live=()=>identity()&&!ctl.signal.aborted&&latest.current===scope&&document.visibilityState==='visible'&&getActiveTenantId()===tenantId;pending.current=ctl;setBusy(true);setRows(null);setSelected('');setMessage('');
+ try{const r=await fetch(endpoint+'/admin/follow-up/queue',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId}});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();const v=await r.json() as {tenantId:string;entries:QueueEntry[]};if(v.tenantId!==tenantId||!Array.isArray(v.entries)||v.entries.length>100||new Set(v.entries.map(x=>x.requestId)).size!==v.entries.length||v.entries.some(x=>!uuid(x.releaseId)||!hex(x.reportDigest)||!uuid(x.requestId)||!Object.hasOwn(followTopics,x.topic)||typeof x.petName!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x.date)||!Number.isFinite(Date.parse(x.requestedAt))))throw Error();if(live())setRows({entries:v.entries,current:live,expires:Date.now()+60_000});}catch{if(live())setMessage('Current follow-up queue unavailable. Use exact private report review.');}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
+ }
+ const rows=savedRows&&savedRows.current()&&savedRows.expires>Date.now()?savedRows.entries:null;
+ if(!enabled||!user||getActiveTenantId()!==tenantId)return null;
+ return <section style={panel} aria-label="Private household report follow-up queue"><h3>Household report follow-up queue</h3><p>Current unresolved requests from exact released reports. Refresh after review. Stale or revoked releases do not appear.</p><button type="button" style={button} disabled={!ready||busy} onClick={()=>void load()}>Load current household follow-ups</button>
+ {rows&&<p>{rows.length} current pending requests</p>}{rows?.map(r=><article style={panel} key={r.requestId}><strong>{r.petName} - {r.date}</strong><p>{followTopics[r.topic]}</p><button type="button" style={button} disabled={!ready||busy} onClick={()=>setSelected(selected===r.requestId?'':r.requestId)}>{selected===r.requestId?'Close request':'Open exact follow-up'}</button>{selected===r.requestId&&<PetReportFollowup tenantId={tenantId} releaseId={r.releaseId} reportDigest={r.reportDigest} manager/>}</article>)}{message&&<p role="status">{message}</p>}</section>;
+}
+
 // A deliberately narrow, explicitly reviewed one-report handoff. It does not
 // invite users, grant module access, send messages or change credits.
 export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
@@ -218,6 +263,8 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
    {validReview.report&&validReview.recipient&&<><p>Recipient: {validReview.recipient.name} · {validReview.recipient.email}</p><CareReport value={validReview.report}/></>}
    {validReview.receipt&&<p>Household acknowledgment recorded: {validReview.receipt.recordedAt}.</p>}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={validReview.release!.id+validReview.reportDigest+purpose} tenantId={tenantId} releaseId={validReview.release!.id} reportDigest={validReview.reportDigest!} manager purpose={purpose}/>)}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetOwnerSummaryRevision key={'summary:'+validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetReportFollowup key={'follow:'+validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<CorrectionHandoff key={validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    <label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
     {validReview.state==='available'?' I verified this account belongs to this exact household and approve sharing this exact summary.':' I confirm withdrawing access to this exact report release.'}</label>
@@ -288,6 +335,8 @@ export default function PetOwnerReports(){
     <button type="button" style={button} disabled={busy||checked!==row.releaseId} onClick={()=>void loadReport(row)}>Acknowledge report</button>
    </>}
    {(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={row.releaseId+row.reportDigest+purpose} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false} purpose={purpose}/>)}
+   <PetOwnerSummaryRevision key={'summary:'+row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
+   <PetReportFollowup key={'follow:'+row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
    <CorrectionHandoff key={row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
   </article>)}
   <PetHouseholdEntry exclude="reports"/>

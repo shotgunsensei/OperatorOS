@@ -13,9 +13,10 @@ type Status='routed'|'evidence_recorded'|'accepted'|'superseded';
 type QueueFilter='all'|'review'|'assigned';
 type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replacesId:string|null;title:string;dueOn:string;
   state:Status;yourRole?:'author'|'assigned';timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
-  evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
+  assignedOfficerId?:string|null;evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
 type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean;
-  residentUpdateAvailable?:true;
+  rebaseSource?:{version:number;digest:string;earliestDue:string};rebasedSuccessor?:{id:string;dueOn:string};
+  residentUpdateAvailable?:true;canReschedule?:true;rescheduleEarliestDue?:string;rescheduledSuccessor?:{id:string;dueOn:string};
   canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
   returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
@@ -31,11 +32,15 @@ type Pending={id:string;path:string;expectedUnitId:string|null;expectedCaseId:st
     dueOn:string;assigneeId:string;sourceConfirmed:true}}|
   {kind:'evidence';body:{reference:string;note:string}}|
   {kind:'finish';body:{snapshotDigest:string;outcome:'accepted'|'superseded';reason:string;internalOnlyConfirmed:true}}|
+  {kind:'reschedule';expectedScope:string|undefined;expectedSourceDigest:string|undefined;body:{snapshotDigest:string;reason:string;assigneeId:string;dueOn:string;internalOnlyConfirmed:true}}|
+  {kind:'rebase';body:{snapshotDigest:string;sourceVersion:number;sourceDigest:string;scope:string;assigneeId:string;dueOn:string;reason:string;currentSourceConfirmed:true}}|
   {kind:'correction';body:{snapshotDigest:string;reason:string;scope:string;dueOn:string;returnConfirmed:true}}
 );
 const exactScope=(row:Row|undefined,draft:Pending):row is Row=>Boolean(row&&row.unitId===draft.expectedUnitId&&
   row.caseId===draft.expectedCaseId&&row.sourceVersion===draft.expectedSourceVersion);
 function confirmsWrite(row:Row,draft:Pending,detail:boolean){
+  if(draft.kind==='rebase')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&row.dueOn===draft.body.dueOn&&row.assignedOfficerId===draft.body.assigneeId&&(!detail||(row.scope===draft.body.scope&&row.sourceDigest===draft.body.sourceDigest));
+  if(draft.kind==='reschedule')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&row.dueOn===draft.body.dueOn&&row.assignedOfficerId===draft.body.assigneeId&&(!detail||(row.scope===draft.expectedScope&&row.sourceDigest===draft.expectedSourceDigest));
   if(draft.kind==='correction')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&
     row.dueOn===draft.body.dueOn&&(!detail||row.scope===draft.body.scope);
   if(row.id!==draft.id)return false;
@@ -143,7 +148,7 @@ function Desk({tenantId}:{tenantId:string}){
       try{
         const saved=await request<Row|{handoff:Row}>(tenantId,draft.path,signal,draft.body);
         writeResponded=true;
-        const row=draft.kind==='correction'?(saved as {handoff:Row})?.handoff:saved as Row;
+        const row=(draft.kind==='correction'||draft.kind==='reschedule'||draft.kind==='rebase')?(saved as {handoff:Row})?.handoff:saved as Row;
         if(!exactScope(row,draft)||!confirmsWrite(row,draft,false))throw Error('The handoff receipt could not be verified');
         confirmed=await request<Detail>(tenantId,ref(row.id),signal);
         const current=confirmed?.handoff;
@@ -160,7 +165,7 @@ function Desk({tenantId}:{tenantId:string}){
       pending.current=null;setRetry(null);setDetail(confirmed);
       if(draft.kind==='open'){setReplacing(null);setSourceId('');}
       setNote(({open:'Manager-confirmed internal handoff recorded.',evidence:'Officer evidence recorded for manager review.',
-        finish:'Exact handoff outcome recorded.',correction:'Corrected work assigned internally. The original evidence was not changed.'})[draft.kind]);
+        finish:'Exact handoff outcome recorded.',rebase:'Replacement work assigned from the newly reviewed source. Original assignment and evidence retained; no notice sent.',reschedule:'Internal work rescheduled. Prior assignment retained in history; no notice sent.',correction:'Corrected work assigned internally. The original evidence was not changed.'})[draft.kind]);
       await load(signal);
     });
   }
@@ -265,6 +270,28 @@ function Desk({tenantId}:{tenantId:string}){
       </form>}
       {current.evidenceRef&&<p style={wrap}>Retained evidence {current.evidenceRef}: {current.evidenceNote}</p>}
       {detail.canAccept&&outcomeForm('accepted','Accept exact evidence')}
+      {detail.rebaseSource&&current.snapshotDigest&&<form key={current.id+':source:'+detail.rebaseSource.version} style={card} aria-label="Replace stale maintenance source" onSubmit={event=>{
+          event.preventDefault();const data=new FormData(event.currentTarget),source=detail.rebaseSource;
+          if(locked||pending.current||!source||!current.snapshotDigest||data.get('reviewCurrent')!=='on')return;
+          save({id:current.id,path:ref(current.id)+'/rebase-source',kind:'rebase',expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:source.version,body:{snapshotDigest:current.snapshotDigest,sourceVersion:source.version,sourceDigest:source.digest,scope:String(data.get('currentScope')??'').trim(),assigneeId:String(data.get('currentOfficer')??''),dueOn:String(data.get('currentDue')??''),reason:String(data.get('currentReason')??'').trim(),currentSourceConfirmed:true}});
+        }}><h3 style={{margin:0}}>The reviewed concern changed</h3><p>The old source was revision {current.sourceVersion}. The current reviewed receipt is revision {detail.rebaseSource.version}. Review the current source through your existing authorized case workflow before defining replacement internal work. This does not expose private complaint text or copy old evidence.</p>
+          <label style={field}>Replacement internal scope<textarea name="currentScope" required minLength={8} maxLength={600} rows={3} defaultValue={current.scope??''} disabled={locked}/></label>
+          <label style={field}>Replacement internal officer<select name="currentOfficer" required defaultValue={current.assignedOfficerId??''} disabled={locked}><option value="">Choose eligible officer</option>{overview?.officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+          <label style={field}>Replacement due date<input name="currentDue" type="date" min={detail.rebaseSource.earliestDue} max="2099-12-31" required defaultValue={current.dueOn>=detail.rebaseSource.earliestDue?current.dueOn:''} disabled={locked}/></label>
+          <label style={field}>Reason for replacing stale source<textarea name="currentReason" required minLength={8} maxLength={600} disabled={locked}/></label>
+          <label><input name="reviewCurrent" type="checkbox" required disabled={locked}/> I reviewed the exact current source receipt and confirmed this sanitized replacement; prior work is not accepted automatically.</label>
+          <button type="submit" style={buttonStyles.primary} disabled={locked}>Replace from current reviewed concern</button>
+        </form>}
+        {detail.rebasedSuccessor&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(detail.rebasedSuccessor!.id)}>Open current-source replacement due {detail.rebasedSuccessor.dueOn}</button>}
+        {detail.canReschedule&&detail.rescheduleEarliestDue&&current.snapshotDigest&&<form key={current.id+':reschedule'} style={field} aria-label="Reschedule unstarted internal maintenance" onSubmit={event=>{
+        event.preventDefault();if(locked||pending.current||!current.snapshotDigest)return;const data=new FormData(event.currentTarget);if(data.get('rescheduleConfirmed')!=='on')return;
+        save({id:current.id,path:ref(current.id)+'/reschedule',kind:'reschedule',expectedScope:current.scope,expectedSourceDigest:current.sourceDigest,expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:current.sourceVersion,body:{snapshotDigest:current.snapshotDigest,assigneeId:String(data.get('nextOfficer')),dueOn:String(data.get('nextDue')),reason:String(data.get('scheduleReason')).trim(),internalOnlyConfirmed:true}});
+      }}><h4>Reschedule or replace the assigned officer before evidence is recorded</h4><p>Use the same sanitized scope. The former assignment remains in history; no notice is sent.</p>
+      <label style={field}>Internal officer<select name="nextOfficer" required defaultValue={current.assignedOfficerId??''} disabled={locked}><option value="">Choose eligible officer</option>{overview?.officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+      <label style={field}>New work due date<input name="nextDue" type="date" min={detail.rescheduleEarliestDue} max="2099-12-31" required defaultValue={current.dueOn>=detail.rescheduleEarliestDue?current.dueOn:''} disabled={locked}/></label>
+      <label style={field}>Operational reschedule reason<textarea name="scheduleReason" required minLength={8} maxLength={600} disabled={locked}/></label>
+      <label><input name="rescheduleConfirmed" type="checkbox" required disabled={locked}/> I confirm this replacement for the exact unstarted internal work, without notice or dispatch.</label><button type="submit" style={buttonStyles.secondary} disabled={locked}>Save replacement maintenance assignment</button></form>}
+      {detail.rescheduledSuccessor&&<button type="button" disabled={locked} onClick={()=>choose(detail.rescheduledSuccessor!.id)}>Open rescheduled internal handoff due {detail.rescheduledSuccessor.dueOn}</button>}
       {detail.canReturnForCorrection&&detail.correctionEarliestDue&&current.snapshotDigest&&
         <ReturnForm key={current.id+':'+current.snapshotDigest} earliestDue={detail.correctionEarliestDue} disabled={locked}
           onSave={values=>{

@@ -1,7 +1,10 @@
 'use client';
 
-import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetProspectIntake} from './PetProspectIntake';
+import {PetIntakeCorrection} from './PetIntakeCorrection';
 import {PetWaiverRelease} from './PetOwnerWaiver';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -31,16 +34,17 @@ function exactIntakePets(value:unknown,cohort:Row[]){
   }catch{return null;}
 }
 
-export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
-  store:Store;households:Row[];pets:Row[];ready:boolean;canWrite:boolean;
-}){
+type IntakeTarget={tenantId:string;householdId:string;householdVersion:number;petId:string;petVersion:number};
+type ProfilePin=IntakeTarget&{waiverId:string;waiverVersion:number};
+export type PetIntakeHandle={openProfileIntake:(target:IntakeTarget)=>boolean};
+export const PetHouseholdIntake=forwardRef<PetIntakeHandle,{store:Store;households:Row[];pets:Row[];ready:boolean;canWrite:boolean}>(function PetHouseholdIntake({store,households,pets,ready,canWrite},ref){
   const [selected,setSelected]=useState('');
   const [invalid,setInvalid]=useState(false);
   const [replacement,setReplacement]=useState<{id:string;version:number;tenantId:string;edition:string}|null>(null);
   const contactInput=useRef<HTMLInputElement|null>(null);
-  useEffect(()=>{if(replacement)contactInput.current?.focus();},[replacement]);
+  const detail=useRef<HTMLDetailsElement|null>(null),[profilePin,setProfilePin]=useState<ProfilePin|null>(null),[dirty,setDirty]=useState(false),[profileNotice,setProfileNotice]=useState('');
+  useEffect(()=>{if(replacement||profilePin)contactInput.current?.focus();},[replacement,profilePin]);
   const [showEditionForm,setShowEditionForm]=useState(false);
-  if(!store.canManage)return null;
   const household=households.find(row=>row.id===selected);
   const editions=store.records.filter(row=>row.kind==='waiver_edition').sort((a,b)=>Number(b.data.revision)-Number(a.data.revision));
   const current=editions[0];
@@ -50,7 +54,19 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     row.tenantId===replacement.tenantId&&row.version===replacement.version&&row.data.waiverId!==current.id&&
     ['pending','acknowledged'].includes(row.status));
   const pinned=source?exactIntakePets(source.data.petIds,cohort.filter(pet=>pet.status==='active'&&pet.tenantId===source.tenantId)):null;
-  const needsReload=!!replacement&&(!source||!pinned);
+  const profilePet=profilePin&&pets.find(p=>p.tenantId===profilePin.tenantId&&p.id===profilePin.petId&&p.version===profilePin.petVersion&&p.status==='active'&&p.data.householdId===profilePin.householdId);
+  const profileExact=!!profilePin&&!!profilePet&&household?.tenantId===profilePin.tenantId&&household.id===profilePin.householdId&&household.version===profilePin.householdVersion&&household.status==='active'&&current?.tenantId===profilePin.tenantId&&current.id===profilePin.waiverId&&current.version===profilePin.waiverVersion;
+  const needsReload=!!replacement&&(!source||!pinned)||!!profilePin&&!profileExact;
+  useImperativeHandle(ref,()=>({openProfileIntake(target){
+    if(!canWrite||!ready||!store.canManage||store.refreshRequired||store.error||getActiveTenantId()!==target.tenantId)return false;
+    if(dirty||replacement||showEditionForm){setProfileNotice('Finish or cancel the open intake draft before opening another pet.');if(detail.current)detail.current.open=true;return false;}
+    const h=households.find(r=>r.id===target.householdId&&r.tenantId===target.tenantId&&r.version===target.householdVersion&&r.status==='active');
+    const p=pets.find(r=>r.id===target.petId&&r.tenantId===target.tenantId&&r.version===target.petVersion&&r.status==='active'&&r.data.householdId===h?.id);
+    if(!h||!p||!current||current.tenantId!==target.tenantId||current.status!=='published'||!detail.current){setProfileNotice('Current active household, pet or waiver could not be verified. Publish or review the current edition.');if(detail.current)detail.current.open=true;return false;}
+    setSelected(h.id);setInvalid(false);setReplacement(null);setProfileNotice('');setProfilePin({...target,waiverId:current.id,waiverVersion:current.version});detail.current.open=true;return true;
+  }}));
+  if(!store.canManage)return null;
+
   async function publish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=new FormData(event.currentTarget);
@@ -65,13 +81,13 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     if(!current||!household||!ready||store.refreshRequired||needsReload)return;
     const html=event.currentTarget,form=new FormData(html),petIds=form.getAll('pet');
     if(!petIds.length||petIds.length>12){setInvalid(true);return;}
+    if(profilePin&&(!profileExact||getActiveTenantId()!==profilePin.tenantId||!petIds.includes(profilePin.petId)||new Set(petIds).size!==petIds.length||petIds.some(id=>!cohort.some(p=>p.id===id&&p.tenantId===profilePin.tenantId&&p.status==='active'))))return;
     setInvalid(false);
     try{
-      await store.create({kind:'household_intake',title:'Household intake',status:'pending',data:{householdId:household.id,
-        waiverId:current.id,petIds:JSON.stringify(petIds),service:get(form,'service'),contactName:get(form,'contactName'),
-        contactPhone:get(form,'contactPhone'),privateNote:get(form,'privateNote'),
-        ...(source?{supersedesIntakeId:source.id,supersedesIntakeVersion:source.version}:{})}});
-      setReplacement(null);html.reset();
+      const input={householdId:household.id,waiverId:current.id,petIds:JSON.stringify(petIds),service:get(form,'service'),contactName:get(form,'contactName'),contactPhone:get(form,'contactPhone'),privateNote:get(form,'privateNote'),...(source?{supersedesIntakeId:source.id,supersedesIntakeVersion:source.version}:{})};
+      await store.create({kind:'household_intake',title:'Household intake',status:'pending',data:input},profilePin?saved=>saved.tenantId===profilePin.tenantId&&saved.kind==='household_intake'&&saved.status==='pending'&&saved.version===1&&!store.records.some(r=>r.id===saved.id)&&
+        saved.data.householdId===input.householdId&&saved.data.waiverId===input.waiverId&&saved.data.service===input.service&&saved.data.contactName===input.contactName&&saved.data.contactPhone===input.contactPhone&&saved.data.privateNote===input.privateNote&&JSON.stringify((exactIntakePets(saved.data.petIds,cohort)??[]).map(p=>p.id).sort())===JSON.stringify(petIds.slice().sort()):undefined);
+      setReplacement(null);setProfilePin(null);setDirty(false);setProfileNotice('');html.reset();
     }catch{}
   }
   async function confirm(event:FormEvent<HTMLFormElement>,row:Row){
@@ -81,8 +97,11 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     await store.update(row,{status:'acknowledged',data:{acknowledger:get(form,'acknowledger'),ackSource:get(form,'ackSource'),
       ackReference:get(form,'ackReference')}}).catch(()=>{});
   }
-  return <details aria-label="Private household intake" style={css.panel}>
+  return <details ref={detail} aria-label="Private household intake" style={css.panel}>
     <summary>Household intake and waiver</summary>
+    {profileNotice&&<p role="status">{profileNotice}</p>}
+    {profilePin&&<section aria-label="Intake from selected pet"><strong>Current selected pet: {profilePet?.title??"Pet changed"}</strong><p>Review the current waiver edition and enter fresh contact information. Additional household pets may be selected. No prior consent or clearance is copied.</p>{needsReload&&<p role="status">The selected household, pet or waiver changed. Cancel and reopen the current profile before saving.</p>}</section>}
+    {(profilePin||dirty)&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setSelected('');setProfilePin(null);setDirty(false);setReplacement(null);setProfileNotice('');}}>Cancel current intake draft</button>}
     <p>Managers only. Record acknowledgement evidence received in person or in writing. This is not electronic signing.</p>
     <p>Publishing makes this edition mandatory for pets already in intake. Until renewed, affected pets can’t be booked or checked in. It does not clear a separate eligibility hold.</p>
     {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>setShowEditionForm(!showEditionForm)}
@@ -95,7 +114,8 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     {!current&&<p>Publish the first waiver edition before starting intake.</p>}
     {editions.map((waiver,index)=><details key={waiver.id}><summary>Edition {waiver.data.revision}{index===0?' (current)':''}</summary>
       <p style={css.terms}>{waiver.data.terms}</p></details>)}
-    {current&&<label style={css.label}>Intake household<select style={css.input} value={selected} onChange={event=>{setSelected(event.target.value);setInvalid(false);setReplacement(null);}}>
+    {current&&canWrite&&<PetProspectIntake waiver={current} households={households} ready={ready&&!store.refreshRequired} reload={store.reload} onOpen={id=>{setSelected(id);setReplacement(null);setProfilePin(null);setDirty(false);setInvalid(false);}}/>}
+    {current&&<label style={css.label}>Intake household<select style={css.input} value={selected} onChange={event=>{setSelected(event.target.value);setInvalid(false);setReplacement(null);setProfilePin(null);setDirty(false);setProfileNotice('');}}>
       <option value="">Choose a household</option>{households.map(row=><option value={row.id} key={row.id}>{row.title}</option>)}
     </select></label>}
     {household&&cohort.length===0&&<p>Add a pet profile to this household before recording intake.</p>}
@@ -104,11 +124,11 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
         <p role="status">Preparing a pending replacement with the same pets and service. Enter current contact details. No acknowledgement is copied.</p>}
       <button type="button" style={buttonStyles.secondary} onClick={()=>setReplacement(null)}>Cancel replacement preparation</button>
     </div>}
-    {canWrite&&current&&household&&cohort.length>0&&!needsReload&&<form key={household.id+':'+current.id+':'+(replacement?.id??'new')} aria-label="Record multi-pet intake" style={css.form}
+    {canWrite&&current&&household&&cohort.length>0&&!needsReload&&<form key={household.id+':'+current.id+':'+(replacement?.id??profilePin?.petId??'new')} aria-label="Record multi-pet intake" style={css.form} onChange={()=>setDirty(true)}
       onSubmit={event=>void record(event)}>
       <fieldset><legend>Pets on this intake</legend>{pinned?pinned.map(pet=><div key={pet.id}>
         {pet.title}<input type="hidden" name="pet" value={pet.id}/></div>):
-        cohort.filter(pet=>pet.status==='active').map(pet=><label key={pet.id} style={{display:'block'}}>
+        cohort.filter(pet=>pet.status==='active').map(pet=>profilePin?.petId===pet.id?<div key={pet.id}><strong>{pet.title} (selected pet)</strong><input type="hidden" name="pet" value={pet.id}/></div>:<label key={pet.id} style={{display:'block'}}>
           <input type="checkbox" name="pet" value={pet.id}/> {pet.title}</label>)}</fieldset>
       {invalid&&<p role="alert">Select between 1 and 12 pets for this intake.</p>}
       {source?<p>Service: {serviceNames[String(source.data.service)]}<input type="hidden" name="service" value={String(source.data.service)}/></p>:
@@ -135,6 +155,7 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
           {row.status==='acknowledged'&&<p>{row.data.acknowledger} · {row.data.ackSource==='in_person'?'In person':'Written record'} · {row.data.ackReference} · {row.data.ackAt}</p>}
         </details>
         {canWrite&&household&&<PetWaiverRelease key={row.id+':'+row.version+':'+waiver.id} household={household} intake={row} waiver={waiver} ready={ready&&!store.refreshRequired}/>}
+        {canWrite&&<PetIntakeCorrection intake={row} waiver={waiver} current={latest} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
         {canWrite&&row.status==='pending'&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>{
           if(window.confirm('Void this pending intake? The original record will be retained.'))
             void store.update(row,{status:'voided'}).catch(()=>{});
@@ -143,7 +164,7 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
           ['pending','acknowledged'].includes(row.status)&&!intake.some(existing=>existing.status!=='voided'&&
             existing.data.waiverId===current.id&&existing.data.petIds===row.data.petIds&&existing.data.service===row.data.service)&&
           <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired}
-          onClick={()=>setReplacement({id:row.id,version:row.version,tenantId:row.tenantId,edition:current.id})}>Prepare current-edition replacement</button>}
+          onClick={()=>{setProfilePin(null);setDirty(false);setReplacement({id:row.id,version:row.version,tenantId:row.tenantId,edition:current.id});}}>Prepare current-edition replacement</button>}
         {canWrite&&latest&&household?.status==='active'&&matches.every(pet=>pet.status==='active')&&row.status==='pending'&&<form aria-label="Record received acknowledgement" style={css.form} onSubmit={event=>void confirm(event,row)}>
           {waiver&&<details><summary>Review these exact terms</summary><p style={css.terms}>{waiver.data.terms}</p></details>}
           <label style={css.label}>Person who acknowledged<input name="acknowledger" required maxLength={100} style={css.input}/></label>
@@ -156,4 +177,4 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
       </article>;
     })}
   </details>;
-}
+});

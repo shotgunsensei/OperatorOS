@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {createSnapProofPdf} from '../snapproofos-exports.js';
 import {createDeterministicZip} from '../techdeck-compliance-export.js';
 import {CorrectionError,readVerifiedCorrectionFileForCloseout} from './construction-correction-store.js';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
@@ -226,7 +227,7 @@ const handoffReviewScope=(s:Scope,packetId:string)=>and(eq(items.tenantId,s.tena
 type StoredPacket=ReturnType<typeof fields>;
 function handoffReceipt(row:Snapshot,selected:StoredPacket){
   const payload=JSON.stringify({projectId:row.data.projectId,packetId:selected.id,digest:selected.digest,version:selected.serial,
-    reviewer:row.createdByUserId,requestId:row.data.requestId});
+    reviewer:row.createdByUserId,requestId:row.data.requestId,...(row.data.batchBinding?{batchBinding:row.data.batchBinding}:{})});
   if(row.createdByUserId===selected.attestedBy||row.data.binding!==createHash('sha256').update(payload).digest('hex'))
     throw new ConstructionCloseoutError('BAD_PACKET','The internal review could not be verified.');
   return {id:row.id,digest:selected.digest,version:selected.serial,reviewedAt:row.createdAt.toISOString()};
@@ -254,6 +255,11 @@ async function currentHandoff(tx:Tx,s:Scope,packetId:string,expectedDigest:strin
       originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false},reviewReceipt,canRecordInternalReview:!prior&&s.actorId!==selected.attestedBy};
 }
 /** A Permit writer already holding the tenant lock can check the same source within its own transaction. */
+export async function acceptedCloseoutHandoffInTransaction(tx:Tx,s:Scope,packetId:string,digest:string){
+  const handoff=await currentHandoff(tx,s,packetId,digest);
+  if(handoff.state!== 'current'||!handoff.reviewReceipt)throw new ConstructionCloseoutError('NOT_READY','Record the independent review of the current exact turnover packet first.');
+  return {packet:await readConstructionCloseout(s,packetId,tx),receipt:handoff.reviewReceipt};
+}
 export async function isCurrentCloseoutInTransaction(tx:Tx,s:Scope,packetId:string,expectedDigest:string){
   return (await currentHandoff(tx,s,packetId,expectedDigest)).state==='current';
 }
@@ -266,23 +272,75 @@ export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expe
 export async function recordCloseoutHandoffReview(s:Scope,packetId:string,command:{digest:string;requestId:string}){
   return db.transaction(async tx=>{
     await lock(tx,s);
+    return recordCloseoutHandoffReviewLocked(tx,s,packetId,command);
+  });
+}
+async function recordCloseoutHandoffReviewLocked(tx:Tx,s:Scope,packetId:string,command:{digest:string;requestId:string},batchBinding?:string){
     const selected=await readConstructionCloseout(s,packetId,tx);
     if(selected.attestedBy===s.actorId)throw new ConstructionCloseoutError('INDEPENDENT_MANAGER_REQUIRED','A different manager must review this packet.');
     const verified=await currentHandoff(tx,s,packetId,command.digest);
     if(verified.state!=='current')throw new ConstructionCloseoutError('VERSION_CONFLICT','Review the current exact handoff before recording a receipt.');
     if(verified.reviewReceipt){
       const [original]=await tx.select().from(items).where(and(handoffReviewScope(s,packetId),eq(items.id,verified.reviewReceipt.id))).limit(1);
-      if(!original||original.createdByUserId!==s.actorId||original.data.requestId!==command.requestId)
+      if(!original||original.createdByUserId!==s.actorId||original.data.requestId!==command.requestId||(original.data.batchBinding??null)!==(batchBinding??null))
         throw new ConstructionCloseoutError('VERSION_CONFLICT','This exact handoff already has an independent review.');
       return {receipt:verified.reviewReceipt,replayed:true};
     }
-    const payload={projectId:s.projectId,packetId,digest:selected.digest,version:selected.serial,reviewer:s.actorId,requestId:command.requestId};
+    const payload={projectId:s.projectId,packetId,digest:selected.digest,version:selected.serial,reviewer:s.actorId,requestId:command.requestId,...(batchBinding?{batchBinding}:{})};
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:handoffReviewType,status:'recorded',
       title:'Internal closeout handoff review',createdByUserId:s.actorId,
-      data:{projectId:s.projectId,packetId,requestId:command.requestId,binding:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}}).returning();
+      data:{projectId:s.projectId,packetId,requestId:command.requestId,...(batchBinding?{batchBinding}:{}),binding:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}}).returning();
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:handoffReviewType,entityId:saved.id,
       action:'permit_closeout_handoff_reviewed',metadata:{projectId:s.projectId,packetId,version:selected.serial}});
     return {receipt:handoffReceipt(saved,selected),replayed:false};
+}
+
+/** Manager-only work over existing current attested packets. No manifest text or private bytes. */
+export async function listCloseoutReviewWork(tenantId:string,actorId:string){
+  return db.transaction(async tx=>{
+    const scope={tenantId,actorId,projectId:''};
+    await lock(tx,scope);
+    // Prefer jobs with a recent packet, rather than letting unrelated active projects crowd out the desk.
+    const found=await tx.execute<{projectId:string;title:string}>(sql`
+      SELECT p.id AS "projectId",p.title FROM module_workflow_items p
+      JOIN LATERAL (SELECT m.created_at FROM module_workflow_items m
+        WHERE m.tenant_id=p.tenant_id AND m.module_slug=p.module_slug AND m.item_type=${type}
+          AND m.status='attested' AND m.deleted_at IS NULL AND m.data->>'projectId'=p.id::text
+        ORDER BY m.created_at DESC LIMIT 1) latest ON true
+      WHERE p.tenant_id=${tenantId} AND p.module_slug=${slug} AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+      ORDER BY latest.created_at DESC,p.id LIMIT 101`);
+    const work=[];let withheld=0;
+    for(const project of found.rows.slice(0,100)){
+      const s={tenantId,actorId,projectId:project.projectId};
+      try{
+        const packet=await verifiedLatest(tx,s);
+        if(!packet||packet.attestedBy===actorId)continue;
+        const state=await currentHandoff(tx,s,packet.id,packet.digest);
+        if(state.state!=='current'){withheld++;continue;}
+        if(!state.canRecordInternalReview)continue;
+        work.push({projectId:s.projectId,projectTitle:project.title,packetId:packet.id,digest:packet.digest,
+          version:packet.serial,attestedAt:packet.attestedAt,summary:state.summary});
+      }catch(error){if(!(error instanceof ConstructionCloseoutError))throw error;withheld++;}
+    }
+    return {work,truncated:found.rows.length>100,withheld};
+  });
+}
+type CloseoutReviewInput={projectId:string;packetId:string;digest:string;requestId:string};
+export async function batchCloseoutHandoffReview(tenantId:string,actorId:string,commands:CloseoutReviewInput[]){
+  if(new Set(commands.map(c=>c.projectId)).size!==commands.length||new Set(commands.map(c=>c.requestId)).size!==commands.length)
+    throw new ConstructionCloseoutError('VERSION_CONFLICT','Select a distinct packet and request per project.');
+  return db.transaction(async tx=>{
+    await lock(tx,{tenantId,actorId,projectId:''});
+    const results=[];
+    const batchBinding=createHash('sha256').update(JSON.stringify([tenantId,actorId,commands])).digest('hex');
+    for(const command of commands){
+      const result=await recordCloseoutHandoffReviewLocked(tx,{tenantId,actorId,projectId:command.projectId},command.packetId,command,batchBinding);
+      results.push({projectId:command.projectId,packetId:command.packetId,requestId:command.requestId,...result});
+    }
+    // A recovered batch must be the exact original set, not a mixture of new and previously completed actions.
+    if(results.some(r=>r.replayed)&&results.some(r=>!r.replayed))
+      throw new ConstructionCloseoutError('VERSION_CONFLICT','Recover the original reviewed packets separately from new work.');
+    return {results,replayed:results.every(r=>r.replayed)};
   });
 }
 
@@ -352,3 +410,113 @@ export async function exportVerifiedCloseoutZip(s:Scope,packetId:string,digest:s
     return {content,zipDigest:createHash('sha256').update(content).digest('hex'),digest,serial:selected.serial};
   });
 }
+/** Portable internal reference index; no original file contents or source free text. */
+export async function exportReviewedCloseoutPdf(s:Scope,packetId:string,digest:string,receiptId:string){
+ return db.transaction(async tx=>{
+  await lock(tx,s);
+  const handoff=await currentHandoff(tx,s,packetId,digest);
+  if(handoff.state!=='current'||!handoff.summary||!handoff.reviewReceipt||handoff.reviewReceipt.id!==receiptId)
+   throw new ConstructionCloseoutError('NOT_READY','Select the exact current independently reviewed closeout before downloading the internal PDF.');
+  const selected=await readConstructionCloseout(s,packetId,tx),saved=JSON.parse(selected.manifest) as Proposal['packet'];
+  const lines=['OPERATOROS | PERMIT & WARRANTY','INTERNAL TURNOVER REVIEW - REFERENCE INDEX',
+   'Current exact independently reviewed packet v'+selected.serial,'Packet ID: '+selected.id,'Packet SHA-256: '+selected.digest,
+   'Attested UTC: '+selected.attestedAt,'Independent internal review receipt: '+handoff.reviewReceipt.id,'Reviewed UTC: '+handoff.reviewReceipt.reviewedAt,
+   'Predecessor SHA-256: '+(selected.previousDigest??'None - first version'),'',
+   'This is an internal reference index, not an external signature, authority acceptance or delivery.',
+   'Original files included: 0. Source reference text and names are intentionally omitted.',
+   'Reference-only entries require separate original-file custody; this PDF does not establish it.','',
+   'CURRENT REVIEWED REQUIREMENTS',...handoff.summary.requirements.map(r=>r.kind.replaceAll('_',' ').toUpperCase()+': '+r.count),
+   'Distinct internal source records: '+handoff.summary.internalRecordCount,
+   'Verified internal entries: '+saved.coverage.verifiedInternalEntries,'Reference-only entries without original bytes: '+saved.coverage.referenceOnlyEntries,'',
+   'EXACT MANIFEST ENTRY INDEX (same ordering as attested JSON)'];
+  for(const [index,e] of saved.entries.entries()){
+   lines.push('',String(index+1)+'. '+e.kind.replaceAll('_',' ').toUpperCase()+' | source '+e.source.kind+' v'+e.source.version,
+    'Entry ID: '+e.id,'Source ID: '+e.source.id,'Entry SHA-256: '+e.entrySha256,
+    'File policy: '+(e.fileContent==='no_original_file'?'REFERENCE ONLY - original bytes not included':'Internal record - no file content asserted'),
+    'Linked exact source records: '+e.relatedSources.length);
+  }
+  const content=createSnapProofPdf(lines);
+  if(content.length>2*1024*1024)throw new ConstructionCloseoutError('NOT_READY','This reviewed index exceeds the supported PDF size. Use the existing attested JSON manifest.');
+  return {content,pdfDigest:createHash('sha256').update(content).digest('hex'),digest,receiptId,serial:selected.serial};
+ });
+}
+
+// Real native open turnover requirements, not completed evidence or customer acceptance.
+const turnoverSetupType='construction_turnover_requirement_setup_v1';
+type TurnoverRequirement={title:string;due:string;note:string};
+type TurnoverSetup={requestId:string;expectedProjectVersion:number;expectedSha256:string;requirements:TurnoverRequirement[]};
+const nativeTurnover=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:closeout'),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`);
+const turnoverSetupScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,turnoverSetupType),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`);
+const setupHash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v),'utf8').digest('hex');
+const canonicalTitle=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+async function turnoverSetupSource(tx:Tx,s:Scope){
+ const [job]=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId),isNull(items.deletedAt))).limit(1);
+ if(!job)throw missing();
+ if(!['active','on_hold'].includes(job.status))throw new ConstructionCloseoutError('NOT_READY','This job is not available for internal turnover planning.');
+ const rows=await tx.select().from(items).where(nativeTurnover(s)).orderBy(items.id).limit(201);
+ if(rows.length>200)throw new ConstructionCloseoutError('NOT_READY','The turnover requirement list is too large for a reviewed group.');
+ const current=rows.map(r=>({id:r.id,title:r.title,version:r.version,status:r.status,due:r.data.due,note:r.data.note}));
+ return {projectId:job.id,projectTitle:job.title,projectVersion:job.version,targetDate:job.data.targetDate,current,sha256:setupHash({projectId:job.id,version:job.version,current})};
+}
+export async function reviewTurnoverSetup(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return turnoverSetupSource(tx,s);});}
+function setupReceipt(r:Snapshot,s:Scope){
+ const payload=r.data.payload;
+ if(r.createdByUserId!==s.actorId||typeof payload!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==r.data.sha256)throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');
+ let facts;try{facts=JSON.parse(payload);}catch{throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');}
+ if(!facts||facts.projectId!==s.projectId||facts.requestId!==r.data.requestId||facts.actorId!==s.actorId||!Array.isArray(facts.requirements)||facts.requirements.length<1||facts.requirements.length>12)throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');
+ return {id:r.id,recordedAt:r.createdAt.toISOString(),...facts};
+}
+export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.transaction(async tx=>{
+ await lock(tx,s);await readOwnedProject(tx,s);
+ const prior=await tx.select().from(items).where(and(turnoverSetupScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){
+  if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==setupHash(c))throw new ConstructionCloseoutError('VERSION_CONFLICT','The original request was already used. Review current turnover requirements.');
+  return {receipt:setupReceipt(prior[0],s),replayed:true};
+ }
+ const view=await turnoverSetupSource(tx,s);
+ if(view.projectVersion!==c.expectedProjectVersion||view.sha256!==c.expectedSha256)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact job or native turnover checklist changed. Review again.');
+ const names=c.requirements.map(r=>canonicalTitle(r.title));
+ if(c.requirements.length<1||c.requirements.length>12||new Set(names).size!==names.length||view.current.length+c.requirements.length>200||
+  view.current.some(r=>names.includes(canonicalTitle(r.title))))throw new ConstructionCloseoutError('NOT_READY','Select distinct missing contract requirements, not an already recorded item.');
+ const created=[];
+ for(const r of c.requirements){
+  const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:closeout',status:'open',title:r.title,createdByUserId:s.actorId,
+   data:{projectId:s.projectId,due:r.due,signedBy:'',note:r.note}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:row.itemType,entityId:row.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'open'}});
+  created.push({id:row.id,title:r.title,due:r.due,note:r.note,status:'open',version:row.version});
+ }
+ const facts={projectId:s.projectId,projectVersion:view.projectVersion,actorId:s.actorId,requestId:c.requestId,sourceSha256:c.expectedSha256,requirements:created};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverSetupType,status:'recorded',title:'Native open turnover requirements created',createdByUserId:s.actorId,
+  data:{projectId:s.projectId,requestId:c.requestId,commandSha256:setupHash(c),payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
+ return {receipt:setupReceipt(saved,s),replayed:false};
+});}
+
+// Revised internal due dates preserve every existing requirement and source note.
+const turnoverDueType='construction_turnover_due_revision_v1';
+type TurnoverDueCommand={requestId:string;expectedProjectVersion:number;expectedSha256:string;reason:string;changes:{id:string;expectedVersion:number;due:string}[]};
+export async function applyTurnoverDueRevision(s:Scope,c:TurnoverDueCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await readOwnedProject(tx,s);
+ const prior=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,turnoverDueType),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ const commandSha=setupHash(c);
+ function receipt(row:Snapshot){const payload=row.data.payload;
+  if(row.createdByUserId!==s.actorId||typeof payload!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==row.data.sha256)throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');
+  let facts;try{facts=JSON.parse(payload);}catch{throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');}
+  if(facts?.projectId!==s.projectId||facts.actorId!==s.actorId||facts.requestId!==c.requestId||facts.sourceSha256!==c.expectedSha256||facts.reason!==c.reason||!Array.isArray(facts.changes)||facts.changes.length!==c.changes.length)throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');
+  return {id:row.id,...facts};
+ }
+ if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==commandSha)throw new ConstructionCloseoutError('VERSION_CONFLICT','This revision request was already used.');return {receipt:receipt(prior[0]),replayed:true};}
+ const source=await turnoverSetupSource(tx,s);
+ if(source.projectVersion!==c.expectedProjectVersion||source.sha256!==c.expectedSha256||new Set(c.changes.map(r=>r.id)).size!==c.changes.length)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact job or checklist changed. Review again.');
+ const selected=c.changes.map(change=>({change,current:source.current.find(r=>r.id===change.id)}));
+ if(selected.some(({change,current})=>!current||current.status!=='open'||current.version!==change.expectedVersion||current.due===change.due))throw new ConstructionCloseoutError('NOT_READY','Only distinct current open requirements with an actual changed date may be revised.');
+ const changes=[];
+ for(const {change,current} of selected){
+  const [saved]=await tx.update(items).set({data:sql`jsonb_set(${items.data},'{due}',to_jsonb(${change.due}::text),false)`,version:sql`${items.version}+1`,updatedAt:new Date()}).where(and(nativeTurnover(s),eq(items.id,change.id),eq(items.version,change.expectedVersion),eq(items.status,'open'))).returning();
+  if(!saved||saved.data.due!==change.due)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact open requirement changed.');
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:saved.itemType,entityId:saved.id,action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,status:'open',previousDue:current!.due,newDue:change.due}});
+  changes.push({id:saved.id,title:saved.title,previousVersion:change.expectedVersion,version:saved.version,previousDue:current!.due,due:change.due,status:'open'});
+ }
+ const facts={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,sourceSha256:source.sha256,reason:c.reason,changes};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverDueType,status:'recorded',title:'Reviewed internal turnover due-date revision',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:commandSha,payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
+ return {receipt:receipt(saved),replayed:false};
+});}

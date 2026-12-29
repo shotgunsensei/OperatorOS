@@ -2,30 +2,33 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import CashDenominationCounter from './CashDenominationCounter';
+import ConsignmentOwnDrawerHistory from './ConsignmentOwnDrawerHistory';
+import ConsignmentEmptyDrawerVoid from './ConsignmentEmptyDrawerVoid';
 import {getActiveTenantId} from '@/lib/auth';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
 const path='/api/modules/consignment/industry-operations/cash-shift';
 type Open={id:string;shiftOn:string;openingCents:number};
 type Close={id:string;shiftId:string;shiftOn:string;closedOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string;receiptDigest:string};
-type CloseAttempt={tenantId:string;shift:Open;countedCents:number;note:string};
+type CloseAttempt={tenantId:string;shift:Open;countedCents:number;note:string;countBasis?:string};
+type CountBasis={shiftId:string;shiftOn:string;countBasis:string};
 type Ledger={active:Open|null;lastClose:Close|null};
 const matchesOpen=(row:Open|null|undefined,attempt:Open):row is Open=>!!row&&
   row.id===attempt.id&&row.shiftOn===attempt.shiftOn&&row.openingCents===attempt.openingCents;
 
 class CloseRejected extends Error {
-  constructor(readonly kind:'validation'|'access',message:string){super(message);}
+  constructor(readonly kind:'validation'|'access'|'basis',message:string){super(message);}
 }
 const closeAccessCodes=new Set([
   'SESSION_TENANT_MISMATCH','SESSION_MODULE_MISMATCH','TENANT_SUSPENDED','TENANT_WRITE_ACCESS_REQUIRED',
   'TENANT_ROLE_INSUFFICIENT','TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_DENIED',
 ]);
-function matchesClose(row:Close|null,attempt:Pick<CloseAttempt,'shift'|'countedCents'|'note'>){
+function matchesClose(row:Close|null,attempt:Pick<CloseAttempt,'shift'|'countedCents'|'note'|'countBasis'>){
   const safe=(n:number)=>Number.isSafeInteger(n)&&n>=0;
   return !!row&&row.shiftId===attempt.shift.id&&row.shiftOn===attempt.shift.shiftOn&&
     row.openingCents===attempt.shift.openingCents&&row.countedCents===attempt.countedCents&&row.note===attempt.note&&
     typeof row.id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id)&&
-    typeof row.receiptDigest==='string'&&/^[a-f0-9]{64}$/.test(row.receiptDigest)&&
+    typeof row.receiptDigest==='string'&&/^[a-f0-9]{64}$/.test(row.receiptDigest)&&(!attempt.countBasis||row.receiptDigest===attempt.countBasis)&&
     [row.receiptCount,row.recordedCashCents,row.expectedCents].every(safe)&&
     row.expectedCents===row.openingCents+row.recordedCashCents&&row.varianceCents===row.countedCents-row.expectedCents;
 }
@@ -62,6 +65,7 @@ async function api<T>(tenantId:string,suffix:string,data?:object,signal?:AbortSi
   if(!response.ok){
     const detail=typeof result?.error==='string'?result.error:'The cash action could not be confirmed.';
     if(data&&suffix.endsWith('/close')){
+      if(response.status===409&&result?.code==='CONSIGNMENT_COUNT_BASIS_CHANGED')throw new CloseRejected('basis',detail);
       if(response.status===400&&detail==='Record the independently counted drawer and add a count note.')
         throw new CloseRejected('validation',detail);
       if(response.status===403&&typeof result?.error==='string'&&closeAccessCodes.has(result.code))
@@ -75,9 +79,11 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   tenantId:string;canEdit:boolean;setActive:(active:{tenantId:string;id:string}|null)=>void;
 }){
   const [shift,setShift]=useState<Open|null>(null),[recent,setRecent]=useState<Close|null>(null);
+  const [voidPending,setVoidPending]=useState(false);
   const [pending,setPending]=useState(false),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
   const [blindCount,setBlindCount]=useState('');
+  const [guardedCount,setGuardedCount]=useState(false),[countBasis,setCountBasis]=useState<CountBasis|null>(null),[countEpoch,setCountEpoch]=useState(0);
   const [uncertain,setUncertain]=useState<CloseAttempt|null>(null),[checkStatus,setCheckStatus]=useState('');
   const check=useRef<AbortController|null>(null),closing=useRef(false);
   useEffect(()=>()=>check.current?.abort(),[tenantId]);
@@ -85,13 +91,14 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     if(!uncertain||uncertain.tenantId!==tenantId||check.current||getActiveTenantId()!==tenantId)return;
     const ctl=new AbortController();check.current=ctl;setPending(true);setError('');setCheckStatus('');
     try{
-      const {active,lastClose:row}=await api<Ledger>(tenantId,'',undefined,ctl.signal);
+      const {active,lastClose}=await api<Ledger>(tenantId,'',undefined,ctl.signal);
+      const row=lastClose?.shiftId===uncertain.shift.id?lastClose:await api<Close>(tenantId,'/'+encodeURIComponent(uncertain.shift.id)+'/sealed-close',undefined,ctl.signal);
       if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
       if(!row||active?.id===uncertain.shift.id||!matchesClose(row,uncertain)){
         setError('Could not confirm this exact blind count. Do not repeat the count submission based on this check.');return;
       }
       setRecent(row);setShift(active);setActive(active?.shiftOn===utcDay()?{tenantId,id:active.id}:null);
-      setBlindCount('');setUncertain(null);setLoaded(true);
+      setBlindCount('');setGuardedCount(false);setCountBasis(null);setUncertain(null);setLoaded(true);
       setCheckStatus('Verified the original sealed cash count. No new count was submitted.');
     }catch{
       if(!ctl.signal.aborted)setError('Could not confirm this exact blind count. Do not repeat the count submission based on this check.');
@@ -127,7 +134,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   }
   useEffect(()=>{
     const ctl=new AbortController();
-    setLoaded(false);setError('');setActive(null);setBlindCount('');
+    setLoaded(false);setVoidPending(false);setError('');setActive(null);setBlindCount('');setCountBasis(null);
     void api<Ledger>(tenantId,'',undefined,ctl.signal).then(result=>{
       if(ctl.signal.aborted)return;
       setShift(result.active);setRecent(result.lastClose);
@@ -177,9 +184,19 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       if(!ctl.signal.aborted)setPending(false);
     }
   }
+  async function prepareCount(){
+    if(!shift||!loaded||!canEdit||pending||voidPending||uncertain||check.current||getActiveTenantId()!==tenantId)return;
+    const ctl=new AbortController();check.current=ctl;setPending(true);setGuardedCount(true);setCountBasis(null);setBlindCount('');setCountEpoch(n=>n+1);setError('');setCheckStatus('');
+    try{const result=await api<CountBasis>(tenantId,'/'+encodeURIComponent(shift.id)+'/count-basis',undefined,ctl.signal);
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(result.shiftId!==shift.id||result.shiftOn!==shift.shiftOn||!/^[a-f0-9]{64}$/.test(result.countBasis))throw Error('Exact count basis unavailable.');
+      setCountBasis(result);setCheckStatus('Prepared an exact receipt-set pin without revealing expected cash. Count the physical drawer now.');
+    }catch{if(!ctl.signal.aborted)setError('Could not prepare the original drawer. Reload and prepare an exact count before sealing.');}
+    finally{if(check.current===ctl)check.current=null;if(!ctl.signal.aborted)setPending(false);}
+  }
   async function close(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
-    if(!shift||!canEdit||!loaded||pending||uncertain||closing.current||getActiveTenantId()!==tenantId)return;
+    if(!shift||!canEdit||!loaded||pending||voidPending||uncertain||closing.current||getActiveTenantId()!==tenantId||(guardedCount&&(!countBasis||countBasis.shiftId!==shift.id||countBasis.shiftOn!==shift.shiftOn)))return;
     const form=new FormData(event.currentTarget);
     setPending(true);
     let attempt:CloseAttempt|undefined;
@@ -188,10 +205,10 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       const note=String(form.get('note')??'').trim();
       if(form.get('verified')!=='on'||note.length<5||note.length>180||countedCents>4_500_099_954_999)
         throw new Error('Confirm the independent count and enter a supported amount and count note.');
-      attempt={tenantId,shift,countedCents,note};closing.current=true;setCheckStatus('');
-      const result=await api<Close>(tenantId,'/'+encodeURIComponent(shift.id)+'/close',{countedCents,note,verified:true});
+      attempt={tenantId,shift,countedCents,note,...(countBasis?{countBasis:countBasis.countBasis}:{})};closing.current=true;setCheckStatus('');
+      const result=await api<Close>(tenantId,'/'+encodeURIComponent(shift.id)+'/close',{countedCents,note,verified:true,...(countBasis?{countBasis:countBasis.countBasis}:{})});
       if(!matchesClose(result,attempt))throw new Error('The sealed result did not match this blind count.');
-      setRecent(result);setShift(null);setActive(null);setBlindCount('');
+      setRecent(result);setShift(null);setActive(null);setBlindCount('');setCountBasis(null);setGuardedCount(false);
     }catch(err){
       if(getActiveTenantId()!==tenantId){
         setLoaded(false);setActive(null);setRecent(null);
@@ -200,7 +217,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
         if(err.kind==='access'){
           setLoaded(false);setActive(null);setRecent(null);
           setError(err.message+' Access must be restored before reopening this drawer.');
-        }else setError(err.message);
+        }else if(err.kind==='basis'){setCountBasis(null);setBlindCount('');setCountEpoch(n=>n+1);setGuardedCount(true);setError(err.message);}else setError(err.message);
       }else if(attempt){
         setUncertain(attempt);setLoaded(false);setActive(null);setRecent(null);
         setError('Could not confirm the submission. Check the original sealed count before continuing.');
@@ -210,7 +227,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   return <details style={panel}>
     <summary>My cash drawer shift</summary>
     <p>Record-only: use one physical drawer with no cash drops, refunds, or other movements in this scope. Only cash checkout receipts you explicitly link to this shift count.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={pending||!!uncertain} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
+    <button type="button" style={buttonStyles.secondary} disabled={pending||voidPending||!!uncertain} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
     {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={pending} onClick={verifyClose}>Check original sealed count</button>}
     {error&&<p role="alert">{error}</p>}
     {checkStatus&&<p role="status">{checkStatus}</p>}
@@ -218,18 +235,22 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     {loaded&&!shift&&<form onSubmit={open} aria-label="Open cash shift" style={panel}>
       <label>Opening float counted (USD) <input name="float" inputMode="decimal" required maxLength={14}/></label>
       <label><input type="checkbox" name="verified" required/> I counted this drawer opening float.</label>
-      <button style={buttonStyles.primary} disabled={pending||!canEdit}>Open counted cash shift</button>
+      <button style={buttonStyles.primary} disabled={pending||voidPending||!canEdit}>Open counted cash shift</button>
     </form>}
-    {loaded&&shift&&<form onSubmit={close} aria-label="Blind close cash shift" style={panel}>
+    {loaded&&shift&&<ConsignmentEmptyDrawerVoid key={tenantId+':'+shift.id} tenantId={tenantId} shift={shift} canEdit={canEdit&&!pending&&!uncertain&&!voidPending} onUncertain={()=>{setVoidPending(true);setActive(null);setCountBasis(null);setBlindCount('');}} onResolved={()=>{setVoidPending(false);setRefresh(n=>n+1);}}/>}
+    {loaded&&shift&&<form key={countEpoch} onSubmit={close} aria-label="Blind close cash shift" style={panel}>
       <p>Open shift · {shift.shiftOn} UTC · Opening float {money(shift.openingCents)}</p>
       {shift.shiftOn!==utcDay()&&<p>Earlier UTC shift. Close it before recording cash for today.</p>}
-      <CashDenominationCounter key={tenantId+':'+shift.id+':'+refresh} disabled={pending||!canEdit} onUse={setBlindCount}/>
+      <button type="button" style={buttonStyles.secondary} disabled={pending||voidPending||!canEdit} onClick={()=>void prepareCount()}>{countBasis?'Prepare a new exact blind count':'Prepare exact blind count'}</button>
+      <small>Recommended: pin the linked receipt set before physically counting. If it changes, this prepared count cannot seal.</small>
+      <CashDenominationCounter key={tenantId+':'+shift.id+':'+refresh} disabled={pending||voidPending||!canEdit} onUse={setBlindCount}/>
       <label>Independently counted drawer (USD) <input name="counted" inputMode="decimal" required maxLength={14}
         value={blindCount} onChange={event=>setBlindCount(event.target.value)}/></label>
       <label>Count note <textarea name="note" minLength={5} maxLength={180} required/></label>
       <label><input type="checkbox" name="verified" required/> I counted the drawer independently. No refunds, drops or other cash movements are represented as linked sales.</label>
-      <button style={buttonStyles.primary} disabled={pending||!canEdit}>Seal blind cash count</button>
+      <button style={buttonStyles.primary} disabled={pending||voidPending||!canEdit||(guardedCount&&!countBasis)}>Seal blind cash count</button>
     </form>}
+    {loaded&&<ConsignmentOwnDrawerHistory key={'historical:'+tenantId} tenantId={tenantId} disabled={pending||!!uncertain||voidPending||!canEdit}/>}
     {loaded&&recent&&<section aria-label="Last sealed cash close" style={panel}>
       <strong>Sealed cash close · {recent.shiftOn} UTC</strong>
       <span>Opening float: {money(recent.openingCents)}</span>

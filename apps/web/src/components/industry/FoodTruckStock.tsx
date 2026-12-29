@@ -1,12 +1,17 @@
 'use client';
 
-import { useRef,useState,type CSSProperties,type FormEvent } from 'react';
+import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
-  type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+  type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+import FoodTruckReorderDeliveryBatch from './FoodTruckReorderDeliveryBatch';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
+import FoodTruckStockCountBatch from './FoodTruckStockCountBatch';
+import FoodTruckStockWasteBatch from './FoodTruckStockWasteBatch';
 import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
+import FoodTruckModifierRecipe from './FoodTruckModifierRecipe';
+import FoodTruckStockThreshold from './FoodTruckStockThreshold';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -53,8 +58,16 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
+  const [carry,setCarry]=useState<Awaited<ReturnType<typeof api.recipeCarryForward>>|null>(null),[carrySelected,setCarrySelected]=useState(''),[carryReviewed,setCarryReviewed]=useState(false);
   const [draft,setDraft]=useState<FoodRecipeLine[]>([]);
   const [batchYield,setBatchYield]=useState('1');
+  const [wasteMarker,setWasteMarker]=useState<{id:string;input:FoodStockWasteBatchInput}|null>(null);
+  const markerKey='food-measured-spoilage:'+tenant+':'+station;
+  useEffect(()=>{try{const saved=sessionStorage.getItem(markerKey);setWasteMarker(saved?JSON.parse(saved):null);}catch{setWasteMarker(null);}},[markerKey]);
+  const [deliveryBatchBlocked,setDeliveryBatchBlocked]=useState(false);
+  const [countMarker,setCountMarker]=useState<{id:string;input:FoodStockCountBatchInput}|null>(null);
+  const countMarkerKey='food-physical-count-sheet:'+tenant+':'+station;
+  useEffect(()=>{try{const saved=sessionStorage.getItem(countMarkerKey);setCountMarker(saved?JSON.parse(saved):null);}catch{setCountMarker(null);}},[countMarkerKey]);
   const [pending,setPending]=useState<Attempt|null>(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
@@ -62,7 +75,9 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [formEpoch,setFormEpoch]=useState(0);
   const lock=useRef(false);
   const current=stock?.ingredients.find(i=>i.id===selected);
-  const disabled=busy||!!pending||!!recountReceipt;
+  const [thresholdPending,setThresholdPending]=useState(false);
+  const otherDisabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker||deliveryBatchBlocked;
+  const disabled=otherDisabled||thresholdPending;
   const [itemId,variantId]=pair.split(':');
   const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
   const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
@@ -166,8 +181,54 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
       }
     });
   }
+  function wasteBatch(input:FoodStockWasteBatchInput,done:()=>void){
+    if(disabled||lock.current)return;
+    const id=crypto.randomUUID();
+    const marker={id,input};
+    try{sessionStorage.setItem(markerKey,JSON.stringify(marker));}catch{setError('Cannot preserve the original spoilage reference. No movement submitted.');return;}
+    setWasteMarker(marker);
+    retryWasteBatch(marker,done);
+  }
+  function retryWasteBatch(marker:{id:string;input:FoodStockWasteBatchInput},done:()=>void=()=>{}){
+    const {id,input}=marker;
+    attempt(async()=>{
+      let result;
+      try{result=await api.recordStockWasteBatch(tenant,station,id,input);}catch(e){
+        if(e&&typeof e==='object'&&'code' in e&&['REGISTER_STOCK_CHANGED','REGISTER_STOCK_TOO_LOW','REGISTER_STOCK_INITIAL_COUNT_REQUIRED'].includes(String(e.code))){sessionStorage.removeItem(markerKey);setWasteMarker(null);}
+        throw e;
+      }
+      if(result.commandId!==id||result.stationId!==station||result.movements.length!==input.measurements.length||
+        result.movements.some((m,index)=>m.ingredientId!==input.measurements[index].ingredientId||m.quantity!==input.measurements[index].quantity||m.unit!==input.measurements[index].unit||m.revision!==input.measurements[index].revision))throw new Error('Could not verify the original spoilage batch.');
+      for(const m of result.movements)patchStock(m.ingredientId,{revision:m.revision+1,onHand:m.onHand});
+      sessionStorage.removeItem(markerKey);setWasteMarker(null);setHistory(null);done();
+      return result.movements.length+' measured ingredient losses recorded together. Reference: '+id+' / '+input.reason;
+    });
+  }
+  function countBatch(input:FoodStockCountBatchInput,done:()=>void){
+    if(disabled||lock.current)return;
+    const id=crypto.randomUUID();
+    const marker={id,input};
+    try{sessionStorage.setItem(countMarkerKey,JSON.stringify(marker));}catch{setError('Cannot preserve the original physical count reference. No movement submitted.');return;}
+    setCountMarker(marker);
+    retryCountBatch(marker,done);
+  }
+  function retryCountBatch(marker:{id:string;input:FoodStockCountBatchInput},done:()=>void=()=>{}){
+    const {id,input}=marker;
+    attempt(async()=>{
+      let result;
+      try{result=await api.recordStockCountBatch(tenant,station,id,input);}catch(e){
+        if(e&&typeof e==='object'&&'code' in e&&['REGISTER_STOCK_CHANGED','REGISTER_STOCK_TOO_LOW','REGISTER_STOCK_INITIAL_COUNT_REQUIRED'].includes(String(e.code))){sessionStorage.removeItem(countMarkerKey);setCountMarker(null);}
+        throw e;
+      }
+      if(result.commandId!==id||result.stationId!==station||result.movements.length!==input.measurements.length||
+        result.movements.some((m,index)=>m.ingredientId!==input.measurements[index].ingredientId||m.quantity!==input.measurements[index].quantity||m.unit!==input.measurements[index].unit||m.revision!==input.measurements[index].revision||m.priorOnHand!==input.measurements[index].priorOnHand||m.onHand!==m.quantity||m.delta!==m.quantity-(m.priorOnHand??0)))throw new Error('Could not verify the original physical count batch.');
+      for(const m of result.movements)patchStock(m.ingredientId,{revision:m.revision+1,onHand:m.onHand});
+      sessionStorage.removeItem(countMarkerKey);setCountMarker(null);setHistory(null);done();
+      return result.movements.length+' measured physical counts recorded together. Reference: '+id+' / '+input.reason;
+    });
+  }
   const refreshMenu=()=>void run(async()=>{
-    setPair('');setDraft([]);setBatchYield('1');setPublished(null);
+    setPair('');setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);
     setMenu(await api.menu(tenant,station));
   });
   const readRecipes=(after?:string)=>void run(async()=>{
@@ -175,6 +236,10 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     const result=await api.recipes(tenant,station,menu.id,itemId,variantId,after);
     setPublished(prev=>({...result,recipes:after?[...(prev?.recipes??[]),...result.recipes]:result.recipes}));
   });
+  const loadCarry=()=>void run(async()=>{if(!menu||!itemId||!variantId)return;setCarry(null);setCarrySelected('');setCarryReviewed(false);const result=await api.recipeCarryForward(tenant,station,menu.id,itemId,variantId);if(result.stationId!==station||result.menuId!==menu.id||result.itemId!==itemId||result.variantId!==variantId||!Array.isArray(result.candidates)||result.candidates.length>25||result.candidates.some(r=>r.menuId===menu.id||r.itemId!==itemId||r.variantId!==variantId||!r.id||!Number.isSafeInteger(r.batchYield)||r.batchYield<1||r.batchYield>1000||!r.ingredients?.length||r.ingredients.some(i=>!Number.isSafeInteger(i.quantity)||i.quantity<1||i.quantity*r.batchYield>999999999)))throw Error('Could not verify historical recipe sources.');setCarry(result);});
+  const carried=carry?.candidates.find(r=>r.id===carrySelected);
+  const sourceAvailable=!!carried&&carried.ingredients.every(i=>{const current=ingredientIndex.get(i.ingredientId);return current?.unit===i.unit&&current.name===i.name;});
+  function copyCarry(){if(disabled||!carried||!carryReviewed||!sourceAvailable||draft.length)return;setBatchYield(String(carried.batchYield));setDraft(carried.ingredients.map(i=>({ingredientId:i.ingredientId,quantity:i.quantity*carried.batchYield})));setCarryReviewed(false);setNotice('Verified prior recipe copied into an unsaved draft. Review current portions and explicitly publish the new menu recipe when correct.');}
   function addDraft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(disabled)return;
     const form=new FormData(e.currentTarget), ingredientId=text(form,'ingredient');
@@ -193,6 +258,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
       batchYield:yieldCount,ingredients:[...draft]};
     attempt(async()=>{
       const result=await api.publishRecipe(tenant,station,menuId,id,command);
+      if(result.id!==id||result.menuId!==menuId||result.itemId!==itemId||result.variantId!==variantId||result.baseRecipeId!==command.baseRecipeId||result.batchYield!==command.batchYield||result.ingredients.length!==command.ingredients.length||!command.ingredients.every(i=>result.ingredients.some(r=>r.ingredientId===i.ingredientId&&r.quantity*yieldCount===i.quantity)))throw Error('Exact new recipe receipt could not be verified. Retry original publication reference.');
       setPublished(prev=>prev?{...prev,recipes:[result,...prev.recipes.filter(existing=>existing.id!==result.id)]}:prev);
       setDraft([]);setBatchYield('1');
       return 'Recipe revision '+result.revision+' published. Stock quantities are unchanged.';
@@ -201,8 +267,11 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   return <details>
     <summary>Stock and recipes</summary>
     <section style={panel} aria-label="Stock and recipes">
-      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, no modifiers, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
+      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, an exact configured modifier recipe where applicable, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+      <FoodTruckReorderDeliveryBatch tenant={tenant} station={station} disabled={busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker} onBlocked={setDeliveryBatchBlocked} onRecorded={()=>{setHistory(null);setWaste(null);loadStock();}}/>
+      {countMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryCountBatch(countMarker)}>Retry original atomic physical count sheet</button>}
+      {wasteMarker&&!pending&&<button type="button" style={button} disabled={busy} onClick={()=>retryWasteBatch(wasteMarker)}>Retry original measured spoilage batch</button>}
       {pending&&<button type="button" style={button} disabled={busy} onClick={()=>attempt(pending)}>Retry original stock action</button>}
       <div style={row}>
         <button type="button" style={button} disabled={disabled} onClick={()=>loadStock()}>{stock?'Refresh ingredients':'Load ingredients'}</button>
@@ -259,6 +328,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
         </form>
         <FoodTruckStockCountRun key={tenant+':'+station} ingredients={stock.ingredients} disabled={disabled}
           refresh={()=>loadStock()} record={countRunMovement} spotCountRequest={spotCountRequest} reportDraft={setCountDraft}/>
+        <FoodTruckStockCountBatch ingredients={stock.ingredients} disabled={disabled} record={countBatch}/>
+        <FoodTruckStockWasteBatch ingredients={stock.ingredients} disabled={disabled} record={wasteBatch}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{
           setSelected(event.currentTarget.value);setKind('count');setHistory(null);
         }}><option value="">Choose an ingredient</option>{stock.ingredients.map(i=><option key={i.id} value={i.id}>{i.name} · {i.unit}</option>)}</select></label>
@@ -266,6 +337,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <h3>{current.name}</h3>
           <p>{current.onHand===null?'Not counted yet':current.onHand+' '+current.unit+' on hand'}
             {current.onHand!==null&&current.lowStockAt!==null&&current.onHand<=current.lowStockAt?' · Low stock':''}</p>
+          <FoodTruckStockThreshold key={current.id} tenant={tenant} station={station} ingredient={current.id} disabled={otherDisabled} onPending={setThresholdPending}
+            onUpdated={change=>{setStock(prev=>prev?{...prev,ingredients:prev.ingredients.map(i=>i.id===change.id?change:i)}:prev);setWaste(null);}}/>
           <form key={current.id+formEpoch} aria-label="Record stock movement" style={panel} onSubmit={movement}>
             <label>Stock action<select style={field} value={kind} disabled={disabled}
               onChange={event=>setKind(event.currentTarget.value as FoodStockMovementInput['kind'])}>
@@ -276,7 +349,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
             <label>Stock reason<input style={field} name="reason" maxLength={200} required disabled={disabled} placeholder="No personal details"/></label>
             <button style={button} disabled={disabled}>Save stock movement</button>
           </form>
-          <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision}
+          <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision+':'+current.lowStockAt}
             tenant={tenant} station={station} ingredient={current.id}/>
           <button type="button" style={button} disabled={disabled} onClick={()=>showHistory()}>View stock movement history</button>
           {history?.movements.length===0&&<p>No stock movements recorded.</p>}
@@ -285,12 +358,13 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           </li>)}</ul>}
           {history?.nextCursor&&<button style={button} type="button" disabled={disabled} onClick={()=>showHistory(history.nextCursor??undefined)}>More movements</button>}
         </section>}
+        {menu&&<FoodTruckModifierRecipe key={menu.id} tenant={tenant} station={station} menu={menu} ingredients={stock.ingredients} disabled={disabled}/>}
         <section style={panel} aria-label="Menu recipes">
           <h3>Menu recipes</h3>
           <p>Publish quantities for one menu-item variant. Modifiers are not included. Draft edits here are not saved until you publish.</p>
           <button type="button" style={button} disabled={disabled} onClick={refreshMenu}>{menu?'Reload published menu':'Open published menu'}</button>
           {menu&&<label>Menu item and variant<select style={field} value={pair} disabled={disabled}
-            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setBatchYield('1');setPublished(null);}}>
+            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setBatchYield('1');setPublished(null);setCarry(null);setCarrySelected('');setCarryReviewed(false);}}>
             <option value="">Choose a menu item and variant</option>{menu.definition.items.flatMap(item=>item.variants.map(variant=>
               <option key={item.id+':'+variant.id} value={item.id+':'+variant.id}>{item.name} · {variant.name}</option>))}
           </select></label>}
@@ -313,6 +387,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
               }}>
               Copy latest to draft
             </button>}
+            <section aria-label="Carry forward reviewed prior menu recipe" style={panel}><h4>Reuse a verified earlier menu recipe</h4><p>New menu editions need their own recipe. Find the latest exact recipe revisions from older editions with the same item and variant identity and current unchanged ingredient names/units. Nothing is inherited or published automatically.</p><button type="button" style={button} disabled={disabled} onClick={loadCarry}>Load prior menu recipe templates</button>{carry&&<>{!carry.candidates.length?<p>No verified prior recipe for this exact item and variant.</p>:<><label>Prior menu recipe template<select style={field} value={carrySelected} disabled={disabled||!!draft.length} onChange={e=>{setCarrySelected(e.target.value);setCarryReviewed(false);}}><option value="">Choose actual prior recipe</option>{carry.candidates.map(r=><option key={r.id} value={r.id}>{r.sourceMenuLabel} / {r.sourceItemName} / {r.sourceVariantName} - revision {r.revision}</option>)}</select></label>{carried&&<article style={panel}><p>Source menu {carried.sourceMenuLabel}, batch yield {carried.batchYield}, published {new Date(carried.publishedAt).toLocaleDateString()}.</p>{carried.ingredients.map(r=><p key={r.ingredientId}>{r.name}: {r.quantity} {r.unit} per item / {r.quantity*carried.batchYield} per batch</p>)}{!sourceAvailable&&<p>Load current ingredient records before copying; an ingredient name or unit is unavailable or changed.</p>}<label><input type="checkbox" checked={carryReviewed} disabled={disabled||!sourceAvailable||!!draft.length} onChange={e=>setCarryReviewed(e.target.checked)}/> I verified the source portions, units and current item configuration are appropriate for this new menu edition.</label><button type="button" style={button} disabled={disabled||!carryReviewed||!sourceAvailable||!!draft.length} onClick={copyCarry}>Copy reviewed prior recipe to unsaved draft</button>{draft.length>0&&<p>Remove or publish the existing draft before copying another.</p>}</article>}</>}</>}</section>
             <p>Enter the whole amount of each ingredient in a batch. Every amount must divide evenly by the number of menu items it yields.</p>
             <label>Menu items per batch<input style={field} inputMode="numeric" maxLength={4} value={batchYield}
               disabled={disabled} onChange={e=>setBatchYield(e.currentTarget.value)}/></label>

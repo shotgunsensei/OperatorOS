@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,preHandlerHookHandler} from 'fastify';
 import {and,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -106,6 +106,245 @@ async function nativeUpdate(tx:Tx,actor:Actor,work:Row,status:string,change:Reco
 }
 export function registerPropertyInternalMaintenance(app:FastifyInstance,base:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean){
  const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:guards,bodyLimit:4096};
+ const bulkKind='private_hoa_internal_maintenance_batch_v1';
+ const workday=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const d=new Date(value+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===value&&value>='2000-01-01'&&value<='2099-12-31';});
+ const bulkInput=z.object({ownerUserId:id,ownerMembershipId:id,orders:z.array(source.extend({workId:id,newScheduledDate:workday.optional()}).strict()).min(2).max(20)}).strict();
+ const bulkApply=bulkInput.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),internalStaffOnlyConfirmed:z.literal(true)}).strict();
+ type BulkInput=z.infer<typeof bulkInput>;
+ const batchHash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v),'utf8').digest('hex');
+ const normalized=(p:BulkInput)=>({...p,orders:[...p.orders].sort((a,b)=>a.workId.localeCompare(b.workId))});
+ async function prepareBatch(tx:Tx,a:Actor&{membershipId:string},raw:BulkInput){
+  if(!a.manager||a.userId===raw.ownerUserId)throw missing();
+  const p=normalized(raw);
+  if(new Set(p.orders.map(o=>o.workId)).size!==p.orders.length)throw stale();
+  const who=await participant(tx,a.tenantId,{userId:p.ownerUserId});if(who.membershipId!==p.ownerMembershipId)throw missing();
+  const selected=[];
+  for(const o of p.orders){
+   const actual=await readSource(tx,a.tenantId,o.workId,o);
+   if(actual.work.status==='assigned'){
+    const now=await tx.execute<{today:string}>(sql`select ((now() at time zone 'UTC')::date)::text as today`);
+    if(!o.newScheduledDate||o.newScheduledDate<now.rows[0].today||actual.work.data.scheduledDate!==null)throw stale();
+   }else if(actual.work.status!=='scheduled'||o.newScheduledDate!==undefined)throw stale();
+   await assertNoActiveInternalMaintenance(tx,a.tenantId,o.workId,()=>stale());
+   selected.push({workId:o.workId,workVersion:o.workVersion,unitId:o.unitId,unitVersion:o.unitVersion,title:actual.work.title,
+    property:String(actual.unit.data.propertyName),unit:String(actual.unit.data.unitCode),scheduledDate:o.newScheduledDate??String(actual.work.data.scheduledDate),priority:String(actual.work.data.priority),currentAssignee:String(actual.work.data.assignee??''),
+    ...(o.newScheduledDate?{newScheduledDate:o.newScheduledDate,previousStatus:'assigned',dueDate:String(actual.work.data.dueDate)}:{})});
+  }
+  const facts={tenantId:a.tenantId,ownerUserId:who.id,ownerMembershipId:who.membershipId,ownerName:who.name,selected};
+  return {facts,owner:who,digest:batchHash(facts)};
+ }
+ const receiptView=(r:Row,a:Actor&{membershipId:string})=>{
+  if(r.createdByUserId!==a.userId||r.data.actorMembershipId!==a.membershipId)throw missing();
+  const assigned=JSON.parse(String(r.data.assigned));
+  if(!Array.isArray(assigned)||batchHash(assigned)!==r.data.receiptDigest)throw stale();
+  return {id:r.id,requestId:String(r.data.requestId),ownerUserId:String(r.data.ownerUserId),assigned};
+ };
+ app.post(base+'/batch-review',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=bulkInput.parse(request.body);return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);const r=await prepareBatch(tx,a,p);return {review:{...r.facts,digest:r.digest}};});}
+  catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/batch-bind',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const {requestId,expectedDigest,internalStaffOnlyConfirmed,...raw}=bulkApply.parse(request.body);const p=normalized(raw);
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const commandDigest=batchHash({p,expectedDigest,internalStaffOnlyConfirmed});
+    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,bulkKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {receipt:receiptView(prior,a),replayed:true};}
+    const reviewed=await prepareBatch(tx,a,p);if(reviewed.digest!==expectedDigest)throw stale();
+    const assigned=[];
+    for(const o of p.orders){
+     const {work}=await readSource(tx,a.tenantId,o.workId,o);
+     const native=await nativeUpdate(tx,a,work,'scheduled',{assignee:reviewed.owner.name.slice(0,120),...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{})});
+     const data=taskData.parse({unitId:o.unitId,unitVersion:o.unitVersion,workVersion:native.version,workId:o.workId,ownerUserId:reviewed.owner.id,ownerMembershipId:reviewed.owner.membershipId});
+     const [task]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:taskKind,title:'Verified internal maintenance assignment',status:'bound',data,createdByUserId:a.userId}).returning();
+     const individual={action:'bind' as const,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,requestId:randomUUID(),confirmed:true,ownerUserId:reviewed.owner.id,ownerMembershipId:reviewed.owner.membershipId,internalStaffOnlyConfirmed:true};
+     const receipt=receiptData.parse({workId:o.workId,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,requestId:individual.requestId,
+      taskId:task.id,taskVersion:task.version,actorMembershipId:a.membershipId,action:'bind',taskStatus:task.status,nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(individual),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     assigned.push({workId:o.workId,unitId:o.unitId,workVersion:native.version,taskId:task.id,taskVersion:task.version,receiptId:event.id,...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{})});
+    }
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:bulkKind,title:'Reviewed internal maintenance workload assignment',status:'recorded',createdByUserId:a.userId,
+     data:{requestId,actorMembershipId:a.membershipId,ownerUserId:reviewed.owner.id,commandDigest,assigned:JSON.stringify(assigned),receiptDigest:batchHash(assigned)}}).returning();
+    return {receipt:receiptView(record,a),replayed:false};
+   });return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/batch-receipts/:requestId',opts,async(request,reply)=>{
+  try{const p=z.object({requestId:id}).strict().parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();
+   const [row]=await tx.select().from(items).where(and(...scope(a.tenantId,bulkKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+   if(!row)throw missing();return {receipt:receiptView(row,a)};
+  });}catch(e){return fail(reply,e);}
+ });
+ // Explicitly reviewed completion cohort. The existing native accept action and audit semantics
+ // remain authoritative for every work order; the cohort receipt only groups confirmations.
+ const closeBatchKind='private_hoa_internal_maintenance_accept_batch_v1';
+ const closeInput=z.object({orders:z.array(source.extend({workId:id}).strict()).min(2).max(20)}).strict();
+ const closeApply=closeInput.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),reviewedWorkIds:z.array(id).min(2).max(20),
+   independentlyReviewed:z.literal(true)}).strict();
+ type CloseInput=z.infer<typeof closeInput>;
+ const sortedClose=(p:CloseInput)=>[...p.orders].sort((a,b)=>a.workId.localeCompare(b.workId));
+ async function prepareClose(tx:Tx,a:Actor&{membershipId:string},p:CloseInput){
+  if(!a.manager)throw missing();
+  const selected=[],records=[];
+  const orders=sortedClose(p);
+  if(new Set(orders.map(o=>o.workId)).size!==orders.length)throw stale();
+  for(const order of orders){
+   const actual=await readSource(tx,a.tenantId,order.workId,order),task=await activeTask(tx,a.tenantId,order.workId);
+   if(!task)throw stale();
+   const v=taskView(task,a,order,actual),d=taskData.parse(task.data);
+   if(!v.canReview||typeof actual.work.data.resolution!=='string'||!actual.work.data.resolution.trim())throw stale();
+   const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
+   selected.push({...order,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),
+    property:String(actual.unit.data.propertyName),ownerName:owner.name,resolution:actual.work.data.resolution});
+   records.push({order,actual,task,d});
+  }
+  const facts={tenantId:a.tenantId,selected};return {facts,records,digest:batchHash(facts)};
+ }
+ const closeReceiptSchema=z.array(z.object({workId:id,unitId:id,workVersion:ver,taskId:id,taskVersion:ver,receiptId:id}).strict()).min(2).max(20);
+ function closeReceiptView(row:Row,a:Actor&{membershipId:string}){
+  if(row.createdByUserId!==a.userId||row.data.actorMembershipId!==a.membershipId||row.status!=='recorded')throw missing();
+  const accepted=closeReceiptSchema.parse(JSON.parse(String(row.data.accepted)));
+  if(batchHash(accepted)!==row.data.receiptDigest)throw stale();
+  return {id:row.id,requestId:id.parse(row.data.requestId),accepted};
+ }
+ app.post(base+'/accept-batch-review',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=closeInput.parse(request.body);return await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);const r=await prepareClose(tx,a,p);
+    return {review:{...r.facts,digest:r.digest}};
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/accept-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=closeApply.parse(request.body),orders=sortedClose(p),selectedIds=orders.map(o=>o.workId);
+   if(new Set(p.reviewedWorkIds).size!==selectedIds.length||p.reviewedWorkIds.length!==selectedIds.length||
+    [...p.reviewedWorkIds].sort().join(',')!==[...selectedIds].sort().join(','))throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const commandDigest=batchHash([orders,p.expectedDigest,[...p.reviewedWorkIds].sort(),a.membershipId]);
+    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,closeBatchKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {replayed:true,receipt:closeReceiptView(prior,a)};}
+    const r=await prepareClose(tx,a,p);if(r.digest!==p.expectedDigest)throw stale();
+    const accepted=[];
+    for(const {order,actual,task,d} of r.records){
+     const native=await nativeUpdate(tx,a,actual.work,'accepted',{reviewNote:'Independently reviewed the exact internal staff completion.'});
+     const [saved]=await tx.update(items).set({status:'accepted',data:{...d,unitVersion:order.unitVersion,workVersion:native.version},
+       version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,order.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const commandForReceipt={action:'accept' as const,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+       taskId:task.id,taskVersion:task.version,requestId:randomUUID(),confirmed:true as const};
+     const receipt=receiptData.parse({workId:order.workId,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+      requestId:commandForReceipt.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'accept',taskStatus:saved.status,
+      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(commandForReceipt),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     accepted.push({workId:order.workId,unitId:order.unitId,workVersion:native.version,taskId:saved.id,taskVersion:saved.version,receiptId:event.id});
+    }
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:closeBatchKind,title:'Independently reviewed maintenance completion cohort',
+      status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,actorMembershipId:a.membershipId,commandDigest,
+       accepted:JSON.stringify(accepted),receiptDigest:batchHash(accepted)}}).returning();
+    return {replayed:false,receipt:closeReceiptView(record,a)};
+   });return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/accept-batch-receipts/:requestId',opts,async(request,reply)=>{
+  try{const {requestId}=z.object({requestId:id}).strict().parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const [row]=await tx.select().from(items).where(and(...scope(a.tenantId,closeBatchKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+   if(!row)throw missing();return {receipt:closeReceiptView(row,a)};
+  });}catch(e){return fail(reply,e);}
+ });
+ const returnBatchKind='private_hoa_internal_maintenance_return_batch_v1';
+ const returnApply=closeInput.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  corrections:z.array(z.object({workId:id,reason:z.string().trim().min(8).max(500)}).strict()).min(2).max(20),
+  independentlyReviewed:z.literal(true)}).strict();
+ function returnReceiptView(row:Row,a:Actor&{membershipId:string}){
+  if(row.createdByUserId!==a.userId||row.data.actorMembershipId!==a.membershipId||row.status!=='recorded')throw missing();
+  const returned=closeReceiptSchema.parse(JSON.parse(String(row.data.returned)));
+  if(batchHash(returned)!==row.data.receiptDigest)throw stale();
+  return {id:row.id,requestId:id.parse(row.data.requestId),returned};
+ }
+ app.post(base+'/return-batch',{...opts,bodyLimit:32768},async(request,reply)=>{
+  try{const p=returnApply.parse(request.body),orders=sortedClose(p),corrections=[...p.corrections].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(corrections.length!==orders.length||corrections.some((c,index)=>c.workId!==orders[index].workId)||
+    new Set(corrections.map(c=>c.workId)).size!==corrections.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const commandDigest=batchHash([orders,p.expectedDigest,corrections,a.membershipId]);
+    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,returnBatchKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {replayed:true,receipt:returnReceiptView(prior,a)};}
+    const reviewed=await prepareClose(tx,a,p);if(reviewed.digest!==p.expectedDigest)throw stale();
+    const returned=[];
+    for(const [index,{order,actual,task,d}] of reviewed.records.entries()){
+     const native=await nativeUpdate(tx,a,actual.work,'scheduled',{resolution:null,reviewNote:corrections[index].reason});
+     const [saved]=await tx.update(items).set({status:'bound',data:{...d,unitVersion:order.unitVersion,workVersion:native.version},
+       version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,order.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const commandForReceipt={action:'return' as const,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+       taskId:task.id,taskVersion:task.version,requestId:randomUUID(),confirmed:true as const,reason:corrections[index].reason};
+     const receipt=receiptData.parse({workId:order.workId,unitId:order.unitId,unitVersion:order.unitVersion,workVersion:order.workVersion,
+      requestId:commandForReceipt.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'return',taskStatus:saved.status,
+      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(commandForReceipt),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     returned.push({workId:order.workId,unitId:order.unitId,workVersion:native.version,taskId:saved.id,taskVersion:saved.version,receiptId:event.id});
+    }
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:returnBatchKind,title:'Reviewed internal maintenance correction cohort',
+      status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,actorMembershipId:a.membershipId,commandDigest,
+       returned:JSON.stringify(returned),receiptDigest:batchHash(returned)}}).returning();
+    return {replayed:false,receipt:returnReceiptView(record,a)};
+   });return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/return-batch-receipts/:requestId',opts,async(request,reply)=>{
+  try{const {requestId}=z.object({requestId:id}).strict().parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();
+   const [row]=await tx.select().from(items).where(and(...scope(a.tenantId,returnBatchKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+   if(!row)throw missing();return {receipt:returnReceiptView(row,a)};
+  });}catch(e){return fail(reply,e);}
+ });
+ const staffEntry=source.extend({workId:id,taskId:id,taskVersion:ver,requestId:id,resolution:z.string().trim().min(8).max(1500)}).strict();
+ const staffSubmit=z.object({entries:z.array(staffEntry).min(2).max(10),performedWorkConfirmed:z.literal(true)}).strict();
+ app.get(base+'/my-ready-work',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,'acknowledged'),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt)).limit(51);
+   const ready=[];
+   for(const task of candidates.slice(0,50)){
+    const d=taskData.parse(task.data);
+    try{const actual=await readSource(tx,a.tenantId,d.workId,d),v=taskView(task,a,d,actual);
+     if(v.canSubmit)ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),scheduledDate:String(actual.work.data.scheduledDate)});
+    }catch(e){if(!(e instanceof Refusal))throw e;}
+   }
+   return {tenantId:a.tenantId,ready,more:candidates.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/submit-staff-batch',{...opts,bodyLimit:32768},async(request,reply)=>{
+  try{const p=staffSubmit.parse(request.body),entries=[...p.entries].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(new Set(entries.map(e=>e.workId)).size!==entries.length||new Set(entries.map(e=>e.requestId)).size!==entries.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+    const prepared=[];
+    for(const e of entries){
+     const actual=await readSource(tx,a.tenantId,e.workId,e),task=await activeTask(tx,a.tenantId,e.workId);
+     if(!task||task.id!==e.taskId||task.version!==e.taskVersion)throw stale();
+     const d=taskData.parse(task.data),v=taskView(task,a,e,actual);
+     if(!v.canSubmit||d.ownerUserId!==a.userId||d.ownerMembershipId!==a.membershipId)throw stale();
+     if((await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${e.requestId}`)).limit(1)).length)throw stale();
+     prepared.push({e,actual,task,d});
+    }
+    const receipts=[];
+    for(const {e,actual,task,d} of prepared){
+     const native=await nativeUpdate(tx,a,actual.work,'awaiting_acceptance',{resolution:e.resolution});
+     const [saved]=await tx.update(items).set({status:'submitted',data:{...d,unitVersion:e.unitVersion,workVersion:native.version},version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,e.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const one={action:'submit' as const,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,taskId:e.taskId,taskVersion:e.taskVersion,requestId:e.requestId,confirmed:true as const,resolution:e.resolution};
+     const receipt=receiptData.parse({workId:e.workId,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,requestId:e.requestId,taskId:saved.id,taskVersion:saved.version,
+      actorMembershipId:a.membershipId,action:'submit',taskStatus:'submitted',nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(one),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     receipts.push(projection(event,a).receipt);
+    }
+    return {receipts};
+   });return reply.code(201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});

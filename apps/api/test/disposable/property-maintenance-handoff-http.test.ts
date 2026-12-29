@@ -143,16 +143,25 @@ test('Maintenance handoff returns exact incomplete proof atomically, preserves h
       scope:'Measure whether the serviced latch engages fully from both sides.',
       reason:'The work log does not show the full latch engagement test.',returnConfirmed:true};
     assert.equal((await call('PUT',path+'/return-for-correction',manager,correction)).statusCode,409);
-    const superseded=await call('PUT',path+'/finish',manager,{...acceptance,outcome:'superseded',reason:'The source concern was revised after assignment.'});
-    assert.equal(superseded.statusCode,200,superseded.body);
-    assert.equal(superseded.json().evidenceRef,work.reference);
     const [fresh]=(await call('GET','',manager)).json().sources;
     assert.equal(fresh.version,4);
-    const nextId=randomUUID(),next='/'+nextId;
-    const replacement={...body,sourceVersion:fresh.version,sourceDigest:fresh.digest,replacesId:id};
-    const replaced=await call('PUT',next,manager,replacement);
-    assert.equal(replaced.statusCode,201,replaced.body);
+    const stale=(await call('GET',path,manager)).json();
+    assert.deepEqual(stale.rebaseSource,{version:4,digest:fresh.digest,earliestDue:clock.date});
+    const rebase={snapshotDigest:acceptance.snapshotDigest,sourceVersion:fresh.version,sourceDigest:fresh.digest,scope:body.scope,assigneeId:alternate.id,dueOn:clock.date,reason:'The source concern was revised after assignment.',currentSourceConfirmed:true};
+    const rebasePath=path+'/rebase-source';
+    assert.equal((await call('PUT',rebasePath,alternate,rebase)).statusCode,404);
+    assert.equal((await call('PUT',rebasePath,manager,{...rebase,sourceDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',rebasePath,manager,{...rebase,assigneeId:vendor.id})).statusCode,409);
+    assert.equal((await call('GET',path,manager)).json().handoff.state,'evidence_recorded');
+    const rebased=await Promise.all([call('PUT',rebasePath,manager,rebase),call('PUT',rebasePath,manager,rebase)]);
+    assert.deepEqual(rebased.map(result=>result.statusCode).sort(),[200,201],rebased.map(result=>result.body).join('\n'));
+    assert.deepEqual(rebased[0].json(),rebased[1].json());const nextId=rebased[0].json().handoff.id,next='/'+nextId;
+    const superseded=(await call('GET',path,manager)).json();assert.equal(superseded.handoff.state,'superseded');assert.equal(superseded.handoff.evidenceRef,work.reference);
+    assert.deepEqual(superseded.rebasedSuccessor,{id:nextId,dueOn:clock.date});
+    assert.equal((await call('PUT',rebasePath,manager,{...rebase,reason:'Different replacement reason.'})).statusCode,409);
+    const replacement={...body,sourceVersion:fresh.version,sourceDigest:fresh.digest,replacesId:id,dueOn:clock.date};
     assert.equal((await call('PUT','/'+randomUUID(),manager,replacement)).statusCode,409);
+    assert.equal((await call('PUT',next+'/evidence',alternate,work)).statusCode,409);
     const revised=await call('PUT',next+'/evidence',alternate,{...work,reference:'SYNTHETIC-WORK-2'});
     assert.equal(revised.statusCode,200,revised.body);
     const command=next+'/return-for-correction',exact={...correction,snapshotDigest:revised.json().snapshotDigest};
@@ -205,6 +214,27 @@ test('Maintenance handoff returns exact incomplete proof atomically, preserves h
     assert.deepEqual(preserved,previous);
     const handoffCount=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_maintenance_handoffs WHERE tenant_id=$1 AND replaces_id=$2`,[tenant,nextId]);
     assert.equal(handoffCount.rows[0].n,1);
+    const newCase=randomUUID(),newPath='/'+newCase;
+    assert.equal((await sourceCall('PUT',newPath,resident,{unitId:unit.id,description:'Another private maintenance report for scheduling.'})).statusCode,201);
+    assert.equal((await sourceCall('PUT',newPath+'/reviewer',manager,{expectedVersion:1,reviewerId:reviewer.id})).statusCode,200);
+    assert.equal((await sourceCall('PATCH',newPath+'/review',reviewer,{expectedVersion:2,status:'under_review',residentUpdate:'Internal review underway',internalNote:boardNote})).statusCode,200);
+    const newSource=(await call('GET','',manager)).json().sources.find((entry:{id:string})=>entry.id===newCase);
+    const newHandoff=randomUUID(),newHandoffPath='/'+newHandoff;
+    assert.equal((await call('PUT',newHandoffPath,manager,{...body,caseId:newCase,sourceVersion:newSource.version,sourceDigest:newSource.digest})).statusCode,201);
+    const original=(await call('GET',newHandoffPath,manager)).json();assert.equal(original.canReschedule,true);
+    const reschedule={snapshotDigest:original.handoff.snapshotDigest,assigneeId:reviewer.id,dueOn:clock.date,reason:'Original fixture officer is unavailable.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',newHandoffPath+'/reschedule',alternate,reschedule)).statusCode,404);
+    assert.equal((await call('PUT',newHandoffPath+'/reschedule',manager,{...reschedule,assigneeId:vendor.id})).statusCode,409);
+    const replacementResults=await Promise.all([1,2].map(()=>call('PUT',newHandoffPath+'/reschedule',manager,reschedule)));
+    assert.deepEqual(replacementResults.map(result=>result.statusCode).sort(),[200,201],replacementResults.map(result=>result.body).join('\n'));
+    const moved=replacementResults[0].json().handoff;assert.equal(moved.assignedOfficerId,reviewer.id);assert.equal(moved.replacesId,newHandoff);
+    const retainedOld=(await call('GET',newHandoffPath,manager)).json();assert.equal(retainedOld.handoff.state,'superseded');assert.equal(retainedOld.handoff.evidenceRef,null);assert.deepEqual(retainedOld.rescheduledSuccessor,{id:moved.id,dueOn:clock.date});
+    assert.equal((await call('PUT',newHandoffPath+'/evidence',alternate,work)).statusCode,409);
+    assert.equal((await call('GET','/'+moved.id,alternate)).statusCode,404);
+    const assignedNew=(await call('GET','/'+moved.id,reviewer)).json();assert.equal(assignedNew.canRecord,true);assert.equal(assignedNew.handoff.scope,body.scope);assert.equal(assignedNew.handoff.assignedOfficerId,undefined);
+    assert.equal((await call('PUT','/'+moved.id+'/evidence',reviewer,{reference:'NEW-ASSIGNMENT',note:'New officer independently inspected the fixture.'})).statusCode,200);
+    assert.equal((await call('PUT','/'+moved.id+'/reschedule',manager,reschedule)).statusCode,409);
+
   } finally {
     await app?.close();
     if(tenants.length){

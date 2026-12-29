@@ -105,3 +105,43 @@ async function checkProposal(context:BrowserContext,page:Page,mismatch:'window'|
  expect(proposalWrites).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 }
+
+
+test('390px manager resolves overlapping internal vendor window before saving a separate appointment proposal',async({context,page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),offerHash='a'.repeat(64),holdHash='b'.repeat(64),zoneHash='c'.repeat(64),zone='UTC';
+ const window={startAt:'2027-01-04T09:00:00.000Z',endAt:'2027-01-04T10:00:00.000Z',localStart:'2027-01-04T09:00',localEnd:'2027-01-04T10:00',zone};
+ let saved:Record<string,unknown>|null=null,writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/vendor-offers/management')return {status:200,body:{jobs:[{id:planId,offerStatus:'acknowledged',state:'dispatched'}],vendors:[]}};
+  if(path==='/vendor-offers/management/'+planId)return {status:200,body:{id:planId,vendorId:null,instructions:'Inspect exterior latch.',history:[],canReassign:false,revision:1,declineHash:null}};
+  if(path==='/vendor-visit-handoff/'+planId)return {status:200,body:{acceptedOffer:{unitId,offerHash,hold:{holdHash},unitZone:{zone,zoneHash}}}};
+  if(path==='/vendor-visit-proposals/'+planId&&method==='GET')return {status:200,body:{source:{offerHash,holdHash,zoneHash,zone},busyWindows:[window],history:saved?[saved]:[],current:saved,priorHash:saved?.proposalHash??null}};
+  if(path.startsWith('/vendor-visit-proposals/'+planId+'/proposals/')&&method==='PUT'){
+   writes++;const fields=body as Record<string,unknown>;
+   if(fields.localStart===window.localStart)return {status:409,body:{code:'HOA_VISIT_WINDOW_OVERLAP'}};
+   saved={...fields,id:path.split('/').at(-1),zone,revision:1,internalProposalOnly:true,proposalHash:'d'.repeat(64)};return {status:201,body:saved};
+  }return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open offer routing record'}).selectOption(planId);
+ await expect(page.getByRole('heading',{name:'Other internal windows for this vendor'})).toBeVisible();
+ await page.getByLabel('Local start').fill(window.localStart);await page.getByLabel('Local end').fill(window.localEnd);
+ await page.getByRole('checkbox',{name:'Record this as an internal proposal only.'}).check();await page.getByRole('button',{name:'Record proposed window'}).click();
+ await expect(page.getByText(/This overlaps another current internal window/)).toBeVisible();
+ await page.getByLabel('Local start').fill(window.localEnd);await page.getByLabel('Local end').fill('2027-01-04T11:00');
+ await page.getByRole('button',{name:'Record proposed window'}).click();
+ await expect(page.getByText('Internal proposal version 1 saved. No visit was booked.')).toBeVisible();expect(writes).toBe(2);
+});
+test('390px manager withdraws the exact internal vendor window and checks saved cancellation without repeat',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const job=randomUUID(),path=root+'/vendor-visit-proposals/'+job,receipt={id:randomUUID(),revision:1,zone:'UTC',localStart:'2027-01-04T12:00',localEnd:'2027-01-04T13:00',proposalHash:'a'.repeat(64)};
+ const source={offerHash:'b'.repeat(64),holdHash:'c'.repeat(64),zoneHash:'d'.repeat(64),zone:'UTC'};
+ let command:any=null,writes=0,checks=0,cancelled=false;
+ const bundle=await build({stdin:{resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'tsx',contents:`import {createRoot} from'react-dom/client';import Desk from './PropertyVendorVisitProposal';localStorage.setItem('activeTenantId',${JSON.stringify(tenantId)});createRoot(document.getElementById('root')!).render(<Desk tenantId=${JSON.stringify(tenantId)} jobId=${JSON.stringify(job)}/>);`},tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+ const js=bundle.outputFiles.find(f=>f.path.endsWith('.js'))!;
+ await context.route('**/*',async route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/cancel')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div><script src="/cancel.js"></script>'});if(url.pathname==='/cancel.js')return route.fulfill({contentType:'application/javascript',body:js.text});if(!url.pathname.startsWith(path))return route.fulfill({status:404});expect(req.headers()['x-tenant-id']).toBe(tenantId);
+ if(url.pathname===path&&req.method()==='GET')return route.fulfill({headers:{'cache-control':'no-store'},json:{source,current:cancelled?null:receipt,priorHash:receipt.proposalHash,history:[receipt],acknowledgment:cancelled?null:{proposalHash:receipt.proposalHash,receiptHash:'e'.repeat(64),recordedAt:'2026-12-30'},cancellationHistory:cancelled?[{proposalHash:receipt.proposalHash,revision:1,reason:command.reason}]:[]}});
+ if(url.pathname===path+'/cancel'&&req.method()==='PUT'){writes++;command=req.postDataJSON();expect(command).toMatchObject({proposalHash:receipt.proposalHash,revision:1,reason:'Internal scheduling need changed.',internalOnlyConfirmed:true});cancelled=true;return route.abort();}
+ if(url.pathname===path+'/cancel/recover'&&req.method()==='POST'){checks++;expect(req.postDataJSON()).toEqual(command);return route.fulfill({headers:{'cache-control':'no-store'},json:{jobId:job,requestId:command.requestId,proposalHash:command.proposalHash,revision:command.revision,reason:command.reason,actorId:randomUUID()}});}return route.fulfill({status:404});});
+ await page.goto(origin+'/cancel');const form=page.getByRole('form',{name:'Withdraw current internal vendor window'});await form.getByLabel('Internal withdrawal reason').fill('Internal scheduling need changed.');await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Withdraw internal vendor window'}).click();await page.getByRole('button',{name:'Check saved internal withdrawal'}).click();await expect(page.getByText('Exact internal window withdrawn. No visit was booked or external notice sent.')).toBeVisible();await expect(page.getByText('Current internal proposal:',{exact:false})).toHaveCount(0);expect(writes).toBe(1);expect(checks).toBe(1);
+});

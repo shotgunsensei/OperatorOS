@@ -2,6 +2,9 @@
 
 // Local ownership only, never server authorization. Legacy rows stay unbound.
 export type SnapProofCaptureScope = Readonly<{ tenantId: string; userId: string }>;
+export type SnapProofGuidePin={templateId:string;templateVersion:number;stepKey:string;stepDigest:string};
+export function exactSnapProofGuidePin(a:unknown,b:unknown):boolean{const x=a as SnapProofGuidePin,y=b as SnapProofGuidePin;return !!x&&!!y&&x.templateId===y.templateId&&x.templateVersion===y.templateVersion&&x.stepKey===y.stepKey&&x.stepDigest===y.stepDigest;}
+export function recoverableSnapProofGuidePin(old:SnapProofGuidePin,next:SnapProofGuidePin):boolean{return typeof old.templateId==='string'&&typeof old.stepKey==='string'&&/^[a-f0-9]{64}$/.test(old.stepDigest)&&Number.isSafeInteger(old.templateVersion)&&old.templateVersion>0&&Number.isSafeInteger(next.templateVersion)&&next.templateVersion>old.templateVersion&&old.templateId===next.templateId&&old.stepKey===next.stepKey&&old.stepDigest===next.stepDigest;}
 export type SnapProofQueuedCapture = {
   id: string;
   jobId: string;
@@ -9,6 +12,7 @@ export type SnapProofQueuedCapture = {
   createdAt: string;
   attempts: number;
   scope?: SnapProofCaptureScope;
+  guideRecovery?:{original:SnapProofGuidePin;reviewed:SnapProofGuidePin};
 };
 export type SnapProofCaptureQueue = { items: SnapProofQueuedCapture[]; held: boolean };
 type ReconcileResult = { completed: number; remaining: number; held: boolean };
@@ -34,7 +38,7 @@ function openQueue(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function queueSnapProofCapture(item: Omit<SnapProofQueuedCapture, 'attempts' | 'scope'>, scope: SnapProofCaptureScope): Promise<void> {
+export async function queueSnapProofCapture(item: Omit<SnapProofQueuedCapture, 'attempts' | 'scope' | 'guideRecovery'>, scope: SnapProofCaptureScope): Promise<void> {
   if (!sameSnapProofCaptureScope(scope, scope)) throw new Error('Sign in and select a workspace before saving a capture.');
   const capturedScope = { tenantId: scope.tenantId, userId: scope.userId };
   const database = await openQueue();
@@ -71,6 +75,21 @@ export async function listSnapProofCaptures(scope: SnapProofCaptureScope | null)
       held: rows.some(item => !sameSnapProofCaptureScope(item.scope, scope)),
     };
   } finally { database.close(); }
+}
+
+// Store only an explicit review sidecar. Original payload, bytes, scope, job and replay key remain unchanged.
+export async function prepareSnapProofGuideRecovery(itemId:string,jobId:string,scope:SnapProofCaptureScope,original:SnapProofGuidePin,reviewed:SnapProofGuidePin):Promise<void>{
+  if(!sameSnapProofCaptureScope(scope,scope)||!recoverableSnapProofGuidePin(original,reviewed))throw Error('The exact same unchanged guide step is required.');
+  const database=await openQueue();if(!database)throw Error('Capture queue unavailable.');
+  try{await new Promise<void>((resolve,reject)=>{
+    const tx=database.transaction(STORE,'readwrite'),store=tx.objectStore(STORE),request=store.get(itemId);
+    request.onsuccess=()=>{const item=request.result as SnapProofQueuedCapture|undefined;
+      if(!item||!sameSnapProofCaptureScope(item.scope,scope)||item.jobId!==jobId||item.payload.clientMutationId!==item.id||!exactSnapProofGuidePin(item.payload.guideStep,original)||
+        item.guideRecovery&&(!exactSnapProofGuidePin(item.guideRecovery.original,original)||!exactSnapProofGuidePin(item.guideRecovery.reviewed,reviewed))){tx.abort();return;}
+      if(!item.guideRecovery)store.put({...item,guideRecovery:{original,reviewed}});
+    };
+    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(Error('Exact queued capture or previous review changed. Reopen the queue.'));
+  });}finally{database.close();}
 }
 
 async function removeCapture(database: IDBDatabase, id: string): Promise<void> {

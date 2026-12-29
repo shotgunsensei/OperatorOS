@@ -27,9 +27,17 @@ test('signed manager applies exactly one due markdown batch all-or-none and reop
       return check(await call(manager,'PATCH',{expectedVersion:received.version,status:'on_floor'},'/'+received.id),200);};
     const due=new Date(Date.now()+86400_000).toISOString().slice(0,10);
     const pairs=await Promise.all(Array.from({length:10},(_,i)=>stock('MD-SYN-'+i)));
+    const policy=JSON.stringify({reference:'WINTER-POLICY',version:1,percent:20,minimumCents:7000});
+    const policyCommand=(ref:string,rows:typeof pairs,rule=policy,newCents=7600)=>({kind:'markdown_batch_plan',title:'Synthetic policy batch',data:{effectiveOn:due,reference:ref,reason:'Review each original shelf price.',reviewed:true,policy:rule,lines:JSON.stringify(rows.map(r=>({stockId:r.id,expectedVersion:r.version,oldCents:9500,newCents})))}});
+    check(await call(manager,'POST',policyCommand('POLICY-TAMPER',pairs.slice(0,2),policy,7599)),400);
+    check(await call(manager,'POST',policyCommand('POLICY-FLOOR',pairs.slice(0,2),JSON.stringify({reference:'WINTER-POLICY',version:1,percent:20,minimumCents:7700}))),400);
+    const policyBatch=check(await call(manager,'POST',policyCommand('POLICY-GOOD',pairs.slice(0,2))),201);
+    assert.equal(policyBatch.data.policy,policy);assert.equal(policyBatch.data.policyVersion,1);
+    check(await call(manager,'POST',policyCommand('POLICY-CONFLICT',pairs.slice(2,4),JSON.stringify({reference:'WINTER-POLICY',version:1,percent:20,minimumCents:7100}))),409);
+    check(await call(clerk,'POST',policyCommand('POLICY-CLERK',pairs.slice(2,4))),403);
     const schedule=async(ref:string,rows:typeof pairs)=>check(await call(manager,'POST',{kind:'markdown_batch_plan',title:'Synthetic scheduled batch',data:{effectiveOn:due,reference:ref,reason:'Review each original shelf price.',reviewed:true,
       lines:JSON.stringify(rows.map((r,i)=>({stockId:r.id,expectedVersion:r.version,oldCents:9500,newCents:7500+i})))}}),201);
-    const [good,stale,partial,withdrawn,overlap]=await Promise.all([schedule('BATCH-GOOD',pairs.slice(0,2)),schedule('BATCH-STALE',pairs.slice(2,4)),schedule('BATCH-PARTIAL',pairs.slice(4,6)),schedule('BATCH-WITHDRAWN',pairs.slice(6,8)),schedule('BATCH-OVERLAP',pairs.slice(8,10))]);
+    const [good,stale,partial,withdrawn,overlap]=await Promise.all([Promise.resolve(policyBatch),schedule('BATCH-STALE',pairs.slice(2,4)),schedule('BATCH-PARTIAL',pairs.slice(4,6)),schedule('BATCH-WITHDRAWN',pairs.slice(6,8)),schedule('BATCH-OVERLAP',pairs.slice(8,10))]);
     const command=(batch:typeof good)=>({kind:'markdown_batch_application',title:'Apply exact due batch',data:{batchId:batch.id,expectedBatchVersion:batch.version,requestId:randomUUID(),effectiveOn:batch.data.effectiveOn,reference:batch.data.reference,expectedLines:batch.data.lines,expectedPlanIds:batch.data.planIds,reviewed:true}});
     const apply=command(good);check(await call(manager,'POST',apply),409);check(await call(clerk,'POST',apply),403);check(await call(foreign,'POST',apply),404);
     t.mock.timers.enable({apis:['Date'],now:new Date(due+'T12:00:00Z')});
@@ -56,8 +64,8 @@ test('signed manager applies exactly one due markdown batch all-or-none and reop
     assert.equal(check(await call(second,'GET'),200).records.find((r:{id:string})=>r.id===receipt.id).data.recordedByMe,false);
     assert.equal(check(await call(clerk,'GET'),200).records.some((r:{id:string})=>r.id===receipt.id),false);
     for(const [i,id] of ids.entries()){
-      const event=listed.find((r:{id:string})=>r.id===id);assert.equal(event.kind,'markdown_application');assert.equal(event.data.newCents,7500+i);
-      const [changed]=await db.select().from(items).where(eq(items.id,pairs[i].id));assert.equal(changed.data.askingPriceCents,7500+i);assert.equal(changed.version,pairs[i].version+1);
+      const event=listed.find((r:{id:string})=>r.id===id);assert.equal(event.kind,'markdown_application');assert.equal(event.data.newCents,7600);
+      const [changed]=await db.select().from(items).where(eq(items.id,pairs[i].id));assert.equal(changed.data.askingPriceCents,7600);assert.equal(changed.version,pairs[i].version+1);
       assert.equal(changed.data.consignorShareBps,pairs[i].data.consignorShareBps);assert.equal(changed.status,'on_floor');assert.equal(changed.data.saleCents,null);
     }
     assert.equal((await db.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.itemType,'industry_v1:markdown_batch_application')))).length,1);

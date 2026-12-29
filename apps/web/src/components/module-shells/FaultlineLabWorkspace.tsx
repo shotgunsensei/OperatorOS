@@ -1,6 +1,9 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import FaultlineAssignmentWorkday from './FaultlineAssignmentWorkday';
+import FaultlineMissionDesk from './FaultlineMissionDesk';
+import FaultlineDebriefWorkbench from './FaultlineDebriefWorkbench';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -37,6 +40,7 @@ import {
 } from '@/lib/auth';
 import type { FaultlineLabRouteArea } from './FaultlineLabRoute.contract';
 import FaultlineGuidedAuthoring from './FaultlineGuidedAuthoring';
+import FaultlineRevisionDesk from './FaultlineRevisionDesk';
 import workspaceStyles from './FaultlineWorkspace.module.css';
 
 type WorkspaceView = Exclude<FaultlineLabRouteArea, 'settings'>;
@@ -147,6 +151,8 @@ function FaultlineLabWorkspaceContent({
 }: FaultlineLabWorkspaceProps) {
   const router = useRouter();
   const { user } = useAuth();
+  const {activeTenant}=useTenant();
+  const debriefTenant=activeTenant?.id??user?.currentTenantId;
   const tab: Tab = view === 'challenges' ? 'catalog' : view === 'runs' ? 'progress' : view;
   const [challenges, setChallenges] = useState<FaultlineChallengeSummary[]>([]);
   const [catalogFacets, setCatalogFacets] = useState<{
@@ -211,7 +217,7 @@ function FaultlineLabWorkspaceContent({
       }));
       if (needsSessions) tasks.push(moduleShellApi.faultlinelab.listSessions().then(recent => { if (current()) setSessions(recent.sessions); }));
       if (needsProgress) tasks.push(moduleShellApi.faultlinelab.progress().then(next => { if (current()) setProgress(next); }));
-      if (view === 'overview' || view === 'assignments') tasks.push(moduleShellApi.faultlinelab.listAssignments().then(next => { if (current()) setAssignments(next.assignments); }));
+      if (view === 'overview' || view === 'assignments') tasks.push(moduleShellApi.faultlinelab.listAssignments(view==='assignments'&&canAdmin).then(next => { if (current()) setAssignments(next.assignments); }));
       if (view === 'overview' || view === 'challenges') tasks.push(moduleShellApi.faultlinelab.daily().then(next => { if (current()) setDaily(next); }));
       if (view === 'overview' || view === 'reports') tasks.push(readAnalytics(() => moduleShellApi.faultlinelab.analytics()));
       if (view === 'assignments' && canAdmin) tasks.push(readMembers(async () => (await moduleShellApi.faultlinelab.listMembers()).members));
@@ -659,20 +665,16 @@ function FaultlineLabWorkspaceContent({
         {!canWrite && <div className="fl-alert" role="status" data-testid="faultlinelab-read-only" style={{ border: '1px solid rgba(251,191,36,.38)', background: 'rgba(120,53,15,.18)', color: '#fde68a' }}><ShieldCheck size={18} /> Read-only access: you can review published challenges, saved investigations, evidence, and results. Starting attempts, uploading proof, authoring, assignments, and publication are disabled.</div>}
         {loading && <div className="fl-card fl-loading" role="status" aria-busy="true">Loading your FaultlineLab workspace…</div>}
 
-        {!loading && hasLoaded && tab === 'overview' && (
+        {!loading && hasLoaded && !error && tab === 'overview' && (
           <section id="faultlinelab-dashboard" data-testid="faultlinelab-overview-route" className="fl-main">
             <FaultlineReadFeedback label="Team analytics" panel={analyticsPanel} />
-            <header className={workspaceStyles.introduction}>
-              <span className={workspaceStyles.mark}><FlaskConical size={26} aria-hidden="true" /></span>
-              <div><span className={workspaceStyles.eyebrow}>Learn through investigation</span><h2>Better diagnoses start with evidence.</h2><p>Work through simulated cases, test your reasoning, and review what the evidence proves. Practice here does not grant access to a live system.</p></div>
-              <a href={hrefFor('/challenges')}><Beaker size={17} aria-hidden="true" /> Explore the library</a>
-            </header>
+            <FaultlineMissionDesk sessions={sessions} assignments={assignments} challenges={challenges} daily={daily} userId={user?.id} canWrite={canWrite} hrefFor={hrefFor}/>
             <CoreSuiteSection title="Training progress" description="Available cases, assignments, attempts, and solved challenges.">
 <div className="fl-metrics">
               <article><span>Playable cases</span><b>{catalogFacets.total}</b></article>
               <article><span>Active assignments</span><b>{assignments.filter(item => ['assigned', 'in_progress'].includes(item.status)).length}</b></article>
-              <article><span>Past attempts</span><b>{sessions.length}</b></article>
-              <article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 0}</b></article>
+              <article><span>Returned runs</span><b>{sessions.length}</b></article>
+              <article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 'Unavailable'}</b></article>
             </div>
 </CoreSuiteSection>
             <div className="fl-overview-grid">
@@ -799,14 +801,15 @@ function FaultlineLabWorkspaceContent({
 
         {!loading && hasLoaded && tab === 'assignments' && (
           <section id="faultlinelab-assignments" data-testid="faultlinelab-assignments-route" tabIndex={-1} className="fl-grid">
-            <div className="fl-main"><div className="fl-section-head"><div><span>TEAM QUEUE</span><h2>Assignments</h2></div><strong>{assignments.length}</strong></div>{assignments.map((item) => <article className="fl-card fl-row" key={item.id}><div><h3>{item.title || item.challengeTitle}</h3><p>{item.instructions || `${item.challengeTitle} · ${item.status}`}</p><small>{item.dueAt ? `Due ${new Date(item.dueAt).toLocaleString()}` : 'No due date'}</small></div><div className="fl-actions">{canWrite && ['assigned', 'in_progress'].includes(item.status) && item.assigneeUserId === user?.id && <button onClick={() => void startSession({ mode: 'assignment', assignmentId: item.id })}><Play size={14} /> Start</button>}{canAdmin && ['assigned', 'in_progress'].includes(item.status) && <button className="danger" onClick={async () => { await moduleShellApi.faultlinelab.cancelAssignment(item.id, item.version); await load(); }}>Cancel</button>}</div></article>)}{assignments.length === 0 && <div className="fl-card fl-empty">No assignments are waiting.</div>}</div>
+            <div className="fl-main">{debriefTenant&&user?.id&&<FaultlineAssignmentWorkday key={debriefTenant+":"+user.id+":"+canAdmin} tenantId={debriefTenant} userId={user.id} assignments={assignments} canAdmin={canAdmin} disabled={!!busy} onChanged={row=>setAssignments(current=>current.map(item=>item.id===row.id?{...item,...row}:item))}/>} <div className="fl-section-head"><div><span>TEAM QUEUE</span><h2>Assignments</h2></div><strong>{assignments.length}</strong></div>{assignments.map((item) => <article className="fl-card fl-row" key={item.id}><div><h3>{item.title || item.challengeTitle}</h3><p>{item.instructions || `${item.challengeTitle} · ${item.status}`}</p><small>{item.dueAt ? `Due ${new Date(item.dueAt).toLocaleString()}` : 'No due date'}</small></div><div className="fl-actions">{canWrite && ['assigned', 'in_progress'].includes(item.status) && item.assigneeUserId === user?.id && <button onClick={() => void startSession({ mode: 'assignment', assignmentId: item.id })}><Play size={14} /> Start</button>}{canAdmin && ['assigned', 'in_progress'].includes(item.status) && <button className="danger" onClick={async () => { await moduleShellApi.faultlinelab.cancelAssignment(item.id, item.version); await load(); }}>Cancel</button>}</div></article>)}{assignments.length === 0 && <div className="fl-card fl-empty">No assignments are waiting.</div>}</div>
             <aside className="fl-side">{canAdmin ? <form className="fl-card fl-form" onSubmit={createAssignment}><span>MANAGER CONTROL</span><h3>Assign published challenge</h3><FaultlineReadFeedback label="Team members" panel={membersPanel} />{membersPanel.state === 'ready' && members.length === 0 && <p>No assignable team members were returned.</p>}<label>Challenge<select name="challengeId" required><option value="">Select challenge</option>{allPublished.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label><label>Team member<select name="assigneeUserId" required disabled={membersPanel.state !== 'ready'}><option value="">Select member</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.role}</option>)}</select></label><label>Assignment title<input name="title" maxLength={200} /></label><label>Instructions<textarea name="instructions" rows={4} maxLength={5000} /></label><label>Due date<input name="dueAt" type="datetime-local" /></label><button disabled={busy === 'assignment' || membersPanel.state !== 'ready'}><Users size={14} /> Create assignment</button></form> : <div className="fl-card"><ShieldCheck size={20} /><h3>{canWrite ? 'Participant view' : 'Read-only assignment view'}</h3><p>{canWrite ? 'Organization owners and administrators create assignments; participants can focus on completing them.' : 'You can review assigned work and its status. Edit access is required to start it, and organization administration is required to create or cancel assignments.'}</p></div>}</aside>
           </section>
         )}
 
         {!loading && hasLoaded && tab === 'progress' && (
           <section id="faultlinelab-progress" data-testid="faultlinelab-runs-route" tabIndex={-1} className="fl-grid">
-            <div className="fl-main"><div className="fl-metrics"><article><span>Attempts</span><b>{progress.progress?.attemptsCompleted ?? 0}</b></article><article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 0}</b></article><article><span>Current streak</span><b>{progress.progress?.currentStreak ?? 0}</b></article><article><span>Daily streak</span><b>{progress.dailyStreak ?? 0}</b></article></div><article className="fl-card"><h2>Challenge history</h2>{(progress.challengeProgress ?? []).map((item: any) => <div className="fl-progress-row" key={item.challengeId}><span>{item.title}</span><b>{item.bestPercentage ?? 0}% · {item.bestTier ?? 'No tier'}</b></div>)}{!(progress.challengeProgress ?? []).length && <p>No completed scored attempts yet.</p>}</article><article className="fl-card"><h2>Earned badges</h2><div className="fl-chip-row">{(progress.badges ?? []).map((item: any) => <span key={item.badgeKey}><ShieldCheck size={13} /> {item.badgeKey}</span>)}{!(progress.badges ?? []).length && <p>Complete scored challenges to earn badges.</p>}</div></article></div>
+            {!error&&debriefTenant&&user?.id&&<div style={{gridColumn:'1/-1',minWidth:0}}><FaultlineDebriefWorkbench tenantId={debriefTenant} userId={user.id} sessions={sessions} hrefFor={hrefFor}/></div>}
+            <div className="fl-main"><div className="fl-metrics"><article><span>Attempts</span><b>{progress.progress?.attemptsCompleted ?? 0}</b></article><article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 'Unavailable'}</b></article><article><span>Current streak</span><b>{progress.progress?.currentStreak ?? 0}</b></article><article><span>Daily streak</span><b>{progress.dailyStreak ?? 0}</b></article></div><article className="fl-card"><h2>Challenge history</h2>{(progress.challengeProgress ?? []).map((item: any) => <div className="fl-progress-row" key={item.challengeId}><span>{item.title}</span><b>{item.bestPercentage ?? 0}% · {item.bestTier ?? 'No tier'}</b></div>)}{!(progress.challengeProgress ?? []).length && <p>No completed scored attempts yet.</p>}</article><article className="fl-card"><h2>Earned badges</h2><div className="fl-chip-row">{(progress.badges ?? []).map((item: any) => <span key={item.badgeKey}><ShieldCheck size={13} /> {item.badgeKey}</span>)}{!(progress.badges ?? []).length && <p>Complete scored challenges to earn badges.</p>}</div></article></div>
             <aside className="fl-side"><article className="fl-card"><span>YOUR HISTORY</span><h3>Attempt export</h3><p>Download your attempt history as a CSV. FaultlineLab does not issue certificates.</p><button onClick={() => void exportAttempts()} disabled={busy === 'export'}><Download size={14} /> Download CSV</button></article><article className="fl-card" id="faultlinelab-analytics" tabIndex={-1}><span>TEAM ANALYTICS</span><FaultlineReadFeedback label="Team analytics" panel={analyticsPanel} />{analytics ? <><h3>{analytics.summary?.completedAttempts ?? 0} completed</h3><p>{analytics.summary?.passedAttempts ?? 0} passed · {analytics.summary?.averagePercentage ?? 0}% average</p></> : analyticsPanel.state === 'error' || analyticsPanel.state === 'loading' ? null : <><h3>Manager access required</h3><p>Your personal progress remains available. Team results are available to workspace owners and managers.</p></>}</article></aside>
           </section>
         )}
@@ -825,7 +828,7 @@ function FaultlineLabWorkspaceContent({
         {!loading && hasLoaded && tab === 'reports' && (
           <section id="faultlinelab-analytics" data-testid="faultlinelab-reports-route" className="fl-grid" tabIndex={-1}>
             <div className="fl-main">
-              <div className="fl-metrics"><article><span>Completed attempts</span><b>{progress.progress?.attemptsCompleted ?? 0}</b></article><article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 0}</b></article><article><span>Current streak</span><b>{progress.progress?.currentStreak ?? 0}</b></article><article><span>Daily streak</span><b>{progress.dailyStreak ?? 0}</b></article></div>
+              <div className="fl-metrics"><article><span>Completed attempts</span><b>{progress.progress?.attemptsCompleted ?? 0}</b></article><article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 'Unavailable'}</b></article><article><span>Current streak</span><b>{progress.progress?.currentStreak ?? 0}</b></article><article><span>Daily streak</span><b>{progress.dailyStreak ?? 0}</b></article></div>
               <article className="fl-card"><span>PERSONAL REPORT</span><h2>Attempt history</h2><p>Download the same attempt history shown in this workspace. FaultlineLab does not issue certificates.</p><button onClick={() => void exportAttempts()} disabled={busy === 'export'}><Download size={14} />Download attempts CSV</button></article>
             </div>
             <aside className="fl-side"><article className="fl-card"><span>TEAM OUTCOMES</span><FaultlineReadFeedback label="Team analytics" panel={analyticsPanel} />{analytics ? <><h2>{analytics.summary?.completedAttempts ?? 0} completed</h2><p>{analytics.summary?.passedAttempts ?? 0} passed · {analytics.summary?.averagePercentage ?? 0}% average</p></> : analyticsPanel.state === 'error' || analyticsPanel.state === 'loading' ? null : <><h2>Manager access required</h2><p>Your personal report remains available. Team-wide results require owner or manager access.</p></>}</article></aside>
@@ -844,6 +847,7 @@ function FaultlineLabWorkspaceContent({
             <form key={draft?.challenge?.id ?? 'new'} className="fl-card fl-form fl-main" onSubmit={saveDraft}>
               <div className="fl-section-head"><div><span>CHALLENGE EDITOR</span><h2>{draft ? `Edit ${draft.challenge.title}` : 'New challenge draft'}</h2></div>{draft && <strong>revision {draft.challenge.currentVersionNumber}</strong>}</div>
               <div className="fl-two"><label>Web address <small>Lowercase letters, numbers, and dashes only</small><input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,119}" defaultValue={draft?.challenge?.slug ?? ''} placeholder="afternoon-network-outage" /></label><label>Challenge title<input name="title" required minLength={2} maxLength={200} defaultValue={draft?.challenge?.title ?? ''} /></label><label>Skill area<select name="category" defaultValue={draft?.challenge?.category ?? 'mixed'}>{['windows-ad','networking','automotive','electronics','servers','mixed','healthcare-imaging'].map((value) => <option key={value}>{value}</option>)}</select></label><label>Learner level<select name="difficulty" defaultValue={draft?.challenge?.difficulty ?? 'intermediate'}>{['beginner','intermediate','advanced','expert'].map((value) => <option key={value}>{value}</option>)}</select></label><label>Who can use this draft<select name="scope" defaultValue={draft?.challenge?.scope ?? 'personal'}><option value="personal">Only me while drafting</option>{canManage && <option value="tenant">My organization after publication</option>}</select></label><label>Revision note<input name="changeNote" maxLength={500} placeholder="Summarize what improved in this revision" /></label></div>
+              {draft&&debriefTenant&&<FaultlineRevisionDesk key={draft.challenge.id+':'+draft.challenge.version+':'+debriefTenant} tenantId={debriefTenant} challengeId={draft.challenge.id} challengeVersion={draft.challenge.version} currentRevision={draft.challenge.currentVersionNumber} versions={draft.versions??[]} rawContent={authorContent} disabled={!!busy} onRestore={(value,revision)=>{setAuthorContent(value);setAuthorValidation(null);setNotice('Revision '+revision+' loaded into the unsaved working copy. Make a distinct content edit before saving a new revision.');}} onFork={(value,revision)=>{lifetime.current.draft+=1;resetChallengeAttachments();setDraft(null);setAuthorContent(value);setAuthorValidation(null);setNotice('Exact content from revision '+revision+' loaded into a separate unsaved draft. Enter a new title and unique web address to save it.');}}/>}
               <FaultlineGuidedAuthoring
                 rawContent={authorContent}
                 onChange={(value) => { setAuthorContent(value); setAuthorValidation(null); }}

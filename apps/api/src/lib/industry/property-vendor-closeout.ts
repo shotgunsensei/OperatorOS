@@ -4,7 +4,7 @@ import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
-type Quote={id:string;jobId:string;quoteReference:string;quoteCents:number};
+type Quote={id:string;jobId:string;quoteReference:string;quoteCents:number;assignmentPin?:string};
 type Invoice={invoiceReference:string;invoiceCents:number;varianceReason:string|null};
 type Row={review_id:string;job_id:string;vendor_key:string;quote_reference:string;quote_cents:number;quote_by:string|null;quote_at:Date;
   invoice_reference:string|null;invoice_cents:number|null;variance_reason:string|null;invoice_by:string|null;invoice_at:Date|null;
@@ -13,6 +13,8 @@ const fields='review_id,job_id,vendor_key,quote_reference,quote_cents,quote_by,q
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const assignmentPin=(tenant:string,job:string,vendor:string|null,move:string|null)=>createHash('sha256')
+  .update(JSON.stringify(['hoa-vendor-quote-assignment-v1',tenant,job,vendor,move])).digest('hex');
 const digest=(r:Row)=>createHash('sha256').update(JSON.stringify([r.review_id,r.job_id,r.quote_reference,r.quote_cents,
   r.invoice_reference,r.invoice_cents,r.variance_reason])).digest('hex');
 const view=(r:Row)=>({id:r.review_id,jobId:r.job_id,quoteReference:r.quote_reference,quoteCents:r.quote_cents,quoteAt:r.quote_at,
@@ -120,6 +122,10 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return result.rows[0]??null;
   }
+  async function latestMove(db:Query,tenant:string,id:string){
+    return (await db.query<{receipt_hash:string}>(`SELECT receipt_hash FROM hoa_vendor_offer_events
+      WHERE tenant_id=$1 AND job_id=$2 AND kind='reassigned' ORDER BY revision DESC LIMIT 1`,[tenant,id])).rows[0]?.receipt_hash??null;
+  }
   async function assertAccepted(db:Query,actor:PropertyActor,row:Row){
     const work=await job(db,actor.tenantId,row.job_id);
     if(work.state!=='accepted'||!work.accepted_at||!work.proof||work.vendor_id!==row.vendor_key)throw conflict();
@@ -127,13 +133,14 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
   return{
     options(actor:PropertyActor){
       return managed(actor,async db=>{
-        const jobs=await db.query<{id:string;state:string}>(`
-          SELECT w.job_id AS id,w.state FROM hoa_vendor_work w 
+        const jobs=await db.query<{id:string;state:string;vendor_id:string;move_hash:string|null}>(`
+          SELECT w.job_id AS id,w.state,w.vendor_id,(SELECT receipt_hash FROM hoa_vendor_offer_events e
+            WHERE e.tenant_id=w.tenant_id AND e.job_id=w.job_id AND e.kind='reassigned' ORDER BY e.revision DESC LIMIT 1) move_hash FROM hoa_vendor_work w
           WHERE w.tenant_id=$1 AND w.vendor_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM hoa_vendor_closeout_reviews r WHERE r.tenant_id=w.tenant_id AND r.job_id=w.job_id)
           ORDER BY w.dispatched_at DESC,w.job_id LIMIT 100
         `,[actor.tenantId]);
-        return {jobs:jobs.rows};
+        return {jobs:jobs.rows.map(row=>({id:row.id,state:row.state,assignmentPin:assignmentPin(actor.tenantId,row.id,row.vendor_id,row.move_hash)}))};
       });
     },
     list(actor:PropertyActor){
@@ -174,10 +181,16 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
         const old=await item(db,actor.tenantId,input.id);
         if(old){
           if(old.job_id!==input.jobId||old.quote_reference!==input.quoteReference||old.quote_cents!==input.quoteCents)throw conflict();
+          if(input.assignmentPin!==undefined){
+            const work=await job(db,actor.tenantId,input.jobId),move=await latestMove(db,actor.tenantId,input.jobId);
+            if(work.vendor_id!==old.vendor_key||input.assignmentPin!==assignmentPin(actor.tenantId,input.jobId,old.vendor_key,move))throw conflict();
+          }
           return {created:false,review:view(old)};
         }
         const work=await job(db,actor.tenantId,input.jobId);
         if(!work.vendor_id)throw conflict();
+        const move=await latestMove(db,actor.tenantId,input.jobId);
+        if((move!==null||input.assignmentPin!==undefined)&&input.assignmentPin!==assignmentPin(actor.tenantId,input.jobId,work.vendor_id,move))throw conflict();
         const result=await db.query<Row>(`
           INSERT INTO hoa_vendor_closeout_reviews(tenant_id,review_id,job_id,vendor_key,quote_reference,quote_cents,quote_by)
           VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING ${fields}
@@ -203,6 +216,28 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
           WHERE tenant_id=$1 AND review_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id,input.invoiceReference,input.invoiceCents,input.varianceReason,actor.userId]);
         return view(result.rows[0]);
+      });
+    },
+    reviewBatch(actor:PropertyActor,entries:{id:string;digest:string}[]){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>20||new Set(entries.map(e=>e.id)).size!==entries.length)throw conflict();
+        const rows:Row[]=[];
+        for(const e of [...entries].sort((a,b)=>a.id.localeCompare(b.id))){
+          const row=await item(db,actor.tenantId,e.id,true);
+          if(!row)throw missing();
+          if(row.approved_at||!row.invoice_at||digest(row)!==e.digest||!row.quote_by||!row.invoice_by||row.quote_by===actor.userId||row.invoice_by===actor.userId)throw conflict();
+          const work=await job(db,actor.tenantId,row.job_id);
+          if(work.state!=='accepted'||!work.accepted_at||!work.proof||work.revoked_at||work.vendor_id!==row.vendor_key)throw conflict();
+          rows.push(row);
+        }
+        const reviewed:ReturnType<typeof view>[]=[];
+        for(const row of rows){
+          const result=await db.query<Row>(`UPDATE hoa_vendor_closeout_reviews SET approved_by=$3,approved_at=now()
+            WHERE tenant_id=$1 AND review_id=$2 AND approved_at IS NULL RETURNING ${fields}`,[actor.tenantId,row.review_id,actor.userId]);
+          if(result.rows.length!==1)throw conflict();
+          reviewed.push(view(result.rows[0]));
+        }
+        return {reviews:reviewed};
       });
     },
     review(actor:PropertyActor,id:string,acceptedDigest:string){

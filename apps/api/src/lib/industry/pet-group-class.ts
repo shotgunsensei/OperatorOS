@@ -47,10 +47,10 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   if(kind==='group_class'&&!current){
     await checkPetClassPrerequisite(tx,tenantId,next.data.prerequisiteId,String(next.data.date),badState,notFound);
     const [seriesCollision]=await tx.select({id:items.id}).from(items).where(and(scope('group_class'),
-      sql`${items.status}<>'cancelled' and ${items.data}->>'seriesId' is not null`,
+      sql`${items.status}<>'cancelled' and (${items.data}->>'seriesId' is not null or ${typeof next.data.timeZone==='string'})`,
       sql`lower(${items.data}->>'classLabel')=lower(${next.data.classLabel})`,
       sql`${items.data}->>'date'=${next.data.date} and ${items.data}->>'startTime'=${next.data.startTime}`)).limit(1);
-    if(seriesCollision)throw badState('This class slot is already scheduled by a series.');
+    if(seriesCollision)throw badState(typeof next.data.timeZone==='string'?'This class slot is already scheduled.':'This class slot is already scheduled by a series.');
   }
   const checkAttendanceClock=async(data:Data,outcome:string)=>{
     const window=petClassAttendanceWindow(data);
@@ -65,6 +65,8 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const seats=async(classId:string)=>await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('class_enrollment'),sql`${items.data}->>'classId'=${classId}`));
   if(kind==='group_class'&&current&&current.status==='open'&&next.status!==current.status){
+    if(next.status==='cancelled'&&!Object.hasOwn(current.data,'seriesId')&&current.data.timeZone&&current.data.startsAtUtc)
+      throw badState('Use exact standalone class cancellation to verify all linked class evidence.');
     if(next.status==='completed')await checkAttendanceClock(current.data,next.status);
     const roster=await seats(current.id);
     if(roster.some(row=>row.status==='reserved'))throw badState('Resolve all reservations before closing this class.');
@@ -104,7 +106,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const verifyMember=async()=>{
   const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
   if(!pet)throw notFound();
-  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState);
+  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState,'training');
   if(!await petHasClassPrerequisite(tx,tenantId,session.data.prerequisiteId,petId))
     throw badState('This pet has no attended record for the required prerequisite class.');
   const overlaps=await classConflict(petId,session.data,classId);
@@ -130,7 +132,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   }
   if(kind==='class_waitlist'){
     await enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity:Number(session.data.capacity),
-      seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date)),badState});
+      seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date),'training'),badState});
     return;
   }
   if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');

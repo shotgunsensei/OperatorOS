@@ -5,6 +5,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 import {petVisitServices} from './PetPackageWallet';
 import {PetSeriesCancellation} from './PetSeriesCancellation';
+import {PetSeriesExtension} from './PetSeriesExtension';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 type Row=IndustryRecord;
@@ -91,6 +92,7 @@ export function PetPrivateVisitSeries({store,canWrite,ready}:{store:Store;canWri
           {review===row.id?'Hide dates':'Review private dates'}</button>
         {review===row.id&&<>
           <ol>{plan.map(item=><li key={item.date}><time dateTime={item.startsAtUtc}>{item.date} at {row.data.startTime}</time></li>)}</ol>
+          {canWrite&&row.status==='published'&&<PetSeriesExtension key={row.tenantId+':extension:'+row.id+':'+row.version} row={row} dates={plan.map(item=>item.date)} records={store.records} ready={ready&&!store.refreshRequired&&!store.working} reload={store.reload}/>}
           {canWrite&&row.status==='published'&&<PetSeriesCancellation key={row.tenantId+':'+row.id+':'+row.version} row={row}
            dates={plan.map(item=>item.date)} ready={ready&&!store.refreshRequired&&!store.working} onRecorded={receipt=>{
             setNotice({tenantId:row.tenantId,seriesId:row.id,receiptId:receipt.id,count:receipt.visits.length});store.reload();

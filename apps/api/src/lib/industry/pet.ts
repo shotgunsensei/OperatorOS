@@ -1,5 +1,5 @@
 import {canonicalPetHomeworkVideo} from './pet-homework-policy.js';
-import {normalizePetClassZone} from './pet-class-calendar.js';
+import {normalizePetClassZone,resolvePetOccurrence} from './pet-class-calendar.js';
 
 type Scalar = string | number | boolean | null;
 type Data = Record<string, Scalar>;
@@ -637,16 +637,27 @@ export const petContract = {
     managerWriteOnly: true, initial: 'open', transitions: { open: ['completed','cancelled'], completed: [], cancelled: [] },
     parse(raw: unknown): Data {
       const hasPrerequisite=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'prerequisiteId');
-      const linked=raw!==null&&typeof raw==='object'&&['seriesId','timeZone','startsAtUtc'].some(key=>Object.hasOwn(raw,key));
-      const r=exact(raw,['classLabel','date','startTime','duration','capacity',...(linked?['seriesId','timeZone','startsAtUtc']:[]),...(hasPrerequisite?['prerequisiteId']:[])]);
+      const hasSeries=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'seriesId');
+      const hasZone=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'timeZone');
+      const hasInstant=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'startsAtUtc');
+      const r=exact(raw,['classLabel','date','startTime','duration','capacity',...(hasSeries?['seriesId']:[]),...(hasZone?['timeZone']:[]),...(hasInstant?['startsAtUtc']:[]),...(hasPrerequisite?['prerequisiteId']:[])]);
+      if(hasSeries&&(!hasZone||!hasInstant)||hasInstant&&!hasZone)throw new Error('PET_CLASS_TIME_ZONE_INVALID');
       if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
         throw new Error('PET_CLASS_CAPACITY_INVALID');
       const startTime=time(r.startTime), durationMinutes=duration(r.duration);
       const [hour,minute]=startTime.split(':').map(Number);
       if(hour*60+minute+durationMinutes>1440)throw new Error('PET_CLASS_INTERVAL_INVALID');
-      return {classLabel:string(r.classLabel,100),date:date(r.date),startTime,duration:durationMinutes,capacity:r.capacity,
-        ...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),
-        ...(linked?{seriesId:id(r.seriesId),timeZone:string(r.timeZone,100),startsAtUtc:string(r.startsAtUtc,24)}:{})};
+      const onDate=date(r.date);
+      let zoneFields:Data={};
+      if(hasSeries)zoneFields={seriesId:id(r.seriesId),timeZone:string(r.timeZone,100),startsAtUtc:string(r.startsAtUtc,24)};
+      else if(hasZone){
+        const timeZone=normalizePetClassZone(string(r.timeZone,100));
+        const occurrence=resolvePetOccurrence(onDate,startTime,timeZone,durationMinutes);
+        if(hasInstant&&r.startsAtUtc!==occurrence.startsAtUtc)throw new Error('PET_CLASS_TIME_ZONE_INVALID');
+        zoneFields={timeZone,startsAtUtc:occurrence.startsAtUtc};
+      }
+      return {classLabel:string(r.classLabel,100),date:onDate,startTime,duration:durationMinutes,capacity:r.capacity,
+        ...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),...zoneFields};
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='open'||next.status==='open'||
@@ -811,6 +822,17 @@ export const petContract = {
          typeof r.proof!=='string'||!/^[0-9a-f]{64}$/.test(r.proof)||
          (r.disposition!=='follow_up_required'&&r.disposition!=='monitor_expiry'))throw new Error('PET_ELIGIBILITY_RECEIPT_INVALID');
       return {visitId:id(r.visitId),visitVersion:r.visitVersion,proof:r.proof,disposition:r.disposition};
+    },
+  },
+  service_eligibility_hold: {
+    managerOnly:true,initial:'active',transitions:{active:['released'],released:[]},parent:{kind:'pet_profile',field:'petId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['petId','serviceType','from','through','reason']);const from=date(r.from),through=date(r.through);
+      if(through<from||!['documents_pending','service_requirements','operational_review'].includes(String(r.reason)))throw new Error('PET_SERVICE_HOLD_INVALID');
+      return {petId:id(r.petId),serviceType:visitService(r.serviceType),from,through,reason:String(r.reason)};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='active'||next.status!=='released'||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))throw new Error('Recorded service holds cannot be edited. Release the exact hold and record a separate reviewed hold if needed.');
     },
   },
   eligibility_review: {

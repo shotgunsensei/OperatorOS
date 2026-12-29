@@ -1238,6 +1238,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(draft.getByRole('button',{name:'Remove Iced tea 1'})).toBeEnabled();
   await page.reload();
   await page.getByRole('button',{name:'Open register'}).click();
+  const unsent=page.getByRole('region',{name:'Saved unsent cart'});
+  await expect(unsent.getByText(/1 original item lines/)).toBeVisible();
+  await unsent.getByRole('button',{name:'Restore exact unsent cart'}).click();
+  await expect(page.getByText('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.')).toBeVisible();
+  await unsent.getByRole('button',{name:'Discard unsent cart'}).click();
   await expect(tiles.getByRole('button',{name:/Iced tea.*Sold out/})).toBeDisabled();
   await page.getByText('Manager discounts',{exact:true}).click();
   const discountDesk=page.getByRole('region',{name:'Manager discounts',exact:true});
@@ -1254,7 +1259,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByLabel('Cash received').fill('1.00');
   await page.getByRole('button',{name:'Record cash'}).click();
   await expect(page.getByRole('alert').filter({hasText:'A discounted ticket must be paid in one cash tender. No cash was posted.'})).toBeVisible();
-  await page.getByLabel('Cash received').fill('3.00');
+  await page.getByText('Count mixed cash tender',{exact:true}).click();const countPad=page.getByRole('region',{name:'Count physically received mixed cash'});
+  await countPad.getByRole('button',{name:'Add one $1 bill',exact:true}).click();await expect(countPad.getByRole('button',{name:'Use counted tender amount'})).toBeDisabled();
+  await countPad.getByRole('button',{name:'Add one $2 bill',exact:true}).click();await countPad.getByRole('button',{name:'Add one 25-cent coin',exact:true}).click();await countPad.getByRole('button',{name:'Undo last counted denomination'}).click();
+  await expect(countPad.getByText('Counted received: $3.00')).toBeVisible();await countPad.getByRole('button',{name:'Use counted tender amount'}).click();await expect(page.getByLabel('Cash received')).toHaveValue('3.00');
+  await expect(countPad.getByText('Amount transferred to Cash received. No cash recorded yet.')).toBeVisible();
   await page.getByRole('button', { name: 'Record cash' }).click();
   const receipt = page.getByRole('article', { name: 'Receipt', exact: true });
   await expect(receipt.getByText(/Total \$2\.00/)).toBeVisible();
@@ -1488,8 +1497,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(blind.getByRole('alert')).toHaveText('This count exceeds the maximum for this drawer.');
   await expect(blind.getByRole('button',{name:'Use physically counted total'})).toBeDisabled();
   await blind.getByRole('button',{name:'Clear bill and coin counts'}).click();
-  await blind.getByLabel('$10 bills',{exact:true}).fill('1');
+  await blind.getByRole('button',{name:'Add 1 $10 bills',exact:true}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Add 5/}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Remove 1/}).click();
   const quarters=blind.getByLabel('25¢ coins',{exact:true});
+  await expect(quarters).toHaveValue('4');
   await quarters.fill('2');
   await quarters.press('Enter');
   expect(submittedCounts).toEqual([]);
@@ -1688,7 +1700,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const stationId=station.split('/').at(-1)!;
   await lobby.getByLabel('Prep lane').selectOption(stationId+':cold');
   const kitchen=lobby.getByRole('region',{name:'Cold prep queue'});
-  await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+  await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
   await kitchen.getByRole('button',{name:'Manage lane staff'}).click();
   const editorForm=kitchen.getByRole('form',{name:'Lane staff assignment'});
   await editorForm.getByLabel('Assigned prep staff').selectOption({label:staffName});
@@ -1710,7 +1722,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const selector=staffPage.getByLabel('Prep lane');
     await selector.selectOption(stationId+':cold');
     await expect(selector.getByRole('option')).toHaveCount(2);
-    await expect(staffPage.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+    await expect(staffPage.getByRole('region',{name:'Cold prep queue'}).getByRole('article').filter({has:staffPage.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
     await expect(staffPage.getByRole('button',{name:'Manage lane staff'})).toHaveCount(0);
     const activeQueue=staffPage.getByRole('region',{name:'Cold prep queue'});
     const ticket=activeQueue.getByRole('article').filter({hasText:'Iced tea'});
@@ -1961,7 +1973,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(kitchen.getByText('Recorded as already fulfilled. Not sent to prep.')).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       await kitchen.getByRole('button',{name:'Active tickets'}).click();
-      await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+      await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       const audit=await pg.query(`SELECT offline_recovery_state AS state,offline_receipt_id AS receipt,
         offline_recovery_actor_id AS actor FROM food_register_kitchen_tickets

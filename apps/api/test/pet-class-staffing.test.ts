@@ -71,6 +71,17 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(receipt.classId,first.id);
     assert.equal(receipt.qualificationId,worker.id);
     assert.doesNotMatch(race[0].body,/workerId|email|household|trainerAccount/);
+    const mine=endpoint+'/mine',dayQuery=mine+'?date='+date;
+    const assigned=check(await req('GET',dayQuery,workerAccount),200).assignments;
+    assert.equal(assigned.length,1);assert.equal(assigned[0].staffingId,receipt.staffingId);assert.equal(assigned[0].response,null);
+    assert.doesNotMatch(JSON.stringify(assigned),/workerId|email|household|qualificationId/);
+    assert.deepEqual(check(await req('GET',dayQuery,otherWorker),200).assignments,[]);
+    const response={...exact(first),staffingId:receipt.staffingId,decision:'unavailable',confirmed:true};
+    check(await req('POST',mine,otherWorker,response),409);
+    const answered=check(await req('POST',mine,workerAccount,response),200);assert.equal(answered.assignments[0].response.decision,'unavailable');
+    assert.deepEqual(check(await req('POST',mine,workerAccount,response),200),answered);
+    check(await req('POST',mine,workerAccount,{...response,decision:'acknowledged'}),409);
+    assert.equal(check(await req('GET',url(first)),200).response.decision,'unavailable');
     const activation=(row:any)=>req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,status:'active'});
     assert.match(check(await activation(beforeStaffing),409).error,/overlapping confirmed class staffing/);
     const blockedAbsence=await absenceDraft('09:05','09:30');
@@ -92,6 +103,8 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const releases=await Promise.all([req('POST',endpoint,manager,release),req('POST',endpoint,manager,release)]);
     assert.deepEqual(releases.map(x=>x.statusCode).sort(),[200,201]);
     assert.equal(check(await req('GET',url(first)),200).state,'unconfirmed');
+    assert.deepEqual(check(await req('GET',dayQuery,workerAccount),200).assignments,[]);
+    check(await req('POST',mine,workerAccount,response),409);
     const clearedAbsence=check(await activation(blockedAbsence),200);
     await patch(clearedAbsence,{status:'withdrawn'});
     check(await book('09:00'),201);
@@ -121,6 +134,10 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.notEqual(successor.staffingId,original.staffingId);
     assert.equal(successor.qualificationId,backup.id);
     assert.equal(successor.classId,replacementClass.id);
+    const successorView=check(await req('GET',dayQuery,otherWorker),200).assignments.find((x:any)=>x.staffingId===successor.staffingId);
+    assert.ok(successorView);assert.equal(successorView.response,null);
+    check(await req('POST',mine,otherWorker,{...exact(replacementClass),staffingId:successor.staffingId,decision:'acknowledged',confirmed:true}),200);
+    assert.equal(check(await req('GET',url(replacementClass)),200).response.decision,'acknowledged');
     check(await native({...replace,reason:'schedule_change'}),409);
     check(await req('POST',endpoint,manager,{...exact(replacementClass),action:'release',staffingId:original.staffingId}),409);
     const [unchangedHandoff]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,replacementClass.id));

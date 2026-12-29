@@ -141,3 +141,33 @@ test('390px ARC condition desk retains original receipt when independent inspect
   expect(receipts).toHaveLength(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px inspector records actual same-visit satisfaction and reinspection as separate immutable findings',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),caseId=randomUUID(),sourceHash='a'.repeat(64),states=[1,2].map(n=>({id:randomUUID(),caseId,unitId,sourceRevision:1,sourceHash,title:'Visit condition '+n,nextDue:'2026-12-20' as string|null,count:0,state:'pending',digest:String(n).repeat(64),directive:'Inspect actual fixture '+n}));
+ const receipts=new Map<string,unknown[]>(); let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{sources:[],officers:[],conditions:states,dueQueue:states.filter(c=>c.state!=='satisfied').map(c=>({...c,dueOn:c.nextDue,window:'upcoming'}))}};
+  if(path==='/visit-inspections'&&method==='PUT'){writes++;const {entries}=body as {entries:Array<{conditionId:string;attemptId:string;inspection:{expectedCount:number;outcome:string;nextDue:string|null;inspectedOn:string;referenceCode:string;finding:string}}>};expect(entries.length).toBe(2);expect(entries.map(e=>e.inspection.outcome)).toEqual(['satisfied_internally','needs_reinspection']);for(const e of entries){const c=states.find(s=>s.id===e.conditionId)!;receipts.set(c.id,[{...e.inspection,id:e.attemptId,attempt:1,scheduledDue:c.nextDue,receiptHash:'f'.repeat(64)}]);c.state=e.inspection.outcome==='satisfied_internally'?'satisfied':'reinspection_due';c.nextDue=e.inspection.nextDue;c.count++;}return {status:0,abort:true};}
+  const state=states.find(c=>path==='/'+c.id);return state?{status:200,body:{condition:state,canInspect:state.state!=='satisfied',attempts:receipts.get(state.id)??[]}}:{status:404};
+ });
+ await openFixture(page);await page.getByText('Record multiple conditions from one inspection visit',{exact:true}).click();
+ await page.getByLabel('Inspect together: Visit condition 1').check();await page.getByLabel('Inspect together: Visit condition 2').check();await page.getByRole('button',{name:'Load exact visit conditions'}).click();
+ await page.getByLabel('Actual visit date').fill('2026-12-20');await page.getByLabel('Outcome for Visit condition 1').selectOption('satisfied_internally');await page.getByLabel('Outcome for Visit condition 2').selectOption('needs_reinspection');await page.getByLabel('Next due for Visit condition 2').fill('2026-12-30');
+ for(let i=1;i<=2;i++){await page.getByLabel('Evidence reference for Visit condition '+i).fill('EVIDENCE-'+i);await page.getByLabel('Finding for Visit condition '+i).fill('Actual separate finding '+i);}
+ await expect(page.getByRole('button',{name:'Record all exact visit findings'})).toBeDisabled();await page.getByLabel('I inspected every selected condition and recorded its actual separate finding.').check();await page.getByRole('button',{name:'Record all exact visit findings'}).click();
+ await expect(page.getByText(/Verified 2 actual inspection findings/)).toBeVisible();expect(writes).toBe(1);expect(states.map(c=>c.state)).toEqual(['satisfied','reinspection_due']);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+test('390px inspector records actual separate architectural findings across two recommended cases in one round',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const items=[0,1].map(i=>({id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),title:'Round condition '+(i+1),sourceRevision:1,sourceHash:String(i+1).repeat(64),count:0,nextDue:'2026-12-27',state:'pending',directive:'Inspect the distinct fictional condition.',digest:String(i+3).repeat(64)}));
+ const receipts=new Map<string,any>();let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path===''&&method==='GET')return {status:200,body:{sources:[],conditions:items,dueQueue:items.filter(item=>!receipts.has(item.id)).map(item=>({...item,dueOn:item.nextDue,window:'overdue'})),officers:[]}};
+  if(path==='/inspection-round'&&method==='PUT'){writes++;const input=body as {entries:any[]};expect(input.entries.map(e=>e.conditionId)).toEqual(items.map(item=>item.id));expect(input.entries.map(e=>e.inspection.finding)).toEqual(['Distinct first property finding.','Distinct second property finding.']);for(const e of input.entries){const original=items.find(item=>item.id===e.conditionId)!;receipts.set(e.conditionId,{id:e.attemptId,attempt:1,scheduledDue:original.nextDue,...e.inspection,receiptHash:'f'.repeat(64)});}return {status:201,abort:true};}
+  const item=items.find(i=>path==='/'+i.id);if(item&&method==='GET'){const receipt=receipts.get(item.id);return {status:200,body:{condition:{...item,...(receipt?{state:'satisfied',nextDue:null,count:1}:{})},canInspect:!receipt,attempts:receipt?[receipt]:[]}};}return {status:404};
+ });
+ await openFixture(page);await page.getByText('Record a cross-property architectural inspection round',{exact:true}).click();const round=page.getByRole('region',{name:'Actual ARC inspection round'});for(const i of [1,2])await round.getByLabel('Inspection round: Round condition '+i).check();await round.getByRole('button',{name:'Load exact round conditions'}).click();await round.getByLabel('Actual round date').fill('2026-12-27');for(const i of [1,2]){await round.getByLabel('Outcome for Round condition '+i).selectOption('satisfied_internally');await round.getByLabel('Evidence reference for Round condition '+i).fill('ROUND-REF-'+i);await round.getByLabel('Finding for Round condition '+i).fill(i===1?'Distinct first property finding.':'Distinct second property finding.');}await round.getByLabel('I inspected every selected condition and recorded its actual separate finding.').check();await round.getByRole('button',{name:'Record all exact round findings'}).click();await expect(round.getByText(/Verified 2 actual inspection findings/)).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

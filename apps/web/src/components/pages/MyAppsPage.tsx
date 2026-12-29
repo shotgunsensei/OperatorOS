@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  Image as ImageIcon,
   Ban,
   Building2,
   CheckCircle2,
@@ -24,9 +25,11 @@ import {
   Store,
 } from 'lucide-react';
 import AppLogo from '@/components/AppLogo';
+import CatalogAppArtwork from '@/components/CatalogAppArtwork';
 import { getAppIdentity, WORKSPACE_START_APPS } from '@/lib/app-logos';
 import { useWorkspaceLayout, setWorkspaceLayout } from '@/lib/workspace-layout';
 import desktopStyles from './WorkspaceDesktop.module.css';
+import {readWorkspaceRecents,saveWorkspaceRecents,recentWorkspaceApps} from '@/lib/workspace-recents';
 import { MAX_TASKBAR_PINS, readTaskbarPins, resolveTaskbarApps, saveTaskbarPins } from '@/lib/workspace-taskbar';
 import PetHouseholdEntry from '@/components/industry/PetHouseholdEntry';
 import {ConsignorPortalEntry} from '@/components/industry/ConsignorPortal';
@@ -127,13 +130,14 @@ type WorkspaceSearchApp = {
   card?: LaunchpadModule;
 };
 
-function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLaunch, onBrowse }: {
+function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLaunch,onNativeLaunch,onBrowse }: {
   apps: WorkspaceSearchApp[];
   recent: WorkspaceSearchApp[];
   pinned: WorkspaceSearchApp[];
   pinnedIds: readonly string[];
   onTogglePin?: (id: string) => void;
   onLaunch: (card: LaunchpadModule) => void;
+  onNativeLaunch?:(slug:string)=>void;
   onBrowse: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -207,7 +211,7 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
         </button>
         {pinned.map(app => (
           <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href} className={desktopStyles.dockAction}
-            aria-label={app.name} title={app.name} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            aria-label={app.name} title={app.name} onLaunch={() => { if (app.card) onLaunch(app.card); else onNativeLaunch?.(app.id); }}>
             <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={26} />
           </ModuleLaunchLink>
         ))}
@@ -239,7 +243,7 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
         <h3>Recently opened</h3>
         <nav className={desktopStyles.startList} aria-label="Recently opened apps">
           {recent.map(app => <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href}
-            style={workspaceTileStyle(app.logoSlug ?? app.id, false)} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            style={workspaceTileStyle(app.logoSlug ?? app.id, false)} onLaunch={() => { if (app.card) onLaunch(app.card); else onNativeLaunch?.(app.id); }}>
             <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
           </ModuleLaunchLink>)}
         </nav>
@@ -303,7 +307,7 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
             const fixed = pinnedIds.includes(app.id);
             return <div key={app.id} className={desktopStyles.startApp}>
               <ModuleLaunchLink data-workspace-search-result={app.name} moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
-                onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+                onLaunch={() => { if (app.card) onLaunch(app.card); else onNativeLaunch?.(app.id); }}>
                 <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
               </ModuleLaunchLink>
               {onTogglePin && <button type="button" className={desktopStyles.pinButton}
@@ -352,20 +356,33 @@ function workspaceTileStyle(slug: string, stacked: boolean): React.CSSProperties
   };
 }
 
-function NativeLaunchTile({ slug, stacked = false }: { slug: string; stacked?: boolean }) {
+const NATIVE_APP_CONTEXT: Readonly<Record<string,string>>=Object.freeze({
+  'church-ops':'Congregation and staff operations','consignment':'Intake, sales and consignor records','permit-warranty':'Job, permit and warranty administration',
+  'food-truck-ops':'Mobile counter and kitchen workflows','hoa-property-management':'Community and property operations','pet-service-manager':'Pet care scheduling and service records',
+});
+function GalleryTileBody({slug,name,category,description,status}:{slug:string;name:string;category:string;description?:string;status?:string}){
+  const identity=getAppIdentity(slug);
+  return <><CatalogAppArtwork slug={slug}/><div className={desktopStyles.galleryCopy}>
+    <div className={desktopStyles.galleryTitle}><AppLogo slug={slug} name={name} size={38}/><div><small style={{color:identity?.accent??'#c4d4e3'}}>{category}</small><strong>{name}</strong></div></div>
+    {description&&<p>{description}</p>}<span className={desktopStyles.galleryOpen}>{status&&<small>{status}</small>}<span>Open <ArrowRight size={15} aria-hidden="true"/></span></span>
+  </div></>;
+}
+function NativeLaunchTile({ slug, stacked = false, gallery = false,onNativeLaunch }: { slug: string; stacked?: boolean; gallery?:boolean;onNativeLaunch?:(slug:string)=>void }) {
   const label = NATIVE_APP_LABELS[slug];
+  if(gallery)return <a href={`/app/apps/${slug}`} onClick={()=>onNativeLaunch?.(slug)} className={desktopStyles.galleryTile} aria-label={label} data-testid={`workspace-gallery-${slug}`}><GalleryTileBody slug={slug} name={label} category="Industry app" description={NATIVE_APP_CONTEXT[slug]}/></a>;
   return (
-    <a href={`/app/apps/${slug}`} className={stacked ? desktopStyles.appIcon : undefined} style={workspaceTileStyle(slug, stacked)}>
+    <a href={`/app/apps/${slug}`} onClick={()=>onNativeLaunch?.(slug)} className={stacked ? desktopStyles.appIcon : undefined} style={workspaceTileStyle(slug, stacked)}>
       <AppLogo name={label} slug={slug} size={stacked ? 42 : 32} /><span>{label}</span>
     </a>
   );
 }
 
-export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organization, pinScope, onBrowse, onControls, needsSetup, onClassic }: {
+export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,recentSlugs,onNativeLaunch,onClearRecent,organization, pinScope, onBrowse, onControls, needsSetup, onClassic }: {
   cards: LaunchpadModule[];
   onLaunch: (card: LaunchpadModule) => void;
   nativeSlugs: string[];
   recentCards: LaunchpadModule[];
+  recentSlugs?:string[];onNativeLaunch?:(slug:string)=>void;onClearRecent?:()=>void;
   organization?: string;
   pinScope?: string;
   onControls: () => void;
@@ -382,6 +399,10 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
     { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug) && card.registry.slug !== 'ninja-pool-hall') },
   ];
   const [collection, setCollection] = useState('All apps');
+  const [gallery,setGallery]=useState(false);
+  useEffect(()=>{try{setGallery(!!pinScope&&window.localStorage.getItem('operatoros.workspaceGallery.v1:'+pinScope)==='true');}catch{setGallery(false);}},[pinScope]);
+  function toggleGallery(){const next=!gallery;setGallery(next);canvas.current?.scrollTo({top:0});if(pinScope)try{window.localStorage.setItem('operatoros.workspaceGallery.v1:'+pinScope,String(next));}catch{/* layout remains session-only */}}
+
   const games = lunchBreakGames();
   const visibleGroups = groups.filter(g => g.items.length || (nativeSlugs.length && g.title === 'Industry apps'));
   const collections = ['All apps', ...visibleGroups.map(g => g.title), 'Lunch Break'];
@@ -395,11 +416,10 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
     ...nativeSlugs.map(slug => ({ id: slug, name: NATIVE_APP_LABELS[slug], category: 'Industry apps', href: '/app/apps/' + slug })),
     ...games.map(game => ({ id: 'game-' + game.id, logoSlug: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
   ];
-  const recent = [...new Set(recentCards.map(card => card.registry.slug))]
-    .flatMap(id => launchable.find(app => app.id === id) ?? []).slice(0, 3);
+  const recent=recentWorkspaceApps(launchable.filter(app=>app.card||nativeSlugs.includes(app.id)),recentSlugs??recentCards.map(card=>card.registry.slug));
   const pinIds = (fixedPins ?? []).filter(id => launchable.some(app => app.id === id));
   const pins = resolveTaskbarApps(launchable, fixedPins === null ? null : pinIds,
-    [...recentCards, ...cards].map(card => card.registry.slug));
+    [...recent.map(app=>app.id),...cards.map(card=>card.registry.slug)]);
   const togglePin = pinScope ? (id: string) => {
     if (!launchable.some(app => app.id === id)) return;
     const next = pinIds.includes(id) ? pinIds.filter(value => value !== id) : [...pinIds, id].slice(0, MAX_TASKBAR_PINS);
@@ -416,6 +436,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
         </div>
         <div className={desktopStyles.systemActions}>
           <button type="button" aria-haspopup="dialog" onClick={onControls}><SlidersHorizontal size={16} /> {needsSetup ? 'Workspace setup' : 'Workspace controls'}</button>
+          <button type="button" aria-pressed={gallery} onClick={toggleGallery}><ImageIcon size={16} aria-hidden="true"/> Artwork view</button>
           <button type="button" onClick={onClassic}><Monitor size={15} /> Classic view</button>
         </div>
       </header>
@@ -423,17 +444,22 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
         {collections.map(name => <button key={name} aria-pressed={activeCollection === name} type="button" onClick={() => changeCollection(name)}>{name}</button>)}
       </div>
       <div ref={canvas} className={desktopStyles.groups} role="region" tabIndex={0} aria-label="Desktop applications">
+      {gallery&&<aside className={desktopStyles.galleryBanner} style={{backgroundImage:'linear-gradient(90deg,#111b2cf5,#111b2cbf 58%,#111b2c35),url("/app-brand/operatoros-hero.webp")'}} aria-label="Visual application directory"><span>OPERATOROS / APP COLLECTION</span><h2>Your visual app library</h2><p>Choose from the applications available to this organization. Artwork helps identify each app; opening uses its normal authenticated launch.</p></aside>}
+      {activeCollection==='All apps'&&recent.length>0&&<section aria-label="Reopen recent workspace apps" className={desktopStyles.resumeSection}>
+        <div className={desktopStyles.resumeHeader}><div><h3>Pick up where you left off</h3><p>Recently selected apps in this account and organization. Reopens the app home, not a saved record.</p></div>{onClearRecent&&<button type="button" onClick={onClearRecent}>Clear recent apps</button>}</div>
+        <div className={desktopStyles.resumeGrid}>{recent.map(app=><ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href} aria-label={'Reopen '+app.name} className={desktopStyles.resumeTile} onLaunch={()=>{if(app.card)onLaunch(app.card);else onNativeLaunch?.(app.id);}}>
+          <AppLogo slug={app.logoSlug??app.id} name={app.name} size={34}/><span><strong>{app.name}</strong><small>{app.category}</small></span><ArrowRight size={16} aria-hidden="true"/>
+        </ModuleLaunchLink>)}</div></section>}
       {visibleGroups.filter(group => activeCollection === 'All apps' || group.title === activeCollection).map(group => (
         <section key={group.title} aria-label={group.title} className={desktopStyles.group}>
           <h3>{group.title}</h3>
-          <div className={desktopStyles.iconGrid}>
-            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked />)}
+          <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
+            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked gallery={gallery} onNativeLaunch={onNativeLaunch}/>)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
                 data-testid={'button-launch-' + card.registry.slug}
-                className={desktopStyles.appIcon} style={workspaceTileStyle(card.registry.slug, true)}>
-                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} />
-                <span>{card.name}</span>
+                aria-label={gallery?card.name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon} style={gallery?undefined:workspaceTileStyle(card.registry.slug, true)}>
+                {gallery?<GalleryTileBody slug={card.registry.slug} name={card.name} category={group.title} description={card.description} status={card.statusLabel}/>:<><AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} /><span>{card.name}</span></>}
               </ModuleLaunchLink>
             ))}
           </div>
@@ -442,45 +468,22 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
       {(activeCollection === 'All apps' || activeCollection === 'Lunch Break') && <section aria-label="Lunch Break" className={desktopStyles.group}>
         <h3><a href={LUNCH_BREAK_PATH} data-testid="lunch-break-entry">Lunch Break</a></h3>
-        <div className={desktopStyles.iconGrid}>
+        <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
           {games.map(({ id, name }) => (
-            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} className={desktopStyles.appIcon}
-              style={workspaceTileStyle(id, true)}>
-              <AppLogo name={name} slug={id} size={44} /><span>{name}</span>
+            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} aria-label={gallery?name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon}
+              style={gallery?undefined:workspaceTileStyle(id, true)}>
+              {gallery?<GalleryTileBody slug={id} name={name} category="Lunch Break" description="Open the existing Lunch Break entry."/>:<><AppLogo name={name} slug={id} size={44} /><span>{name}</span></>}
             </a>
           ))}
         </div>
       </section>}
       </div>
-      <WorkspaceStartMenu apps={launchable} recent={recent} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onBrowse={onBrowse} />
+      <WorkspaceStartMenu apps={launchable} recent={recent} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onNativeLaunch={onNativeLaunch} onBrowse={onBrowse} />
     </div>
   );
 }
 
-const RECENT_KEY = 'operatoros.recentApps';
-const RECENT_MAX = 4;
 const marketingBySlug = new Map(MARKETING_MODULES.map((m) => [m.slug, m]));
-
-function readRecent(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(RECENT_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((s: unknown) => typeof s === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function pushRecent(slug: string) {
-  if (typeof window === 'undefined') return;
-  const cur = readRecent().filter((s) => s !== slug);
-  cur.unshift(slug);
-  try {
-    window.localStorage.setItem(RECENT_KEY, JSON.stringify(cur.slice(0, RECENT_MAX)));
-  } catch {}
-}
 
 function titleCase(input: string): string {
   return input
@@ -689,7 +692,9 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const toggleDesktopView = () => setWorkspaceLayout(desktopView ? 'standard' : 'desktop');
   const controls = useRef<HTMLDialogElement>(null);
   const openControls = () => controls.current?.showModal();
-  const [recentSlugs, setRecentSlugs] = useState<string[]>([]);
+  const recentWrite=useRef(0);
+  const [recentState,setRecentState]=useState<{scope:string|undefined;slugs:string[]}>({scope:undefined,slugs:[]});
+  const recentSlugs=pinScope&&recentState.scope===pinScope?recentState.slugs:[];
   const [switchingTenant, setSwitchingTenant] = useState(false);
   const [repairingTenant, setRepairingTenant] = useState(false);
   const trialRead = useRef(0);
@@ -734,9 +739,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     }
   }, [tenantId, user, captureIdentity, toast]);
 
-  useEffect(() => {
-    setRecentSlugs(readRecent());
-  }, []);
+  useEffect(()=>{const refresh=()=>setRecentState({scope:pinScope,slugs:pinScope?readWorkspaceRecents({getItem:key=>window.localStorage.getItem(key)},pinScope):[]});refresh();window.addEventListener('storage',refresh);return()=>window.removeEventListener('storage',refresh);},[pinScope]);
 
   const loadTrial = useCallback(async () => {
     const identityCurrent = captureIdentity(user);
@@ -783,17 +786,18 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     return recentSlugs.map((slug) => bySlug.get(slug)).filter((card): card is LaunchpadModule => !!card && card.action === 'launch');
   }, [recentSlugs, cards]);
 
+  const currentRecentSlugs=recentWorkspaceApps([...activeCards.map(card=>({id:card.registry.slug})),...nativeSlugs.map(id=>({id}))],recentSlugs).map(app=>app.id);
   const activationSteps = [
     { label: 'Organization selected', complete: !!activeTenant?.id },
-    { label: 'At least one tool is ready', complete: activeCards.length > 0 },
-    { label: 'First tool opened', complete: recentCards.length > 0 },
+    { label: 'At least one tool is ready', complete: activeCards.length+nativeSlugs.length > 0 },
+    { label: 'First tool selected', complete: currentRecentSlugs.length > 0 },
   ];
   const activationComplete = activationSteps.filter((step) => step.complete).length;
   const nextActivationAction = !activeTenant?.id
     ? { label: 'Finish organization setup', setup: true as const }
-    : activeCards.length === 0
+    : activeCards.length+nativeSlugs.length === 0
       ? { label: 'Review Application Stack', page: 'billing' }
-      : recentCards.length === 0
+      : currentRecentSlugs.length === 0
         ? { label: 'Choose your first tool', page: 'apps' }
         : { label: 'Browse more tools', page: 'apps' };
   const showSetup = activationComplete < activationSteps.length;
@@ -813,13 +817,16 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     }
   };
 
-  const recordLaunch = (card: LaunchpadModule) => {
-    pushRecent(card.registry.slug);
-    // Let the anchor's native click finish before reordering recently used
-    // cards. Replacing the clicked node during dispatch can cancel a browser's
-    // modifier-click/new-tab action. Storage is written before navigation.
-    window.setTimeout(() => setRecentSlugs(readRecent()), 0);
-  };
+  function recordRecent(slug:string){
+    const currentScope=scope.current,identityCurrent=captureIdentity(user);
+    if(!pinScope||!accessCurrent||loading||loadError||!identityCurrent()||currentScope.user!==user||currentScope.tenantId!==tenantId||(!activeCards.some(card=>card.registry.slug===slug)&&!nativeSlugs.includes(slug)))return;
+    const write=++recentWrite.current;
+    const next=saveWorkspaceRecents({setItem:(key,value)=>window.localStorage.setItem(key,value)},pinScope,[slug,...readWorkspaceRecents({getItem:key=>window.localStorage.getItem(key)},pinScope),...recentSlugs]);
+    // Preserve native modifier-click/new-tab semantics; reorder only after dispatch in this exact scope.
+    window.setTimeout(()=>{if(mounted.current&&recentWrite.current===write&&scope.current===currentScope&&identityCurrent())setRecentState({scope:pinScope,slugs:next});},0);
+  }
+  const recordLaunch=(card:LaunchpadModule)=>recordRecent(card.registry.slug);
+  function clearRecent(){if(!pinScope||!captureIdentity(user)())return;recentWrite.current++;saveWorkspaceRecents({setItem:(key,value)=>window.localStorage.setItem(key,value)},pinScope,[]);setRecentState({scope:pinScope,slugs:[]});}
 
   const handleTrialAction = async () => {
     if (!trial || trialBusy) return;
@@ -1137,25 +1144,14 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         <div className={desktopStyles.sheetCap}><strong>Control center</strong><button type="button" onClick={() => controls.current?.close()} aria-label="Close workspace controls"><X size={18} /></button></div>
         {panel}
       </dialog> : panel}
-      {!desktopView && recentCards.length > 0 && (
-        <section style={{ marginBottom: space.xl }} data-testid="my-apps-recent">
-          <SectionTitle icon={<Clock size={13} />} title="Recently used" />
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-            {recentCards.map((card) => (
-              <ModuleLaunchLink
-                key={card.registry.slug}
-                moduleId={card.registry.id}
-                data-testid={`recent-app-${card.registry.slug}`}
-                onLaunch={() => recordLaunch(card)}
-                style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, padding: '7px 12px', textDecoration: 'none' }}
-              >
-                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={22} />
-                {card.name}
-              </ModuleLaunchLink>
-            ))}
-          </div>
-        </section>
-      )}
+      {!desktopView&&currentRecentSlugs.length>0&&<section style={{marginBottom:space.xl}} data-testid="my-apps-recent">
+        <SectionTitle icon={<Clock size={13}/>} title="Recently selected"/>
+        <button type="button" style={buttonStyles.secondary} onClick={clearRecent}>Clear recent apps</button>
+        <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>{currentRecentSlugs.map(slug=>{
+          const card=recentCards.find(item=>item.registry.slug===slug);
+          return card?<ModuleLaunchLink key={slug} moduleId={card.registry.id} data-testid={'recent-app-'+slug} onLaunch={()=>recordLaunch(card)} style={{...buttonStyles.secondary,display:'inline-flex',alignItems:'center',gap:7,padding:'7px 12px',textDecoration:'none'}}>
+            <AppLogo name={card.name} slug={slug} iconKey={card.registry.iconName} size={22}/>{card.name}</ModuleLaunchLink>:<NativeLaunchTile key={slug} slug={slug} onNativeLaunch={recordRecent}/>;
+        })}</div></section>}
 
       {loadError && (
         <div
@@ -1186,7 +1182,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
       ) : (
         <>
           {desktopView ? <WorkspaceDesktop key={pinScope ?? 'personal'} pinScope={pinScope} cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs}
-            recentCards={recentCards} organization={activeTenant?.name} onBrowse={() => onNavigate('apps')}
+            recentCards={recentCards} recentSlugs={currentRecentSlugs} onNativeLaunch={recordRecent} onClearRecent={clearRecent} organization={activeTenant?.name} onBrowse={() => onNavigate('apps')}
             onControls={openControls} onClassic={toggleDesktopView} needsSetup={showSetup} /> : <ModuleSection
             title="Your tools"
             icon={<Rocket size={13} />}
@@ -1203,7 +1199,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             <section aria-label="Industry apps" style={{ marginBottom: space.lg }}>
               <h2 style={{ fontSize: fontSize.lg }}>Industry apps</h2>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} onNativeLaunch={recordRecent}/>)}
               </div>
             </section>
           )}

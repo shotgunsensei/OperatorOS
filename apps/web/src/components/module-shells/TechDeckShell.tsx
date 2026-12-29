@@ -187,7 +187,7 @@ export default function TechDeckShell({ routePath, contextualMessenger }: TechDe
 
           {route.area === 'tickets' && user && (
             <section id="techdeck-ticket-queue" data-testid="techdeck-ticket-queue-panel">
-              <TechDeckTicketQueue key={adapter.tenantId} currentUserId={user.id} canWriteTickets={canWriteModule} canManageTickets={canManageModule} tenantKey={adapter.tenantId} recordId={route.recordId} />
+              <TechDeckTicketQueue key={adapter.tenantId} currentUserId={user.id} canWriteTickets={canWriteModule} canManageTickets={canManageModule} canDispatchTickets={canWriteModule&&!platformAdmin&&['owner','admin'].includes(activeRole??'')} tenantKey={adapter.tenantId} recordId={route.recordId} />
             </section>
           )}
 

@@ -167,6 +167,34 @@ export async function getTenantToolAccess(tenantId: string, toolSlug: ToolPurcha
   const { rows } = await databasePool.query<PurchaseRow>(`SELECT * FROM tool_purchases WHERE tenant_id=$1 AND tool_slug=$2 AND status='paid' ORDER BY created_at DESC,id LIMIT 1`, [tenantId, toolSlug]);
   return rows[0] ? purchase(rows[0]) : null;
 }
+export type OfficeExitDeliveryEvidence = {
+  purchaseId:string; revision:number; purchaseState:ToolPurchaseState; mode:ToolProviderMode;
+  policyReviewRequired:boolean; purchaseUpdatedAt:string;
+  deliveryState:'not_expected'|'missing'|'revision_unverified'|'pending'|'leased'|'delivered'|'dead';
+  deliveryAttempts:number|null; deliveryUpdatedAt:string|null;
+};
+/** One consistent owner-scoped projection. No provider IDs, grant payloads, raw errors or lease tokens escape. */
+export async function readOfficeExitDeliveryEvidence(tenantId:string,userId:string):Promise<OfficeExitDeliveryEvidence[]>{
+  validateScope(tenantId);requireValue(typeof userId==='string'&&ID.test(userId));
+  return transaction(async client=>{
+    const allowed=await client.query(`SELECT t.id FROM tenants t JOIN users u ON u.id=$2
+      JOIN tenant_users m ON m.tenant_id=t.id AND m.user_id=u.id
+      WHERE t.id=$1 AND t.status='active' AND u.status='active' AND t.owner_user_id=u.id AND m.role='owner' FOR SHARE OF t,u,m`,[tenantId,userId]);
+    if(allowed.rowCount!==1)throw new ToolPurchaseStoreError('TOOL_PURCHASE_OWNER_REQUIRED',403);
+    const result=await client.query<PurchaseRow&{delivery_revision:number|null;delivery_slug:string|null;delivery_payload:ToolFulfillment['payload']|null;delivery_status:ToolFulfillment['status']|null;delivery_attempts:number|null;delivery_updated_at:Date|null}>(`SELECT p.*,o.revision AS delivery_revision,o.tool_slug AS delivery_slug,o.payload AS delivery_payload,o.status AS delivery_status,o.attempts AS delivery_attempts,o.updated_at AS delivery_updated_at
+      FROM tool_purchases p LEFT JOIN tool_fulfillment_outbox o ON o.tenant_id=p.tenant_id AND o.purchase_id=p.id
+      WHERE p.tenant_id=$1 AND p.tool_slug='officeexit' ORDER BY p.created_at DESC,p.id LIMIT 20`,[tenantId]);
+    return result.rows.map(row=>{
+      const order=purchase(row);let deliveryState:OfficeExitDeliveryEvidence['deliveryState']='missing';
+      if(!row.delivery_status)deliveryState=order.status==='pending'?'not_expected':'missing';
+      else if(order.status==='pending'||row.delivery_revision!==order.revision||row.delivery_slug!=='officeexit'||!row.delivery_payload||hash(row.delivery_payload)!==hash(deliveryPayload(order)))deliveryState='revision_unverified';
+      else deliveryState=row.delivery_status;
+      const verified=['pending','leased','delivered','dead'].includes(deliveryState);
+      return {purchaseId:order.id,revision:order.revision,purchaseState:order.status,mode:order.providerMode,policyReviewRequired:order.policyReviewRequired,purchaseUpdatedAt:order.updatedAt,
+        deliveryState,deliveryAttempts:verified?row.delivery_attempts:null,deliveryUpdatedAt:verified?row.delivery_updated_at?.toISOString()??null:null};
+    });
+  });
+}
 /** Internal settlement lookup only. Never expose this unscoped helper through a client route. */
 export async function getToolPurchaseById(purchaseId: string): Promise<ToolPurchase | null> {
   requireValue(typeof purchaseId === 'string' && UUID.test(purchaseId));

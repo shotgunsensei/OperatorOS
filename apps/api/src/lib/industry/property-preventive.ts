@@ -129,6 +129,33 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
         return {created:false,plan:planView(existing)};
       });
     },
+    createCohort(actor:PropertyActor,unitId:string,items:Array<Omit<Create,'unitId'>&{id:string}>){
+      return managed(actor,async db=>{
+        // Serializes cohorts with single-plan creation for this active unit, without altering it.
+        const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL
+          AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' FOR UPDATE`,[actor.tenantId,unitId]);
+        if(unit.rows.length!==1)throw absent();
+        const ids=items.map(item=>item.id);
+        const existing=await db.query<Schedule&{created_by:string|null}>(`SELECT ${planSelect},created_by FROM hoa_preventive_plans
+          WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[]) ORDER BY plan_id FOR UPDATE`,[actor.tenantId,ids]);
+        if(existing.rows.length){
+          if(existing.rows.length!==items.length)throw conflict();
+          const exact=items.map(item=>existing.rows.find(row=>row.plan_id===item.id));
+          if(exact.some((row,index)=>!row||row.created_by!==actor.userId||row.unit_id!==unitId||row.asset_label!==items[index].assetLabel||
+            row.check_scope!==items[index].checkScope||row.interval_days!==items[index].intervalDays||row.first_due!==items[index].firstDue))throw conflict();
+          return {created:false,plans:exact.map(row=>planView(row!))};
+        }
+        const saved=new Map<string,Schedule>();
+        for(const item of [...items].sort((a,b)=>a.id.localeCompare(b.id))){
+          const inserted=await db.query<Schedule>(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,created_by,asset_label,check_scope,interval_days,first_due,next_due)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date) ON CONFLICT(tenant_id,plan_id) DO NOTHING RETURNING ${planSelect}`,
+            [actor.tenantId,item.id,unitId,actor.userId,item.assetLabel,item.checkScope,item.intervalDays,item.firstDue]);
+          if(!inserted.rows[0])throw conflict();
+          saved.set(item.id,inserted.rows[0]);
+        }
+        return {created:true,plans:items.map(item=>planView(saved.get(item.id)!))};
+      });
+    },
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
         const result=await db.query<Schedule & {timing:string}>(`
@@ -157,6 +184,39 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
           WHERE tenant_id=$1 AND plan_id=$2 ORDER BY due_on DESC LIMIT 100
         `,[actor.tenantId,id]);
         return {checks:result.rows.map(resultView)};
+      });
+    },
+    completeFieldCohort(actor:PropertyActor,items:Array<Create&{id:string;dueOn:string;observation:string}>){
+      return managed(actor,async db=>{
+        const sorted=[...items].sort((a,b)=>a.id.localeCompare(b.id));
+        const found=new Map<string,Schedule>();
+        const prior=new Map<string,Result&{completed_by:string|null}>();
+        const clock=(await db.query<{today:string}>("SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today")).rows[0].today;
+        // Lock each native occurrence before checking work and exception linkage, matching their writers.
+        for(const item of sorted){
+          const row=await plan(db,actor.tenantId,item.id,true);found.set(item.id,row);
+          if(row.unit_id!==item.unitId||row.asset_label!==item.assetLabel||row.check_scope!==item.checkScope||row.interval_days!==item.intervalDays||row.first_due!==item.firstDue||item.dueOn>clock)throw conflict();
+          await activeUnit(db,actor.tenantId,item.unitId);
+          const linked=await db.query(`SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date UNION ALL
+            SELECT 1 FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date`,[actor.tenantId,item.id,item.dueOn]);
+          if(linked.rows.length)throw conflict();
+          const existing=(await db.query<Result&{completed_by:string|null}>(`SELECT due_on::text,completed_at,observation,completed_by FROM hoa_preventive_completions
+            WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,item.id,item.dueOn])).rows[0];
+          if(existing){if(existing.completed_by!==actor.userId||existing.observation!==item.observation)throw conflict();prior.set(item.id,existing);}
+          else if(row.next_due!==item.dueOn)throw conflict();
+        }
+        if(prior.size){
+          if(prior.size!==items.length||new Set([...prior.values()].map(row=>row.completed_at.valueOf())).size!==1)throw conflict();
+          return {created:false,records:items.map(item=>({plan:planView(found.get(item.id)!),check:resultView(prior.get(item.id)!)}))};
+        }
+        const completed=new Map<string,Result>();
+        for(const item of sorted){
+          const wrote=(await db.query<Result>(`INSERT INTO hoa_preventive_completions(tenant_id,plan_id,due_on,completed_by,observation)
+            VALUES($1,$2,$3::date,$4,$5) RETURNING due_on::text,completed_at,observation`,[actor.tenantId,item.id,item.dueOn,actor.userId,item.observation])).rows[0];
+          const next=(await db.query<Schedule>(`UPDATE hoa_preventive_plans SET next_due=next_due+interval_days WHERE tenant_id=$1 AND plan_id=$2 RETURNING ${planSelect}`,[actor.tenantId,item.id])).rows[0];
+          if(!wrote||!next)throw conflict();completed.set(item.id,wrote);found.set(item.id,next);
+        }
+        return {created:true,records:items.map(item=>({plan:planView(found.get(item.id)!),check:resultView(completed.get(item.id)!)}))};
       });
     },
     complete(actor:PropertyActor,id:string,dueOn:string,observation:string,review?:ReviewedOccurrence){

@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId} from '@/lib/auth';
 import {stationMoney,stationCloseDayCsv,type StationCloseDay} from '@/lib/food-station-close-day';
+import FoodTruckDrawerHandoffBatch from './FoodTruckDrawerHandoffBatch';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import {buttonStyles} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:44} as const;
@@ -50,6 +51,7 @@ export default function FoodTruckStationDayClose({tenant,station}:{tenant:string
         <button type="submit" style={button} disabled={busy}>Compare sealed drawers</button>
       </form>
       {error&&<p role="alert">{error}</p>}
+      <FoodTruckDrawerHandoffBatch tenant={tenant} station={station} report={csv?report:null}/>
       {report&&<>
         <p>{show(report.start)} to {show(report.end)} (end excluded) · Checked {show(report.observedAt)}</p>
         {report.totals?<dl aria-label="Verified sealed totals">

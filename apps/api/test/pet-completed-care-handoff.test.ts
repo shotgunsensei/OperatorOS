@@ -43,8 +43,28 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const booked=await post('service_booking','PRIVATE appointment',{petId:pet.id,date,startTime:'09:00',duration:30,
       staff:workerAccount.name,location:'PRIVATE address',instruction:'PRIVATE notes',followUp:'',workerQualificationId:worker.id});
     const arrived=await patch(booked,workerAccount,{status:'arrived'});
+    const timeline=ops+'/active-care-timeline',timelineKey={visitId:arrived.id,visitVersion:arrived.version};
+    const timelineUrl=(version=arrived.version)=>timeline+'?'+new URLSearchParams({visitId:arrived.id,visitVersion:String(version)});
+    check(await req('GET',timelineUrl(),otherWorker),404);
+    const initial=check(await req('GET',timelineUrl(),workerAccount),200);assert.equal(initial.activityState,'not_started');assert.equal(initial.events.length,0);
+    const startMilestone={...timelineKey,commandId:randomUUID(),previousId:null,milestone:'activity_started',confirmed:true};
+    check(await req('POST',timeline,manager,startMilestone),404);
+    check(await req('POST',timeline,workerAccount,{...startMilestone,milestone:'activity_finished'}),409);
+    const active=check(await req('POST',timeline,workerAccount,startMilestone),200);assert.equal(active.activityState,'in_progress');
+    assert.deepEqual(check(await req('POST',timeline,workerAccount,startMilestone),200),active);
+    const next=(previousId:string,milestone:string)=>({...timelineKey,commandId:randomUUID(),previousId,milestone,confirmed:true});
+    check(await req('POST',timeline,workerAccount,{...next(active.events[0].id,'water_offered'),previousId:randomUUID()}),409);
+    const water=check(await req('POST',timeline,workerAccount,next(active.events[0].id,'water_offered')),200);assert.equal(water.activityState,'in_progress');
+    const paused=check(await req('POST',timeline,workerAccount,next(water.events[1].id,'activity_paused')),200);assert.equal(paused.activityState,'paused');
+    const resumed=check(await req('POST',timeline,workerAccount,next(paused.events[2].id,'activity_resumed')),200);assert.equal(resumed.activityState,'in_progress');
+    const finished=check(await req('POST',timeline,workerAccount,next(resumed.events[3].id,'activity_finished')),200);assert.equal(finished.activityState,'finished');
+    const managerTimeline=check(await req('GET',timelineUrl()),200);assert.deepEqual(managerTimeline.events,finished.events);assert.deepEqual(managerTimeline.available,[]);assert.doesNotMatch(JSON.stringify(managerTimeline),/PRIVATE|householdId|membershipId|qualificationId|workerId/);
+    const [unchangedActive]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(unchangedActive.version,arrived.version);assert.deepEqual(unchangedActive.data,arrived.data);assert.equal(unchangedActive.status,'arrived');
     const done=await patch(arrived,workerAccount,{status:'completed',data:{followUp:'PRIVATE follow-up',careWater:'needs_followup',
       careActivity:'adapted',careCondition:'needs_followup',shareCareChecklist:false}});
+    const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);
+    check(await req('POST',timeline,workerAccount,{...next(finished.events[4].id,'rest_break_provided'),visitVersion:done.version}),404);
+
     const endpoint=ops+'/completed-care-handoff',args={visitId:done.id,expectedVersion:done.version};
     const url=(version=done.version)=>endpoint+'?'+new URLSearchParams({visitId:done.id,expectedVersion:String(version)});
     assert.equal((await app.inject(url())).statusCode,401);
@@ -158,4 +178,28 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     for(const person of people.reverse())await cleanupUser(person.id);
     if(moduleId)await cleanupModule(moduleId);
   }
+});
+
+test('signed Pet in-service operational support keeps exact worker manager acknowledgment across visit completion',async()=>{
+ await ensureSchemaReady();const app=fastify(),people:Awaited<ReturnType<typeof createTestUser>>[]=[];let moduleId:string|undefined;const create=async()=>{const u=await createTestUser();people.push(u);return u;};
+ try{
+  const [manager,worker,other,foreign]=await Promise.all([create(),create(),create(),create()]);const t=manager.currentTenantId,mod=await createTestModule('pet-service-manager');moduleId=mod.id;
+  await db.insert(tenantModules).values([{tenantId:t,moduleId,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId,status:'enabled',source:'admin',allowAllMembers:true}]);await db.insert(tenantUsers).values([{tenantId:t,userId:worker.id,role:'member'},{tenantId:t,userId:other.id,role:'member'}]);await app.register(cookie);await registerIndustryOperationsRoutes(app);
+  const base='/v1/modules/pet-service-manager/industry-operations',path=base+'/active-care-support';const req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>,workspace=t)=>app.inject({method,url,payload,headers:{'x-tenant-id':workspace,authorization:'Bearer '+signToken({userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'})}}),check=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+  const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await req('POST',base,manager,{kind,title,data}),201);const day=new Date().toISOString().slice(0,10),through=new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const h=await post('household','Synthetic household',{handoff:'PRIVATE'}),p=await post('pet_profile','Moss',{householdId:h.id,species:'Dog',handling:'PRIVATE'}),q=await post('worker_qualification','Worker',{workerId:worker.id,effectiveFrom:day,validThrough:through});
+  const booked=await post('service_booking','PRIVATE appointment',{petId:p.id,date:day,startTime:'09:00',duration:30,staff:worker.name,location:'PRIVATE',instruction:'PRIVATE',followUp:'',workerQualificationId:q.id});const arrived=check(await req('PATCH',base+'/'+booked.id,worker,{expectedVersion:booked.version,status:'arrived'}),200);
+  const pin={visitId:arrived.id,visitVersion:arrived.version},query=(v:number)=>'?'+new URLSearchParams({visitId:arrived.id,visitVersion:String(v)});
+  check(await req('GET',path+query(arrived.version),other),404);check(await req('GET',path+query(arrived.version),foreign,undefined,foreign.currentTenantId),404);
+  const initial=check(await req('GET',path+query(arrived.version),worker),200);assert.equal(initial.canRequest,true);assert.deepEqual(initial.requests,[]);
+  const cmd={...pin,commandId:randomUUID(),action:'request',reason:'equipment_unavailable',confirmed:true};check(await req('POST',path,manager,cmd),409);check(await req('POST',path,other,cmd),404);
+  const requests=await Promise.all([req('POST',path,worker,cmd),req('POST',path,worker,cmd)]);const first=check(requests[0],200);assert.deepEqual(check(requests[1],200),first);assert.equal(first.requests.length,1);assert.equal(first.canRequest,false);
+  check(await req('POST',path,worker,{...cmd,commandId:randomUUID()}),409);const id=first.requests[0].id;
+  const review=check(await req('GET',path+query(arrived.version)),200);assert.equal(review.canRespond,true);assert.doesNotMatch(JSON.stringify(review),/PRIVATE|workerId|membershipId|qualificationId|householdId/);
+  const response={...pin,commandId:randomUUID(),action:'respond',requestId:id,outcome:'operational_support_arranged',confirmed:true};check(await req('POST',path,worker,response),409);const resolved=check(await req('POST',path,manager,response),200);assert.deepEqual(check(await req('POST',path,manager,response),200),resolved);assert.equal(resolved.requests[0].response.outcome,response.outcome);
+  const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(unchanged.version,arrived.version);assert.deepEqual(unchanged.data,arrived.data);assert.equal(unchanged.status,'arrived');
+  const done=check(await req('PATCH',base+'/'+arrived.id,worker,{expectedVersion:arrived.version,status:'completed',data:{followUp:'No further operational action'}}),200);const current=check(await req('GET',path+query(done.version),worker),200);assert.equal(current.canAcknowledge,true);assert.equal(current.canRequest,false);
+  const ack={visitId:done.id,visitVersion:done.version,action:'acknowledge',commandId:randomUUID(),requestId:id,responseId:resolved.requests[0].response.id,confirmed:true};check(await req('POST',path,manager,ack),409);const acknowledged=check(await req('POST',path,worker,ack),200);assert.deepEqual(check(await req('POST',path,worker,ack),200),acknowledged);assert.ok(acknowledged.requests[0].acknowledgment);check(await req('POST',path,worker,{...cmd,commandId:randomUUID(),visitVersion:done.version}),409);
+  assert.equal(check(await req('GET',base,worker),200).records.some((r:any)=>String(r.kind).startsWith('private_in_service_support')),false);const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,done.id));assert.deepEqual(same.data,done.data);assert.equal(same.version,done.version);
+ }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });

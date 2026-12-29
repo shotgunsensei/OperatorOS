@@ -1,14 +1,19 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError} from '../lib/industry/food-stock-reorder.js';
+import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError,readReorderDeliveries,receiveReorderDelivery,reorderDeliveryInput,readReorderDeliveryBatchDesk,receiveReorderDeliveryBatch,reorderDeliveryBatchInput,cancelReorderRemainder,reorderCancellationInput} from '../lib/industry/food-stock-reorder.js';
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
-import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
-import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
+import {prepPlanInput,readFoodPrepPlan,prepCostInput,readPrepCostSources} from '../lib/industry/food-prep-ingredient-plan.js';
+import {cancelPrepRun,createPrepRun,listPrepRuns,nextUnfinishedPrepRun,prepRunCancellation,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
+import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount,readExceptionFollowup,recordExceptionFollowup,exceptionFollowupInput} from '../lib/industry/food-stock-exception-recount.js';
+import {stockCountBatchInput,recordStockCountBatch} from '../lib/industry/food-stock-count-batch.js';
+import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-stock-waste-batch.js';
+import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
+import {listModifierRecipeCarryForward,loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
-  createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
-  listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
-  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,
+  reviewStockThreshold,reviseStockThreshold,stockThresholdInput,createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
+  listRegisterRecipes,listRecipeCarryForward,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
+  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,recordReceiptCostBatch,receiptCostBatchInput,
 } from '../lib/industry/food-register-stock.js';
 
 const slug='food-truck-ops';
@@ -24,6 +29,8 @@ const reorderPath=ingredientPath+'/:ingredientId/reorder-worksheets';
 const receiptCost=station.extend({drawerId:stockId,receiptId:stockId});
 const componentCost=receiptCost.extend({ingredientId:stockId});
 const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
+const paidWasteRoute=root+'/drawers/:drawerId/receipts/:receiptId/extra-waste';
+const paidWasteCommand=receiptCost.extend({commandId:stockId});
 const menu=station.extend({menuId:stockId});
 const recipe=menu.extend({recipeId:stockId});
 const page=z.object({after:stockId.optional()}).strict();
@@ -43,6 +50,8 @@ const failures={
   REGISTER_RECOUNT_UNAVAILABLE:[409,'The exact paid exception and complete ingredient mapping are required. Reopen the count from the current receipt.'],
   REGISTER_STOCK_INITIAL_COUNT_REQUIRED:[409,'Record a physical count before a delivery or waste entry.'],
   REGISTER_STOCK_TOO_LOW:[409,'Waste cannot exceed recorded stock. Do a physical count first if needed.'],
+  REGISTER_PAID_WASTE_UNAVAILABLE:[409,'A fully deducted exact paid recipe is required for extra measured waste.'],
+  REGISTER_PAID_WASTE_CONFLICT:[409,'This original receipt already has a saved extra-waste batch or the original reference changed. Reopen the saved evidence.'],
   REGISTER_COST_CONFLICT:[409,'Existing purchase evidence is immutable. Reload the saved source.'],
   REGISTER_COST_SOURCE_MISMATCH:[409,'Use the consumed ingredient unit and a purchase date no later than the paid date (UTC).'],
   REGISTER_STOCK_LIMIT:[409,'Stock quantity exceeds the allowed limit.'],
@@ -96,10 +105,51 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
   });
+  app.get(ingredientPath+'/:ingredientId/threshold',guard,async(request,reply)=>{
+    const p=ingredient.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_NOT_FOUND'));
+    try{return await reviewStockThreshold(scope(request,p.data.stationId),p.data.ingredientId);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(ingredientPath+'/:ingredientId/threshold/:commandId',guard,async(request,reply)=>{
+    const p=ingredient.extend({commandId:stockId}).safeParse(request.params),b=stockThresholdInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_NOT_FOUND'));
+    try{const r=await reviseStockThreshold(scope(request,p.data.stationId),p.data.ingredientId,p.data.commandId,b.data);
+      return reply.code(r.created?201:200).send(r.value);}catch(error){return fail(request,reply,error);}
+  });
   const reorderScope=(request:FastifyRequest,stationId:string,ingredientId:string)=>{
     if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)return null;
     return {...scope(request,stationId),ingredient:ingredientId};
   };
+  app.get(root+'/reorder-delivery-batches',guard,async(request,reply)=>{
+    const p=station.safeParse(request.params),q=page.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{return await readReorderDeliveryBatchDesk(scope(request,p.data.stationId),q.data.after);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/reorder-delivery-batches/:commandId',guard,async(request,reply)=>{
+    const p=station.extend({commandId:stockId}).safeParse(request.params),b=reorderDeliveryBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{const out=await receiveReorderDeliveryBatch(scope(request,p.data.stationId),p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(reorderPath+'/:worksheetId/deliveries',guard,async(request,reply)=>{
+    const p=reorder.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);if(!s)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{return await readReorderDeliveries(s,p.data.worksheetId);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId/deliveries/:movementId',guard,async(request,reply)=>{
+    const p=reorder.extend({movementId:stockId}).safeParse(request.params),b=reorderDeliveryInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);if(!s)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{const out=await receiveReorderDelivery(s,p.data.worksheetId,p.data.movementId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId/delivery-cancellations/:commandId',guard,async(request,reply)=>{
+    const p=reorder.extend({commandId:stockId}).safeParse(request.params),b=reorderCancellationInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);if(!s)return fail(request,reply,new StockReorderError('STOCK_REORDER_NOT_FOUND'));
+    try{const out=await cancelReorderRemainder(s,p.data.worksheetId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
   app.get(reorderPath,guard,async(request,reply)=>{
     const p=ingredient.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
@@ -142,10 +192,37 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
   });
+  app.put(root+'/waste-batches/:commandId',guard,async(request,reply)=>{
+    const p=station.extend({commandId:stockId}).safeParse(request.params),b=stockWasteBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordStockWasteBatch(scope(request,p.data.stationId),p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/count-batches/:commandId',guard,async(request,reply)=>{
+    const p=station.extend({commandId:stockId}).safeParse(request.params),b=stockCountBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordStockCountBatch(scope(request,p.data.stationId),p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
   app.get(root+'/waste-review',guard,async(request,reply)=>{
     const path=station.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readRegisterWasteReview(scope(request,path.data.stationId));}
+    catch(error){return fail(request,reply,error);}
+  });
+  const isPlatform=(request:FastifyRequest)=>(request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole;
+  app.get(paidWasteRoute,guard,async(request,reply)=>{
+    const p=receiptCost.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    const {stationId,drawerId,receiptId}=p.data;
+    try{return await readPaidWaste({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}catch(error){return fail(request,reply,error);}
+  });
+  app.put(paidWasteRoute+'/:commandId',guard,async(request,reply)=>{
+    const p=paidWasteCommand.safeParse(request.params),b=paidWasteInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    const {stationId,drawerId,receiptId,commandId}=p.data;
+    try{const result=await recordPaidWaste({...scope(request,stationId),drawer:drawerId,receipt:receiptId},commandId,b.data);return reply.code(result.created?201:200).send(result.value);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(costRoute,guard,async(request,reply)=>{
@@ -154,6 +231,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     const {stationId,drawerId,receiptId}=path.data;
     try{return await readReceiptCostEstimate({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}
     catch(error){return fail(request,reply,error);}
+  });
+  app.put(costRoute+'-batches/:commandId',guard,async(request,reply)=>{
+    const p=receiptCost.extend({commandId:stockId}).safeParse(request.params),b=receiptCostBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordReceiptCostBatch({...scope(request,p.data.stationId),drawer:p.data.drawerId,receipt:p.data.receiptId},p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.put(costRoute+'/:ingredientId',guard,async(request,reply)=>{
     const path=componentCost.safeParse(request.params),body=registerCostEvidenceInput.safeParse(request.body);
@@ -175,6 +258,8 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
     try{return await readExceptionRecount(s);}catch(error){return fail(request,reply,error);}
   });
+  app.get(recountRoute+'/followup',guard,async(request,reply)=>{const p=recountReceipt.safeParse(request.params),q=z.object({recountCommandId:stockId.optional()}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);const s=recountScope(request,p.data.stationId,p.data.receiptId);if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{return await readExceptionFollowup(s,q.data.recountCommandId);}catch(e){return fail(request,reply,e);}});
+  app.put(recountRoute+'/followup/:commandId',guard,async(request,reply)=>{const p=recountCommand.safeParse(request.params),b=exceptionFollowupInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);const s=recountScope(request,p.data.stationId,p.data.receiptId);if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{const out=await recordExceptionFollowup(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}});
   app.get(recountRoute+'/:commandId',guard,async(request,reply)=>{
     const path=recountCommand.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
@@ -196,7 +281,38 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     try{return await listRegisterSaleUsage(scope(request,path.data.stationId),query.data.after,query.data.outcome);}
     catch(error){return fail(request,reply,error);}
   });
-  app.post(root+'/menus/:menuId/prep-plan',guard,async(request,reply)=>{
+  const prepRuns=root+'/prep-runs';
+  app.get(prepRuns,guard,async(request,reply)=>{
+    const p=station.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await listPrepRuns(scope(request,p.data.stationId));}catch(error){return fail(request,reply,error);}
+  });
+  app.get(prepRuns+'/next-unfinished',guard,async(request,reply)=>{
+    const p=station.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await nextUnfinishedPrepRun(scope(request,p.data.stationId));}catch(error){return fail(request,reply,error);}
+  });
+  app.put(prepRuns+'/:runId',{...guard,bodyLimit:65536},async(request,reply)=>{
+    const p=station.extend({runId:stockId}).safeParse(request.params),body=prepRunCreate.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const v=await createPrepRun(scope(request,p.data.stationId),p.data.runId,body.data);return reply.code(v.created?201:200).send(v.value);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(prepRuns+'/:runId/cancellation/:commandId',{...guard,bodyLimit:2048},async(request,reply)=>{
+    const p=station.extend({runId:stockId,commandId:stockId}).safeParse(request.params),body=prepRunCancellation.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const v=await cancelPrepRun(scope(request,p.data.stationId),p.data.runId,p.data.commandId,body.data);return reply.code(v.created?201:200).send(v.value);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(prepRuns+'/:runId/measurement/:commandId',{...guard,bodyLimit:65536},async(request,reply)=>{
+    const p=station.extend({runId:stockId,commandId:stockId}).safeParse(request.params),body=prepRunMeasurement.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const v=await recordPrepRunMeasured(scope(request,p.data.stationId),p.data.runId,p.data.commandId,body.data);return reply.code(v.created?201:200).send(v.value);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.post(root+'/menus/:menuId/prep-plan',{...guard,bodyLimit:65536},async(request,reply)=>{
     const p=menu.safeParse(request.params),body=prepPlanInput.safeParse(request.body);
     if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
     if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)
@@ -204,6 +320,35 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     try{return await readFoodPrepPlan(scope(request,p.data.stationId),p.data.menuId,body.data);}
     catch(error){return fail(request,reply,error);}
   });
+  app.post(root+'/menus/:menuId/prep-cost-sources',guard,async(request,reply)=>{
+    const p=menu.safeParse(request.params),b=prepCostInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await readPrepCostSources(scope(request,p.data.stationId),p.data.menuId,b.data);}catch(e){return fail(request,reply,e);}
+  });
+  const modifierPath=root+'/menus/:menuId/modifier-recipes';
+  app.get(modifierPath,guard,async(request,reply)=>{
+    const p=menu.safeParse(request.params),q=modifierRecipeQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
+      return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await loadModifierRecipe(scope(request,p.data.stationId),p.data.menuId,q.data);}catch(error){return fail(request,reply,error);}
+  });
+  app.get(modifierPath+'/carry-forward',guard,async(request,reply)=>{
+    const p=menu.safeParse(request.params),q=modifierRecipeQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await listModifierRecipeCarryForward(scope(request,p.data.stationId),p.data.menuId,q.data);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(modifierPath+'/:recipeId',guard,async(request,reply)=>{
+    const p=recipe.safeParse(request.params),b=modifierRecipeInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
+      return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const value=await publishModifierRecipe(scope(request,p.data.stationId),p.data.menuId,p.data.recipeId,b.data);
+      return reply.code(value.created?201:200).send(value.value);}catch(error){return fail(request,reply,error);}
+  });
+  app.get(recipePath+'/carry-forward',guard,async(request,reply)=>{const p=menu.safeParse(request.params),q=z.object({itemId:recipeKey,variantId:recipeKey}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{return await listRecipeCarryForward(scope(request,p.data.stationId),p.data.menuId,q.data.itemId,q.data.variantId);}catch(e){return fail(request,reply,e);}});
   app.get(recipePath,guard,async(request,reply)=>{
     const path=menu.safeParse(request.params),query=forRecipe.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);

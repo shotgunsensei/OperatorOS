@@ -1,0 +1,23 @@
+import {test,expect} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const root=resolve(import.meta.dirname,'..'),req=createRequire(resolve(root,'package.json'));
+test('390px exact ticket card plans an internal follow-up with one reviewed native save',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:root,loader:'tsx',contents:`
+ import React,{useState} from 'react'; import {createRoot} from 'react-dom/client'; import Followup from './src/components/module-shells/TechDeckFollowupDesk';
+ const ticket={id:'synthetic-ticket',tenantId:'fixture',number:12,title:'Printer issue',version:3,status:'in_progress',assignedToUserId:'tech'};
+ function Fixture(){const [request,setRequest]=useState(),[blocked,setBlocked]=useState(false),next=v=>setRequest({ticketId:ticket.id,version:v,requestId:crypto.randomUUID(),tenant:'fixture',actor:'tech'});return <><button disabled={blocked} onClick={()=>next(2)}>Stale card</button><button disabled={blocked} onClick={()=>next(3)}>Plan follow-up on #12</button><Followup tenant="fixture" actor="tech" tickets={[ticket]} requested={request} onBlocked={setBlocked} onUpdated={()=>{}}/></>;}createRoot(document.getElementById('root')).render(<Fixture/>);
+ `},write:false,bundle:true,outfile:'native-followup-focus.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(root,'node_modules'),resolve(root,'../../node_modules')],alias:{'@':resolve(root,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))},plugins:[{name:'fixture-exact',setup(p){p.onResolve({filter:/^@\/lib\/auth$/},()=>({path:'auth',namespace:'fixture'}));p.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`
+ const unexpected=()=>{throw Error('Unexpected workspace auth call in native ticket fixture');};const unavailable=new Proxy({}, {get:unexpected});export const authApi=unavailable,meApi=unavailable,tenantApi=unavailable,modulesApi=unavailable,setActiveTenantId=unexpected;
+ export const getActiveTenantId=()=> 'fixture'; export const moduleShellApi={techdeck:{get:async id=>({id,tenantId:'fixture',number:12,title:'Printer issue',version:3,status:'in_progress',assignedToUserId:'tech'}),followups:async()=>({tenantId:'fixture',actorId:'tech',entries:[]}),recordFollowup:async (tenant,id,commandId,input)=>{window.followupCalls=(window.followupCalls??0)+1;window.followupPayload={tenant,id,input};return {ticketId:id,actorId:'tech',commandId,version:input.expectedVersion+1,input};}}};
+ ` }));}}]});
+ await page.route('https://desk.invalid/fixture',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'}));
+ await page.goto('https://desk.invalid/fixture');for(const css of built.outputFiles.filter(f=>f.path.endsWith('.css')))await page.addStyleTag({content:css.text});await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ await page.getByRole('button',{name:'Stale card'}).click();await expect(page.getByText('Could not verify the current ticket or follow-up queue.',{exact:false})).toBeVisible();await expect(page.getByLabel('Follow-up time (local)')).toHaveCount(0);
+ const card=page.getByRole('button',{name:'Plan follow-up on #12'});await card.click();await expect(page.getByLabel('What is needed before work can continue?')).toBeFocused();await expect(card).toBeDisabled();await page.getByRole('button',{name:'4 hours',exact:true}).click();await expect(page.getByLabel('Follow-up time (local)')).not.toHaveValue('');await page.getByLabel('What is needed before work can continue?').fill('Awaiting client confirmation of print output.');
+ await expect(page.getByRole('button',{name:'Record waiting status and follow-up'})).toBeDisabled();await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Record waiting status and follow-up'}).click();
+ await expect(page.getByText('Internal follow-up recorded.',{exact:false})).toBeVisible();await expect(card).toBeEnabled();expect(await page.evaluate(()=> (window as Window & {followupCalls?:number}).followupCalls)).toBe(1);
+ expect(await page.evaluate(()=> (window as Window & {followupPayload?:unknown}).followupPayload)).toMatchObject({tenant:'fixture',id:'synthetic-ticket',input:{expectedVersion:3,expectedStatus:'in_progress',reason:'Awaiting client confirmation of print output.',reviewed:true}});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

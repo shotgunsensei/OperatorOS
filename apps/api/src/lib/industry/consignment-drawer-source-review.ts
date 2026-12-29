@@ -1,11 +1,11 @@
 import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
-import {and,desc,eq,isNull,sql} from 'drizzle-orm';
+import {and,desc,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
-import {computeConsignmentBlindClose} from './consignment-cash-shift.js';
+import {computeConsignmentBlindClose,readEmptyDrawerVoid} from './consignment-cash-shift.js';
 import {readConsignmentCheckoutLines} from './consignment.js';
 
 const slug='consignment',closeType='industry_v1:cash_shift_close',shiftType='industry_v1:cash_shift',
@@ -140,6 +140,7 @@ const projection=(close:{id:string;version:number;createdByUserId:string;data:Da
 export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
   const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
   const path='/v1/modules/consignment/industry-operations/drawer-source-review';
+  registerDailyDrawerReview(app,hasManagerAccess);
   const tenant=(request:unknown)=>(request as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
   app.get(path,opts,async(request,reply)=>{
     reply.header('Cache-Control','no-store');
@@ -211,4 +212,53 @@ export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasMan
     if(!result.ok)return reply.code(result.status).send({error:result.error});
     return {archive:result.archive,proof:result.proof};
   });
+}
+
+/** Daily manager handoff sums only independently verified native cash journals. No cash is moved or reconciled to bank. */
+type DayRow=VersionedSource;
+export function dailyDrawerEvidence(tenantId:string,date:string,shifts:DayRow[],closes:DayRow[],sources:DayRow[]){
+ const rows=[];let complete=shifts.length>0;const seen=new Set<string>();
+ for(const shift of [...shifts].sort((a,b)=>a.id.localeCompare(b.id))){
+  const related=closes.filter(c=>c.data.shiftId===shift.id),linked=sources.filter(r=>r.data.drawerShiftId===shift.id);
+  if(!id(shift.id)||!isVersion(shift.version)||!id(shift.createdByUserId)||shift.data.shiftOn!==date){complete=false;continue;}
+  if(shift.status==='voided'&&related.length===0&&linked.length===0){const voided=readEmptyDrawerVoid(shift);if(voided){rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'voided' as const,close:null,voided:{reference:voided.reference,voidedOn:voided.voidedOn}});continue;}}
+  if(shift.status==='open'&&related.length===0){complete=false;rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'open' as const,close:null});continue;}
+  if(shift.status!=='closed'||related.length!==1||related[0].status!=='closed'||related[0].version!==1){complete=false;rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'unverified' as const,close:null});continue;}
+  const close=related[0];seen.add(close.id);const journal=readConsignmentDrawerJournal(close,shift,linked);
+  if(!journal){complete=false;rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'unverified' as const,close:null});continue;}
+  rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'verified' as const,close:journal.preview});
+ }
+ const orphanCount=closes.filter(c=>!shifts.some(s=>s.id===c.data.shiftId)).length+sources.filter(r=>!shifts.some(s=>s.id===r.data.drawerShiftId)).length;
+ if(orphanCount||seen.size!==closes.length||rows.length!==shifts.length||new Set(shifts.map(s=>s.id)).size!==shifts.length||new Set(sources.map(r=>r.id)).size!==sources.length)complete=false;
+ const totals={drawerCount:rows.filter(r=>r.state==='verified').length,receiptCount:0,itemCount:0,saleBasisCents:0,externalTaxCents:0,cashTenderCents:0,shortageCents:0,overageCents:0};
+ for(const r of rows){if(!r.close)continue;const t=r.close.totals;totals.receiptCount+=t.receiptCount;totals.itemCount+=t.itemCount;totals.saleBasisCents+=t.saleBasisCents;totals.externalTaxCents+=t.externalTaxCents;totals.cashTenderCents+=t.cashTenderCents;totals.shortageCents+=Math.max(0,-t.varianceCents);totals.overageCents+=Math.max(0,t.varianceCents);}
+ if(!Object.values(totals).every(Number.isSafeInteger)||totals.saleBasisCents+totals.externalTaxCents!==totals.cashTenderCents)complete=false;
+ const digest=complete?createHash('sha256').update(JSON.stringify(['consignment-daily-drawer-v1',tenantId,date,rows,totals])).digest('hex'):null;
+ return {date,complete,digest,rows,orphanCount,totals:complete?totals:null};
+}
+function registerDailyDrawerReview(app:FastifyInstance,manager:(r:unknown)=>boolean){
+ const path='/v1/modules/consignment/industry-operations/drawer-day-review',opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
+ async function run(request:FastifyRequest,reply:FastifyReply,download:boolean){
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Daily drawer review requires manager access.'});
+  const q=(request.query??{}) as Record<string,unknown>;
+  if(!day(q.date)||Object.keys(q).length!==(download?2:1)||(download&&!isDigest(q.digest)))return reply.code(400).send({error:'Choose an exact UTC shift date and reviewed digest.'});
+  const date=q.date,tenantId=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
+  const result=await db.transaction(async tx=>{
+   const scope=lane(tenantId),shifts=await tx.select().from(items).where(and(...scope,eq(items.itemType,shiftType),sql`${items.data}->>'shiftOn'=${date}`)).limit(51);
+   if(shifts.length>50)return null;
+   const ids=shifts.map(s=>s.id);
+   const closes=await tx.select().from(items).where(and(...scope,eq(items.itemType,closeType),or(sql`${items.data}->>'shiftOn'=${date}`,ids.length?inArray(sql<string>`${items.data}->>'shiftId'`,ids):undefined))).limit(101);
+   const receipts=await tx.select().from(items).where(and(...scope,eq(items.itemType,receiptType),or(and(sql`${items.data}->>'recordedOn'=${date}`,sql`${items.data}->>'drawerShiftId' is not null`),ids.length?inArray(sql<string>`${items.data}->>'drawerShiftId'`,ids):undefined))).limit(max+1);
+   if(closes.length>100||receipts.length>max)return null;
+   return dailyDrawerEvidence(tenantId,date,shifts,closes,receipts);
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  if(!result)return reply.code(409).send({error:'Daily retained evidence exceeds the review bound. No incomplete totals are shown.'});
+  if(!download)return result;
+  if(!result.complete||!result.digest||result.digest!==q.digest||!result.totals)return reply.code(409).send({error:'Daily drawer proof changed or remains incomplete. No CSV was prepared.'});
+  // No names, private notes, card references, or external settlement claims. Opening float and counts are per drawer only.
+  const headers=['row_type','shift_date_utc','day_digest','shift_id','close_id','journal_digest','receipt_count','item_count','sale_basis_cents','external_tax_cents','cash_tender_cents','opening_float_cents','expected_cents','counted_cents','variance_cents','shortage_cents','overage_cents'];
+  const t=result.totals,rows=[headers,['day_summary',date,result.digest,'','','',t.receiptCount,t.itemCount,t.saleBasisCents,t.externalTaxCents,t.cashTenderCents,'','','','',t.shortageCents,t.overageCents],...result.rows.map(r=>{if(r.state==='voided')return ['voided_empty_opening',date,result.digest,r.shiftId,'','','','','','','','','','','','',''];const c=r.close!,v=c.totals;return ['sealed_drawer',date,result.digest,r.shiftId,c.closeId,c.journalDigest,v.receiptCount,v.itemCount,v.saleBasisCents,v.externalTaxCents,v.cashTenderCents,v.openingCents,v.expectedCents,v.countedCents,v.varianceCents,Math.max(0,-v.varianceCents),Math.max(0,v.varianceCents)];})];
+  reply.header('X-Consignment-Day-Digest',result.digest);reply.header('Content-Disposition',`attachment; filename="consignment-drawer-day-${date}.csv"`);return reply.type('text/csv; charset=utf-8').send(rows.map(r=>r.join(',')).join('\r\n')+'\r\n');
+ }
+ app.get(path,opts,(request,reply)=>run(request,reply,false));app.get(path+'.csv',opts,(request,reply)=>run(request,reply,true));
 }

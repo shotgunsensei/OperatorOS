@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionJurisdictionLibrary} from './ConstructionJurisdictionLibrary';
 
 type Requirement={label:string;reference:string};
 type Review={requirements:Requirement[];draftVersion:number;missing:string[];readyForReview:boolean;alreadyReady:boolean;reviewToken:string|null;authority:string};
@@ -229,6 +230,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
       </form>:<ul>{index.review.requirements.map(d=><li key={d.label}>{d.label}: {d.reference||'Missing reference'}</li>)}</ul>}
       {index.review.missing.length>0&&<p>Missing required references: {index.review.missing.join(', ')}</p>}
       {index.review.alreadyReady&&!dirty&&<p>This exact checklist has an internally ready version below.</p>}
+      <ConstructionJurisdictionLibrary key={tenantId+projectId+permitId} tenantId={tenantId} projectId={projectId} permitId={permitId} draftVersion={index.review.draftVersion} dirty={dirty} canWrite={canWrite} onRefresh={async()=>{if(!abort.current)throw Error('Permit changed.');await refresh(abort.current.signal);}}/>
       {canWrite&&index.review.readyForReview&&!index.review.alreadyReady&&!dirty&&<>
         <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact required-reference checklist. Mark ready internally only.</label>
         <button type="button" style={buttonStyles.secondary} disabled={!confirmed||working} onClick={freeze}>Mark packet internally ready</button>

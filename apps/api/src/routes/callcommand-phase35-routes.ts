@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
-import { archiveGeneralCallCommandRoute, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
+import { archiveGeneralCallCommandRoute, archiveGeneralCallCommandCleanup, reviewGeneralCallCommandCleanup, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import { requireTenantAdmin, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { inspectCallCommandIngestionAuthority } from '../lib/callcommand-ingestion-authority.js';
@@ -23,6 +24,7 @@ import {
   executeFlowGraph,
   hashValue,
   isWithinBusinessHours,
+  legacyConsentPromptBehavior,
   nextIntakeQuestion,
   normalizeIntakeSchema,
   parseIntakeAnswer,
@@ -264,12 +266,9 @@ async function compiledCallInstructions(tenantId: string, profileId: string): Pr
 }
 
 async function buildCapacityOverflowTwiml(tenantId: string, policy: string): Promise<{ policy: string; twiml: string }> {
-  if (policy === 'voicemail') {
-    return {
-      policy,
-      twiml: '<?xml version="1.0" encoding="UTF-8"?><Response><Say>All live assistants are busy. Please leave a brief message after the tone.</Say><Record maxLength="120" playBeep="true" transcribe="false"/><Hangup/></Response>',
-    };
-  }
+  // Overflow has no admitted lane, recording authorization, or consent callback.
+  // Never emit an orphaned recording. Keep the actual configured policy unchanged.
+  if (policy === 'voicemail') return {policy:'voicemail-unavailable',twiml:'<?xml version="1.0" encoding="UTF-8"?><Response><Say>All live assistants are busy. Voicemail is not available right now. Please try again later.</Say><Hangup/></Response>'};
   if (policy === 'forward') {
     const target = await db.execute(sql`
       SELECT t.phone_e164
@@ -354,6 +353,21 @@ export function realtimeConsentRequired(configuration: Row): boolean {
 
 export function realtimeRecordingEnabled(configuration: Row): boolean {
   return configuration.recording_enabled === true && configuration.recording_policy !== 'disabled';
+}
+
+// Legacy recording requires explicit recognized persisted permission; unknown
+// policy never authorizes audio. Voicemail also uses the existing recording
+// processing callback, so never enable this path when transcription is disabled
+// or required consent has not actually been captured for the exact call.
+export function legacyRecordingPermitted(configuration: Row): boolean {
+  return configuration.recording_enabled===true&&['consent_required','jurisdiction_policy'].includes(String(configuration.recording_policy));
+}
+export function legacyRecordingConsentRequired(configuration: Row): boolean {
+  return legacyRecordingPermitted(configuration)&&(configuration.require_recording_consent!==false||configuration.recording_policy==='consent_required'||configuration.transcription_policy==='consent_required');
+}
+export function legacyVoicemailPermitted(configuration: Row,call:Row): boolean {
+  return legacyRecordingPermitted(configuration)&&['recording_only','consent_required'].includes(String(configuration.transcription_policy))&&
+    (!legacyRecordingConsentRequired(configuration)||typeof call.consent_id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(call.consent_id));
 }
 
 export async function buildRealtimeSipForCall(configuration: Row, call: Row, providerCallSid: string): Promise<string> {
@@ -685,6 +699,33 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
 }
 
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
+  app.get(`${base}/call-history`, {preHandler:reads}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
+      outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional()}).strict().safeParse(request.query);
+    if(!parsed.success)return reply.code(400).send({error:'Invalid call history filters.'});
+    const q=parsed.data,tenantId=tenant(request);
+    // Restrict the source to actual general-mode provider records before search and pagination.
+    // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
+    const result=await db.execute(sql`WITH eligible AS (
+      SELECT c.id,c.channel_id,c.created_at,c.direction,c.status,c.phone_masked,c.subject_name,left(c.summary,300) AS summary,
+        c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome
+      FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      WHERE c.tenant_id=${tenantId} AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+      AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+      AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+      AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
+      AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
+      AND (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN c.status='failed' OR c.realtime_status='failed'
+          WHEN 'completed' THEN c.status='completed' WHEN 'unfinished' THEN c.status IN ('queued','ringing','in_progress') ELSE FALSE END)
+      AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',c.subject_name,c.phone_masked,c.summary,c.status,c.realtime_status)),lower(${q.search??''}))>0)
+    ), anchor AS (SELECT created_at,id FROM eligible WHERE id=${q.after??null}), page AS (
+      SELECT * FROM eligible WHERE (${q.after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM anchor))
+      ORDER BY created_at DESC,id DESC LIMIT 51)
+    SELECT * FROM page ORDER BY created_at DESC,id DESC`);
+    const page=result.rows.slice(0,50).map(row=>camel(row as Row));
+    return {calls:page,nextCursor:result.rows.length>50?page.at(-1)?.id??null:null};
+  });
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();
     // Customer history must filter native provider-backed inbound and outbound records before
@@ -944,6 +985,20 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     } catch (error) { return fail(reply, error); }
   });
 
+  app.get(`${base}/route-cleanup`, {preHandler:admins},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{return {configurations:await reviewGeneralCallCommandCleanup(tenant(request))};}catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/route-cleanup`, {preHandler:admins,bodyLimit:8192},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{
+      const value=body(request),selected=value.selection;
+      if(Object.keys(value).sort().join(',')!=='confirmed,selection'||value.confirmed!==true||!Array.isArray(selected)||selected.length<1||selected.length>20||
+        selected.some(x=>!x||typeof x!=='object'||Object.keys(x).sort().join(',')!=='digest,id,kind'||!['profile','flow'].includes(x.kind)||!securityUuid(x.id)||typeof x.digest!=='string'||!/^[0-9a-f]{64}$/.test(x.digest))||
+        new Set(selected.map(x=>x.kind+':'+x.id)).size!==selected.length)throw new CallCommandPhase35Error('Review the exact selected unused configurations.','CALLCOMMAND_ROUTE_CLEANUP_INVALID',400);
+      const archived=await archiveGeneralCallCommandCleanup(tenant(request),selected);
+      for(const row of archived)await activity(request,`callcommand.${row.kind}.archived`,row.kind==='profile'?'receptionist_profile':'call_flow',row.id,'Archived reviewed unused general-purpose configuration, preserving history');
+      return {archived};
+    }catch(error){return fail(reply,error);}
+  });
   for (const [path,kind] of [['profiles','profile'],['flows','flow']] as const) {
     app.post(`${base}/${path}/:id/archive`, { preHandler: admins }, async (request, reply) => {
       try {
@@ -1083,6 +1138,15 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const value = body(request);
         const status = cleanText(value.status,'status',24,true); const allowed = entity === 'leads' ? ['new','contacted','qualified','won','lost','archived'] : ['open','in_progress','completed','canceled'];
         if (status && !allowed.includes(status)) throw new CallCommandPhase35Error('status is invalid');
+        // Investigations have an exact assigned-operator progression path. Generic
+        // task advancement must not silently dispose of an unsuccessful call.
+        if(entity==='tasks'){
+          const investigation=await db.execute(sql`SELECT task.id FROM callcommand_tasks task JOIN callcommand_action_runs run
+            ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+            WHERE task.tenant_id=${tenant(request)} AND task.id=${id(request)} AND run.idempotency_key=task.call_id||':manual-native-failure-followup:v1'
+            AND run.provider='operatoros' AND run.action_type='task' LIMIT 1`);
+          if(investigation.rows[0])throw new CallCommandPhase35Error('Use the original call investigation to record its exact work status.','CALLCOMMAND_INVESTIGATION_REVIEW_REQUIRED',409);
+        }
         const assignmentProvided = Object.prototype.hasOwnProperty.call(value, 'assignedUserId');
         const assigned = !assignmentProvided || value.assignedUserId === null || value.assignedUserId === ''
           ? null
@@ -1189,8 +1253,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   async function continueGeneralInbound(reply:FastifyReply,channel:Row,call:Row,sid:string,duplicate:boolean) {
       const realtimeEligible=channel.commercial_realtime_ready===true && isRealtimeCallEligible(channel);
-      const requiresConsent=realtimeEligible?realtimeConsentRequired(channel):Boolean(channel.recording_enabled&&channel.require_recording_consent);
-      const recordingEnabledForCall=realtimeEligible?realtimeRecordingEnabled(channel):channel.recording_enabled===true;
+      const requiresConsent=realtimeEligible?realtimeConsentRequired(channel):legacyRecordingConsentRequired(channel);
+      const recordingEnabledForCall=realtimeEligible?realtimeRecordingEnabled(channel):legacyRecordingPermitted(channel);
       const consent = `/v1/modules/callcommand-ai/twilio/voice/consent?call_id=${encodeURIComponent(String(call.id))}`; const gather = `/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${encodeURIComponent(String(call.id))}`; const recording = `/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${encodeURIComponent(String(call.id))}`;
       if (realtimeEligible) {
         if (requiresConsent && !call.consent_id) {
@@ -1220,8 +1284,37 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line is temporarily unavailable.</Say><Hangup/></Response>');
         }
       }
+      const open = isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone));
+      const voicemail=open?channel.live_behavior==='voicemail_only':channel.after_hours_behavior==='voicemail';
+      if(voicemail){
+        // Required-consent voicemail has no dedicated proven opt-in path here.
+        // Preserve explicit allowed voicemail, otherwise end without recording.
+        if(!legacyVoicemailPermitted(channel,call)||duplicate){
+          if(!duplicate){
+            await db.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',status='blocked',error_code='CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
+            await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+            await releaseCallCommandLane({tenantId:String(channel.tenant_id),callId:String(call.id),reason:'voicemail_not_authorized'});
+          }
+          return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Voicemail is not available. Please try again later.</Say><Hangup/></Response>');
+        }
+        // Exact signed inbound call authorization; binds the recording callback
+        // to this call without inventing a provider recording identifier.
+        const authorization=await recordIngestion({tenantId:String(channel.tenant_id),source:'twilio',eventId:`${sid}:voicemail-authorized`,payloadHash:hashValue(JSON.stringify([call.id,channel.id,channel.profile_id,channel.recording_policy,channel.transcription_policy,call.consent_id??null])),callId:String(call.id)});
+        if(authorization.duplicate)return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Voicemail is not available. Please try again later.</Say><Hangup/></Response>');
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state='voicemail',sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        return sendTwiml(reply,open
+          ?buildIncomingTwiml({greeting:String(channel.greeting),consentRequired:false,consentAction:consent,gatherAction:gather,behavior:'voicemail_only',recordingCallback:recording,voicemailAllowed:true})
+          :buildAfterHoursTwiml({behavior:'voicemail',greeting:`${channel.greeting} We are currently closed.`,gatherAction:gather,recordingCallback:recording,voicemailAllowed:true}));
+      }
+      const consentBehavior=legacyConsentPromptBehavior(open,String(channel.live_behavior),String(channel.after_hours_behavior),requiresConsent);
+      if(!open&&requiresConsent&&consentBehavior===null&&!duplicate){
+        // Direct closed-hours forwarding/hangup must not become a receptionist
+        // or open an unconsented recording. No recording was started.
+        await db.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state=${channel.after_hours_behavior==='forward'?'transferring':'ringing'},sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+      }
       let recordingUnavailable = false;
-      if (!duplicate && channel.recording_enabled && !channel.require_recording_consent) {
+      if (!duplicate && recordingEnabledForCall && !requiresConsent) {
         const started = await startTwilioCallRecording({ callSid: sid, recordingStatusCallbackUrl: recording });
         await db.execute(sql`UPDATE callcommand_calls SET recording_status=${started.ok ? 'pending' : 'failed'},recording_sid=${started.recordingSid ?? null},error_code=${started.ok ? null : 'RECORDING_PROVIDER_UNAVAILABLE'},updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
         recordingUnavailable = !started.ok;
@@ -1232,9 +1325,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
         return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
       }
-      const open = isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone));
-      const twiml = open
-        ? buildIncomingTwiml({ greeting:`${channel.greeting}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:Boolean(channel.recording_enabled&&channel.require_recording_consent),consentAction:consent,gatherAction:gather,behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
+      const twiml = open||consentBehavior!==null
+        ? buildIncomingTwiml({ greeting:`${channel.greeting}${!open?' We are currently closed.':''}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:consentBehavior!==null,consentAction:consent,gatherAction:gather,behavior:consentBehavior??String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
         : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
       return sendTwiml(reply,twiml);
   }
@@ -1254,8 +1346,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const result=await answerSecurityConfirmation(securityCall(call),attempt,value.Digits);if(!result)return sendTwiml(reply,unavailable);
       if(result.state.outcome==='pending')return sendTwiml(reply,buildSecurityConfirmationTwiml(callId,result.state.attempt));
       const realtimeEligible=channel.commercial_realtime_ready===true&&isRealtimeCallEligible(channel);
-      const needsConsent=realtimeEligible?realtimeConsentRequired(channel):Boolean(channel.recording_enabled&&channel.require_recording_consent);
-      const needsRecording=realtimeEligible?realtimeRecordingEnabled(channel):channel.recording_enabled===true;
+      const needsConsent=realtimeEligible?realtimeConsentRequired(channel):legacyRecordingConsentRequired(channel);
+      const needsRecording=realtimeEligible?realtimeRecordingEnabled(channel):legacyRecordingPermitted(channel);
       if(!result.firstTerminal&&needsRecording&&!needsConsent&&!call.recording_sid)return sendTwiml(reply,unavailable);
       // The result contains only an opaque binding; raw keypad input is never forwarded or persisted.
       return continueGeneralInbound(reply,channel,call,sid,!result.firstTerminal);
@@ -1274,10 +1366,10 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const realtimeEligible = channel.commercial_realtime_ready === true && isRealtimeCallEligible(channel);
       const requiresConsent = realtimeEligible
         ? realtimeConsentRequired(channel)
-        : Boolean(channel.recording_enabled && channel.require_recording_consent);
+        : legacyRecordingConsentRequired(channel);
       const recordingEnabledForCall = realtimeEligible
         ? realtimeRecordingEnabled(channel)
-        : channel.recording_enabled === true;
+        : legacyRecordingPermitted(channel);
       const created = await db.transaction(async tx => {
         const inserted = await tx.execute(sql`
           INSERT INTO callcommand_calls(
@@ -1312,6 +1404,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return { call, duplicate: replay.duplicate };
       });
       const call = created.call;
+      if(created.duplicate&&call.status==='blocked'&&call.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line requires a configuration review. Please try again later.</Say><Hangup/></Response>');
       if (created.duplicate && call.status === 'blocked' && String(call.error_code ?? '').startsWith('CAPACITY_')) {
         const settings = await db.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${channel.tenant_id}`);
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String((settings.rows[0] as Row | undefined)?.overflow_policy ?? 'refuse'));
@@ -1327,16 +1421,18 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String(admission.overflowPolicy ?? 'refuse'));
         const sessionState = overflow.policy === 'voicemail' ? 'voicemail' : overflow.policy === 'forward' ? 'transferring' : overflow.policy === 'queue' ? 'holding' : 'failed';
         await db.execute(sql`
-          UPDATE callcommand_calls SET status='blocked',error_code=${`CAPACITY_${admission.code ?? 'REFUSED'}`},updated_at=NOW()
+          UPDATE callcommand_calls SET status='blocked',error_code=${`CAPACITY_${admission.code ?? 'REFUSED'}`},recording_status=CASE WHEN ${overflow.policy==='voicemail-unavailable'} THEN 'disabled' ELSE recording_status END,updated_at=NOW()
           WHERE tenant_id=${channel.tenant_id} AND id=${call.id}
         `);
         await db.execute(sql`
-          UPDATE callcommand_live_sessions SET state=${sessionState},updated_at=NOW(),ended_at=${overflow.policy === 'refuse' ? new Date() : null}
+          UPDATE callcommand_live_sessions SET state=${sessionState},updated_at=NOW(),ended_at=${overflow.policy === 'refuse'||overflow.policy==='voicemail-unavailable' ? new Date() : null}
           WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL
         `);
         return sendTwiml(reply, overflow.twiml);
       }
       const security = await beginSecurityConfirmation(securityCall(call));
+      if(security&&'requiresConfigurationReview' in security)
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line requires a configuration review. Please try again later.</Say><Hangup/></Response>');
       if(security?.outcome==='pending')return sendTwiml(reply,buildSecurityConfirmationTwiml(String(call.id),security.attempt));
       return continueGeneralInbound(reply,channel,call,sid,created.duplicate);
     } catch (error) {
@@ -1398,6 +1494,15 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       }
       const activeLease = await db.execute(sql`SELECT id FROM callcommand_lane_leases WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND status='active' AND expires_at>NOW() LIMIT 1`);
       if (!activeLease.rows[0]) throw new CallCommandPhase35Error('Call capacity is no longer active','CALLCOMMAND_LANE_NOT_ACTIVE',409);
+      if(channel.product_mode!=='msp'&&channel.routing_mode!=='msp'&&value.Digits==='1'&&
+        !isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone))&&channel.after_hours_behavior!=='ai_intake'){
+        // A consent response cannot authorize a different route after schedule
+        // transition. End safely rather than recording or redialing unexpectedly.
+        await db.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',status='blocked',error_code='CALLCOMMAND_CLOSED_HOURS_ROUTE_CHANGED',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'closed_hours_route_changed'});
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Business hours have changed. Please call again to use the current routing options.</Say><Hangup/></Response>');
+      }
       const eventId = `${sid}:consent:${value.Digits || (String((request.query as Row)?.timeout)==='1' ? 'timeout' : 'none')}`; const replay = await recordIngestion({ tenantId:String(call.tenant_id),source:'twilio',eventId,payloadHash:providerPayloadHash(value),callId:String(call.id) });
       const gather = `/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${encodeURIComponent(String(call.id))}`; const recording = `/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${encodeURIComponent(String(call.id))}`;
       if (value.Digits === '1') {
@@ -1426,7 +1531,11 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           await db.execute(sql`UPDATE callcommand_calls SET status='failed',realtime_status='failed',error_code='MSP_REALTIME_UNAVAILABLE',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND id=${call.id}`);
           return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Automated intake is unavailable. Please contact your support provider directly.</Say><Hangup/></Response>');
         }
-        const recordingEnabled = realtimeRecordingEnabled(channel);
+        // The MSP branch above exits independently. Preserve the existing
+        // authorized Realtime policy; strict legacy permission applies only to
+        // the legacy route.
+        const recordingEnabled = channel.commercial_realtime_ready===true&&isRealtimeCallEligible(channel)
+          ? realtimeRecordingEnabled(channel) : legacyRecordingPermitted(channel);
         let recordingReady = !recordingEnabled || ['pending','ready'].includes(String(call.recording_status));
         if (!replay.duplicate && recordingEnabled) {
           const started = await startTwilioCallRecording({ callSid:sid,recordingStatusCallbackUrl:recording });
@@ -1537,12 +1646,22 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const processingOwner = randomUUID();
     try {
       const value = await signedTwilio(request); const sid = parseTwilioCallSid(value.CallSid); const call = await loadProviderCall(sid,String((request.query as Row)?.call_id ?? '')); if (!call) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
-      callForFailure = call;
-      if (call.recording_status === 'disabled') throw new CallCommandPhase35Error('Recording was not consented','CALLCOMMAND_RECORDING_NOT_CONSENTED',409);
+      if (['disabled','deleted'].includes(String(call.recording_status))) throw new CallCommandPhase35Error('Recording was not consented','CALLCOMMAND_RECORDING_NOT_CONSENTED',409);
       const recordingSid = String(value.RecordingSid ?? ''); if (!/^RE[A-Za-z0-9]{20,62}$/.test(recordingSid)) throw new CallCommandPhase35Error('Recording identifier is invalid');
       recordingEventId = `${sid}:recording:${recordingSid}`;
       const claim = await db.transaction(async tx => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-recording:${call.id}:${recordingSid}`},0))`);
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-recording:${call.id}`},0))`);
+        const saved=(await tx.execute(sql`SELECT c.recording_sid,c.recording_status,c.consent_id,c.profile_id,c.channel_id,ch.recording_enabled,ch.require_recording_consent,p.recording_policy,p.transcription_policy,ch.product_mode,ch.routing_mode
+          FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+          JOIN callcommand_profiles p ON p.tenant_id=c.tenant_id AND p.id=c.profile_id AND p.deleted_at IS NULL
+          WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.id} AND ch.profile_id=c.profile_id AND ch.deleted_at IS NULL LIMIT 1 FOR UPDATE OF c`)).rows[0] as Row|undefined;
+        if(!saved||['disabled','deleted'].includes(String(saved.recording_status))||!legacyRecordingPermitted(saved)||legacyRecordingConsentRequired(saved)&&!saved.consent_id||saved.transcription_policy==='disabled')
+          throw new CallCommandPhase35Error('Recording was not authorized','CALLCOMMAND_RECORDING_NOT_CONSENTED',409);
+        if(saved.recording_sid!==recordingSid){
+          const issued=!saved.recording_sid&&(await tx.execute(sql`SELECT 1 FROM callcommand_ingestion_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND source='twilio' AND provider_event_id=${`${sid}:voicemail-authorized`} AND status='processed' LIMIT 1`)).rows[0];
+          if(!issued||!legacyVoicemailPermitted(saved,saved))throw new CallCommandPhase35Error('Recording was not authorized','CALLCOMMAND_RECORDING_NOT_CONSENTED',409);
+          await tx.execute(sql`UPDATE callcommand_calls SET recording_sid=${recordingSid},updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+        }
         const receipt = await recordIngestion({tenantId:String(call.tenant_id),source:'twilio',eventId:recordingEventId!,payloadHash:providerPayloadHash(value),callId:String(call.id),status:'processing'},tx);
         if (receipt.duplicate && receipt.event.status === 'processed') return false;
         if (receipt.duplicate && receipt.event.status === 'processing' && receipt.event.processing_lease_expires_at
@@ -1553,6 +1672,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return true;
       });
       if (!claim) {callForFailure=null;return {ok:true,duplicate:true};}
+      callForFailure=call;
       // Post-call recording processing is authorized by the signed provider
       // callback and consent. An ended call no longer holds voice capacity.
       const content = await fetchTwilioRecording(recordingSid); if (!content) throw Object.assign(new Error('Twilio recording download was unavailable'),{code:'CALLCOMMAND_RECORDING_PROVIDER_UNAVAILABLE'});
@@ -1586,7 +1706,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const targetPhone = /^tel:\+[1-9][0-9]{7,14}$/.test(value.ReferTransferTarget ?? '')
         ? value.ReferTransferTarget.slice(4) : null;
       const pending = await db.execute(sql`
-        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone FROM callcommand_transfer_logs log
+        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone,channel.product_mode,channel.routing_mode FROM callcommand_transfer_logs log
         JOIN callcommand_transfer_targets target ON target.tenant_id=log.tenant_id AND target.id=log.target_id
           AND target.kind='external' AND target.status='active' AND target.verified_at IS NOT NULL AND target.deleted_at IS NULL
         JOIN callcommand_channels channel ON channel.tenant_id=log.tenant_id AND channel.id=${call.channel_id}
@@ -1599,13 +1719,29 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       `);
       const transfer = pending.rows[0] as Row | undefined;
       if (!transfer) throw new CallCommandPhase35Error('Transfer is not authorized','TARGET_NOT_SERVER_VERIFIED',403);
-      await db.transaction(async tx => {
+      const closedGeneral=transfer.product_mode==='general'&&transfer.routing_mode!=='msp'&&!isWithinBusinessHours(transfer.target_business_hours,new Date(),String(transfer.timezone));
+      const closedNow=await db.transaction(async tx => {
         const receipt = await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_refer',
           eventId:`${sid}:refer:${transfer.id}`,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
         if (!receipt.duplicate) await tx.execute(sql`
-          UPDATE callcommand_transfer_logs SET status='dialing' WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
+          UPDATE callcommand_transfer_logs SET status=${closedGeneral?'failed':'dialing'},completed_at=CASE WHEN ${closedGeneral} THEN NOW() ELSE completed_at END WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
         `);
+        if(closedGeneral&&!receipt.duplicate){
+          await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+            VALUES (${call.tenant_id},${call.id},'provider.twilio.transfer_schedule_closed',${JSON.stringify({carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'outside_schedule'})}::jsonb)`);
+          await tx.execute(sql`UPDATE callcommand_calls SET status='completed',disposition='follow_up_required',realtime_status='completed',
+            completed_at=COALESCE(completed_at,NOW()),ended_at=COALESCE(ended_at,NOW()),updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND id=${call.id}`);
+          await tx.execute(sql`UPDATE callcommand_live_sessions SET state='completed',ended_at=COALESCE(ended_at,NOW()),sequence=sequence+1,updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        }
+        return closedGeneral&&!receipt.duplicate;
       });
+      if(closedNow){
+        closeCallCommandRealtimeSideband(String(call.id));
+        await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'realtime_transfer_finished'});
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The requested team is outside its scheduled hours. Please call during business hours.</Say><Hangup/></Response>');
+      }
       const firstContact=await db.execute(sql`SELECT GREATEST(0,FLOOR(EXTRACT(EPOCH FROM event.created_at+INTERVAL '5 minutes'-NOW())))::integer AS remaining_seconds
         FROM callcommand_msp_call_contexts context JOIN callcommand_msp_call_events event
           ON event.tenant_id=context.tenant_id AND event.call_context_id=context.id AND event.event_type='unverified.voice.admitted'

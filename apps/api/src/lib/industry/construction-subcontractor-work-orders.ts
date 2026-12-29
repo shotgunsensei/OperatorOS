@@ -175,10 +175,11 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
   });
 }
 export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision){
+ return db.transaction(async tx=>{await lock(tx,s);return acknowledgeOrderLocked(tx,s,id,c);});
+}
+async function acknowledgeOrderLocked(tx:Tx,s:Scope,id:string,c:Decision){
   if(c.decision==='clarification_requested'&&!c.note)throw blocked('Explain what needs clarification.');
   if(c.decision==='unable_to_accept'&&!c.note)throw blocked('Explain why you are unable to accept these directions.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
     const row=await rowFor(tx,s,id);
     if(row.status==='withdrawn')throw missing();
     const [assignment]=await eligible(tx,s,String(row.data.dispatchId),s.actorId);
@@ -203,7 +204,73 @@ export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision
     if(!saved)throw blocked('This edition changed. Reload before responding.');
     await audit(tx,s,saved,c.decision);
     return {workOrder:view(saved,s,new Set([assignment.id])),replayed:false};
-  });
+}
+
+export async function listMySubcontractorWork(tenantId:string,actorId:string){
+ const root={tenantId,actorId,projectId:'',manager:false};
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const rows=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT o.id,p.id AS "projectId",p.title AS "projectTitle" FROM module_workflow_items o
+   JOIN module_workflow_items p ON p.id::text=o.data->>'projectId' AND p.tenant_id=o.tenant_id AND p.module_slug=o.module_slug
+     AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE o.tenant_id=${tenantId} AND o.module_slug=${slug} AND o.item_type=${workOrder} AND o.deleted_at IS NULL
+     AND o.status IN ('issued','acknowledged','clarification_requested','unable_to_accept') AND o.data->>'assigneeId'=${actorId}
+   ORDER BY (o.status='issued') DESC,o.data->>'due',o.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const r of rows.rows.slice(0,100)){
+   const s={...root,projectId:r.projectId};
+   try{
+    const row=await rowFor(tx,s,r.id);
+    const [assignment]=await eligible(tx,s,String(row.data.dispatchId),actorId);
+    if(!assignment||row.data.assigneeId!==actorId||!active(row.status)){unverified++;continue;}
+    const exact=view(row,s,new Set([assignment.id]));
+    work.push({id:row.id,projectId:s.projectId,projectTitle:r.projectTitle,title:row.title,status:row.status,version:row.version,canRespond:exact.canRespond,
+     edition:row.data.edition,editionSha256:row.data.editionSha256,trade:row.data.trade,workRole:row.data.workRole,workArea:row.data.workArea,
+     scope:row.data.scope,due:row.data.due,clarificationAnswer:row.data.clarificationAnswer??null,responseNote:row.data.responseNote??null});
+   }catch(e){if(!(e instanceof WorkOrderError))throw e;unverified++;}
+  }
+  return {work,truncated:rows.rows.length>100,unverified};
+ });
+}
+const workerResponseBatch='construction_work_order_worker_response_batch_v1';
+type WorkResponseBatch={requestId:string;items:{projectId:string;id:string;editionSha256:string;command:Decision}[]};
+export async function respondToWorkOrderBatch(tenantId:string,actorId:string,input:WorkResponseBatch){
+ const root={tenantId,actorId,projectId:'',manager:false};
+ if(input.items.length<1||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
+  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose one to ten distinct current issued directions.');
+ const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);const inputSha256=digest(input);
+  const prior=await tx.select().from(items).where(and(scoped(root),eq(items.itemType,workerResponseBatch),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  // Recover only while all original directions remain in the actual worker's current authorized scope.
+  for(const r of input.items){
+   const s={...root,projectId:r.projectId},row=await rowFor(tx,s,r.id);
+   const [assignment]=await eligible(tx,s,String(row.data.dispatchId),actorId);
+   if(!assignment||row.data.assigneeId!==actorId||!active(row.status)||row.data.editionSha256!==r.editionSha256||row.data.editionSha256!==editionBinding(row.title,row.data))throw missing();
+  }
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256)throw blocked('The exact original response batch could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.requestId!==input.requestId||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.items.length)throw blocked('The exact original response batch could not be verified.');
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const saved=[];
+  for(const r of input.items){
+   const s={...root,projectId:r.projectId};
+   const result=await acknowledgeOrderLocked(tx,s,r.id,r.command),w=result.workOrder;
+   if(result.replayed||w.status!==r.command.decision||w.version!==r.command.expectedVersion+1||w.data.editionSha256!==r.editionSha256||
+    w.data.respondedBy!==actorId||w.data.responseNote!==r.command.note||typeof w.data.receiptId!=='string')throw blocked('One original direction changed or already has a recorded response.');
+   saved.push({projectId:r.projectId,id:r.id,editionSha256:r.editionSha256,requestId:r.command.requestId,version:w.version,status:w.status,note:r.command.note,responseReceiptId:w.data.receiptId});
+  }
+  const receipt={requestId:input.requestId,inputSha256,items:saved},payload=JSON.stringify(receipt);
+  const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:workerResponseBatch,title:'Internal worker response batch',status:'recorded',createdByUserId:actorId,
+   data:{requestId:input.requestId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  if(!row)throw blocked('The exact worker response batch receipt was not recorded.');
+  return {receipt:{...receipt,id:row.id},replayed:false};
+ });
 }
 
 const withdrawalType='construction_work_order_withdrawal_v1';
@@ -270,4 +337,104 @@ export async function withdrawSubcontractorOrder(s:Scope,id:string,c:Withdrawal)
     await audit(tx,s,next,'withdrawn');
     return {receipt:withdrawalView(s,receipt,next),replayed:false};
   });
+}
+
+const workCompletion='construction_work_order_scope_completion_v1';
+type CompletionBasis={orderId:string;orderVersion:number;editionSha256:string;ackReceiptId:string;dispatchId:string;dispatchVersion:number;milestoneId:string;milestoneVersion:number;assigneeId:string;startsAt:string;endsAt:string};
+type CompletionCommand={requestId:string;expectedBasisSha256:string;previousReceiptId:string|null}&({action:'report';workOn:string;reference:string;summary:string}|{action:'verify'|'return';note:string});
+type CompletionFact={projectId:string;actorId:string;requestId:string;commandSha256:string;basis:CompletionBasis;basisSha256:string;previousReceiptId:string|null;action:'report'|'verify'|'return';workOn?:string;reference?:string;summary?:string;note?:string};
+const completionScope=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,workCompletion),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'orderId'=${id}`);
+function completionView(row:Row){
+ const {payload,sha256}=row.data;if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)throw blocked('The retained scope completion receipt could not be verified.');
+ const f=JSON.parse(payload) as CompletionFact;
+ if(f.projectId!==row.data.projectId||f.basis?.orderId!==row.data.orderId||f.actorId!==row.createdByUserId||f.action!==row.status||digest(f.basis)!==f.basisSha256||
+  !['report','verify','return'].includes(f.action)||(f.action==='report'?f.actorId!==f.basis.assigneeId: f.actorId===f.basis.assigneeId))throw blocked('The retained scope completion receipt could not be verified.');
+ return {id:row.id,recordedAt:row.createdAt.toISOString(),...f};
+}
+async function completionHistory(tx:Tx,s:Scope,id:string){
+ const rows=await tx.select().from(items).where(completionScope(s,id)).orderBy(items.createdAt,items.id).limit(31);
+ if(rows.length>30)throw blocked('The scope completion history limit was reached.');
+ const all=rows.map(completionView),ordered:typeof all=[];
+ while(ordered.length<all.length){
+  const next=all.filter(r=>r.previousReceiptId===(ordered.at(-1)?.id??null));
+  if(next.length!==1||ordered.some(r=>r.id===next[0].id))throw blocked('The retained completion sequence could not be verified.');ordered.push(next[0]);
+ }
+ return ordered;
+}
+async function completionBasis(tx:Tx,s:Scope,row:Row):Promise<CompletionBasis|null>{
+ if(row.status!=='acknowledged'||row.data.response!=='acknowledged'||row.data.editionSha256!==editionBinding(row.title,row.data)||typeof row.data.receiptId!=='string'||typeof row.data.assigneeId!=='string')return null;
+ const [ack]=await tx.select().from(items).where(and(receipts(s),eq(items.id,row.data.receiptId),eq(items.status,'recorded'),sql`${items.data}->>'workOrderId'=${row.id}`)).limit(1);
+ if(!ack||ack.createdByUserId!==row.data.assigneeId||ack.data.respondedBy!==row.data.assigneeId||ack.data.orderVersion!==row.version-1||ack.data.editionSha256!==row.data.editionSha256||ack.data.dispatchId!==row.data.dispatchId||ack.data.decision!=='acknowledged')return null;
+ const [dispatch]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,'construction_crew_dispatch_v1'),eq(items.status,'acknowledged'),sql`${items.id}::text=${String(row.data.dispatchId)}`,sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!dispatch||dispatch.data.assigneeId!==row.data.assigneeId||typeof dispatch.data.milestoneId!=='string'||typeof dispatch.data.startsAt!=='string'||typeof dispatch.data.endsAt!=='string'||!Number.isFinite(Date.parse(dispatch.data.startsAt))||!Number.isFinite(Date.parse(dispatch.data.endsAt)))return null;
+ const [milestone]=await tx.select().from(items).where(and(scoped(s),eq(items.id,dispatch.data.milestoneId),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.status,'in_progress'),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!milestone)return null;
+ const access=await resolveTenantModuleAccess(row.data.assigneeId,s.tenantId,slug);
+ const membership=(await tx.execute<{present:number}>(sql`SELECT 1 AS present FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${s.tenantId} AND m.user_id=${row.data.assigneeId} AND m.role<>'viewer' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`)).rows;
+ if(membership.length!==1||!access.hasAccess||!['user','manager'].includes(access.accessLevel))return null;
+ return {orderId:row.id,orderVersion:row.version,editionSha256:String(row.data.editionSha256),ackReceiptId:ack.id,dispatchId:dispatch.id,dispatchVersion:dispatch.version,milestoneId:milestone.id,milestoneVersion:milestone.version,assigneeId:row.data.assigneeId,startsAt:dispatch.data.startsAt,endsAt:dispatch.data.endsAt};
+}
+async function workCompletionState(tx:Tx,s:Scope,id:string){
+ const order=await rowFor(tx,s,id);
+ if(!s.manager&& (order.data.assigneeId!==s.actorId||order.status!=='acknowledged'||!(await eligible(tx,s,String(order.data.dispatchId),s.actorId)).length))throw missing();
+ const basis=await completionBasis(tx,s,order),history=await completionHistory(tx,s,id),head=history.at(-1),sha=basis?digest(basis):null;
+ const canReport=!!basis&&basis.assigneeId===s.actorId&&Date.parse(basis.endsAt)>=Date.now()&&(!head||head.action==='return'||head.action==='report'&&head.basisSha256!==sha);
+ const canReview=!!basis&&s.manager&&basis.assigneeId!==s.actorId&&head?.action==='report'&&head.basisSha256===sha;
+ return {orderId:id,basis,basisSha256:sha,history,canReport,canReview,current:!!basis&&(!head||head.basisSha256===sha)};
+}
+export function readWorkOrderCompletion(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return workCompletionState(tx,s,id);});}
+export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const state=await workCompletionState(tx,s,id),basis=state.basis;
+ if(!basis||state.basisSha256!==c.expectedBasisSha256)throw blocked('The current acknowledged work order, dispatch or in-progress milestone changed. Reload before reviewing.');
+ const input=digest(c),prior=state.history.find(r=>r.requestId===c.requestId);
+ if(prior){if(prior.actorId!==s.actorId||prior.commandSha256!==input)throw blocked('That scope completion request already recorded different evidence.');return {receipt:prior,replayed:true};}
+ const head=state.history.at(-1);if((head?.id??null)!==c.previousReceiptId||state.history.length>=30)throw blocked('The current completion receipt changed.');
+ if(c.action==='report'){
+  if(!state.canReport)throw new WorkOrderError(403,'Only the current assigned worker can report actual completed scope.');
+  const day=new Date().toISOString().slice(0,10);
+  if(c.workOn<basis.startsAt.slice(0,10)||c.workOn>basis.endsAt.slice(0,10)||c.workOn>day||Date.now()<Date.parse(basis.startsAt))throw blocked('Record an actual work date inside the current assigned window, not a future report.');
+  const lastReport=state.history.filter(r=>r.action==='report').at(-1);
+  if(lastReport&&lastReport.reference===c.reference&&lastReport.summary===c.summary&&lastReport.workOn===c.workOn)throw blocked('Provide corrected scope or proof evidence after a return.');
+ }else if(!state.canReview){throw new WorkOrderError(s.manager?409:403,'A different current manager reviews the exact submitted scope and evidence.');}
+ const fact:CompletionFact={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,commandSha256:input,basis,basisSha256:c.expectedBasisSha256,previousReceiptId:c.previousReceiptId,action:c.action,
+  ...(c.action==='report'?{workOn:c.workOn,reference:c.reference,summary:c.summary}:{note:c.note})};
+ const payload=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:workCompletion,title:'Private assigned work scope completion',status:c.action,createdByUserId:s.actorId,
+  data:{projectId:s.projectId,orderId:id,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:workCompletion,entityId:saved.id,action:'permit_work_order_scope_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
+ return {receipt:completionView(saved),replayed:false};
+});}
+
+// Existing manager scope, exact currently reviewable submitted work only.
+export async function listSubcontractorCompletionReviews(tenantId:string,actorId:string){
+ const root={tenantId,actorId,projectId:'',manager:true};
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const candidates=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+   SELECT o.id,p.id AS "projectId",p.title AS "projectTitle"
+   FROM module_workflow_items o
+   JOIN module_workflow_items p ON p.id::text=o.data->>'projectId' AND p.tenant_id=o.tenant_id AND p.module_slug=o.module_slug
+     AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   WHERE o.tenant_id=${tenantId} AND o.module_slug=${slug} AND o.item_type=${workOrder} AND o.deleted_at IS NULL
+     AND o.status='acknowledged' AND o.data->>'assigneeId'<>${actorId}
+     AND EXISTS (SELECT 1 FROM module_workflow_items c WHERE c.tenant_id=o.tenant_id AND c.module_slug=o.module_slug
+       AND c.item_type=${workCompletion} AND c.deleted_at IS NULL AND c.data->>'orderId'=o.id::text
+       AND c.data->>'projectId'=p.id::text AND c.status='report'
+       AND NOT EXISTS (SELECT 1 FROM module_workflow_items n WHERE n.tenant_id=c.tenant_id AND n.module_slug=c.module_slug
+          AND n.item_type=${workCompletion} AND n.deleted_at IS NULL AND n.data->>'orderId'=o.id::text
+          AND n.data->>'projectId'=p.id::text AND n.created_at>c.created_at))
+   ORDER BY o.data->>'due',o.id LIMIT 101`);
+  const work=[];let withheld=0;
+  for(const candidate of candidates.rows.slice(0,100)){
+   const s={...root,projectId:candidate.projectId};
+   try{
+    const state=await workCompletionState(tx,s,candidate.id),head=state.history.at(-1);
+    if(!state.canReview||!state.basis||head?.action!=='report'){withheld++;continue;}
+    const row=await rowFor(tx,s,candidate.id);
+    work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,id:row.id,title:row.title,version:row.version,
+     editionSha256:state.basis.editionSha256,due:row.data.due,assigneeName:row.data.assigneeName,trade:row.data.trade,workArea:row.data.workArea,
+     workOn:head.workOn,reportedAt:head.recordedAt,receiptId:head.id});
+   }catch(e){if(!(e instanceof WorkOrderError))throw e;withheld++;}
+  }
+  return {work,truncated:candidates.rows.length>100,withheld};
+ });
 }

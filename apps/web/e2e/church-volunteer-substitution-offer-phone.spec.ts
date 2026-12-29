@@ -10,7 +10,7 @@ const operations='/api/modules/church-ops/industry-operations',self=operations+'
 const phone={width:390,height:844};
 // Response recovery persists only canonical request/coverage UUIDs, as the signed API requires.
 const coverageId='5e445e59-a617-4a6b-9d6a-95affe6708ec';
-type Actor='manager'|'candidate'|'other';
+type Actor='manager'|'candidate'|'other'|'original';
 type Offer={id:string;version:number;status:'offered'|'available'};
 type MutableRecord={id:string;version:number;kind:string;status:string;title:string;tenantId:string;updatedAt:string;data:Record<string,unknown>};
 
@@ -33,6 +33,7 @@ test('Phone manager retains the original until ratification, and only the exact 
     coverage,
   ];
   let offer:Offer|null=null,created=0,applied=0,blocked=false;
+  let replacementRequest:{id:string;version:number;status:string;coverageId:string;coverageVersion:number}|null=null;
   const writes:Array<{actor:Actor;url:string;body:Record<string,unknown>}>=[];
   const unexpected:string[]=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -64,19 +65,29 @@ test('Phone manager retains the original until ratification, and only the exact 
         return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
       if(!url.pathname.startsWith(self)){unexpected.push(req.url());return route.abort();}
       expect(req.headers()['x-tenant-id']).toBe(tenant);
+      if(method==='GET'&&url.pathname===self+'/calendar-subscription')return route.fulfill({status:404,json:{error:'Private calendar pilot unavailable.'}});
       if(method==='GET'&&url.pathname===self){
-        return route.fulfill({json:{assignments:actor==='candidate'&&applied?[
+        return route.fulfill({json:{assignments:(actor==='candidate'&&applied||actor==='original'&&!applied)?[
           {coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:1,
             role,service:serviceName,date:when,time,location:'Fixture Hall',status:coverage.status},
         ]:[]}});
       }
       if(method==='GET'&&url.pathname===api+'/manage/'+coverageId&&actor==='manager')
-        return route.fulfill({json:{offer:offer?{...offer,candidate:newName}:null}});
+        return route.fulfill({json:{offer:offer?{...offer,candidate:newName}:null,request:replacementRequest?.status==='requested'?replacementRequest:null}});
       if(method==='GET'&&url.pathname===api&&actor!=='manager')
         return route.fulfill({json:{offers:actor==='candidate'&&offer?[{...offer,role,service:serviceName,date:when,time,zone}]:[]}});
+      if(method==='GET'&&url.pathname===api+'/requests/manage'&&actor==='manager')
+        return route.fulfill({json:{requests:replacementRequest?.status==='requested'?[{...replacementRequest,serviceId:'service',serviceVersion:1,role,service:serviceName,date:when,time}]:[]}});
+      if(method==='GET'&&url.pathname===api+'/requests'&&actor==='original')
+        return route.fulfill({json:{requests:replacementRequest?[replacementRequest]:[]}});
       if(method==='POST'){
         const body=req.postDataJSON() as Record<string,unknown>;
         writes.push({actor,url:url.pathname,body});
+        if(url.pathname===api+'/request'&&actor==='original'){
+          expect(body).toEqual({coverageId,coverageVersion:1,serviceVersion:1});
+          replacementRequest={id:'fixture-request',version:1,status:'requested',coverageId,coverageVersion:1};
+          return route.fulfill({json:{request:replacementRequest}});
+        }
         if(url.pathname===self+'/respond'&&actor==='candidate'&&applied){
           expect(coverage.status).toBe('assigned');
           expect(coverage.data.volunteerId).toBe('replacement');
@@ -106,6 +117,7 @@ test('Phone manager retains the original until ratification, and only the exact 
           expect(offer.status).toBe('available');expect(coverage.data.volunteerId).toBe('original');
           if(blocked)return route.fulfill({status:409,json:{error:'The replacement is not eligible for this exact future service.'}});
           applied++;
+          if(replacementRequest)replacementRequest={...replacementRequest,status:'fulfilled',version:2};
           offer=null;
           coverage.status='assigned';coverage.version++;
           coverage.data={...coverage.data,assignment:newName,volunteerId:'replacement'};
@@ -119,7 +131,7 @@ test('Phone manager retains the original until ratification, and only the exact 
     await p.addScriptTag({content:code!.text});
   }
 
-  const candidate=await browser.newPage({viewport:phone}),other=await browser.newPage({viewport:phone});
+  const candidate=await browser.newPage({viewport:phone}),other=await browser.newPage({viewport:phone}),original=await browser.newPage({viewport:phone});
   try {
     await open(page,'manager');
     const area=page.getByRole('region',{name:'Coverage and handoff',exact:true});
@@ -141,6 +153,17 @@ test('Phone manager retains the original until ratification, and only the exact 
       await expect(approve).toHaveCount(0);
       await expect(oldDuty).toBeVisible();
     }
+    await open(original,'original');
+    await original.getByRole('button',{name:'Load my assignments',exact:true}).click();
+    await original.getByText('Request a replacement without releasing my duty',{exact:true}).click();
+    await original.getByRole('button',{name:'Load my replacement request',exact:true}).click();
+    await original.getByRole('button',{name:'Request coordinator replacement',exact:true}).click();
+    await expect(original.getByText('Replacement requested. You are still responsible for this duty.',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Load replacement queue',exact:true}).click();
+    await page.getByRole('button',{name:'Open requested duty',exact:true}).click();
+    await refresh.click();
+    await expect(article.getByRole('region',{name:'Volunteer replacement request'})).toContainText('currently assigned volunteer requested');
+    await expect(oldDuty).toBeVisible();
     await postOffer();
     await open(candidate,'candidate');await open(other,'other');
     for(const p of [candidate,other])await p.getByText('My private substitution offers',{exact:true}).click();
@@ -187,6 +210,9 @@ test('Phone manager retains the original until ratification, and only the exact 
     await approve.click();
     await expect(article.getByText('Awaiting confirmation · '+newName,{exact:true})).toBeVisible();
     expect(applied).toBe(1);
+    await original.getByText('My private substitution offers',{exact:true}).click();
+    await original.getByRole('button',{name:'Load my replacement request history',exact:true}).click();
+    await expect(original.getByRole('list',{name:'Replacement request history'})).toContainText('Coordinator assigned a substitute');
     await other.getByRole('button',{name:'Load my assignments',exact:true}).click();
     await expect(other.getByText('No current assignments were found for this account.',{exact:true})).toBeVisible();
     await expect(other.getByRole('button',{name:'Review acceptance',exact:true})).toHaveCount(0);
@@ -202,12 +228,12 @@ test('Phone manager retains the original until ratification, and only the exact 
     await expect(article.getByText('Confirmed · '+newName,{exact:true})).toBeVisible();
     await expect(oldDuty).toHaveCount(0);
     expect(writes.map(event=>event.actor+' '+event.url)).toEqual([
-      'manager '+api+'/offer','candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
+      'original '+api+'/request','manager '+api+'/offer','candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
       'candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
       'manager '+api+'/manage','manager '+api+'/manage','candidate '+self+'/respond',
     ]);
     expect(unexpected).toEqual([]);
   } finally {
-    await Promise.all([candidate.close(),other.close()]);
+    await Promise.all([candidate.close(),other.close(),original.close()]);
   }
 });

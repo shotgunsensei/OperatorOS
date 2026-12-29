@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
 import { activityFeed } from '../schema.js';
+import {registerTorqueShedReminderCompletion} from './torqueshed-reminder-completion-routes.js';
 import {
   requireTenantMember,
   requireTenantModuleAccess,
@@ -208,6 +210,7 @@ function idempotencyKey(request: FastifyRequest): string | null {
 }
 
 export async function registerTorqueShedRoutes(app: FastifyInstance) {
+  registerTorqueShedReminderCompletion(app);
   app.get('/v1/modules/torqueshed/dashboard', { preHandler: readGuards }, async (request) => {
     const scope = sql`tenant_id = ${tenant(request)} AND archived_at IS NULL`;
     const owner = sql`(${canManage(request)} OR owner_user_id = ${user(request)} OR visibility IN ('tenant','public_build'))`;
@@ -487,6 +490,17 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
     },
   );
 
+  app.get('/v1/modules/torqueshed/vehicles/:id/service-records/:serviceId/parts',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    try{const vehicleId=torqueId((request.params as any).id,'id',true)!,serviceId=torqueId((request.params as any).serviceId,'serviceId',true)!;
+      const result=await db.execute(sql`SELECT p.id,p.service_record_id,p.vendor_id,p.name,p.manufacturer,p.part_number,p.quantity,p.unit_cost_minor,p.currency,p.notes
+        FROM torqueshed_service_records s JOIN torqueshed_vehicles v ON v.tenant_id=s.tenant_id AND v.id=s.vehicle_id AND v.archived_at IS NULL
+        LEFT JOIN torqueshed_service_parts p ON p.tenant_id=s.tenant_id AND p.service_record_id=s.id AND p.archived_at IS NULL
+        WHERE s.tenant_id=${tenant(request)} AND s.vehicle_id=${vehicleId} AND s.id=${serviceId} AND s.archived_at IS NULL
+        AND (${canManage(request)} OR v.owner_user_id=${user(request)}) ORDER BY p.created_at,p.id`);
+      if(!result.rows.length)return notFound(reply,'service record');return {vehicleId,serviceId,parts:rows(result).filter(p=>p.id!==null)};
+    }catch(error){if(!handleError(reply,error))throw error;}
+  });
   app.post(
     '/v1/modules/torqueshed/vehicles/:id/service-records',
     { preHandler: writeGuards },
@@ -575,6 +589,30 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
     },
   );
 
+  const correctionKind='private_torqueshed_service_cost_correction_v1';
+  const correctionAmounts=z.object({laborMinutes:z.number().int().min(0).max(1000000).nullable(),laborCostMinor:z.number().int().min(0).max(2147483647).nullable(),partsCostMinor:z.number().int().min(0).max(2147483647).nullable(),otherCostMinor:z.number().int().min(0).max(2147483647).nullable()}).strict();
+  const correctionInput=correctionAmounts.extend({expectedVersion:z.number().int().min(1).max(2147483646),reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{2,79}$/),reason:z.string().trim().min(5).max(500),reviewed:z.literal(true)}).strict();
+  const correctionReceipt=z.object({commandId:z.string().uuid(),vehicleId:z.string().uuid(),serviceId:z.string().uuid(),actorId:z.string().uuid(),input:correctionInput,previous:correctionAmounts,version:z.number().int(),recordedAt:z.string().datetime()}).strict();
+  const correctionPath='/v1/modules/torqueshed/vehicles/:id/service-records/:serviceId/cost-corrections';
+  const correctionScope=(request:FastifyRequest,id:string,serviceId:string)=>sql`tenant_id=${tenant(request)} AND module_slug='torqueshed' AND item_type=${correctionKind} AND deleted_at IS NULL AND data->>'vehicleId'=${id} AND data->>'serviceId'=${serviceId}`;
+  app.get(correctionPath,{preHandler:readGuards,onRequest:async(_r,reply)=>{reply.header('Cache-Control','private, no-store');}},async(request,reply)=>{
+    const p=z.object({id:z.string().uuid(),serviceId:z.string().uuid()}).strict().safeParse(request.params);if(!p.success||!z.object({}).strict().safeParse(request.query).success)return reply.code(400).send({code:'TORQUESHED_COST_INVALID'});const {id,serviceId}=p.data;
+    const service=first(await db.execute(sql`SELECT r.id FROM torqueshed_service_records r JOIN torqueshed_vehicles v ON v.tenant_id=r.tenant_id AND v.id=r.vehicle_id AND v.archived_at IS NULL WHERE r.tenant_id=${tenant(request)} AND r.id=${serviceId} AND r.vehicle_id=${id} AND r.archived_at IS NULL AND v.owner_user_id=${user(request)}`));if(!service)return notFound(reply,'service record');
+    const history=await db.execute<{id:string;actorId:string;version:number;status:string;data:unknown}>(sql`SELECT id,created_by_user_id AS "actorId",version,status,data FROM module_workflow_items WHERE ${correctionScope(request,id,serviceId)} ORDER BY created_at DESC,id DESC LIMIT 25`);
+    const corrections=history.rows.map(row=>{const r=correctionReceipt.parse(row.data);if(row.id!==r.commandId||row.actorId!==r.actorId||row.version!==1||row.status!=='recorded'||r.vehicleId!==id||r.serviceId!==serviceId||r.version!==r.input.expectedVersion+1)throw Error('Invalid cost correction history');return r;});return {vehicleId:id,serviceId,corrections};
+  });
+  app.put(correctionPath+'/:commandId',{preHandler:writeGuards,bodyLimit:4096,onRequest:async(_r,reply)=>{reply.header('Cache-Control','private, no-store');}},async(request,reply)=>{
+    const p=z.object({id:z.string().uuid(),serviceId:z.string().uuid(),commandId:z.string().uuid()}).strict().safeParse(request.params),b=correctionInput.safeParse(request.body);if(!p.success||!b.success||!z.object({}).strict().safeParse(request.query).success)return reply.code(400).send({code:'TORQUESHED_COST_INVALID',error:'Review the actual invoice evidence and corrected recorded amounts.'});const {id,serviceId,commandId}=p.data,input=b.data;
+    try{const result=await db.transaction(async tx=>{
+      const row=first(await tx.execute(sql`SELECT r.* FROM torqueshed_service_records r JOIN torqueshed_vehicles v ON v.tenant_id=r.tenant_id AND v.id=r.vehicle_id AND v.archived_at IS NULL WHERE r.tenant_id=${tenant(request)} AND r.id=${serviceId} AND r.vehicle_id=${id} AND r.archived_at IS NULL AND v.owner_user_id=${user(request)} FOR UPDATE OF r`));if(!row)return {state:'missing' as const};
+      const prior=(await tx.execute<{data:unknown;actorId:string;version:number;status:string}>(sql`SELECT data,created_by_user_id AS "actorId",version,status FROM module_workflow_items WHERE ${correctionScope(request,id,serviceId)} AND id=${commandId}`)).rows[0];
+      if(prior){const r=correctionReceipt.safeParse(prior.data);if(!r.success||prior.actorId!==user(request)||prior.version!==1||prior.status!=='recorded'||r.data.actorId!==user(request)||r.data.vehicleId!==id||r.data.serviceId!==serviceId||r.data.commandId!==commandId||r.data.version!==input.expectedVersion+1||JSON.stringify(r.data.input)!==JSON.stringify(input))return {state:'changed' as const};return {state:'ok' as const,created:false,value:r.data};}
+      if(row.version!==input.expectedVersion||row.status!=='completed'||row.currency!=='USD')return {state:'changed' as const};
+      const previous=correctionAmounts.parse({laborMinutes:row.laborMinutes,laborCostMinor:row.laborCostMinor,partsCostMinor:row.partsCostMinor,otherCostMinor:row.otherCostMinor});if(Object.keys(previous).every(k=>previous[k as keyof typeof previous]===input[k as keyof typeof previous]))return {state:'changed' as const};
+      const updated=first(await tx.execute(sql`UPDATE torqueshed_service_records SET labor_minutes=${input.laborMinutes},labor_cost_minor=${input.laborCostMinor},parts_cost_minor=${input.partsCostMinor},other_cost_minor=${input.otherCostMinor},version=version+1,updated_by_user_id=${user(request)},updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${serviceId} AND version=${input.expectedVersion} RETURNING *`));if(!updated)throw Error('Correction failed');
+      const value=correctionReceipt.parse({commandId,vehicleId:id,serviceId,actorId:user(request),input,previous,version:updated.version,recordedAt:new Date().toISOString()});const saved=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version) VALUES(${commandId},${tenant(request)},${user(request)},'torqueshed',${correctionKind},'Reviewed service invoice correction','recorded',${JSON.stringify(value)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);if(saved.rows.length!==1)throw Error('Correction reference conflict');await audit(tx,request,'service_record_cost_corrected','service_record',serviceId,{vehicleId:id,commandId,previousVersion:input.expectedVersion,version:updated.version});return {state:'ok' as const,created:true,value};
+    });if(result.state==='missing')return notFound(reply,'service record');if(result.state==='changed')return reply.code(409).send({code:'TORQUESHED_VERSION_CONFLICT',error:'Service evidence changed or the correction is not eligible.'});return reply.code(result.created?201:200).send(result.value);}catch{request.log.error('Service cost correction could not be confirmed');return reply.code(503).send({code:'TORQUESHED_COST_RETRY',error:'Retry the original correction reference.'});}
+  });
   app.patch(
     '/v1/modules/torqueshed/service-records/:id',
     { preHandler: writeGuards },
@@ -768,6 +806,30 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
       }
     },
   );
+  app.put('/v1/modules/torqueshed/builds/:id/stage-sequence',{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const id=torqueId((request.params as any).id,'id',true)!;
+      const input=z.object({expectedBuildVersion:z.number().int().positive(),stages:z.array(z.object({id:z.string().min(1).max(128),version:z.number().int().positive()}).strict()).min(2).max(100).refine(v=>new Set(v.map(r=>r.id)).size===v.length)}).strict().safeParse(request.body);
+      if(!input.success)return reply.code(400).send({code:'TORQUESHED_STAGE_SEQUENCE_INVALID',error:'Review each current stage exactly once.'});
+      const result=await db.transaction(async tx=>{
+        const build=first(await tx.execute(sql`SELECT id,version FROM torqueshed_builds WHERE tenant_id=${tenant(request)} AND id=${id} AND owner_user_id=${user(request)} AND archived_at IS NULL FOR UPDATE`));
+        if(!build||build.version!==input.data.expectedBuildVersion)return null;
+        const current=rows(await tx.execute(sql`SELECT * FROM torqueshed_build_stages WHERE tenant_id=${tenant(request)} AND build_id=${id} AND archived_at IS NULL ORDER BY position,id FOR UPDATE`));
+        if(current.length!==input.data.stages.length||input.data.stages.some(r=>!current.some(c=>c.id===r.id&&c.version===r.version)))return null;
+        const ordered=[];
+        for(const [position,pin] of input.data.stages.entries()){
+          const row=current.find(c=>c.id===pin.id)!;
+          if(row.position===position){ordered.push(row);continue;}
+          const changed=first(await tx.execute(sql`UPDATE torqueshed_build_stages SET position=${position},version=version+1,updated_by_user_id=${user(request)},updated_at=NOW() WHERE tenant_id=${tenant(request)} AND build_id=${id} AND id=${pin.id} AND version=${pin.version} RETURNING *`));
+          if(!changed)throw Error('Locked stage sequence changed');ordered.push(changed);
+        }
+        if(ordered.some((c,i)=>c.id!==current[i].id||c.version!==current[i].version))await audit(tx,request,'build_stage_sequence_reviewed','build',id,{prior:current.map(c=>({id:c.id,position:c.position,version:c.version})),next:ordered.map(c=>({id:c.id,position:c.position,version:c.version}))});
+        return {buildId:id,buildVersion:build.version,stages:ordered};
+      });
+      if(!result)return reply.code(409).send({code:'TORQUESHED_VERSION_CONFLICT',error:'Stage set or project changed. Review current project before sequencing.'});
+      return result;
+    }catch(error){if(!handleError(reply,error))throw error;}
+  });
   app.post(
     '/v1/modules/torqueshed/builds/:id/tasks',
     { preHandler: writeGuards },
@@ -985,6 +1047,21 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
     async (request, reply) =>
       archiveOwned(request, reply, 'torqueshed_diagnostic_sessions', 'diagnostic_session'),
   );
+  const observationKind='private_torqueshed_trouble_code_observation_v1';
+  const observationStatus=z.enum(['active','pending','history','cleared']);
+  const observationInput=z.object({expectedVersion:z.number().int().min(1).max(2147483646),observedStatus:observationStatus,notes:z.string().trim().min(3).max(2000),reviewed:z.literal(true)}).strict();
+  const observationReceipt=z.object({commandId:z.string().uuid(),sessionId:z.string().uuid(),actorId:z.string().uuid(),sourceCodeId:z.string().uuid(),code:z.string(),previousStatus:observationStatus,observationId:z.string().uuid(),input:observationInput,recordedAt:z.string().datetime()}).strict();
+  app.put('/v1/modules/torqueshed/diagnostics/:id/trouble-codes/:sourceId/observations/:commandId',{preHandler:writeGuards,bodyLimit:4096,onRequest:async(_r,reply)=>{reply.header('Cache-Control','private, no-store');}},async(request,reply)=>{
+    const params=z.object({id:z.string().uuid(),sourceId:z.string().uuid(),commandId:z.string().uuid()}).strict().safeParse(request.params),parsed=observationInput.safeParse(request.body);if(!params.success||!parsed.success||!z.object({}).strict().safeParse(request.query).success)return reply.code(400).send({code:'TORQUESHED_CODE_INVALID',error:'Review an actual new observation for the exact recorded trouble code.'});const {id,sourceId,commandId}=params.data,input=parsed.data;
+    try{const out=await db.transaction(async tx=>{
+      const session=first(await tx.execute(sql`SELECT id,status FROM torqueshed_diagnostic_sessions WHERE tenant_id=${tenant(request)} AND id=${id} AND archived_at IS NULL AND (${canManage(request)} OR owner_user_id=${user(request)}) FOR UPDATE`));if(!session)return {state:'missing' as const};
+      const original=first(await tx.execute(sql`SELECT id,code,code_status,version FROM torqueshed_diagnostic_trouble_codes WHERE tenant_id=${tenant(request)} AND diagnostic_session_id=${id} AND id=${sourceId} AND archived_at IS NULL FOR SHARE`));if(!original)return {state:'missing' as const};
+      const prior=(await tx.execute<{data:unknown;actorId:string;version:number;status:string}>(sql`SELECT data,created_by_user_id AS "actorId",version,status FROM module_workflow_items WHERE tenant_id=${tenant(request)} AND module_slug='torqueshed' AND item_type=${observationKind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];if(prior){const r=observationReceipt.safeParse(prior.data);if(!r.success||prior.actorId!==user(request)||prior.version!==1||prior.status!=='recorded'||r.data.commandId!==commandId||r.data.sessionId!==id||r.data.sourceCodeId!==sourceId||r.data.actorId!==user(request)||JSON.stringify(r.data.input)!==JSON.stringify(input))return {state:'changed' as const};const observed=first(await tx.execute(sql`SELECT id FROM torqueshed_diagnostic_trouble_codes WHERE tenant_id=${tenant(request)} AND diagnostic_session_id=${id} AND id=${r.data.observationId} AND code=${r.data.code} AND code_status=${input.observedStatus} AND created_by_user_id=${user(request)} AND archived_at IS NULL`));if(!observed)return {state:'changed' as const};return {state:'ok' as const,created:false,value:r.data};}
+      if(['resolved','archived'].includes(session.status)||original.version!==input.expectedVersion)return {state:'changed' as const};
+      const observed=first(await tx.execute(sql`INSERT INTO torqueshed_diagnostic_trouble_codes(tenant_id,diagnostic_session_id,code,description,code_status,freeze_frame,observed_at,created_by_user_id) VALUES(${tenant(request)},${id},${original.code},${input.notes},${input.observedStatus},${JSON.stringify({repeatOfCodeId:sourceId,repeatOfVersion:input.expectedVersion,previousStatus:original.codeStatus})}::jsonb,NOW(),${user(request)}) RETURNING id`));if(!observed)throw Error('Code observation missing');
+      const value=observationReceipt.parse({commandId,sessionId:id,actorId:user(request),sourceCodeId:sourceId,code:original.code,previousStatus:original.codeStatus,observationId:observed.id,input,recordedAt:new Date().toISOString()});const result=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version) VALUES(${commandId},${tenant(request)},${user(request)},'torqueshed',${observationKind},'Actual repeat trouble-code observation','recorded',${JSON.stringify(value)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);if(result.rows.length!==1)throw Error('Observation reference conflict');await audit(tx,request,'trouble_code_created','diagnostic_trouble_code',observed.id,{sessionId:id,code:original.code,sourceCodeId:sourceId,commandId});return {state:'ok' as const,created:true,value};
+    });if(out.state==='missing')return notFound(reply,'diagnostic code');if(out.state==='changed')return reply.code(409).send({code:'TORQUESHED_VERSION_CONFLICT',error:'The source code, diagnostic or exact observation changed.'});return reply.code(out.created?201:200).send(out.value);}catch{request.log.error('Exact trouble-code observation could not be confirmed');return reply.code(503).send({code:'TORQUESHED_OBSERVATION_RETRY',error:'Retry the original observation reference.'});}
+  });
   app.post(
     '/v1/modules/torqueshed/diagnostics/:id/trouble-codes',
     { preHandler: writeGuards },
@@ -1321,9 +1398,11 @@ async function updateBuildChild(
       singleLine: true,
     });
     const status = 'status' in b ? torqueEnum(b.status, 'status', TORQUESHED_TASK_STATUSES) : null;
+    const stageId=table==='torqueshed_build_tasks'&&'stageId' in b?torqueId(b.stageId,'stageId'):null;
+    const costMinor=table==='torqueshed_build_tasks'&&'costMinor' in b?torqueInteger(b.costMinor,'costMinor',0,2_147_483_647):null;
     const query =
       table === 'torqueshed_build_tasks'
-        ? sql`UPDATE torqueshed_build_tasks c SET title=COALESCE(${title},c.title),notes=CASE WHEN ${'notes' in b} THEN ${torqueText(b.notes, 'notes', 5000)} ELSE c.notes END,status=COALESCE(${status},c.status),due_at=CASE WHEN ${'dueAt' in b} THEN ${torqueDate(b.dueAt, 'dueAt')} ELSE c.due_at END,completed_at=CASE WHEN ${status === 'completed'} THEN NOW() WHEN ${status !== null} THEN NULL ELSE c.completed_at END,version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND (${canManage(request)} OR p.owner_user_id=${user(request)}) RETURNING c.*`
+        ? sql`UPDATE torqueshed_build_tasks c SET title=COALESCE(${title},c.title),stage_id=CASE WHEN ${'stageId' in b} THEN ${stageId}::varchar ELSE c.stage_id END,cost_minor=CASE WHEN ${'costMinor' in b} THEN ${costMinor}::integer ELSE c.cost_minor END,notes=CASE WHEN ${'notes' in b} THEN ${torqueText(b.notes, 'notes', 5000)} ELSE c.notes END,status=COALESCE(${status},c.status),due_at=CASE WHEN ${'dueAt' in b} THEN ${torqueDate(b.dueAt, 'dueAt')} ELSE c.due_at END,completed_at=CASE WHEN ${status === 'completed'} THEN NOW() WHEN ${status !== null} THEN NULL ELSE c.completed_at END,version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND p.archived_at IS NULL AND (${canManage(request)} OR p.owner_user_id=${user(request)}) AND (${!('stageId' in b||'costMinor' in b)} OR c.status NOT IN ('completed','canceled')) AND (${!('stageId' in b)} OR ${stageId}::varchar IS NULL OR EXISTS(SELECT 1 FROM torqueshed_build_stages s WHERE s.tenant_id=c.tenant_id AND s.build_id=c.build_id AND s.id=${stageId}::varchar AND s.archived_at IS NULL)) RETURNING c.*`
         : sql`UPDATE torqueshed_build_stages c SET title=COALESCE(${title},c.title),description=CASE WHEN ${'description' in b} THEN ${torqueText(b.description, 'description', 5000)} ELSE c.description END,status=COALESCE(${status},c.status),version=c.version+1,updated_by_user_id=${user(request)},updated_at=NOW() FROM torqueshed_builds p WHERE c.tenant_id=${tenant(request)} AND c.id=${id} AND c.version=${version} AND c.archived_at IS NULL AND p.tenant_id=c.tenant_id AND p.id=c.build_id AND (${canManage(request)} OR p.owner_user_id=${user(request)}) RETURNING c.*`;
     const updated = first(await db.execute(query));
     if (!updated)

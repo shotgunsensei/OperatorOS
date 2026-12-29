@@ -25,6 +25,13 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(path==='pos-reconciliation-phone'&&u.pathname.endsWith('/pos-reconciliation/pos-file-synthetic')){
+    const linked=rows.some(r=>r.kind==='pos_refund_association');return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',sourceId:'pos-file-synthetic',sourceVersion:1,sourceSha256:'e'.repeat(64),writeEnabled:true,digest:'f'.repeat(64),totals:{sourceRows:2,linkedCount:linked?1:0,linkedSalesCents:0,linkedRefundCents:linked?2001:0,unmatchedCount:linked?1:2,excludedCount:0,sourceSalesCents:2001,sourceRefundCents:2001},records:[{row:2,basis:2001,state:'unmatched',linkId:null},{row:3,basis:-2001,state:linked?'linked':'unmatched',linkId:linked?'refund-link-synthetic':null}]}});
+  }
+  if(path==='location-phone'&&u.pathname.endsWith('/location-count-preview')){
+    expect(Object.fromEntries(u.searchParams)).toEqual({bin:'RECV/A1',stage:'received'});
+    return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',bin:'RECV/A1',stage:'received',digest:'a'.repeat(64),rows:rows.filter(r=>r.kind==='stock_item').map(r=>({id:r.id,version:r.version,sku:r.data.sku,title:r.title,status:r.status,binCode:r.data.binCode}))}});
+  }
   if(path==='reviewed-close'&&u.pathname.includes('/industry-operations/period-close-preview/')){
     expect(r.request().method()).toBe('GET');expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     reviewedCloseReads++;const month=u.searchParams.get('month')!;
@@ -269,6 +276,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     return r.fulfill({contentType:'text/csv; charset=utf-8',
       body:'"stock_id","recorded_sale_cents","return_state"\r\n"fixture-source",2001,"full_return_recorded"\r\n'});
   }
+  if(path==='stock-proof-phone'&&u.pathname.endsWith('/industry-operations/stock-report.csv')){
+    const from=u.searchParams.get('from'),through=u.searchParams.get('through'),digest=u.searchParams.get('digest');expect(digest).toBe('a'.repeat(64));return r.fulfill({contentType:'text/csv',headers:{'x-consignment-stock-report-digest':digest!},body:'\"report_sha256\",\"cohort_from_utc\",\"cohort_through_utc\",\"stock_id\"\r\n'+[digest,from,through,'proved-stock'].map(v=>'\"'+v+'\"').join(',')+'\r\n'});
+  }
+  if(path==='stock-proof-phone'&&u.pathname.endsWith('/industry-operations/stock-report')){
+    const from=u.searchParams.get('from')!,through=u.searchParams.get('through')!,asOf=new Date().toISOString(),day=asOf.slice(0,10);return r.fulfill({json:{asOf,range:{start:from,end:through},agingCounts:{'0 to 29 days':0,'30 to 59 days':0,'60 to 89 days':0,'90+ days':0,'Unknown intake date':0},counts:{cohortIntake:1,verifiedSold:1,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:{sold:1,intake:1},proofDigest:'a'.repeat(64),proofTotals:{nativeSales:1,nativeReturns:0,manualSalesOrReturns:0,unresolvedNative:0},lines:[{id:'proved-stock',title:'Proved lamp',sku:'PROOF-A',version:4,stage:'sold',bin:'SHOP/A1',intake:day,ageDays:null,ageBucket:null,inCohort:true,outcome:'Verified sold',evidence:'Exact retained native checkout line and recorded sale cents verified.',saleOn:day,saleCents:1500,checkoutReceiptId:'proved-receipt',tenderReference:null,refundReference:null}]}});
+  }
   if(u.pathname.endsWith('/industry-operations/stock-report')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -289,7 +302,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{})},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{}),...(path==='location-phone'?{consignmentLocationCount:true}:{}),...(path==='pos-reconciliation-phone'?{consignmentPosReconciliation:true}:{}),...(path==='payout-approval-phone'?{consignmentPayoutApproval:true}:{})},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
     if(d.kind==='owned_intake'){
@@ -298,6 +311,18 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const receipt=row('11111111-1111-4111-8111-111111111111','owned_intake','Reviewed shop-owned intake','recorded',{reference:d.data.reference,acquiredOn:d.data.acquiredOn,ownershipBasis:d.data.ownershipBasis,ownership:'shop_owned',receivedOn:d.data.acquiredOn,requestedRows:d.data.rows,itemCount:1,receiptRows:JSON.stringify(lines.map((l:object)=>({id:'22222222-2222-4222-8222-222222222222',...l})))});
       rows.push(receipt,row('22222222-2222-4222-8222-222222222222','owned_stock_item','Shop lamp','received',{ownership:'shop_owned',ownedIntakeId:receipt.id,sku:'OWN-LAMP',condition:'good',binCode:'RECV/A1',askingPriceCents:2500,acquisitionCostCents:900}));
       return r.fulfill({status:201,json:receipt});
+    }
+    if(d.kind==='pos_refund_association'){
+      expect(d.data).toMatchObject({sourceId:'pos-file-synthetic',rowNumber:3,returnId:'return-synthetic',sourceSku:'POS-RET',refundReference:'POS-REFUND',originalReference:'POS-SALE',reviewed:true});const link=row('refund-link-synthetic','pos_refund_association','Native refund association','recorded',{...d.data,basisCents:-2001});rows.push(link);return r.fulfill({status:201,json:link});
+    }
+    if(d.kind==='pos_reconciliation_receipt'){
+      expect(d.data).toMatchObject({sourceId:'pos-file-synthetic',reference:'POS-RECON-01',digest:'f'.repeat(64),reviewed:true});const receipt=row('snapshot-synthetic','pos_reconciliation_receipt','Native reconciliation snapshot','recorded',{...d.data,linkedCount:1,unmatchedCount:1,excludedCount:0,linkedSalesCents:0,linkedRefundCents:2001,recordedOn:'2026-12-28'});rows.push(receipt);return r.fulfill({status:201,json:receipt});
+    }
+    if(d.kind==='location_cycle_count'){
+      expect(d.data).toMatchObject({reference:'LOC-PHONE-01',cohortDigest:'a'.repeat(64),bin:'RECV/A1',stage:'received',verified:true});
+      const observations=JSON.parse(d.data.observations);expect(observations).toEqual([['11111111-1111-4111-8111-111111111111',1,'LOC-A','seen','RECV/A1'],['22222222-2222-4222-8222-222222222222',1,'LOC-B','misplaced','RECV/B2']]);
+      const lines=observations.map(([id,version,sku,outcome,observedBin]:[string,number,string,string,string])=>({id,version,sku,outcome,observedBin,binCode:'RECV/A1',status:'received',title:rows.find(r=>r.id===id)!.title}));
+      const receipt=row('location-receipt','location_cycle_count','Reviewed full location cohort count','recorded',{...d.data,lines:JSON.stringify(lines),expectedCount:2,seenCount:1,missingCount:0,misplacedCount:1,recordedByMe:true});rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='owned_stock_movement'){
       const s=rows.find(r=>r.id===d.data.stockId)!;expect(d.data).toMatchObject({action:'move',expectedVersion:1,expectedStatus:'received',expectedBin:'RECV/A1',expectedCondition:'good',destination:'SHOP/B2',condition:'good',verified:true});
@@ -520,9 +545,15 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
           receiptLines:JSON.stringify([{...lines[0],id:'wrong-stock'},lines[1]])}}});
       return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='payout_approval_request'){
+      expect(d.data).toMatchObject({worksheetId:'reviewed-payout-sheet',fingerprint:'a'.repeat(64),expectedCents:1808,minimumCents:1000,policyReference:'SHOP-MIN-10',reference:'APPROVAL-REQUEST',reviewed:true});const saved=row('approval-request','payout_approval_request','Reviewed payout approval request','recorded',{...d.data,statementId:'payout-close',consignorId:'payout-party',eligible:true,recordedByMe:true});rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
+    if(d.kind==='payout_approval_decision'){
+      expect(d.data).toMatchObject({requestId:'approval-request',worksheetId:'reviewed-payout-sheet',decision:'approved',reference:'APPROVAL-DECISION',reviewed:true});const saved=row('approval-decision','payout_approval_decision','Independent payout worksheet decision','recorded',{...d.data,requestedBy:'requesting-manager',reviewedBy:'independent-bookkeeper',reviewedOn:new Date().toISOString().slice(0,10),recordedByMe:true});rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='payout_worksheet'){
       expect(d.data.statementId).toBe('payout-close');
-      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,totalCents:1808,month:'2020-01',periodThrough:'2020-01-31',itemCount:2,
+      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,fingerprint:'a'.repeat(64),totalCents:1808,month:'2020-01',periodThrough:'2020-01-31',itemCount:2,
         consignorTitle:'Snapshot party',consignorReference:'REF-SNAPSHOT',worksheetLines:JSON.stringify([
           {id:'payout-a',sku:'A-01',title:'Lamp',version:1,consignorCents:603},
           {id:'payout-b',sku:'B-01',title:'Table',version:1,consignorCents:1205},
@@ -2731,6 +2762,7 @@ async function exerciseCheckoutHoldRelease(page:Page,wrong:boolean){
   await checkout.getByRole('button',{name:'Hold and add scanned item'}).click();
  }
  const remove=checkout.getByRole('button',{name:'Remove Dish from basket'});
+ const tender=checkout.getByLabel('Full tender already accepted (USD)');await tender.fill('31.01');await expect(remove).toBeDisabled();await tender.fill('');await expect(remove).toBeEnabled();
  await remove.click();
  if(wrong){
   await expect(page.getByRole('alert')).toHaveText('Could not verify this exact hold release. Refresh records before changing the basket.');
@@ -3129,5 +3161,52 @@ test('manager receives shop-owned property and reopens its separate receipt on a
  await expect(intake.getByText('Shop-owned · good · SHOP/B2')).toBeVisible();
  await intake.getByText(/MOVE-OWN-1 · OWN-LAMP/).click();
  await expect(intake.getByText('RECV/A1 / good → SHOP/B2 / good · received',{exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager scans complete signed location cohort and seals a misplaced tag on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('11111111-1111-4111-8111-111111111111','stock_item','Lamp','received',{sku:'LOC-A',binCode:'RECV/A1',askingPriceCents:1000}),row('22222222-2222-4222-8222-222222222222','stock_item','Clock','received',{sku:'LOC-B',binCode:'RECV/A1',askingPriceCents:2000})];
+ await start(page,'location-phone',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Complete location cycle count'});await desk.getByLabel('Named inventory bin').fill('recv/a1');await desk.getByLabel('Recorded stock stage').selectOption('received');await desk.getByRole('button',{name:'Load complete location cohort'}).click();
+ const cohort=desk.getByRole('region',{name:'Exact location cohort'});await expect(cohort.getByText('RECV/A1 · received · 2 expected items')).toBeVisible();
+ await cohort.getByLabel('Scan or enter exact expected tag').fill('LOC-A');await cohort.getByRole('button',{name:'Find exact location tag'}).click();await cohort.getByRole('button',{name:'Seen in expected bin'}).click();
+ await cohort.getByLabel('Scan or enter exact expected tag').fill('LOC-B');await cohort.getByRole('button',{name:'Find exact location tag'}).click();await cohort.getByLabel('Actually observed bin').fill('RECV/B2');await cohort.getByRole('button',{name:'Seen in different bin'}).click();
+ await cohort.getByLabel('Count reference').fill('LOC-PHONE-01');await cohort.getByLabel('Variance reason / investigation reference').fill('Clock found in wrong receiving bin');await cohort.getByRole('checkbox').check();await cohort.getByRole('button',{name:'Seal complete location count'}).click();
+ await desk.getByText(/LOC-PHONE-01 · RECV\/A1/).click();await expect(desk.getByText('1 seen · 0 missing · 1 misplaced')).toBeVisible();await expect(desk.getByText('Expected RECV/A1 · observed RECV/B2')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager associates existing negative POS row and retains file reconciliation on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('return-synthetic','checkout_line_return','Synthetic refund','recorded',{sku:'POS-RET',returnDate:'2026-12-10',refundedItemCents:2001}),row('pos-file-synthetic','pos_evidence_review','Saved refund POS file','recorded',{sourceSha256:'e'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+'+(2001).toString(36).padStart(6,'0')+'M-'+(2001).toString(36).padStart(6,'0'),evidenceB:'',evidenceC:'',evidenceD:'',totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:2001,refundBasisCents:2001})];
+ await start(page,'pos-reconciliation-phone',rows);await page.getByRole('button',{name:'POS review',exact:true}).click();await page.getByText(/Saved refund POS file.*2\/2 matched/).click();await page.getByLabel('Saved row filter').selectOption('reviewed');await page.getByText('Associate an existing checkout refund',{exact:true}).click();
+ await page.getByLabel('Existing native return').selectOption('return-synthetic');await page.getByLabel('Original source SKU').fill('POS-RET');await page.getByLabel('Original source refund date').fill('2026-12-10');await page.getByLabel('Original external refund reference').fill('POS-REFUND');await page.getByLabel('Original external sale reference').fill('POS-SALE');await page.getByLabel('Why the refund matches').fill('Verified exact original refund evidence');await page.getByRole('checkbox',{name:/compared this row/}).check();await page.getByRole('button',{name:'Record reviewed refund association'}).click();
+ await page.getByText(/Saved refund POS file.*2\/2 matched/).click();
+ const desk=page.getByRole('region',{name:'Native POS import reconciliation'});await desk.getByRole('button',{name:'Compare saved source with native records'}).click();await expect(desk.getByText('1 linked · 1 unmatched · 0 excluded')).toBeVisible();await desk.getByLabel('Reconciliation receipt reference').fill('POS-RECON-01');await desk.getByRole('checkbox',{name:/reviewed the linked/}).check();await desk.getByRole('button',{name:'Save reviewed import reconciliation'}).click();
+ await page.getByText(/Saved refund POS file.*2\/2 matched/).click();await expect(desk.getByText(/POS-RECON-01 ·/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager prepares minimum payout review and an independent bookkeeper unlocks exact external recording on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});const rows=[row('payout-party','consignor','Worksheet party','active',{reference:'P-1'}),row('payout-close','period_statement','Archived balance','closed',{consignorId:'payout-party',month:'2020-01',periodStart:'2020-01-01',periodThrough:'2020-01-31',openingCents:0,salePayableCents:1808,recordedPaidCents:0,recordedReturnCents:0,closingCents:1808})];
+ await start(page,'payout-approval-phone',rows);const open=async()=>{await page.getByRole('button',{name:'Settlements',exact:true}).click();await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('payout-party');};await open();const panel=page.getByRole('region',{name:'External payout worksheets'});await panel.getByRole('button',{name:'Prepare exact payout worksheet'}).click();
+ const approval=panel.getByRole('region',{name:'Payout threshold and independent approval'});await expect(panel.getByRole('button',{name:'Record completed payout'})).toHaveCount(0);await approval.getByLabel('Shop minimum payout threshold (USD)').fill('10');await approval.getByLabel('Approved shop policy reference').fill('SHOP-MIN-10');await approval.getByLabel('Unique approval evidence reference').fill('APPROVAL-REQUEST');await approval.getByLabel('Review reason').fill('Reviewed exact shop policy and worksheet');await approval.getByRole('checkbox').check();await approval.getByRole('button',{name:'Request independent payout review'}).click();
+ await panel.getByText(/Draft · no payout recorded · 2020-01/).click();await expect(approval.getByText('A different authorized manager or bookkeeper must review this worksheet.')).toBeVisible();
+ rows.find(r=>r.kind==='payout_approval_request')!.data.recordedByMe=false;await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});await open();await panel.getByText(/Draft · no payout recorded · 2020-01/).click();
+ await approval.getByLabel('Independent decision').selectOption('approved');await approval.getByLabel('Unique approval evidence reference').fill('APPROVAL-DECISION');await approval.getByLabel('Review reason').fill('Independent bookkeeper verified exact worksheet');await approval.getByRole('checkbox').check();await approval.getByRole('button',{name:'Record independent payout decision'}).click();
+ await panel.getByText(/Draft · no payout recorded · 2020-01/).click();await expect(approval.getByText(/Approved independently/)).toBeVisible();await expect(panel.getByRole('button',{name:'Record completed payout'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager exports exact reconciled stock sources from phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await start(page,'stock-proof-phone',[]);await page.getByRole('button',{name:'Stock report',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Stock aging and sell-through'});await desk.getByRole('button',{name:'Run stock report'}).click();const proof=desk.getByRole('region',{name:'Reconciled native stock evidence'});await expect(proof.getByText('1 verified native sales · 0 verified native returns')).toBeVisible();
+ const saved=page.waitForEvent('download');await proof.getByRole('button',{name:'Download exact reconciled stock report'}).click();expect((await saved).suggestedFilename()).toMatch(/^verified-stock-.*\.csv$/);
+ await page.route('**/industry-operations/stock-report.csv?*',r=>r.fulfill({status:409,json:{error:'changed'}}),{times:1});await proof.getByRole('button',{name:'Download exact reconciled stock report'}).click();await expect(desk.getByRole('alert')).toContainText('original stock report changed');await expect(proof).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });

@@ -5,7 +5,7 @@ import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWrit
 import { propertyModuleSlug as slug } from '../lib/industry/property-case-fence.js';
 import {residentArcIntakeEnabled} from './property-resident-arc-intake-routes.js';
 import { propertyVendorWorkService } from '../lib/industry/property-vendor-work.js';
-import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
+import { propertyCaseService, PropertyCaseError, closureRequestNotes, closureRequestKey, type PropertyActor } from '../lib/industry/property-cases.js';
 
 const base = `/v1/modules/${slug}/private-cases`;
 const uuid = z.string().uuid().transform(s=>s.toLowerCase());
@@ -69,6 +69,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     } catch(error){return respond(reply,request,error);}
   });
   if(options.followups) {
+    app.get(base+'/:caseId/clarification',read,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;return await service.readClarification(actor(request),caseId,level==='user'||level==='manager');}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/clarification',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const input=z.object({expectedVersion:version,question:z.string().trim().min(5).max(220),residentVisibleConfirmed:z.literal(true)}).strict().parse(request.body);return await service.publishClarification(actor(request),caseId,input.expectedVersion,input.question);}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/clarification-answer',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const input=z.object({expectedVersion:version,key:uuid,question:z.string().trim().min(5).max(220),answer:z.string().trim().min(1).max(1000),confirmed:z.literal(true)}).strict().parse(request.body);const saved=await service.answerClarification(actor(request),caseId,input.expectedVersion,input.key,input.question,input.answer);return reply.code(saved.created?201:200).send({caseId,followup:saved.followup});}catch(error){return respond(reply,request,error);}
+    });
     app.get(base+'/:caseId/follow-ups',read,async(request,reply)=>{
       try {
         const query=followupQuery.parse(request.query);
@@ -76,6 +85,24 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
         const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
         return await service.readFollowups(actor(request),caseId,level==='user'||level==='manager',query.forClosure==='1');
       } catch(error){return respond(reply,request,error);}
+    });
+    // A reporter's closure request is durable private follow-up evidence, not a
+    // case state transition. Only a separately assigned reviewer may close.
+    app.put(base+'/:caseId/closure-decision',write,async(request,reply)=>{
+      try{
+        empty.parse(request.query);const {caseId}=casePath.parse(request.params);
+        const {expectedVersion,digest,requestId,decision,reason}=z.object({expectedVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,
+          decision:z.enum(['close','continue']),reason:z.string().trim().min(3).max(240),reviewConfirmed:z.literal(true)}).strict().parse(request.body);
+        return await service.decideClosureRequest(actor(request),caseId,expectedVersion,digest,requestId,decision,reason);
+      }catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/request-closure',write,async(request,reply)=>{
+      try{
+        empty.parse(request.query);const identity=actor(request),{caseId}=casePath.parse(request.params);
+        const {expectedVersion,reason}=z.object({expectedVersion:version,reason:z.enum(['resolved','no_longer_needed','duplicate']),confirmed:z.literal(true)}).strict().parse(request.body);
+        const result=await service.addFollowup(identity,caseId,closureRequestKey(identity,caseId,reason),closureRequestNotes[reason],expectedVersion);
+        return reply.code(result.created?201:200).send({caseId,followup:result.followup});
+      }catch(error){return respond(reply,request,error);}
     });
     app.put(base+'/:caseId/follow-ups/:followupId',write,async(request,reply)=>{
       try {
@@ -100,6 +127,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       const {unitId,userId}=grantPath.parse(request.params);
       return await service.setResident(actor(request),unitId,userId,grant.parse(request.body).active);
     } catch(error) {return respond(reply,request,error);}
+  });
+  app.get(base+'/residency-ledger/:unitId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.residencyLedger(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId);}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/residency-ledger/:unitId/revoke',write,async(request,reply)=>{
+    try{empty.parse(request.query);const body=z.object({entries:z.array(z.object({userId:uuid,epoch:z.string().min(10).max(80)}).strict()).min(1).max(20),revocationConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.revokeResidencyCohort(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId,body.entries);}
+    catch(error){return respond(reply,request,error);}
   });
   app.get(base+'/mine',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.residentWorkspace(actor(request));}
@@ -136,6 +172,44 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.get(base+'/:caseId',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.readResidentReceipt(actor(request),casePath.parse(request.params).caseId);}
     catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/:caseId/update-acknowledgment',read,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      return await service.readUpdateAcknowledgment(actor(request),casePath.parse(request.params).caseId,level==='user'||level==='manager');
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/update-acknowledgment',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const command=z.object({expectedVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),readConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.acknowledgeUpdate(actor(request),casePath.parse(request.params).caseId,command.expectedVersion,command.digest);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/routing-batch/:requestId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const {reviewerId,entries}=z.object({reviewerId:uuid,confirmed:z.literal(true),
+        entries:z.array(z.object({id:uuid,expectedVersion:version}).strict()).min(2).max(20)}).strict().parse(request.body);
+      return await service.assignReviewerBatch(actor(request),requestId,reviewerId,entries);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/review-start-batch/:requestId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const {entries}=z.object({confirmed:z.literal(true),
+        entries:z.array(z.object({id:uuid,expectedVersion:version}).strict()).min(2).max(20)}).strict().parse(request.body);
+      return await service.beginReviewBatch(actor(request),requestId,entries);
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/review-progress',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({confirmed:z.literal(true),entries:z.array(z.object({id:uuid,expectedVersion:version,
+      stage:z.enum(['assessing','visit_planning','parts_pending','work_in_progress','verification_pending','clarification_needed'])}).strict()).min(1).max(20)}).strict().parse(request.body);
+      return await service.updateRepairProgress(actor(request),entries);
+    }catch(error){return respond(reply,request,error);}
   });
   app.put(base+'/:caseId/reviewer',write,async(request,reply)=>{
     try {

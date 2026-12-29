@@ -278,6 +278,36 @@ test('390px closure explicitly confirms the exact resident follow-ups; changed n
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('390px assigned reviewer decides exact resident closure request without changing private notes',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),requestId=randomUUID(),digest='3'.repeat(64),reason='Inspection still required.';
+  let version=5,update='Review started',writes=0;
+  await installBundle(context,({path,method,body})=>{
+    const row={id,status:'under_review',version,update};
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true,followups:true}};
+    if(path==='/mine')return {status:200,body:{reports:[],units:[]}};
+    if(path==='/assigned')return {status:200,body:{assigned:[row]}};
+    if(path==='/'+id+'/review')return {status:200,body:{...row,description,internalNote:'Private existing reviewer note'}};
+    if(path==='/'+id+'/follow-ups')return {status:200,body:{followups:[{id:requestId,note:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',receivedAt:'2026-12-13T00:00:00Z'}],closureBasis:{caseId:id,caseVersion:version,noteCount:1,digest},closureRequests:[{id:requestId,reason:'resolved'}]}};
+    if(path==='/'+id+'/closure-decision'&&method==='PUT'){
+      expect(body).toEqual({expectedVersion:5,digest,requestId,decision:'continue',reason,reviewConfirmed:true});writes++;version++;update='Closure request reviewed; report remains open. '+reason;
+      return {status:200,body:{...row,version,update}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);await page.getByRole('button',{name:'Assigned reviews'}).click();
+  const open=page.getByRole('button',{name:new RegExp(id)});await open.click();
+  const form=page.getByRole('form',{name:'Decide resident closure request'});
+  await form.getByLabel('Current resident request').selectOption(requestId);
+  await form.getByLabel('Reviewer decision').selectOption('continue');
+  await form.getByLabel('Resident-visible reason').fill(reason);
+  await form.getByRole('checkbox',{name:/I reviewed the exact current report/}).check();
+  await form.getByRole('button',{name:'Save closure request decision'}).click();
+  await expect(page.getByText('Reviewed closure request; report remains open.')).toBeVisible();expect(writes).toBe(1);
+  await open.click();await expect(page.getByLabel('Board-only note')).toHaveValue('Private existing reviewer note');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px reviewer returns the exact private review, and an unconfirmed return recovers one redacted receipt',async({page,context})=>{
  const id=randomUUID(),path='/'+id;
  const row={id,status:'under_review',version:4,update:'The unchanged resident wording.'};
@@ -460,4 +490,127 @@ test('390px mismatched assigned review never renders unrelated evidence or reque
   await expect(page.getByText('Unrelated report',{exact:true})).toHaveCount(0);
   await expect(page.getByLabel('Board-only note')).toHaveCount(0);
   expect(threadReads).toBe(0);
+});
+
+
+test('390px manager routes two exact unassigned cases together and recovers the same request',async({page,context})=>{
+ const reviewer=randomUUID(),ids=[randomUUID(),randomUUID()];
+ const rows=ids.map(id=>({id,status:'received',version:1,reviewerId:null,update:null}));
+ let first:{path:string;body:unknown}|null=null,writes=0;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,query,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[],residents:[],reviewers:[{id:reviewer,name:'Reviewer'}]}};
+  if(path==='/routing'&&query.get('attention')==='unassigned')return {status:200,body:writes>=2?[]:rows};
+  if(path.startsWith('/routing-batch/')&&method==='PUT'){
+   writes++;
+   expect(body).toEqual({reviewerId:reviewer,entries:ids.map(id=>({id,expectedVersion:1})),confirmed:true});
+   if(!first){first={path,body};return {status:200,abort:true};}
+   expect({path,body}).toEqual(first);
+   return {status:200,body:{requestId:path.split('/').at(-1),reviewerId:reviewer,assignments:ids.map(id=>({id,version:2}))}};
+  }
+  return {status:404};
+ },'entry');
+ await openFixture(page);
+ const nav=page.getByRole('navigation',{name:'Property workspaces'});
+ await nav.getByRole('button',{name:'More property tools'}).click();
+ await nav.getByRole('button',{name:'Private case routing'}).click();
+ const batch=page.getByRole('form',{name:'Route selected private cases'});
+ await batch.getByRole('checkbox',{name:new RegExp(ids[0])}).check();
+ await batch.getByRole('checkbox',{name:new RegExp(ids[1])}).check();
+ await batch.getByLabel('Batch reviewer').selectOption(reviewer);
+ await batch.getByLabel('Confirm these exact assignments.').check();
+ await batch.getByRole('button',{name:'Assign 2 selected cases together'}).click();
+ await expect(batch.getByRole('button',{name:'Recheck same routing batch'})).toBeVisible();
+ await expect(batch.getByLabel('Batch reviewer')).toBeDisabled();
+ await batch.getByRole('button',{name:'Recheck same routing batch'}).click();
+ await expect(page.getByText('Assigned 2 private cases to the selected reviewer. No notices were sent.',{exact:true})).toBeVisible();
+ await expect(batch).toHaveCount(0);
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('390px assigned reviewer begins two exact reviews without closing either and recovers the same request',async({page,context})=>{
+ const ids=[randomUUID(),randomUUID()];
+ const rows=ids.map(id=>({id,status:'received',version:2,update:null}));
+ let first:{path:string;body:unknown}|null=null,writes=0;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true}};
+  if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+  if(path==='/assigned')return {status:200,body:{assigned:rows}};
+  if(path.startsWith('/review-start-batch/')&&method==='PUT'){
+   writes++;
+   expect(body).toEqual({entries:ids.map(id=>({id,expectedVersion:2})),confirmed:true});
+   if(!first){first={path,body};return {status:200,abort:true};}
+   expect({path,body}).toEqual(first);
+   return {status:200,body:{requestId:path.split('/').at(-1),reviews:ids.map(id=>({id,version:3,status:'under_review',update:'A reviewer has begun reviewing your report.'}))}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByRole('button',{name:'Assigned reviews'}).click();
+ const batch=page.getByRole('form',{name:'Begin selected private reviews'});
+ await batch.getByRole('checkbox',{name:new RegExp(ids[0])}).check();
+ await batch.getByRole('checkbox',{name:new RegExp(ids[1])}).check();
+ await batch.getByLabel('Confirm starting these exact reviews.').check();
+ await batch.getByRole('button',{name:'Begin 2 selected reviews'}).click();
+ await expect(batch.getByRole('button',{name:'Recheck same review batch'})).toBeVisible();
+ await batch.getByRole('button',{name:'Recheck same review batch'}).click();
+ await expect(page.getByText('Review started for 2 reports. No notices were sent.',{exact:true})).toBeVisible();
+ await expect(batch).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Assigned reports'}).getByRole('button',{name:/Under review/})).toHaveCount(2);
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('390px assigned reviewer records distinct resident repair progress without closing or exposing internal notes',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[1,2].map(n=>({id:randomUUID(),version:3,status:'under_review',update:'Existing resident update '+n}));let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true}};
+  if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+  if(path==='/assigned')return {status:200,body:{assigned:rows}};
+  const row=rows.find(r=>path==='/'+r.id+'/review');if(row)return {status:200,body:{...row,description:'Actual repair '+row.id,internalNote:'Private staff note not for resident progress'}};
+  if(path==='/review-progress'&&method==='PUT'){writes++;expect(body).toEqual({confirmed:true,entries:[{id:rows[0].id,expectedVersion:3,stage:'parts_pending'},{id:rows[1].id,expectedVersion:3,stage:'verification_pending'}]});rows[0].update='The reviewer is checking materials or parts needed for the repair.';rows[1].update='The repair is awaiting follow-up verification.';rows.forEach(r=>r.version++);return {status:0,abort:true};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByRole('button',{name:'Assigned reviews'}).click();await page.getByText('Update resident repair progress',{exact:true}).click();
+ for(const row of rows)await page.getByLabel(new RegExp('Load report '+row.id)).check();
+ await page.getByRole('button',{name:'Load exact repair report context'}).click();await expect(page.getByText('Actual repair '+rows[0].id)).toBeVisible();
+ await expect(page.getByText('Private staff note not for resident progress')).toHaveCount(0);
+ await page.getByLabel('Progress stage for '+rows[0].id).selectOption('parts_pending');await page.getByLabel('Progress stage for '+rows[1].id).selectOption('verification_pending');
+ await expect(page.getByRole('button',{name:'Record selected resident progress stages'})).toBeDisabled();await page.getByLabel('I reviewed each report and selected its actual current progress.').check();await page.getByRole('button',{name:'Record selected resident progress stages'}).click();
+ await page.getByRole('button',{name:'Check current exact repair progress without writing'}).click();
+ await expect(page.getByText('Exact resident-visible progress is currently recorded; no write was repeated.')).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+test('390px manager removes selected exact unit resident grants and checks current revoked status without resending',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const grants=[1,2].map(n=>({userId:randomUUID(),name:'Resident '+n,active:true,epoch:'2026-12-28 12:00:0'+n+'+00'}));const prior=grants.map(g=>({userId:g.userId,epoch:g.epoch}));let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[{id:unit.id,name:'Synthetic unit'}],residents:grants.map(g=>({id:g.userId,name:g.name})),reviewers:[]}};
+  if(path==='/routing')return {status:200,body:[]};
+  if(path==='/residency-ledger/'+unit.id&&method==='GET')return {status:200,body:{unitId:unit.id,grants,more:false}};
+  if(path==='/residency-ledger/'+unit.id+'/revoke'&&method==='PUT'){expect(body).toEqual({entries:prior,revocationConfirmed:true});writes++;grants.forEach(g=>{g.active=false;g.epoch='2026-12-28 13:00:00+00';});return {status:0,abort:true};}return {status:404};
+ },'entry');await openFixture(page);const nav=page.getByRole('navigation',{name:'Property workspaces'});await nav.getByRole('button',{name:'More property tools'}).click();await nav.getByRole('button',{name:'Private case routing'}).click();
+ await page.getByText('Review and revoke current unit access',{exact:true}).click();await page.getByLabel('Unit access ledger').selectOption(unit.id);await page.getByRole('button',{name:'Load exact current resident grants'}).click();
+ await page.getByLabel(/Revoke Resident 1/).check();await page.getByLabel(/Revoke Resident 2/).check();await page.getByLabel('Revoke these exact grant epochs and clear any old masked same-unit reviewer assignments only.').check();await page.getByRole('button',{name:'Revoke selected exact unit access'}).click();
+ await page.getByRole('button',{name:'Check current exact revoked grants'}).click();await expect(page.getByText(/Selected grants currently show revoked/)).toBeVisible();expect(writes).toBe(1);await expect(page.getByText(/Revoked: Resident 1/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+
+test('390px resident answers the exact current reviewer clarification while preserving open report status',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const id=randomUUID(),key=randomUUID(),question='Which room contains the fictional damaged item?',response='Utility room on the first floor.';let answer:null|{id:string;note:string;receivedAt:string}=null,writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false,followups:true}};
+  if(path==='/mine')return {status:200,body:{units:[unit],reports:[{id,status:'under_review',version:4,update:'Resident clarification requested: '+question}]}};
+  if(path==='/'+id+'/update-acknowledgment')return {status:200,body:{caseId:id,version:4,status:'under_review',available:false,acknowledgedAt:null,update:'Resident clarification requested: '+question,digest:null}};
+  if(path==='/'+id+'/clarification')return {status:200,body:{caseId:id,version:answer?5:4,available:true,question,key,answer,canAnswer:!answer}};
+  if(path==='/'+id+'/clarification-answer'&&method==='PUT'){expect(body).toEqual({expectedVersion:4,key,question,answer:response,confirmed:true});writes++;answer={id:key,note:'Reply to resident clarification: '+question+'\nResident answer: '+response,receivedAt:'2026-12-29T12:00:00.000Z'};return {status:201,body:{caseId:id,followup:answer}};}
+  return {status:404};});
+ await openFixture(page);const pane=page.getByRole('region',{name:'Private clarification'});await pane.getByRole('button',{name:'Check current clarification'}).click();await expect(pane.getByText(question,{exact:true})).toBeVisible();await pane.getByLabel('Answer to current question').fill(response);await pane.getByLabel('Attach my answer to this exact question.').check();await pane.getByRole('button',{name:'Send clarification answer'}).click();await expect(pane.getByText('Your exact answer was recorded privately. The report remains open.')).toBeVisible();await expect(pane.getByText(/Resident answer: Utility room/)).toBeVisible();await expect(pane.getByRole('button',{name:'Send clarification answer'})).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

@@ -12,7 +12,7 @@ const fail=()=>new Error('The exact approved quote could not be verified. Reopen
 /** Only the native immutable quote/inquiry fields; never project private costing, actors or prep readiness. */
 export function cateringQuoteDocumentBasis(value:FoodCateringCase){
   const i=value?.inquiry,q=value?.quote;
-  if(!i||!q||!uuid.test(i.id)||!uuid.test(q.requestId)||!q.managerApproved||q.managerApproved!==true||
+  if(!i||!q||value.withdrawal||!uuid.test(i.id)||!uuid.test(q.requestId)||!q.managerApproved||q.managerApproved!==true||
     typeof i.reference!=='string'||! /^[A-Z0-9][A-Z0-9-]{1,39}$/.test(i.reference)||!whole(i.headcount,1,5000)||
     !canonicalTime(i.createdAt)||!canonicalTime(i.serviceAt)||!canonicalTime(q.approvedAt)||!canonicalTime(q.prepDueAt)||
     i.createdAt>q.approvedAt||q.approvedAt>=q.prepDueAt||q.prepDueAt>=i.serviceAt||

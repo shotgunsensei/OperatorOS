@@ -238,4 +238,16 @@ test('customer live inbound and outbound history filters before limit and retain
  const foreign=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerB)});assert.equal(foreign.statusCode,200);assert.equal(foreign.json().calls.length,0);
  assert.equal((await app.inject({method:'GET',url:base+'/workspace?history=live'})).statusCode,401);
  const unchanged=await db.execute(sql`SELECT count(*)::int AS n FROM callcommand_calls WHERE tenant_id=${tenantId} AND channel_id=${cid} AND provider='simulator'`);assert.equal(unchanged.rows[0].n,105);
+ const history=base+'/call-history',read=async(path:string,user=ownerA)=>{const r=await app.inject({method:'GET',url:history+path,headers:headers(user)});assert.equal(r.statusCode,200,r.body);assert.match(String(r.headers['cache-control']),/no-store/);return r.json();};
+ assert.deepEqual((await read('?line='+cid+'&outcome=failed')).calls.map((r:any)=>r.id),[failed]);
+ assert.deepEqual((await read('?line='+cid+'&direction=outbound')).calls.map((r:any)=>r.id),[outbound]);
+ assert.equal((await read('?line='+cid,ownerB)).calls.length,0);
+ await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,summary,created_at)
+ SELECT ${tenantId},${cid},${pid},${'a'.repeat(64)},'***1234','+15550001234','inbound','support','twilio','CA'||lpad(n::text,32,'0'),'completed','history-page-'||n,'Synthetic continuity archive',NOW()-interval '1 day' FROM generate_series(100,154) n`);
+ const first=await read('?line='+cid+'&search=continuity');assert.equal(first.calls.length,50);assert.ok(first.nextCursor);
+ const second=await read('?line='+cid+'&search=continuity&after='+first.nextCursor);assert.equal(second.calls.length,5);assert.equal(second.nextCursor,null);
+ assert.equal(new Set([...first.calls,...second.calls].map((r:any)=>r.id)).size,55);
+ assert.ok(!JSON.stringify(first).includes('providerCallSid'));assert.ok(!JSON.stringify(first).includes('+15550001234'));
+ assert.equal((await read('?line='+cid+'&search=continuity&after='+failed)).calls.length,0);
+ assert.equal((await app.inject({method:'GET',url:history,headers:{}})).statusCode,401);
 });

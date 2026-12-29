@@ -3,7 +3,11 @@
 import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {getActiveTenantId,foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckPhysicalCountPad from './FoodTruckPhysicalCountPad';
 import FoodTruckCateringPrepBatch from './FoodTruckCateringPrepBatch';
+import FoodTruckCateringHandoffBatch from './FoodTruckCateringHandoffBatch';
+import FoodTruckCateringDispatch from './FoodTruckCateringDispatch';
+import FoodTruckCateringCloseout from './FoodTruckCateringCloseout';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -43,6 +47,7 @@ function CountedPortions({line,disabled,record,inputRef}:{line:Line;disabled:boo
       <p>Enter the portions physically ready for this approved line. Nothing is dispatched.</p>
       <label>Counted ready portions<input ref={inputRef} inputMode="numeric" value={raw} onChange={event=>setRaw(event.currentTarget.value)}
         required maxLength={4} disabled={disabled} style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
+      <FoodTruckPhysicalCountPad line={line.lineNo} planned={line.quantity} value={raw} change={setRaw} disabled={disabled}/>
       {count!==null?<p>{count} ready · {line.quantity-count} missing</p>:raw&&<p>Enter a whole count from 0 to {line.quantity}.</p>}
       <button type="submit" style={button} disabled={disabled||count===null}>Save counted portions</button>
     </form>
@@ -68,7 +73,8 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   const [error,setError]=useState('');
   const lock=useRef(false);
   const [batchBlocked,setBatchBlocked]=useState(true);
-  const disabled=busy||!!pending||batchBlocked;
+  const [handoffBlocked,setHandoffBlocked]=useState(false);
+  const disabled=busy||!!pending||batchBlocked||handoffBlocked;
   useEffect(()=>{
     if(disabled||!triage||report!==triage.report||!triage.line)return;
     if(triage.mode==='shortage'){headings.current.get(triage.line.lineNo)?.focus();return;}
@@ -222,7 +228,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     <p>Review the frozen approved quantities. These statuses stay with managers; they do not dispatch kitchen work or notify staff.</p>
     {error&&<p role="alert">{error}</p>}
     <FoodTruckCateringPrepBatch key={tenant+":"+inquiry+":"+quote} tenant={tenant} inquiry={inquiry} quote={quote} lines={visibleLines}
-      disabled={busy||!!pending} onBlocked={setBatchBlocked} onRecorded={refresh}/>
+      disabled={busy||!!pending||handoffBlocked||!!report?.internalCloseout} onBlocked={setBatchBlocked} onRecorded={refresh}/>
+    <FoodTruckCateringHandoffBatch tenant={tenant} inquiry={inquiry} quote={quote} report={report} eligible={handoffs?.eligible??[]} stations={stations}
+      disabled={busy||!!pending||batchBlocked||!!report?.internalCloseout} onBlocked={setHandoffBlocked} onRecorded={loadHandoffs}/>
     {pending&&<div><p role="status">The review is unconfirmed. Retry the original action before submitting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original prep review</button></div>}
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(async()=>{await refresh();})}>{report?'Refresh prep readiness':'Load prep readiness'}</button>
@@ -236,6 +244,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       (lane==='all'?'First recorded shortage in quote order.':'First recorded shortage in '+laneLabel(lane)+'.')+' Check the physical count before updating readiness.':
       (lane==='all'?'No recorded shortages on this quote.':'No recorded shortages in '+laneLabel(lane)+'.')+' Lines needing review are not confirmed ready.'}</p>}
     {report&&<>
+      {report.internalCloseout&&<p role="status">Internal prep is closed. Original review and dispatch records are retained; new readiness changes are disabled.</p>}
+      {report.internalHandoffEnabled&&<FoodTruckCateringCloseout tenant={tenant} inquiry={inquiry} quote={quote} disabled={disabled} onRecorded={()=>void refresh()}/>}
+      {report.internalHandoffEnabled&&<FoodTruckCateringDispatch tenant={tenant} inquiry={inquiry} quote={quote} disabled={disabled}/>}
       {report.internalHandoffEnabled&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(loadHandoffs)}>Load private handoff receipts</button>}
       {handoffs&&<p>Internal handoff only. A different manager must record the receiving station. It does not mark anything sent.</p>}
       {report.matchCode&&matchPattern.test(report.matchCode)&&<p>Approved prep match code: {report.matchCode}</p>}
@@ -263,9 +274,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
         }}>{line.item}</h5><p>Approved line #{line.lineNo}</p><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
         <p>{line.review?.state==='ready'?'Ready':shortfall(line)!==null?'Shortage: '+shortfall(line)+' missing':'Needs review'}
           {line.review&&<> · Revision {line.review.revision}</>}</p>
-        <button type="button" style={button} disabled={disabled||line.review?.state==='ready'}
+        <button type="button" style={button} disabled={disabled||!!report.internalCloseout||line.review?.state==='ready'}
           onClick={()=>save(line,{state:'ready',revision:line.review?.revision??0})}>Mark ready</button>
-        {line.review&&line.review.state!=='needs_review'&&<button type="button" style={button} disabled={disabled}
+        {line.review&&line.review.state!=='needs_review'&&<button type="button" style={button} disabled={disabled||!!report.internalCloseout}
           onClick={()=>save(line,{state:'needs_review',revision:line.review?.revision??0})}>Return to needs review</button>}
         {handoffs?.handoffs.filter(row=>row.lineNo===line.lineNo).map(row=><p key={row.reference}>
           Internal handoff to {row.stationLabel}: {row.readyUnits} ready, {row.shortfall} missing · {row.reference}
@@ -278,16 +289,16 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
             {stations.map(station=><option key={station.id} value={station.id}>{station.label}</option>)}</select></label>
           <label>Internal handoff reference <input name="reference" minLength={6} maxLength={40} required autoComplete="off"/></label>
           <label><input type="checkbox" name="confirm" value="yes" required/> I received the counted portions internally.</label>
-          <button type="submit" style={button} disabled={disabled}>Record manager handoff</button>
+          <button type="submit" style={button} disabled={disabled||!!report.internalCloseout}>Record manager handoff</button>
         </form>}
         {report.matchCode&&matchPattern.test(report.matchCode)&&line.lineNo>=1&&
-          <CountedPortions line={line} disabled={disabled} record={count=>recordCount(line,count)} inputRef={node=>{
+          <CountedPortions line={line} disabled={disabled||!!report.internalCloseout} record={count=>recordCount(line,count)} inputRef={node=>{
             if(node)countInputs.current.set(line.lineNo,node);else countInputs.current.delete(line.lineNo);
           }}/>}
         <form aria-label={'Report shortage for '+line.item} style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>shortage(e,line)}>
           <label>Missing quantity<input name="shortfall" inputMode="numeric" maxLength={4} required disabled={disabled}
             style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
-          <button style={button} disabled={disabled}>Record shortage</button>
+          <button style={button} disabled={disabled||!!report.internalCloseout}>Record shortage</button>
         </form>
       </article>)}
     </>}

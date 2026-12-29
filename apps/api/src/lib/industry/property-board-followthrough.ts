@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
@@ -13,6 +14,12 @@ type Origin={meetingId:string;meetingTitle:string;revision:number;itemId:string;
 type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:string;source_digest:string;officer_id:string|null;due_on:string;
   directive:string;assigned_by:string|null;created_at:Date;ack:string|null;ack_at:Date|null};
 type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
+type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
+type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string};
+const progressKind='private_hoa_board_action_progress_v1';
+const progressData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().min(5).max(600),forecastOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type Progress=z.infer<typeof progressData>;
+type ProgressInput=Pick<Progress,'sourceDigest'|'requestId'|'previousDigest'|'stage'|'note'|'forecastOn'>;
 const fields='follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,due_on::text,directive,assigned_by,created_at,ack,ack_at';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -100,10 +107,10 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return found.rows.length===1;
   }
-  async function latest(db:Query,tenant:string,id:string){
+  async function latest(db:Query,tenant:string,id:string,exclusive=false){
     // The minutes writer locks this same meeting row FOR UPDATE before independent sign-off.
     const m=await db.query(`
-      SELECT 1 FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=$2 FOR SHARE
+      SELECT 1 FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=$2 ${exclusive?'FOR UPDATE':'FOR SHARE'}
     `,[tenant,id]);
     if(m.rows.length!==1)throw missing();
     const result=await db.query<Signed>(`
@@ -124,11 +131,113 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     const selected=current?.items.find(item=>item.id===r.item_id);
     return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
   }
+  async function progressHistory(db:Query,actor:PropertyActor,follow:Row){
+    const ack=boardAcknowledgmentDigest(follow);if(!ack||!follow.officer_id)throw conflict();
+    const result=await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL ORDER BY (data->>'sequence')::integer LIMIT 21`,[actor.tenantId,progressKind,follow.follow_id]);
+    if(result.rows.length>20)throw conflict();const history:Progress[]=[];
+    for(const row of result.rows){const parsed=progressData.safeParse(row.data);if(!parsed.success||row.status!=='recorded'||row.created_by_user_id!==follow.officer_id)throw conflict();const p=parsed.data;
+      if(p.followId!==follow.follow_id||p.sourceDigest!==follow.source_digest||p.acknowledgmentDigest!==ack||p.sequence!==history.length+1||p.previousDigest!==(history.at(-1)?.digest??null)||p.digest!==hash(['hoa-board-action-progress-v1',actor.tenantId,follow.officer_id,p.followId,p.sourceDigest,p.acknowledgmentDigest,p.requestId,p.sequence,p.previousDigest,p.stage,p.note,p.forecastOn,p.recordedAt]))throw conflict();history.push(p);}
+    return history;
+  }
+  async function progressScope(db:Query,actor:PropertyActor,followId:string,write:boolean){
+    const follow=await row(db,actor.tenantId,followId,write);if(!follow||!follow.officer_id||!follow.ack_at||![follow.officer_id,follow.assigned_by].includes(actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw missing();
+    if(!await currentSource(db,actor.tenantId,follow))throw conflict();
+    const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[followId]));
+    const history=await progressHistory(db,actor,follow),canRecord=follow.officer_id===actor.userId&&(!stored||proof?.status==='returned')&&history.length<20;
+    return {follow,history,canRecord};
+  }
+  async function signedHandoff(db:Query,actor:PropertyActor,input:Handoff,readOnly:boolean){
+    if(input.items.length<2||input.items.length>8||new Set(input.items.map(i=>i.itemId)).size!==input.items.length||
+      new Set(input.items.map(i=>i.followId)).size!==input.items.length)throw conflict();
+    const signed=await latest(db,actor.tenantId,input.meetingId,true);
+    if(!signed||signed.revision!==input.revision)throw conflict();
+    const selected=[];
+    for(const item of [...input.items].sort((a,b)=>a.itemId.localeCompare(b.itemId,'en'))){
+      const record=signed.items.find(i=>i.id===item.itemId),source=record?origin(signed,record):null;
+      if(!source||source.sourceDigest!==item.sourceDigest||source.sourceDueOn<signed.meeting_on||!await officer(db,actor.tenantId,source.sourceOwnerId))throw conflict();
+      const prior=await row(db,actor.tenantId,item.followId);
+      // With the meeting locked, a pre-existing origin is stable. Reject it before
+      // trying to insert against an officer acknowledgment that may hold the row lock.
+      if(!prior&&(await db.query(`SELECT 1 FROM hoa_board_followthrough WHERE tenant_id=$1 AND meeting_id=$2
+        AND source_revision=$3 AND item_id=$4`,[actor.tenantId,input.meetingId,input.revision,item.itemId])).rows.length)throw conflict();
+      selected.push({item,source,prior});
+    }
+    if(readOnly||selected.some(i=>i.prior)){
+      if(!selected.every(({prior,source,item})=>prior&&prior.assigned_by===actor.userId&&prior.meeting_id===input.meetingId&&
+        prior.source_revision===input.revision&&prior.item_id===item.itemId&&prior.source_digest===item.sourceDigest&&
+        prior.officer_id===source.sourceOwnerId&&prior.due_on===source.sourceDueOn&&prior.directive===source.sourceAction)||
+        new Set(selected.map(({prior})=>prior?.created_at.toISOString())).size!==1)throw conflict();
+      return {created:false,entries:selected.map(({prior})=>view(prior!))};
+    }
+    const entries=[];
+    for(const {item,source} of selected){
+      const inserted=await db.query<Row>(`INSERT INTO hoa_board_followthrough(tenant_id,follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,assigned_by,due_on,directive)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT DO NOTHING RETURNING ${fields}`,
+        [actor.tenantId,item.followId,input.meetingId,input.revision,item.itemId,item.sourceDigest,source.sourceOwnerId,actor.userId,source.sourceDueOn,source.sourceAction]);
+      if(!inserted.rows[0])throw conflict();
+      entries.push(view(inserted.rows[0]));
+    }
+    return {created:true,entries};
+  }
   const privateReceipt=(proof:{status:string;evidenceDigest:string;reviewedAt?:string;returnedAt?:string;returnDigest?:string})=>({
     status:proof.status,evidenceDigest:proof.evidenceDigest,reviewedAt:proof.reviewedAt??null,
     ...(proof.status==='returned'?{returnedAt:proof.returnedAt,returnDigest:proof.returnDigest}:{}),
   });
+  async function inspectReview(db:Query,actor:PropertyActor,pin:ReviewPin){
+    const follow=await row(db,actor.tenantId,pin.followId,true);
+    if(!follow)throw missing();
+    const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[pin.followId]));
+    if(!stored)throw missing();
+    if(!proof)throw conflict();
+    if(proof.reviewerId!==actor.userId)throw missing();
+    if(follow.source_digest!==pin.sourceDigest||proof.evidenceDigest!==pin.evidenceDigest||
+      !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
+      !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+    return proof;
+  }
+  async function writeReview(db:Query,actor:PropertyActor,pin:ReviewPin){
+    const saved=await db.query<{reviewed_at:string}>(`UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
+      updated_at=now(),version=version+1
+      WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
+        AND status='submitted' AND data->>'evidenceDigest'=$4 RETURNING data->>'reviewedAt' AS reviewed_at`,
+      [boardCompletionKey(actor.tenantId,pin.followId),actor.tenantId,boardCompletionKind,pin.evidenceDigest]);
+    if(!saved.rows[0])throw conflict();
+    return privateReceipt({status:'internally-reviewed',evidenceDigest:pin.evidenceDigest,reviewedAt:saved.rows[0].reviewed_at});
+  }
+  async function reviewCohort(db:Query,actor:PropertyActor,pins:ReviewPin[],readOnly:boolean){
+    if(pins.length<2||pins.length>8||new Set(pins.map(pin=>pin.followId)).size!==pins.length)throw conflict();
+    const checked=[];
+    for(const pin of [...pins].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+      const proof=await inspectReview(db,actor,pin);
+      checked.push({pin,proof});
+    }
+    if(readOnly||checked.some(({proof})=>proof.status==='internally-reviewed')){
+      if(!checked.every(({proof})=>proof.status==='internally-reviewed'&&proof.reviewedAt)||
+        new Set(checked.map(({proof})=>proof.reviewedAt)).size!==1)throw conflict();
+      return {created:false,receipts:checked.map(({pin,proof})=>({...pin,...privateReceipt(proof)}))};
+    }
+    if(!checked.every(({proof})=>proof.status==='submitted'))throw conflict();
+    const receipts=[];
+    for(const {pin} of checked)receipts.push({...pin,...await writeReview(db,actor,pin)});
+    return {created:true,receipts};
+  }
   return{
+    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord}=await progressScope(db,actor,followId,false);return {followId,sourceDigest:follow.source_digest,canRecord,history};});},
+    recordProgress(actor:PropertyActor,followId:string,input:ProgressInput){return managed(actor,async db=>{
+      const {follow,history,canRecord}=await progressScope(db,actor,followId,true);
+      if(follow.officer_id!==actor.userId||follow.source_digest!==input.sourceDigest)throw missing();
+      const prior=history.find(event=>event.requestId===input.requestId);
+      if(prior){if(prior.previousDigest!==input.previousDigest||prior.stage!==input.stage||prior.note!==input.note||prior.forecastOn!==input.forecastOn)throw conflict();return {created:false,event:prior};}
+      if(!canRecord||input.previousDigest!==(history.at(-1)?.digest??null))throw conflict();
+      const ack=boardAcknowledgmentDigest(follow);if(!ack)throw conflict();const recordedAt=new Date().toISOString(),sequence=history.length+1;
+      const event=progressData.parse({followId,sourceDigest:input.sourceDigest,acknowledgmentDigest:ack,requestId:input.requestId,sequence,previousDigest:input.previousDigest,stage:input.stage,note:input.note,forecastOn:input.forecastOn,recordedAt,digest:hash(['hoa-board-action-progress-v1',actor.tenantId,actor.userId,followId,input.sourceDigest,ack,input.requestId,sequence,input.previousDigest,input.stage,input.note,input.forecastOn,recordedAt])});
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board action work checkpoint','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,progressKind,JSON.stringify(event)]);
+      return {created:true,event};
+    });},
+    reviewCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,false));},
+    recoverCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,true));},
+    handoffSignedActions(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,false));},
+    recoverSignedHandoff(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,true));},
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
         const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
@@ -172,7 +281,7 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         `,[actor.tenantId]);
         const byId=new Map(unique.rows.map(row=>[row.follow_id,row]));
         const roles=new Set(owners.rows.map(row=>row.id));
-        return {current:current.slice(0,150).map(row=>{
+        return {current:await Promise.all(current.slice(0,150).map(async row=>{
           const action={...row,canAcknowledge:row.canAcknowledge&&roles.has(actor.userId)};
           const follow=row.followthrough?byId.get(row.followthrough.id):undefined;
           if(!follow||follow.source_digest!==row.sourceDigest)return action;
@@ -185,15 +294,17 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const canVerify=Boolean(proof?.status==='submitted'&&proof.reviewerId===actor.userId&&roles.has(actor.userId)&&
             follow.officer_id&&roles.has(follow.officer_id));
           const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
-          return {...action,completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
+          const replacementChoices=proof?.status==='submitted'&&proof.recorderId===actor.userId&&!proof.reviewerReplacement&&!proof.previousReturns?.length&&roles.has(actor.userId)&&!await officer(db,actor.tenantId,proof.reviewerId)?owners.rows.filter(person=>person.id!==actor.userId&&person.id!==proof.reviewerId):[];
+          return {...action,progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
             ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
+            ...(replacementChoices.length?{replacementChoices,acknowledgmentDigest}:{}),
             ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
               evidenceDigest:proof.evidenceDigest,
               ...(proof.status==='returned'?{returnReason:proof.returnReason,returnDigest:proof.returnDigest}:{}),
               ...(proof.previousReturns?.length?{correctionCount:proof.previousReturns.length}:{}),
               ...(proof.previousReturns?.length===maxBoardCompletionReturns?{returnLimitReached:true}:{})}:{}),
           }};
-        }),superseded,officers:owners.rows};
+        })),superseded,officers:owners.rows};
       });
     },
     myCompletionReviews(actor:PropertyActor){
@@ -279,6 +390,103 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         return {followId:id,sourceDigest,...privateReceipt(proof)};
       });
     },
+    replaceCompletionReviewer(actor:PropertyActor,id:string,input:{sourceDigest:string;evidenceDigest:string;reviewerId:string;reason:string}){
+      return managed(actor,async db=>{
+        const follow=await row(db,actor.tenantId,id,true);
+        if(!follow||follow.officer_id!==actor.userId)throw missing();
+        const {proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[id]));
+        if(!proof||proof.status!=='submitted'||!await currentSource(db,actor.tenantId,follow)||follow.source_digest!==input.sourceDigest||
+          !await officer(db,actor.tenantId,actor.userId)||input.reviewerId===actor.userId||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
+        if(proof.reviewerReplacement){
+          const prior=proof.reviewerReplacement;
+          if(prior.prior.evidenceDigest!==input.evidenceDigest||proof.reviewerId!==input.reviewerId||prior.reason!==input.reason||prior.newEvidenceDigest!==proof.evidenceDigest)throw conflict();
+          return {created:false,receipt:privateReceipt(proof)};
+        }
+        if(proof.previousReturns?.length||proof.evidenceDigest!==input.evidenceDigest||proof.reviewerId===input.reviewerId||await officer(db,actor.tenantId,proof.reviewerId))throw conflict();
+        const prior={followId:proof.followId,recorderId:proof.recorderId,sourceDigest:proof.sourceDigest,acknowledgmentDigest:proof.acknowledgmentDigest,
+          reviewerId:proof.reviewerId,evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest};
+        const snapshot={...prior,reviewerId:input.reviewerId},evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
+        const reviewerReplacement={prior,newEvidenceDigest:evidenceDigest,reason:input.reason,replacedAt:new Date().toISOString()};
+        const changed=await db.query(`UPDATE module_workflow_items SET data=$5::jsonb,version=version+1,updated_at=now()
+          WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL AND status='submitted' AND data->>'evidenceDigest'=$4 RETURNING id`,
+          [boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,input.evidenceDigest,JSON.stringify({...snapshot,evidenceDigest,reviewerReplacement})]);
+        if(!changed.rows[0])throw conflict();
+        return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
+      });
+    },
+    submitCompletionCohort(actor:PropertyActor,items:Array<BoardCompletionInput&{followId:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(items.length<2||items.length>8||new Set(items.map(item=>item.followId)).size!==items.length||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const checked=[];
+        for(const input of [...items].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const follow=await row(db,actor.tenantId,input.followId,true);
+          if(!follow||follow.officer_id!==actor.userId)throw missing();
+          if(input.supersedesReturnDigest||!await currentSource(db,actor.tenantId,follow)||follow.source_digest!==input.sourceDigest||
+            boardAcknowledgmentDigest(follow)!==input.acknowledgmentDigest||input.reviewerId===actor.userId||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
+          const snapshot={followId:input.followId,recorderId:actor.userId,sourceDigest:input.sourceDigest,acknowledgmentDigest:input.acknowledgmentDigest,
+            reviewerId:input.reviewerId,evidenceReference:input.evidenceReference,completionSummary:input.completionSummary};
+          const evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
+          const prior=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[input.followId]));
+          if(prior.stored&&(!prior.proof||prior.proof.evidenceDigest!==evidenceDigest||prior.proof.supersedesReturnDigest||prior.proof.reviewerReplacement))throw conflict();
+          checked.push({input,snapshot,evidenceDigest,prior});
+        }
+        if(readOnly||checked.some(item=>item.prior.stored)){
+          if(!checked.every(item=>item.prior.proof&&item.prior.stored)||new Set(checked.map(item=>item.prior.proof!.recordedAt.valueOf())).size!==1)throw conflict();
+          return {created:false,receipts:checked.map(({input,prior})=>({followId:input.followId,sourceDigest:input.sourceDigest,...privateReceipt(prior.proof!),recordedAt:prior.proof!.recordedAt.toISOString()}))};
+        }
+        const receipts=[];
+        for(const {input,snapshot,evidenceDigest} of checked){
+          const result=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES ($1,$2,$3,'hoa-property-management',$4,'Private board action completion evidence','submitted',$5::jsonb) RETURNING created_at`,
+            [boardCompletionKey(actor.tenantId,input.followId),actor.tenantId,actor.userId,boardCompletionKind,JSON.stringify({...snapshot,evidenceDigest})]);
+          if(!result.rows[0])throw conflict();receipts.push({followId:input.followId,sourceDigest:input.sourceDigest,...privateReceipt({status:'submitted',evidenceDigest}),recordedAt:result.rows[0].created_at.toISOString()});
+        }
+        return {created:true,receipts};
+      });
+    },
+    submitCorrectionCohort(actor:PropertyActor,items:Array<BoardCompletionInput&{followId:string;supersedesReturnDigest:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(items.length<2||items.length>8||new Set(items.map(i=>i.followId)).size!==items.length||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const checked=[];
+        for(const input of [...items].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const follow=await row(db,actor.tenantId,input.followId,true);
+          if(!follow||follow.officer_id!==actor.userId)throw missing();
+          if(!await currentSource(db,actor.tenantId,follow)||follow.source_digest!==input.sourceDigest||
+            boardAcknowledgmentDigest(follow)!==input.acknowledgmentDigest||input.reviewerId===actor.userId||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
+          const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[input.followId]));
+          if(!stored||!proof||proof.reviewerId!==input.reviewerId)throw conflict();
+          const snapshot={followId:input.followId,recorderId:actor.userId,sourceDigest:input.sourceDigest,acknowledgmentDigest:input.acknowledgmentDigest,
+            reviewerId:input.reviewerId,evidenceReference:input.evidenceReference,completionSummary:input.completionSummary,supersedesReturnDigest:input.supersedesReturnDigest};
+          const evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
+          if(readOnly){
+            if(proof.status!=='submitted'||proof.evidenceDigest!==evidenceDigest||proof.supersedesReturnDigest!==input.supersedesReturnDigest)throw conflict();
+            checked.push({input,snapshot,evidenceDigest,proof,previousReturns:proof.previousReturns??[]});continue;
+          }
+          if(proof.status!=='returned'||proof.returnDigest!==input.supersedesReturnDigest||proof.evidenceDigest===evidenceDigest||
+            proof.previousReturns?.some(p=>p.evidenceDigest===evidenceDigest))throw conflict();
+          const previous:BoardReturnedProof={followId:proof.followId,recorderId:proof.recorderId,sourceDigest:proof.sourceDigest,
+            acknowledgmentDigest:proof.acknowledgmentDigest,reviewerId:proof.reviewerId,evidenceReference:proof.evidenceReference,
+            completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest,returnedAt:proof.returnedAt!,
+            returnReason:proof.returnReason!,returnDigest:proof.returnDigest,...(proof.supersedesReturnDigest?{supersedesReturnDigest:proof.supersedesReturnDigest}:{})};
+          const previousReturns=[...(proof.previousReturns??[]),previous];
+          if(previousReturns.length>maxBoardCompletionReturns)throw conflict();
+          checked.push({input,snapshot,evidenceDigest,proof,previousReturns});
+        }
+        const receipts=[];
+        for(const {input,snapshot,evidenceDigest,proof,previousReturns} of checked){
+          const id=boardCompletionKey(actor.tenantId,input.followId);
+          const result=readOnly?await db.query<{updated_at:Date}>(`SELECT updated_at FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND status='submitted' AND deleted_at IS NULL AND data->>'evidenceDigest'=$4 AND data->>'supersedesReturnDigest'=$5`,
+            [id,actor.tenantId,boardCompletionKind,evidenceDigest,input.supersedesReturnDigest]):
+            await db.query<{updated_at:Date}>(`UPDATE module_workflow_items SET status='submitted',data=$5::jsonb,updated_at=now(),version=version+1
+              WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL AND status='returned' AND data->>'returnDigest'=$4 RETURNING updated_at`,
+              [id,actor.tenantId,boardCompletionKind,input.supersedesReturnDigest,JSON.stringify({...snapshot,evidenceDigest,previousReturns,...(proof.reviewerReplacement?{reviewerReplacement:proof.reviewerReplacement}:{})})]);
+          if(!result.rows[0])throw conflict();
+          receipts.push({followId:input.followId,sourceDigest:input.sourceDigest,evidenceDigest,supersedesReturnDigest:input.supersedesReturnDigest,status:'submitted',correctedAt:result.rows[0].updated_at.toISOString()});
+        }
+        if(new Set(receipts.map(r=>r.correctedAt)).size!==1)throw conflict();
+        return {created:!readOnly,receipts};
+      });
+    },
     recordCompletion(actor:PropertyActor,id:string,input:BoardCompletionInput){
       return managed(actor,async db=>{
         const follow=await row(db,actor.tenantId,id,true);
@@ -311,7 +519,7 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
             WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
               AND status='returned' AND data->>'returnDigest'=$4 RETURNING id`,
             [boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,supersedesReturnDigest,
-              JSON.stringify({...snapshot,evidenceDigest,previousReturns})]);
+              JSON.stringify({...snapshot,evidenceDigest,previousReturns,...(proof.reviewerReplacement?{reviewerReplacement:proof.reviewerReplacement}:{})})]);
           if(!changed.rows[0])throw conflict();
           return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
         }
@@ -320,6 +528,37 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           VALUES ($1,$2,$3,'hoa-property-management',$4,'Private board action completion evidence','submitted',$5::jsonb)`,
           [boardCompletionKey(actor.tenantId,id),actor.tenantId,actor.userId,boardCompletionKind,JSON.stringify({...snapshot,evidenceDigest})]);
         return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
+      });
+    },
+    returnCompletionCohort(actor:PropertyActor,pins:Array<BoardReturnInput&{followId:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(pins.length<2||pins.length>8||new Set(pins.map(p=>p.followId)).size!==pins.length)throw conflict();
+        const checked=[];
+        for(const pin of [...pins].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const proof=await inspectReview(db,actor,pin);
+          const returnDigest=boardReturnDigest(actor.tenantId,pin.followId,pin.evidenceDigest,pin.reason);
+          if(readOnly){
+            if(proof.status!=='returned'||proof.returnDigest!==returnDigest||!proof.returnedAt)throw conflict();
+          }else if(proof.status!=='submitted'||(proof.previousReturns?.length??0)>=maxBoardCompletionReturns)throw conflict();
+          checked.push({pin,proof,returnDigest});
+        }
+        const receipts=[];
+        for(const {pin,proof,returnDigest} of checked){
+          let returnedAt=proof.returnedAt;
+          if(!readOnly){
+            const saved=await db.query<{returned_at:string}>(`UPDATE module_workflow_items SET status='returned',
+              data=data||jsonb_build_object('returnedAt',now(),'returnReason',$5::text,'returnDigest',$6::text),
+              updated_at=now(),version=version+1 WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management'
+              AND item_type=$3 AND deleted_at IS NULL AND status='submitted' AND data->>'evidenceDigest'=$4
+              RETURNING data->>'returnedAt' AS returned_at`,
+              [boardCompletionKey(actor.tenantId,pin.followId),actor.tenantId,boardCompletionKind,pin.evidenceDigest,pin.reason,returnDigest]);
+            if(!saved.rows[0])throw conflict();returnedAt=saved.rows[0].returned_at;
+          }
+          if(!returnedAt)throw conflict();
+          receipts.push({followId:pin.followId,sourceDigest:pin.sourceDigest,...privateReceipt({status:'returned',evidenceDigest:pin.evidenceDigest,returnDigest,returnedAt})});
+        }
+        if(new Set(receipts.map(r=>r.returnedAt)).size!==1)throw conflict();
+        return {created:!readOnly,receipts};
       });
     },
     returnCompletion(actor:PropertyActor,id:string,input:BoardReturnInput){
@@ -351,27 +590,34 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     },
     verifyCompletion(actor:PropertyActor,id:string,sourceDigest:string,evidenceDigest:string){
       return managed(actor,async db=>{
-        const follow=await row(db,actor.tenantId,id,true);
-        if(!follow)throw missing();
-        const known=await boardCompletionRows(db,actor.tenantId,[id]);
-        const {stored,proof}=boardCompletionState(actor.tenantId,follow,known);
-        if(!stored)throw missing();
-        if(!proof)throw conflict();
-        if(proof.reviewerId!==actor.userId)throw missing();
-        if(follow.source_digest!==sourceDigest||proof.evidenceDigest!==evidenceDigest||
-          !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
-          !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+        const pin={followId:id,sourceDigest,evidenceDigest},proof=await inspectReview(db,actor,pin);
         if(proof.status==='internally-reviewed')return {created:false,receipt:privateReceipt(proof)};
         if(proof.status!=='submitted')throw conflict();
-        const saved=await db.query<{reviewed_at:string}>(`
-          UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
-            updated_at=now(),version=version+1
-          WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
-            AND status='submitted' AND data->>'evidenceDigest'=$4
-          RETURNING data->>'reviewedAt' AS reviewed_at
-        `,[boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,evidenceDigest]);
-        if(!saved.rows[0])throw conflict();
-        return {created:true,receipt:privateReceipt({status:'internally-reviewed',evidenceDigest,reviewedAt:saved.rows[0].reviewed_at})};
+        return {created:true,receipt:await writeReview(db,actor,pin)};
+      });
+    },
+    acknowledgeCohort(actor:PropertyActor,items:{followId:string;sourceDigest:string;notes:string}[],readOnly=false){
+      return managed(actor,async db=>{
+        if(items.length<2||items.length>8||new Set(items.map(i=>i.followId)).size!==items.length||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const checked=[];
+        for(const input of [...items].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const r=await row(db,actor.tenantId,input.followId,true);
+          if(!r||r.officer_id!==actor.userId)throw missing();
+          if(r.source_digest!==input.sourceDigest||!await currentSource(db,actor.tenantId,r))throw conflict();
+          checked.push({input,r});
+        }
+        if(readOnly||checked.some(({r})=>r.ack_at)){
+          if(!checked.every(({r,input})=>r.ack_at&&r.ack===input.notes)||new Set(checked.map(({r})=>r.ack_at?.toISOString())).size!==1)throw conflict();
+          return {entries:checked.map(({r})=>view(r))};
+        }
+        const entries=[];
+        for(const {input} of checked){
+          const updated=await db.query<Row>(`UPDATE hoa_board_followthrough SET ack=$3,ack_at=now()
+            WHERE tenant_id=$1 AND follow_id=$2 AND ack_at IS NULL RETURNING ${fields}`,[actor.tenantId,input.followId,input.notes]);
+          if(!updated.rows[0])throw conflict();
+          entries.push(view(updated.rows[0]));
+        }
+        return {entries};
       });
     },
     acknowledge(actor:PropertyActor,id:string,sourceDigest:string,notes:string){

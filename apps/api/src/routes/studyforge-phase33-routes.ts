@@ -470,6 +470,12 @@ async function recordDaily(args: { tenantId: string; userId: string; executor: E
   `);
 }
 
+function countdownView(row:unknown,now=new Date()){
+  const r=row as Row;
+  const examDay=String(r.exam_date).slice(0,10),today=calendarDayInTimeZone(now,String(r.time_zone));
+  return {...camel(r),daysRemaining:countdownDays(examDay,today),examDayState:examDay<today?'past':examDay===today?'today':'upcoming'};
+}
+
 async function completeWorkspacePayload(request: FastifyRequest) {
   const tenantId = tenant(request), userId = actor(request);
   const settings = await preference(tenantId, userId);
@@ -494,7 +500,7 @@ async function completeWorkspacePayload(request: FastifyRequest) {
       currentStreak: streak.current, longestStreak: streak.longest,
     },
     folders: folders.rows.map(camel), sets: sets.rows.map(camel),
-    countdowns: countdowns.rows.map((row) => ({ ...camel(row), daysRemaining: countdownDays(String((row as Row).exam_date).slice(0, 10), today) })),
+    countdowns: countdowns.rows.map(row=>countdownView(row)),
     activity: activity.rows.map(camel), quizTrend: attempts.rows.map(camel),
   };
 }
@@ -540,18 +546,39 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
-  app.patch(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
+  app.get(`${base}/folders/:id`, { preHandler: readGuards }, async (request,reply) => {
+    reply.header('Cache-Control','no-store');
     try {
-      const input = body(request);
-      const result = await db.execute(sql`UPDATE studyforge_folders SET name=COALESCE(${text(input.name, 'name', 1, 160, true)},name),color=COALESCE(${text(input.color, 'color', 7, 7, true)},color),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL AND version=${integer(input.expectedVersion, 'expectedVersion', 1, 2_147_483_647)} RETURNING *`);
-      if (!result.rows[0]) throw new InputError('Folder changed or was not found', 'STUDYFORGE_FOLDER_CONFLICT', 409);
+      const result=await db.execute(sql`SELECT * FROM studyforge_folders WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL`);
+      if(!result.rows[0])throw new InputError('Folder not found','STUDYFORGE_FOLDER_NOT_FOUND',404);
       return camel(result.rows[0]);
-    } catch (error) { return failure(reply, error); }
+    }catch(error){return failure(reply,error);}
+  });
+
+  app.patch(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control','no-store');
+    try {
+      const input=body(request),tenantId=tenant(request),userId=actor(request),id=identifier(request);
+      if(Object.keys(input).some(key=>!['name','color','expectedVersion'].includes(key)))throw new InputError('Only folder name and color may be revised');
+      const name=text(input.name,'name',1,160,true),color=text(input.color,'color',7,7,true);
+      if(color!==null&&!/^#[0-9a-f]{6}$/i.test(color))throw new InputError('Folder color must be six-digit hexadecimal');
+      if(name===null&&color===null)throw new InputError('A folder revision is required');
+      const expectedVersion=integer(input.expectedVersion,'expectedVersion',1,2_147_483_646);
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        return tx.execute(sql`UPDATE studyforge_folders SET name=COALESCE(${name},name),color=COALESCE(${color},color),version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL AND version=${expectedVersion}
+          AND (name IS DISTINCT FROM COALESCE(${name},name) OR color IS DISTINCT FROM COALESCE(${color},color)) RETURNING *`);
+      });
+      if(!result.rows[0])throw new InputError('Folder changed, was not found, or is unchanged','STUDYFORGE_FOLDER_CONFLICT',409);
+      return camel(result.rows[0]);
+    } catch (error) { return failure(reply,error); }
   });
 
   app.delete(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const tenantId = tenant(request), userId = actor(request), id = identifier(request);
     const removed = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
       await tx.execute(sql`UPDATE studyforge_study_sets SET folder_id=NULL,version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND folder_id=${id}`);
       return tx.execute(sql`UPDATE studyforge_folders SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL RETURNING id`);
     });
@@ -567,6 +594,54 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     const result = await db.execute(sql`SELECT id,title,course,folder_id,difficulty,exam_date,summary,quality_score,generation_provenance,status,version,created_at,updated_at FROM studyforge_study_sets WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND deleted_at IS NULL AND (${status}::text IS NULL OR status=${status}) AND (${folderId}::text IS NULL OR folder_id=${folderId}) AND (${search}::text IS NULL OR title ILIKE ${search} OR course ILIKE ${search}) ORDER BY updated_at DESC LIMIT 200`);
     return { sets: result.rows.map(camel) };
   });
+
+  // Reorganizing personal material does not generate content, alter learning history or share a set.
+  async function organizeStudySets(request:FastifyRequest,reply:FastifyReply,verify:boolean){
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),input=body(request);
+      if(Object.keys(input).some(k=>!['destinationFolderId','destinationVersion','entries'].includes(k))||
+        !Object.hasOwn(input,'destinationFolderId')||!Object.hasOwn(input,'destinationVersion')||
+        !Array.isArray(input.entries)||input.entries.length<1||input.entries.length>20)throw new InputError('Choose 1-20 exact study sets and a destination folder');
+      const destinationFolderId=optionalId(input.destinationFolderId,'destinationFolderId');
+      const destinationVersion=destinationFolderId?integer(input.destinationVersion,'destinationVersion',1,2147483647):null;
+      if(!destinationFolderId&&input.destinationVersion!==null)throw new InputError('Unfiled destination must not have a version');
+      const entries=(input.entries as unknown[]).map(raw=>{
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new InputError('Each selected set must be pinned');
+        const e=raw as Row;
+        if(Object.keys(e).some(k=>!['setId','expectedVersion','sourceFolderId'].includes(k))||!Object.hasOwn(e,'sourceFolderId'))throw new InputError('Each selected set must be pinned');
+        const setId=optionalId(e.setId,'setId'),sourceFolderId=optionalId(e.sourceFolderId,'sourceFolderId');
+        if(!setId||sourceFolderId===destinationFolderId)throw new InputError('Select a set outside the destination');
+        return {setId,sourceFolderId,expectedVersion:integer(e.expectedVersion,'expectedVersion',1,2147483646)};
+      });
+      if(new Set(entries.map(e=>e.setId)).size!==entries.length)throw new InputError('Duplicate study sets');
+      const conflict=()=>new InputError('Study set or folder changed; reopen the library','STUDYFORGE_ORGANIZE_CONFLICT',409);
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        if(destinationFolderId){
+          const folder=await tx.execute(sql`SELECT version FROM studyforge_folders WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${destinationFolderId} AND deleted_at IS NULL FOR SHARE`);
+          if(!folder.rows[0]||Number(folder.rows[0].version)!==destinationVersion)throw conflict();
+        }
+        const records=new Map<string,Row>();
+        for(const e of [...entries].sort((a,b)=>a.setId.localeCompare(b.setId))){
+          const rows=await tx.execute(sql`SELECT id,folder_id,version FROM studyforge_study_sets WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${e.setId} AND deleted_at IS NULL FOR UPDATE`);
+          const row=rows.rows[0] as Row|undefined;
+          if(!row||Number(row.version)!==e.expectedVersion+(verify?1:0)||row.folder_id!==(verify?destinationFolderId:e.sourceFolderId))throw conflict();
+          records.set(e.setId,row);
+        }
+        if(!verify)for(const e of entries){
+          const updated=await tx.execute(sql`UPDATE studyforge_study_sets SET folder_id=${destinationFolderId},version=version+1,updated_at=NOW()
+            WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${e.setId} AND version=${e.expectedVersion} AND deleted_at IS NULL RETURNING id,folder_id,version`);
+          if(!updated.rows[0])throw conflict();
+          records.set(e.setId,updated.rows[0] as Row);
+        }
+        return entries.map(e=>{const r=records.get(e.setId)!;return {setId:r.id,folderId:r.folder_id,version:Number(r.version)};});
+      });
+      return {destinationFolderId,destinationVersion,sets:result,verifiedCurrentPlacement:verify};
+    }catch(error){return failure(reply,error);}
+  }
+  app.put(`${base}/study-sets/organize`,{preHandler:writeGuards},(request,reply)=>organizeStudySets(request,reply,false));
+  app.post(`${base}/study-sets/organize/verify`,{preHandler:readGuards},(request,reply)=>organizeStudySets(request,reply,true));
 
   app.post(`${base}/study-sets`, { preHandler: writeGuards }, async (request, reply) => {
     try {
@@ -584,10 +659,6 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     try {
       const input = body(request);
       const folderId = input.folderId === undefined ? undefined : optionalId(input.folderId, 'folderId');
-      if (folderId) {
-        const folder = await db.execute(sql`SELECT 1 FROM studyforge_folders WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${folderId} AND deleted_at IS NULL`);
-        if (!folder.rows[0]) throw new InputError('Folder not found', 'STUDYFORGE_FOLDER_NOT_FOUND', 404);
-      }
       const status = input.status === undefined ? undefined : String(input.status);
       if (status && !['active', 'archived'].includes(status)) throw new InputError('status is invalid');
       const difficulty = input.difficulty === undefined ? undefined : String(input.difficulty);
@@ -597,6 +668,10 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       const access = status === 'active' ? await resolveStudyForgeAccess(userId, tenantId) : null;
       const result = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        if(folderId){
+          const folder=await tx.execute(sql`SELECT id FROM studyforge_folders WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${folderId} AND deleted_at IS NULL FOR SHARE`);
+          if(!folder.rows[0])throw new InputError('Folder not found','STUDYFORGE_FOLDER_NOT_FOUND',404);
+        }
         const current = await tx.execute(sql`
           SELECT status,version FROM studyforge_study_sets
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${identifier(request)}
@@ -709,6 +784,17 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/study-sets/:id/quiz-attempts/receipt`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request);
+      const key=idempotency((request.query as Record<string,unknown>).idempotencyKey);
+      const set=await loadStudySet(tenantId,userId,setId);
+      const result=await db.execute(sql`SELECT id,tenant_id,user_id,quiz_id,idempotency_key,correct_count,total_count,score_percent,review_json,completed_at
+        FROM studyforge_quiz_attempts WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND idempotency_key=${key} LIMIT 1`);
+      if(!result.rows[0])throw new InputError('Quiz attempt receipt not found','STUDYFORGE_QUIZ_RECEIPT_NOT_FOUND',404);
+      return reply.header('Cache-Control','no-store').send({studySetId:setId,attempt:camel(result.rows[0])});
+    }catch(error){return failure(reply,error);}
+  });
   app.get(`${base}/quiz-attempts`, { preHandler: readGuards }, async (request) => {
     const result = await db.execute(sql`SELECT attempt.id,attempt.quiz_id,attempt.correct_count,attempt.total_count,attempt.score_percent,attempt.review_json,attempt.completed_at,set.id AS study_set_id,set.title FROM studyforge_quiz_attempts attempt LEFT JOIN studyforge_study_sets set ON set.tenant_id=attempt.tenant_id AND set.quiz_id=attempt.quiz_id AND set.user_id=attempt.user_id WHERE attempt.tenant_id=${tenant(request)} AND attempt.user_id=${actor(request)} ORDER BY attempt.completed_at DESC LIMIT 200`);
     return { attempts: result.rows.map(camel) };
@@ -749,6 +835,20 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/flashcard-sessions/:id`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      const tenantId=tenant(request),userId=actor(request),id=identifier(request);
+      const result=await db.transaction(async tx=>{
+        const owned=await tx.execute(sql`SELECT session.* FROM studyforge_learning_sessions session JOIN studyforge_study_sets set ON set.tenant_id=session.tenant_id AND set.id=session.study_set_id
+          WHERE session.tenant_id=${tenantId} AND session.user_id=${userId} AND session.id=${id} AND session.session_type='flashcards' AND set.user_id=${userId} AND set.deleted_at IS NULL FOR SHARE OF session,set`);
+        if(!owned.rows[0])throw new InputError('Flashcard session not found','STUDYFORGE_SESSION_NOT_FOUND',404);
+        const reviews=await tx.execute(sql`SELECT id,session_id,card_id,learning_state,client_mutation_id,created_at FROM studyforge_session_card_reviews WHERE tenant_id=${tenantId} AND user_id=${userId} AND session_id=${id} ORDER BY created_at,id LIMIT 1001`);
+        if(reviews.rows.length>1000)throw new InputError('Session review history exceeds the current review limit','STUDYFORGE_SESSION_HISTORY_LIMIT',409);
+        return {session:camel(owned.rows[0]),reviews:reviews.rows.map(camel)};
+      });
+      return reply.header('Cache-Control','no-store').send(result);
+    }catch(error){return failure(reply,error);}
+  });
   app.post(`${base}/flashcard-sessions/:sessionId/cards/:cardId`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const tenantId = tenant(request), userId = actor(request), sessionId = identifier(request, 'sessionId'), cardId = identifier(request, 'cardId');
@@ -799,14 +899,73 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/study-sets/:setId/plan-sessions/:sessionId`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      reply.header('Cache-Control','no-store');
+      const tenantId=tenant(request),userId=actor(request),set=await loadStudySet(tenantId,userId,identifier(request,'setId'));
+      const rows=await db.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${identifier(request,'sessionId')}`);
+      if(!rows.rows[0])throw new InputError('Plan session not found','STUDYFORGE_PLAN_SESSION_NOT_FOUND',404);
+      return {studySetId:set.id,session:camel(rows.rows[0])};
+    }catch(error){return failure(reply,error);}
+  });
+  app.put(`${base}/study-sets/:setId/plan-sessions/:sessionId/planned`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),sessionId=identifier(request,'sessionId'),input=body(request);
+      if(Object.keys(input).some(k=>!['title','focus','scheduledFor','estimatedMinutes'].includes(k)))throw new InputError('Only planned session fields are accepted');
+      const title=text(input.title,'title',1,200),focus=text(input.focus,'focus',1,2000),scheduledFor=date(input.scheduledFor,'scheduledFor',true),minutes=integer(input.estimatedMinutes,'estimatedMinutes',5,480);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw new InputError('Study set is not active','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
+        if(!plan.rows[0])throw new InputError('Study plan is unavailable','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const prior=await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`);
+        const row=prior.rows[0] as Row|undefined;
+        if(row){
+          if(row.title!==title||row.focus!==focus||String(row.scheduled_for??'').slice(0,10)!==(scheduledFor??'')||Number(row.estimated_minutes)!==minutes||Number(row.version)!==1||row.completed_at||row.activity_counted_at)throw new InputError('Session identifier already used','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+          return {created:false,session:row};
+        }
+        const count=await tx.execute(sql`SELECT count(*)::int AS total,COALESCE(MAX(position),-1)+1 AS position FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id}`);
+        const next=count.rows[0] as Row;
+        if(Number(next.total)>=200)throw new InputError('Study plan session limit reached','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const inserted=await tx.execute(sql`INSERT INTO studyforge_plan_sessions(id,tenant_id,plan_id,position,title,focus,scheduled_for,estimated_minutes) VALUES(${sessionId},${tenantId},${set.plan_id},${Number(next.position)},${title},${focus},${scheduledFor},${minutes}) ON CONFLICT DO NOTHING RETURNING *`);
+        if(!inserted.rows[0])throw new InputError('Session identifier unavailable','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        return {created:true,session:inserted.rows[0]};
+      });
+      return reply.header('Cache-Control','no-store').code(result.created?201:200).send({studySetId:setId,session:camel(result.session)});
+    }catch(error){return failure(reply,error);}
+  });
+  app.patch(`${base}/study-sets/:setId/plan-sessions/:sessionId/schedule`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),sessionId=identifier(request,'sessionId'),input=body(request);
+      if(Object.keys(input).some(k=>!['expectedVersion','title','focus','scheduledFor','estimatedMinutes'].includes(k)))throw new InputError('Only planned session fields are accepted');
+      const expected=integer(input.expectedVersion,'expectedVersion',1,2147483646),title=text(input.title,'title',1,200),focus=text(input.focus,'focus',1,2000),scheduledFor=date(input.scheduledFor,'scheduledFor',true),minutes=integer(input.estimatedMinutes,'estimatedMinutes',5,480);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw new InputError('Study set is not active','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const changed=await tx.execute(sql`UPDATE studyforge_plan_sessions SET title=${title},focus=${focus},scheduled_for=${scheduledFor},estimated_minutes=${minutes},updated_at=NOW(),version=version+1
+          WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} AND version=${expected} AND completed_at IS NULL AND activity_counted_at IS NULL RETURNING *`);
+        if(!changed.rows[0])throw new InputError('Plan session changed or already has recorded activity','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        return changed.rows[0];
+      });
+      return reply.header('Cache-Control','no-store').send({studySetId:setId,session:camel(result)});
+    }catch(error){return failure(reply,error);}
+  });
   app.patch(`${base}/study-sets/:setId/plan-sessions/:sessionId/complete`, { preHandler: writeGuards }, async (request, reply) => {
     try {
-      const tenantId = tenant(request), userId = actor(request), set = await loadStudySet(tenantId, userId, identifier(request, 'setId'));
+      const tenantId = tenant(request), userId = actor(request), setId=identifier(request,'setId');
       const sessionId = identifier(request, 'sessionId'), input = body(request), completed = input.completed !== false;
+      const expected=input.expectedVersion===undefined?undefined:integer(input.expectedVersion,'expectedVersion',1,2147483646);
+      if(expected!==undefined&&typeof input.completed!=='boolean')throw new InputError('An explicit completion decision is required');
       const result = await db.transaction(async (tx) => {
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
         const locked = await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`);
         if (!locked.rows[0]) throw new InputError('Plan session not found', 'STUDYFORGE_PLAN_SESSION_NOT_FOUND', 404);
-        const countActivity = completed && (locked.rows[0] as Row).activity_counted_at === null;
+        const prior=locked.rows[0] as Row;
+        if(expected!==undefined){
+          if(Number(prior.version)!==expected)throw new InputError('Plan session changed. Review the current session.','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+          if(Boolean(prior.completed_at)===completed)return prior;
+        }
+        const countActivity = completed && prior.activity_counted_at === null;
         const changed = await tx.execute(sql`UPDATE studyforge_plan_sessions SET completed_at=CASE WHEN ${completed} THEN COALESCE(completed_at,NOW()) ELSE NULL END,completed_by_user_id=CASE WHEN ${completed} THEN ${userId} ELSE NULL END,activity_counted_at=CASE WHEN ${countActivity} THEN NOW() ELSE activity_counted_at END,version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} RETURNING *`);
         if (countActivity) await recordDaily({ tenantId, userId, executor: tx, studySeconds: Number((changed.rows[0] as Row).estimated_minutes) * 60, sessionsCompleted: 1 });
         return changed.rows[0];
@@ -816,10 +975,9 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
   });
 
   app.get(`${base}/exam-countdowns`, { preHandler: readGuards }, async (request) => {
-    const tenantId = tenant(request), userId = actor(request), settings = await preference(tenantId, userId);
-    const today = calendarDayInTimeZone(new Date(), String(settings.time_zone));
+    const tenantId = tenant(request), userId = actor(request);
     const rows = await db.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenantId} AND user_id=${userId} AND deleted_at IS NULL ORDER BY exam_date`);
-    return { countdowns: rows.rows.map((row) => ({ ...camel(row), daysRemaining: countdownDays(String((row as Row).exam_date).slice(0, 10), today) })) };
+    return { countdowns: rows.rows.map(row=>countdownView(row)) };
   });
 
   app.post(`${base}/exam-countdowns`, { preHandler: writeGuards }, async (request, reply) => {
@@ -836,6 +994,34 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/exam-countdowns/:id`,{preHandler:readGuards},async(request,reply)=>{
+    try{
+      const result=await db.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL`);
+      if(!result.rows[0])return reply.code(404).send({error:'Countdown not found',code:'STUDYFORGE_COUNTDOWN_NOT_FOUND'});
+      return reply.header('Cache-Control','no-store').send(countdownView(result.rows[0]));
+    }catch(error){return failure(reply,error);}
+  });
+  app.patch(`${base}/exam-countdowns/:id`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),access=await resolveStudyForgeAccess(userId,tenantId);
+      if(!access.limits.examCountdowns)throw new InputError('Exam countdowns require a Pro or Tutor OperatorOS entitlement','STUDYFORGE_FEATURE_NOT_ENTITLED',403);
+      const input=body(request);
+      if(Object.keys(input).some(k=>!['expectedVersion','title','examDate','timeZone','studySetId'].includes(k))||!Object.hasOwn(input,'studySetId'))throw new InputError('Exact countdown fields are required');
+      const expected=integer(input.expectedVersion,'expectedVersion',1,2147483646),title=text(input.title,'title',1,200),examDate=date(input.examDate,'examDate'),timeZone=text(input.timeZone,'timeZone',1,100)!;
+      calendarDayInTimeZone(new Date(),timeZone);
+      const setId=optionalId(input.studySetId,'studySetId'),id=identifier(request);
+      const changed=await db.transaction(async tx=>{
+        const prior=await tx.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL FOR UPDATE`);
+        if(!prior.rows[0])throw new InputError('Countdown not found','STUDYFORGE_COUNTDOWN_NOT_FOUND',404);
+        if(Number((prior.rows[0] as Row).version)!==expected)throw new InputError('Countdown changed. Reopen the current countdown.','STUDYFORGE_VERSION_CONFLICT',409);
+        if(setId)await loadStudySet(tenantId,userId,setId,tx,true);
+        const result=await tx.execute(sql`UPDATE studyforge_exam_countdowns SET title=${title},exam_date=${examDate},time_zone=${timeZone},study_set_id=${setId},version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND version=${expected} AND deleted_at IS NULL RETURNING *`);
+        if(!result.rows[0])throw new InputError('Countdown changed','STUDYFORGE_VERSION_CONFLICT',409);
+        return result.rows[0];
+      });
+      return reply.header('Cache-Control','no-store').send(countdownView(changed));
+    }catch(error){return failure(reply,error);}
+  });
   app.delete(`${base}/exam-countdowns/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const result = await db.execute(sql`UPDATE studyforge_exam_countdowns SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL RETURNING id`);
     if (!result.rows[0]) return reply.code(404).send({ error: 'Countdown not found', code: 'STUDYFORGE_COUNTDOWN_NOT_FOUND' });
@@ -848,8 +1034,25 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       const format = String(((request.query ?? {}) as Row).format ?? 'json');
       const access = await resolveStudyForgeAccess(actor(request), tenant(request));
       if (format === 'csv' && !access.limits.advancedExport) throw new InputError('CSV export requires a Pro or Tutor OperatorOS entitlement', 'STUDYFORGE_FEATURE_NOT_ENTITLED', 403);
+      if (['worksheet','answer-key','review-sheet'].includes(format)) {
+        if(!access.limits.advancedExport)throw new InputError('Printable study materials require a Pro or Tutor OperatorOS entitlement','STUDYFORGE_FEATURE_NOT_ENTITLED',403);
+        const expected=String(((request.query??{}) as Row).expectedVersion??'');
+        if(!/^[1-9]\d{0,8}$/.test(expected))throw new InputError('An exact saved set version is required');
+        if(Number(expected)!==Number(data.version))throw new InputError('Study set changed. Reopen the current saved set.','STUDYFORGE_VERSION_CONFLICT',409);
+        const escape=(value:unknown)=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+        const heading=format==='worksheet'?'Short-answer practice worksheet':format==='answer-key'?'Short-answer answer key':'Personal review sheet';
+        const review=data.reviewSheet as Row;
+        const sections=format==='review-sheet'?
+          [...(Array.isArray(review?.sections)?review.sections:[]),{heading:'Last-minute cram section',bullets:review?.cramSection??[]}].map((section:Row)=>
+            `<section><h2>${escape(section.heading)}</h2><ul>${(Array.isArray(section.bullets)?section.bullets:[]).map((b:unknown)=>`<li>${escape(b)}</li>`).join('')}</ul></section>`).join(''):
+          data.shortAnswers.map((q:Row,index:number)=>`<section><h2>${index+1}. ${escape(q.question)}</h2>${format==='answer-key'?
+            `<p><strong>Saved answer:</strong> ${escape(q.answer)}</p>${q.sourceExcerpt?`<p class="source">Source excerpt: ${escape(q.sourceExcerpt)}</p>`:''}`:
+            '<div class="writing" aria-label="Blank writing space"></div>'}</section>`).join('');
+        const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${escape(heading)} | ${escape(data.title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;color:#17223a;max-width:800px;margin:24px auto;padding:0 16px;overflow-wrap:anywhere}header{border-bottom:5px solid #5145a6;padding-bottom:12px}header small{font-weight:700;letter-spacing:.14em}h1{font-size:28px;margin:8px 0}h2{font-size:18px}section{border-bottom:1px solid #bfc6d4;padding:10px 0;break-inside:avoid}.writing{height:88px;background:repeating-linear-gradient(transparent,transparent 21px,#c9cfdb 22px,#c9cfdb 23px)}.source{font-size:14px;color:#475569}footer{margin-top:18px;font-size:12px}@media print{body{max-width:none;margin:0;padding:0}.writing{border-bottom:1px solid #999;print-color-adjust:exact;-webkit-print-color-adjust:exact}section{break-inside:avoid}}</style></head><body><header><small>STUDYFORGE AI / PERSONAL STUDY MATERIAL</small><h1>${escape(heading)}</h1><strong>${escape(data.title)}</strong><p>Saved set version ${escape(data.version)}${data.course?' / '+escape(data.course):''}</p></header>${sections}<footer>Private personal learning material. No grade, completion or activity recorded by this export.</footer></body></html>`;
+        return reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'").header('Content-Type','text/html; charset=utf-8').header('Content-Disposition',`attachment; filename="studyforge-${data.id}-v${data.version}-${format}.html"`).send(html);
+      }
       if (format === 'json') return reply.header('content-type', 'application/json').header('content-disposition', `attachment; filename="studyforge-${data.id}.json"`).send(JSON.stringify({ schemaVersion: 2, exportedAt: new Date().toISOString(), set: data }, null, 2));
-      if (format !== 'csv') throw new InputError('format must be json or csv');
+      if (format !== 'csv') throw new InputError('format must be json, csv, worksheet, answer-key or review-sheet');
       const quote = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
       const rows = [['artifact', 'prompt', 'answer', 'sourceExcerpt'], ...data.cards.map((item: Row) => ['flashcard', item.question, item.answer, item.sourceExcerpt]), ...data.questions.map((item: Row) => ['mcq', item.question, JSON.stringify(item.choices), item.sourceExcerpt]), ...data.shortAnswers.map((item: Row) => ['short_answer', item.question, item.answer, item.sourceExcerpt])];
       return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="studyforge-${data.id}.csv"`).send(rows.map((row: unknown[]) => row.map(quote).join(',')).join('\r\n'));

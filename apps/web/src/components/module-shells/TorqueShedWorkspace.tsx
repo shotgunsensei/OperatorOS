@@ -21,7 +21,6 @@ import {
   Grid2X2,
   Plus,
   RefreshCw,
-  Search,
   ShieldCheck,
   LifeBuoy,
   UserRound,
@@ -43,6 +42,14 @@ import {
 } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
+import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
+import TorqueShedCodeObservation from './TorqueShedCodeObservation';
+import TorqueShedMeasurementBay from './TorqueShedMeasurementBay';
+import TorqueShedDiagnosticCloseout from './TorqueShedDiagnosticCloseout';
+import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
+import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
+import TorqueShedGarageSpread from './TorqueShedGarageSpread';
+import TorqueShedVehicleLedger from './TorqueShedVehicleLedger';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
 import { GARAGE_COVERS, GARAGE_STYLES, DEFAULT_GARAGE_APPEARANCE, garageAppearanceScope, readGarageAppearance, saveGarageAppearance, type GarageAppearance } from './torqueshed-profile-appearance';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -155,6 +162,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   })), [hrefFor]);
   const [dashboard, setDashboard] = useState<TorqueShedDashboard | null>(null);
   const [vehicles, setVehicles] = useState<TorqueShedVehicle[]>([]);
+  const [vehicleListKey,setVehicleListKey]=useState('');
   const [builds, setBuilds] = useState<Array<Record<string, any>>>([]);
   const [diagnostics, setDiagnostics] = useState<TorqueShedDiagnostic[]>([]);
   const [diagnosticsScope, setDiagnosticsScope] = useState('');
@@ -164,6 +172,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const [vehicleDetail, setVehicleDetail] = useState<Record<string, any> | null>(null);
   const [diagnosticDetail, setDiagnosticDetail] = useState<Record<string, any> | null>(null);
   const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
+  const vehicleQueryKey=JSON.stringify([creditScope,search.trim()]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -173,6 +182,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
     setLoading(true);
+    setVehicleListKey('');
     setError('');
     const query = new URLSearchParams({ limit: '100' });
     if (search.trim()) query.set('search', search.trim());
@@ -184,11 +194,11 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       } catch (next) { failures.push(`${label}: ${formatTorqueShedError(next)}`); }
     };
     const tasks: Array<Promise<void>> = [];
-    const needsVehicles = ['dashboard', 'garage', 'service', 'diagnostics', 'live', 'credits'].includes(route.area);
+    const needsVehicles = ['dashboard', 'garage', 'service', 'diagnostics', 'builds', 'live', 'credits'].includes(route.area);
     const needsBuilds = ['dashboard', 'builds', 'journal', 'live'].includes(route.area);
     const needsDiagnostics = ['dashboard', 'diagnostics', 'live', 'credits'].includes(route.area) || route.kind === 'exports';
     if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), setDashboard));
-    if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => setVehicles(value.vehicles)));
+    if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => {setVehicles(value.vehicles);setVehicleListKey(vehicleQueryKey);}));
     if (needsBuilds) tasks.push(task('Builds', moduleShellApi.torqueshed.listBuilds(), value => setBuilds(value.builds)));
     if (needsDiagnostics) tasks.push(task('Diagnostics', moduleShellApi.torqueshed.listDiagnostics('limit=100'), value => { setDiagnostics(value.diagnostics); setDiagnosticsScope(creditScope); }));
     if (route.area === 'service' || route.area === 'dashboard') tasks.push(task('Reminders', moduleShellApi.torqueshed.listReminders(), value => setReminders(value.reminders)));
@@ -202,7 +212,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     if (version !== loadVersion.current) return;
     if (failures.length) setError(failures.join(' '));
     setLoading(false);
-  }, [creditScope, route.area, search]);
+  }, [creditScope, route.area, search, vehicleQueryKey]);
 
   const openVehicle = useCallback(async (id: string) => {
     setBusy('vehicle-detail');
@@ -250,7 +260,6 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   useEffect(() => {
     setVehicleDetail(null);
     setDiagnosticDetail(null);
-    if (route.kind === 'vehicle-detail' && route.recordId) void openVehicle(route.recordId);
     if ((route.kind === 'diagnostic-detail' || route.kind === 'diagnostic-assist') && route.recordId) void openDiagnostic(route.recordId);
   }, [openDiagnostic, openVehicle, route.kind, route.recordId]);
 
@@ -345,21 +354,32 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     );
   }
 
+  // A dossier link pins one exact native vehicle. Never fall back to the first vehicle when the pin is unavailable.
+  const diagnosticVehiclePin = route.kind === 'diagnostic-new' ? searchParams.get('vehicle') : null;
+  const [pinnedVehicle,setPinnedVehicle] = useState<{scope:string;vehicle:TorqueShedVehicle}|null>(null);
+  const pinScope = JSON.stringify([creditScope,diagnosticVehiclePin]);
+  useEffect(()=>{let alive=true;setPinnedVehicle(null);if(diagnosticVehiclePin&&canWriteModule){void moduleShellApi.torqueshed.getVehicle(diagnosticVehiclePin).then(result=>{const vehicle=result.vehicle as TorqueShedVehicle;if(alive&&vehicle?.id===diagnosticVehiclePin&&(vehicle.ownerUserId===user?.id||canManageModule))setPinnedVehicle({scope:pinScope,vehicle});}).catch(()=>{});}return()=>{alive=false;};},[pinScope,diagnosticVehiclePin,canWriteModule,canManageModule,user?.id]);
+  const currentDiagnosticPinScope=useRef(pinScope);currentDiagnosticPinScope.current=pinScope;
+  const exactDiagnosticVehicle = pinnedVehicle?.scope===pinScope?pinnedVehicle.vehicle:null;
   function diagnosticForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWriteModule) return;
+    if (!canWriteModule || busy==='Diagnostic session') return;
     const form = event.currentTarget;
     const data = new FormData(form);
+    if(diagnosticVehiclePin && (exactDiagnosticVehicle?.id!==diagnosticVehiclePin||data.get('vehicleId')!==diagnosticVehiclePin)) return;
     void mutate(
       'Diagnostic session',
-      () =>
-        moduleShellApi.torqueshed.createDiagnostic({
+      async () => {
+        const created = await moduleShellApi.torqueshed.createDiagnostic({
           vehicleId: data.get('vehicleId'),
           title: data.get('title'),
           customerConcern: data.get('customerConcern'),
           symptoms: data.get('symptoms'),
           visibility: data.get('visibility'),
-        }),
+        });
+        if(created.vehicleId!==data.get('vehicleId')||!created.id) throw Error('Created session could not be confirmed. Check saved diagnostics before retrying.');
+        if(diagnosticVehiclePin && currentDiagnosticPinScope.current===pinScope)router.push(hrefFor(`/diagnostics/${encodeURIComponent(created.id)}`));
+      },
       form,
     );
   }
@@ -524,9 +544,9 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'community' && <TorqueShedCommunityPanel canWrite={canWriteModule} canManage={canManageModule} />}
       {route.area === 'journal' && <TorqueShedJournalPanel builds={builds} canWrite={canWriteModule} />}
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
-      {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
+      {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} userId={user?.id} tenantId={activeTenant?.id ?? user?.currentTenantId} canWrite={canWriteModule} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
-      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} />}
+      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} hrefFor={hrefFor} />}
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
@@ -617,7 +637,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
           data-testid="torqueshed-garage"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,320px),1fr))',
+            gridTemplateColumns: route.kind==='garage'?'minmax(0,1fr)':'repeat(auto-fit,minmax(min(100%,320px),1fr))',
             gap: space.lg,
             alignItems: 'start',
           }}
@@ -703,76 +723,9 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </form>
           </div>}
           {route.kind !== 'vehicle-new' && <div style={{ display: 'grid', gap: space.md, minWidth: 0 }}>
-            {route.kind === 'garage' && <>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Search size={18} color={semantic.textMuted} />
-              <input
-                aria-label="Search garage"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search make, model, or nickname"
-                style={input}
-              />
-            </div>
-            {vehicles.map((row) => (
-              <article key={row.id} style={{ ...cardStyle, borderLeft: '3px solid #f59e0b' }}>
-                <button
-                  onClick={() => router.push(hrefFor(`/garage/vehicles/${row.id}`))}
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    padding: 0,
-                    color: semantic.text,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    width: '100%',
-                  }}
-                >
-                  <h3 style={{ margin: 0 }}>
-                    {row.nickname || `${row.year} ${row.make} ${row.model}`}
-                  </h3>
-                  <div style={{ color: semantic.textMuted, marginTop: 5 }}>
-                    {row.year} {row.make} {row.model} {row.trim || ''} ·{' '}
-                    {row.currentMileage?.toLocaleString() ?? '—'} mi ·{' '}
-                    {row.vinMasked ?? 'VIN not recorded'}
-                  </div>
-                </button>
-              </article>
-            ))}
-            {vehicles.length === 0 && !loading && (
-              <div style={{ ...cardStyle, color: semantic.textMuted }}>
-                No vehicles match this garage view.
-              </div>
-            )}
-            </>}
-            {vehicleDetail && (
-              <article style={{ ...cardStyle, borderColor: '#f59e0b55' }}>
-                <h2 style={{ marginTop: 0, color: semantic.text }}>
-                  {vehicleDetail.vehicle.nickname ||
-                    `${vehicleDetail.vehicle.year} ${vehicleDetail.vehicle.make} ${vehicleDetail.vehicle.model}`}
-                </h2>
-                <p style={{ color: semantic.textMuted }}>
-                  {vehicleDetail.serviceRecords.length} service records ·{' '}
-                  {vehicleDetail.diagnostics.length} diagnostic sessions ·{' '}
-                  {vehicleDetail.builds.length} builds
-                </p>
-                {vehicleDetail.serviceRecords.slice(0, 5).map((row: any) => (
-                  <div
-                    key={row.id}
-                    style={{
-                      padding: '8px 0',
-                      borderTop: `1px solid ${semantic.border}`,
-                      color: semantic.text,
-                    }}
-                  >
-                    {row.title}
-                    <span style={{ float: 'right', color: semantic.textMuted }}>
-                      {money(row.totalCostMinor)}
-                    </span>
-                  </div>
-                ))}
-              </article>
-            )}
+            {route.kind === 'garage' && <TorqueShedGarageSpread key={profileScope??'unavailable'} rows={vehicleListKey===vehicleQueryKey?vehicles:[]} loading={loading} unavailable={!loading&&vehicleListKey!==vehicleQueryKey} scope={profileScope} userId={user?.id} search={search} onSearch={setSearch} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} profileHref={hrefFor('/profile')} createHref={hrefFor('/garage/vehicles/new')} canWrite={canWriteModule}/>}
+            {route.kind==='vehicle-detail'&&route.recordId&&profileScope&&user?.id&&(activeTenant?.id??user.currentTenantId)&&<TorqueShedVehicleLedger key={profileScope+':'+route.recordId} vehicleId={route.recordId} tenantId={(activeTenant?.id??user.currentTenantId)!} userId={user.id} canWrite={canWriteModule} hrefFor={hrefFor}/>}
+
           </div>}
         </section>
       )}
@@ -920,7 +873,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
         </section>
       )}
 
-      {route.area === 'builds' && (
+      {route.kind==='build-detail'&&route.recordId&&profileScope&&user?.id&&(activeTenant?.id??user.currentTenantId)&&<TorqueShedBuildWorkbench key={profileScope+':'+route.recordId} buildId={route.recordId} tenant={(activeTenant?.id??user.currentTenantId)!} actor={user.id} canWrite={canWriteModule} hrefFor={hrefFor}/>}
+      {route.area === 'builds' && route.kind!=='build-detail' && (
         <section
           data-testid="torqueshed-builds"
           style={{
@@ -988,7 +942,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </button>
           </form>
           <div style={{ display: 'grid', gap: space.md }}>
-            {builds.filter((row) => route.kind !== 'build-detail' || row.id === route.recordId).map((row) => (
+            {builds.map((row) => (
               <article key={row.id} style={{ ...cardStyle, borderLeft: '3px solid #f59e0b' }}>
                 <h3 style={{ margin: 0, color: semantic.text }}><Link href={hrefFor(`/builds/${row.id}`)} style={{ color: 'inherit' }}>{row.title}</Link></h3>
                 <p style={{ color: semantic.textMuted }}>
@@ -1038,13 +992,13 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             <h2 style={{ margin: 0, color: semantic.text }}>Start diagnostic session</h2>
             <label style={label}>
               Vehicle
-              <select name="vehicleId" required defaultValue={selectedVehicleId} style={input}>
+              {diagnosticVehiclePin ? <>{exactDiagnosticVehicle ? <><input type="hidden" name="vehicleId" value={exactDiagnosticVehicle.id}/><strong>{exactDiagnosticVehicle.year} {exactDiagnosticVehicle.make} {exactDiagnosticVehicle.model}</strong></> : <p role="status">Exact vehicle unavailable or checking access. No other vehicle will be selected.</p>}</> : <select name="vehicleId" required defaultValue={selectedVehicleId} style={input}>
                 {vehicleOptions.map((row) => (
                   <option key={row.id} value={row.id}>
                     {row.name}
                   </option>
                 ))}
-              </select>
+              </select>}
             </label>
             <label style={label}>
               Title
@@ -1065,7 +1019,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
                 <option value="tenant">Team</option>
               </select>
             </label>
-            <button disabled={!canWriteModule || !vehicles.length} style={button}>
+            <button disabled={!canWriteModule || busy==='Diagnostic session' || (diagnosticVehiclePin?!exactDiagnosticVehicle:!vehicles.length)} style={button}>
               <Plus size={16} />
               Start session
             </button>
@@ -1107,7 +1061,10 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </>}
             {diagnosticDetail && (
               <DiagnosticDetail
+                key={creditScope+':'+diagnosticDetail.diagnostic.id}
                 detail={diagnosticDetail}
+                tenant={activeTenant?.id??user?.currentTenantId??''}
+                actor={user?.id??''}
                 busy={busy}
                 canWrite={canWriteModule}
                 canManageTraining={canManageModule}
@@ -1254,8 +1211,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
 type TorqueCreditLedger = Awaited<ReturnType<typeof moduleShellApi.torqueshed.getTokenLedger>>;
 
-function TorqueProfilePanel({ email, organization, garageHref, journalHref, preferenceScope }: {
-  email: string; organization: string; garageHref: string; journalHref: string; preferenceScope: string | null;
+function TorqueProfilePanel({ email, organization, garageHref, journalHref, preferenceScope, userId, tenantId, canWrite, vehicleHref }: {
+  email: string; organization: string; garageHref: string; journalHref: string; preferenceScope: string | null;userId?:string|null;tenantId?:string|null;canWrite:boolean;vehicleHref:(id:string)=>string;
 }) {
   const [appearance, setAppearance] = useState<GarageAppearance>(DEFAULT_GARAGE_APPEARANCE);
   const [styleNotice, setStyleNotice] = useState('');
@@ -1335,6 +1292,8 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>
+      {preferenceScope&&userId&&tenantId&&<TorqueShedOwnerProfile key={preferenceScope+':builder'} tenant={tenantId} actor={userId} canWrite={canWrite} appearance={appearance}/>}
+      {preferenceScope&&userId&&tenantId&&<TorqueShedFeatureGarage key={preferenceScope} userId={userId} tenantId={tenantId} scope={preferenceScope} appearance={appearance} garageHref={garageHref} vehicleHref={vehicleHref} canWrite={canWrite}/>}
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Your TorqueShed account</h2>
         <p style={{ color: semantic.textMuted }}>TorqueShed uses your OperatorOS sign-in, so you do not need a second account or password.</p>
@@ -1374,7 +1333,7 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
   );
 }
 
-function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string; platformAdmin:boolean }) {
+function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin, hrefFor }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string; platformAdmin:boolean; hrefFor:(path:string)=>string }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
   const requestedPurchase = searchParams.get('purchase') ?? '';
@@ -1390,6 +1349,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
   const [creditLoadFinished, setCreditLoadFinished] = useState(false);
   const creditRead = useRef(0);
+  const previewRead=useRef(0);
+  const [preview,setPreview]=useState<{diagnosticId:string;state:'loading'|'unavailable'|'ready';units?:number}|null>(null);
   const mounted = useRef(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
   const [purchaseReference, setPurchaseReference] = useState(requestedPurchase);
@@ -1402,6 +1363,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   const load = useCallback(async () => {
     if (!mounted.current) return;
     const read = ++creditRead.current;
+    previewRead.current++;setPreview(null);
     setCreditLoadFinished(false);
     setStatus(null);
     setLedger(null);
@@ -1418,7 +1380,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   useEffect(() => {
     mounted.current = true;
     void load();
-    return () => { mounted.current = false; creditRead.current++; };
+    return () => { mounted.current = false; creditRead.current++; previewRead.current++; };
   }, [load]);
   const rememberIntent = useCallback((next:TorquePurchaseIntent|null):boolean => {
     try {
@@ -1573,6 +1535,26 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
   }
 
   const selectedDiagnosticExists = diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId);
+  const selectedDiagnostic=diagnostics.find(diagnostic=>diagnostic.id===selectedDiagnosticId);
+  const exactBalance=creditLoadFinished&&status?.ledgerAuthoritative===true&&ledger&&
+    Number.isSafeInteger(ledger.availableBalance)&&ledger.availableBalance>=0&&status.availableBalance===ledger.availableBalance?ledger.availableBalance:null;
+  const selectedPreview=preview?.diagnosticId===selectedDiagnosticId&&selectedDiagnosticExists?preview:null;
+  const estimate=selectedPreview?.state==='ready'&&typeof selectedPreview.units==='number'?selectedPreview.units:null;
+  const shortfall=estimate!==null&&exactBalance!==null?Math.max(0,estimate-exactBalance):null;
+  async function previewCreditPlan(){
+    if(!selectedDiagnosticExists||!creditLoadFinished||!mounted.current||busy||intent||returnLocked)return;
+    const id=selectedDiagnosticId,read=++previewRead.current;
+    setPreview({diagnosticId:id,state:'loading'});
+    try{
+      const current=await moduleShellApi.torqueshed.getTorqueAssistContext(id);
+      if(!mounted.current||read!==previewRead.current)return;
+      if(current.diagnosticSessionId!==id||!Number.isSafeInteger(current.estimatedUnits)||current.estimatedUnits<=0)throw Error('Unconfirmed estimate');
+      setPreview({diagnosticId:id,state:'ready',units:current.estimatedUnits});
+    }catch{if(mounted.current&&read===previewRead.current)setPreview({diagnosticId:id,state:'unavailable'});}
+  }
+  const eligiblePackages=status?.purchaseReadiness.ready&&['test','live'].includes(status.purchaseReadiness.providerMode)?status.packages.filter(pack=>
+    Number.isSafeInteger(pack.units)&&pack.units>0&&Number.isSafeInteger(pack.amountMinor)&&pack.amountMinor>=0&&typeof pack.currency==='string'&&pack.currency.toLowerCase()==='usd'):[];
+
   const paymentsDisabled = !canWrite || Boolean(busy) || !storageReady || Boolean(storageError) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists || Boolean(intent) || returnLocked;
   const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
@@ -1630,11 +1612,33 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
         )}
         <label style={label}>
           Diagnostic session
-          <select aria-label="Diagnostic session for credit purchase" disabled={Boolean(busy)||Boolean(intent)||returnLocked} aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
+          <select aria-label="Diagnostic session for credit purchase" disabled={Boolean(busy)||Boolean(intent)||returnLocked} aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => {previewRead.current++;setPreview(null);setSelectedDiagnosticId(event.target.value);}} style={input}>
             <option value="">Select a diagnostic</option>
             {diagnostics.map((diagnostic) => <option key={diagnostic.id} value={diagnostic.id}>{diagnostic.title}</option>)}
           </select>
         </label>
+        <section data-testid="torque-credit-plan" aria-label="Diagnostic credit planner" style={{...cardStyle,display:'grid',gap:10,marginTop:space.md,borderInlineStart:'3px solid #f59e0b',minWidth:0}}>
+          <div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,alignItems:'center'}}><div><small>WORKSHOP / COST CHECK</small><h3 style={{margin:'4px 0'}}>Plan this diagnosis before spending</h3></div>
+            <button type="button" style={button} disabled={!selectedDiagnosticExists||!creditLoadFinished||Boolean(busy)||Boolean(intent)||returnLocked||selectedPreview?.state==='loading'} onClick={()=>void previewCreditPlan()}>Check current analysis estimate</button></div>
+          <p style={{margin:0,color:semantic.textMuted}}>Read-only check of the selected garage diagnostic and existing credit balance. No analysis, purchase, reservation or charge is started.</p>
+          {selectedPreview?.state==='loading'&&<p role="status">Checking the current diagnostic context…</p>}
+          {selectedPreview?.state==='unavailable'&&<p role="status">The exact analysis estimate is unavailable. Recheck the diagnostic or refresh credits and pricing.</p>}
+          {estimate!==null&&<>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,10rem),1fr))',gap:10}}>
+              <div><small>Current estimated requirement</small><br/><strong>{estimate.toLocaleString()} credits</strong></div>
+              <div><small>Confirmed available balance</small><br/><strong>{exactBalance===null?'Refresh needed':exactBalance.toLocaleString()+' credits'}</strong></div>
+              <div><small>Estimated additional credits</small><br/><strong>{shortfall===null?'Unconfirmed':shortfall.toLocaleString()+' credits'}</strong></div>
+            </div>
+            <p style={{margin:0}}>{exactBalance===null?'The current status and ledger balance could not be reconciled. Refresh both before planning a purchase.':shortfall===0?'Available credits cover this current estimate. No extra pack is indicated by this preview.':'The current estimate exceeds the confirmed available balance. Compare an eligible single pack below before deciding.'}</p>
+            <p style={{margin:0,color:semantic.textMuted}}>Analysis provider: {status?.provider.state==='configured'?'Configured':status?.provider.state==='test'?'Test only':status?.provider.state==='disabled'?'Disabled':'Unconfirmed'}. {status?.provider.state==='disabled'?'No analysis is available until the provider is configured.':''} Actual usage and eligibility are revalidated when an analysis is requested.</p>
+            {shortfall!==null&&shortfall>0&&eligiblePackages.length>0&&<div aria-label="Read-only eligible credit pack comparison" style={{display:'grid',gap:6}}>
+              {status?.purchaseReadiness.providerMode==='test'&&<small>Test prices only; no real purchase is represented.</small>}
+              {eligiblePackages.map(pack=><div key={pack.key} style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,borderTop:`1px solid ${semantic.border}`,paddingTop:8}}><strong>{pack.name}</strong><span>{pack.units.toLocaleString()} credits · {money(pack.amountMinor)}</span><small>{pack.units>=shortfall?`${(pack.units-shortfall).toLocaleString()} credits above this estimated gap`:`${(shortfall-pack.units).toLocaleString()} credits still short`}</small></div>)}
+            </div>}
+            {shortfall!==null&&shortfall>0&&!eligiblePackages.length&&<p style={{margin:0,color:semantic.textMuted}}>No verified eligible pack comparison is available. Review the checkout readiness below.</p>}
+          </>}
+          {selectedDiagnostic&&<Link href={hrefFor(`/diagnostics/${encodeURIComponent(selectedDiagnostic.id)}/assist`)} style={{...button,justifySelf:'start',textDecoration:'none'}}>Review selected diagnostic in Torque Assist</Link>}
+        </section>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 10, marginTop: space.md }}>
           {status?.packages.map((tokenPackage) => (
             <button type="button" key={tokenPackage.key} disabled={paymentsDisabled} onClick={() => void purchase(tokenPackage.key)} style={{ ...button, minHeight: 76, background: semantic.bgPanel, color: semantic.text, border: `1px solid ${semantic.border}`, display: 'grid' }}>
@@ -1673,7 +1677,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin 
 }
 
 function DiagnosticDetail({
-  detail,
+  detail,tenant,actor,
   busy,
   canWrite,
   canManageTraining,
@@ -1683,7 +1687,7 @@ function DiagnosticDetail({
   assistHref,
   creditsHref,
 }: {
-  detail: Record<string, any>;
+  detail: Record<string, any>;tenant:string;actor:string;
   busy: string;
   canWrite: boolean;
   canManageTraining: boolean;
@@ -1714,6 +1718,9 @@ function DiagnosticDetail({
           <Bot size={16} /> Open Torque Assist for this diagnostic
         </Link>
       )}
+      {!showAssist&&<TorqueShedDiagnosticCloseout key={diagnostic.id+':'+diagnostic.version} diagnostic={diagnostic} tenant={tenant} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
+      {!showAssist&&<TorqueShedCodeObservation key={diagnostic.id+':code-observation'} diagnostic={diagnostic} rows={Array.isArray(detail.codes)?detail.codes:[]} tenant={tenant} actor={actor} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
+      {!showAssist&&<TorqueShedMeasurementBay key={diagnostic.id+':measurement-bay'} diagnostic={diagnostic} tenant={tenant} actor={actor} rows={Array.isArray(detail.entries)?detail.entries:[]} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       <label style={label}>
         Workflow status
         <select

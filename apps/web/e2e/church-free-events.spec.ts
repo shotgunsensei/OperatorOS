@@ -174,3 +174,113 @@ test('Phone coordinator must review the exact event before terminal registration
   await expect(north.getByText(/North Hall.*open/)).toBeVisible();
   expect(await writes()).toEqual([['south',4,{status:'closed'}]]);
 });
+
+
+test('Phone coordinator edits a private event then explicitly opens its exact saved revision',async({page})=>{
+  const tenant='church-draft-tenant',origin='http://127.0.0.1:41917';
+  const fixture={id:'draft-event',tenantId:tenant,kind:'church_free_event',title:'Practice event',status:'draft',version:1,
+    data:{date:'2027-12-05',time:'09:00',location:'North Hall',capacity:'10'}};
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React,{useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchFreeEventCoordinator} from './src/components/industry/ChurchFreeEvents';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    window.draftWrites=[];
+    function Host(){
+      const [row,setRow]=useState(${JSON.stringify(fixture)});
+      const update=async(record,patch,verify)=>{
+        window.draftWrites.push([record.version,patch]);const saved={...record,...patch,version:record.version+1};
+        if(!verify?.(saved))throw new Error('Receipt did not match');
+        setRow(saved);return saved;
+      };
+      return <><button onClick={()=>setRow(row=>({...row,version:row.version+1}))}>Refresh draft revision</button>
+        <ChurchFreeEventCoordinator tenantId={${JSON.stringify(tenant)}} records={[row]} disabled={false}
+          create={async()=>{throw new Error('Unexpected create')}} update={update} run={async action=>action()}
+          reload={()=>{}} onCapacityReceipt={()=>{}}/></>;
+    }
+    createRoot(document.getElementById('root')!).render(<Host/>);
+  `},bundle:true,write:false,outfile:'church-free-draft-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>route.request().url()===origin+'/'?route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'}):route.abort());
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Free events and waitlists',{exact:true}).click();
+  await page.getByRole('button',{name:'Edit private event draft'}).click();
+  const editor=page.getByRole('form',{name:'Edit private event schedule'});
+  await editor.getByLabel('Event location').fill('South Hall');
+  await editor.getByLabel('Seat capacity').fill('12');
+  await editor.getByRole('button',{name:'Save current private draft'}).click();
+  await expect(page.getByRole('article',{name:'Practice event'})).toContainText('South Hall');
+  const writes=()=>page.evaluate(()=>(window as unknown as {draftWrites:unknown[]}).draftWrites);
+  await page.getByRole('button',{name:'Open to signed-in organization members'}).click();
+  await expect(page.getByRole('group',{name:'Review exact event publication'})).toContainText('12 seats');
+  await page.getByRole('button',{name:'Refresh draft revision'}).click();
+  await expect(page.getByRole('button',{name:'Confirm open registration'})).toHaveCount(0);
+  expect(await writes()).toHaveLength(1);
+  await page.getByRole('button',{name:'Cancel draft review'}).click();
+  await page.getByRole('button',{name:'Open to signed-in organization members'}).click();
+  await page.getByRole('button',{name:'Confirm open registration'}).click();
+  await expect(page.getByRole('article',{name:'Practice event'})).toContainText(/South Hall.*open/);
+  expect(await writes()).toEqual([[1,{title:'Practice event',data:{date:'2027-12-05',time:'09:00',location:'South Hall',capacity:'12'}}],[3,{status:'open'}]]);
+});
+
+
+test('Phone coordinator reuses a closed event only as a reviewed private draft with a new date',async({page})=>{
+  const tenant='repeat-event-tenant',origin='http://127.0.0.1:41937';
+  const source={id:'closed-source',tenantId:tenant,kind:'church_free_event',title:'Community breakfast',
+    status:'closed',version:4,data:{date:'2027-01-02',time:'09:00',location:'Community Hall',capacity:'30'}};
+  const foreign={...source,id:'foreign-source',tenantId:'other-tenant',title:'Foreign event'};
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React,{useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchFreeEventCoordinator} from './src/components/industry/ChurchFreeEvents';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    const writes=[];window.repeatEventWrites=writes;
+    function Host(){
+      const [rows,setRows]=useState(${JSON.stringify([source,foreign])});
+      const create=async(input,verify)=>{
+        writes.push(input);
+        const saved={...input,id:'new-draft',tenantId:${JSON.stringify(tenant)},version:1};
+        if(!verify?.(saved))throw new Error('Unverified fixture draft');
+        setRows(previous=>[saved,...previous]);return saved;
+      };
+      return <ChurchFreeEventCoordinator tenantId={${JSON.stringify(tenant)}} records={rows} disabled={false}
+        create={create} update={async()=>{throw new Error('Unexpected update')}} run={async action=>action()}
+        reload={()=>{}} onCapacityReceipt={()=>{}}/>;
+    }
+    createRoot(document.getElementById('root')!).render(<Host/>);
+  `},bundle:true,write:false,outfile:'church-repeat-event-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>route.request().url()===origin+'/'?route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'}):route.abort());
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Free events and waitlists',{exact:true}).click();
+  const section=page.getByRole('region',{name:'Prepare a repeat free event'});
+  const picker=section.getByLabel('Previous closed event');
+  await expect(picker.locator('option')).toHaveCount(2);
+  await picker.selectOption('closed-source');
+  await section.getByRole('button',{name:'Prepare next event draft'}).click();
+  const form=section.getByRole('form',{name:'Review new repeat event draft'});
+  await expect(form.getByLabel('New event date')).toHaveValue('');
+  await expect(form.getByLabel('Repeat event title')).toHaveValue(source.title);
+  await expect(form.getByLabel('Reviewed seat limit')).toHaveValue('30');
+  await form.getByLabel('New event date').fill('2027-01-02');
+  await form.getByLabel('I reviewed the new schedule and seat limit.').check();
+  await form.getByRole('button',{name:'Create reviewed private repeat draft'}).click();
+  await expect(section.getByRole('alert')).toContainText('after the original event');
+  const writes=()=>page.evaluate(()=>(window as unknown as {repeatEventWrites:unknown[]}).repeatEventWrites);
+  expect(await writes()).toEqual([]);
+  await form.getByLabel('New event date').fill('2027-02-06');
+  await form.getByLabel('Reviewed seat limit').fill('25');
+  await form.getByRole('button',{name:'Create reviewed private repeat draft'}).click();
+  await expect(page.getByRole('article',{name:source.title,exact:true}).filter({hasText:'2027-02-06'})).toContainText('draft');
+  expect(await writes()).toEqual([{kind:'church_free_event',status:'draft',title:source.title,
+    data:{date:'2027-02-06',time:'09:00',location:'Community Hall',capacity:'25'}}]);
+  await expect(page.getByRole('article',{name:source.title,exact:true}).filter({hasText:source.data.date})).toContainText('closed');
+});

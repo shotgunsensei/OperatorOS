@@ -55,8 +55,8 @@ export function consignmentLabelDocument(name:string,sku:string,price:string,for
   if(format==='thermal'&&!canPrintThermalStockTag(sku))return null;
   return labelEnvelope(labelArticle(name,sku,price),format,false);
 }
-export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>):string|null {
-  if(lines.length<2||lines.length>8||lines.some(line=>!canPrintThermalStockTag(line.sku))||
+export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>,format:'standard'|'thermal'='thermal'):string|null {
+  if(lines.length<2||lines.length>8||(format==='thermal'&&lines.some(line=>!canPrintThermalStockTag(line.sku)))||
     new Set(lines.map(line=>normalize(line.sku))).size!==lines.length)return null;
-  return labelEnvelope(lines.map(line=>labelArticle(line.title,line.sku,line.price)).join(''),'thermal',true);
+  return labelEnvelope(lines.map(line=>labelArticle(line.title,line.sku,line.price)).join(''),format,true);
 }

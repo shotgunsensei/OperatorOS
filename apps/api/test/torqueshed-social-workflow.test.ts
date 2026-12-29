@@ -160,6 +160,13 @@ test('Marketplace and Community persist authorized workflows with isolation, rep
     },
   );
   assert.equal(profileResponse.statusCode, 200, profileResponse.body);
+  const savedProfile=profileResponse.json(),profilePath='/v1/modules/torqueshed/community/profile/me';
+  const profileUpdate={displayName:'Test Builder',bio:'Diagnostics and fabrication.',specialties:'Electrical diagnosis',locality:'Raleigh',region:'NC',countryCode:'US',visibility:'tenant',expectedVersion:savedProfile.version};
+  const update=await inject('PUT',profilePath,member,profileUpdate);assert.equal(update.statusCode,200,update.body);assert.equal(update.json().version,savedProfile.version+1);
+  const stale=await inject('PUT',profilePath,member,{...profileUpdate,visibility:'private'});assert.equal(stale.statusCode,409,stale.body);
+  const duplicate=await inject('PUT',profilePath,member,{...profileUpdate,expectedVersion:0});assert.equal(duplicate.statusCode,409,duplicate.body);
+  const currentProfile=await inject('GET',profilePath,member);assert.equal(currentProfile.json().profile.version,savedProfile.version+1);assert.equal(currentProfile.json().profile.visibility,'tenant');
+
 
   const viewerWrite = await inject('POST', '/v1/modules/torqueshed/marketplace/listings', viewer, {
     title: 'Viewer listing attempt',

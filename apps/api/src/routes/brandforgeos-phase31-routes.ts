@@ -45,14 +45,18 @@ import {
   commentInput,
   exportInput,
   landingPageInput,
+  landingDraftEdit,
   leadInput,
   offerInput,
+  offerPositioningEdit,
   parsePhase31,
   reportInput,
   stableJsonHash,
   serializeBrandForgeReportCsv,
   taskInput,
+  campaignTaskEdit,
   templateInput,
+  templateBriefEdit,
   workflowInput,
 } from '../lib/brandforgeos-phase31.js';
 
@@ -451,6 +455,19 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
     await activity(request, 'brandforge_offer', row.id, 'created', `Created offer ${input.name}`);
     return reply.code(201).send(row);
   });
+  app.get(`${base}/offers/:id`,{preHandler:readGuards},async(request,reply)=>{
+    const result=await db.execute(sql`SELECT * FROM brandforge_offers WHERE tenant_id=${tenant(request)} AND id=${param(request,'id')} AND deleted_at IS NULL`);
+    if(!result.rows[0])return reply.code(404).send({error:'Offer not found',code:'BRANDFORGE_OFFER_NOT_FOUND'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
+  app.patch(`${base}/offers/:id/positioning`,{preHandler:writeGuards,bodyLimit:65536},async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(offerPositioningEdit,body(request));}catch(error){return failure(reply,error);}
+    const result=await db.execute(sql`UPDATE brandforge_offers SET name=${input.name},description=${input.description||null},price_label=${input.priceLabel||null},offer_type=${input.offerType},target_audience=${input.targetAudience||null},call_to_action=${input.callToAction||null},urgency=${input.urgency||null},status=${input.status},version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant(request)} AND id=${param(request,'id')} AND deleted_at IS NULL AND version=${input.expectedVersion} RETURNING *`);
+    if(!result.rows[0])return reply.code(409).send({error:'Offer changed or was not found',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
   app.patch(`${base}/offers/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const patch = body(request);
     const expectedVersion = Number(patch.expectedVersion);
@@ -527,6 +544,18 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       return reply.code(201).send(result.rows[0]);
     },
   );
+  app.get(`${base}/campaigns/:campaignId/tasks/:id`, {preHandler:readGuards}, async (request,reply)=>{
+    const result=await db.execute(sql`SELECT task.* FROM brandforge_campaign_tasks task JOIN brandforge_campaigns campaign ON campaign.id=task.campaign_id AND campaign.tenant_id=task.tenant_id WHERE task.tenant_id=${tenant(request)} AND task.campaign_id=${param(request,'campaignId')} AND task.id=${param(request,'id')} AND campaign.deleted_at IS NULL`);
+    if(!result.rows[0])return reply.code(404).send({error:'Task not found',code:'BRANDFORGE_TASK_NOT_FOUND'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
+  app.patch(`${base}/campaigns/:campaignId/tasks/:id`, {preHandler:writeGuards}, async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(campaignTaskEdit,body(request));}catch(error){return failure(reply,error);}
+    const result=await db.execute(sql`UPDATE brandforge_campaign_tasks task SET title=${input.title},description=${input.description||null},priority=${input.priority},status=${input.status},due_at=${input.dueAt?new Date(input.dueAt):null},completed_at=CASE WHEN ${input.status==='done'} THEN COALESCE(task.completed_at,NOW()) ELSE NULL END,version=task.version+1,updated_at=NOW() FROM brandforge_campaigns campaign WHERE task.tenant_id=${tenant(request)} AND task.campaign_id=${param(request,'campaignId')} AND task.id=${param(request,'id')} AND task.version=${input.expectedVersion} AND campaign.id=task.campaign_id AND campaign.tenant_id=task.tenant_id AND campaign.deleted_at IS NULL RETURNING task.*`);
+    if(!result.rows[0])return reply.code(409).send({error:'Task changed or was not found',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
   app.patch(`${base}/campaign-tasks/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const patch = body(request),
       expected = Number(patch.expectedVersion);
@@ -591,6 +620,33 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
     },
   );
 
+  app.get(`${base}/campaigns/:campaignId/landing-pages/:pageId`,{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const found=await db.execute(sql`SELECT page.* FROM brandforge_landing_pages page JOIN brandforge_campaigns campaign
+      ON campaign.id=page.campaign_id AND campaign.tenant_id=page.tenant_id AND campaign.deleted_at IS NULL
+      WHERE page.tenant_id=${tenant(request)} AND page.campaign_id=${param(request,'campaignId')} AND page.id=${param(request,'pageId')}`);
+    if(!found.rows[0])return reply.code(404).send({error:'Landing draft not found',code:'BRANDFORGE_LANDING_NOT_FOUND'});
+    return found.rows[0];
+  });
+  app.patch(`${base}/campaigns/:campaignId/landing-pages/:pageId`,{preHandler:writeGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    let input;try{input=parsePhase31(landingDraftEdit,body(request));}catch(error){return failure(reply,error);}
+    const tenantId=tenant(request),campaignId=param(request,'campaignId'),pageId=param(request,'pageId');
+    const content={headline:input.headline,subheadline:input.subheadline,body:input.body,ctaLabel:input.ctaLabel};
+    const seo={title:input.seoTitle,description:input.seoDescription};
+    const saved=await db.transaction(async tx=>{
+      const c=await tx.execute(sql`SELECT id FROM brandforge_campaigns WHERE tenant_id=${tenantId} AND id=${campaignId} AND deleted_at IS NULL FOR SHARE`);
+      if(!c.rows[0])return null;
+      const result=await tx.execute(sql`UPDATE brandforge_landing_pages SET title=${input.title},
+        content=content||${JSON.stringify(content)}::jsonb,seo=seo||${JSON.stringify(seo)}::jsonb,version=version+1,updated_at=NOW()
+        WHERE tenant_id=${tenantId} AND campaign_id=${campaignId} AND id=${pageId} AND version=${input.expectedVersion}
+          AND status='draft' AND published_at IS NULL AND jsonb_typeof(content)='object' AND jsonb_typeof(seo)='object' RETURNING *`);
+      return result.rows[0]??null;
+    });
+    if(!saved)return reply.code(409).send({error:'Draft changed or is no longer editable',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return saved;
+  });
+
   app.get(`${base}/workflows`, { preHandler: readGuards }, async (request) => ({
     workflows: (
       await db.execute(
@@ -650,6 +706,7 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       templates: (result.rows as Row[]).map((template) => ({
         ...template,
         usable: applicationStack || template.usable === true,
+        content: applicationStack || template.usable === true ? template.content : {},
       })),
     };
   });
@@ -664,6 +721,21 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       sql`INSERT INTO brandforge_templates (tenant_id,created_by_user_id,name,description,category,template_type,content,tags,is_global,is_premium) VALUES (${tenant(request)},${actor(request)},${input.name},${input.description ?? null},${input.category},${input.templateType},${input.content},${JSON.stringify(input.tags)}::jsonb,FALSE,FALSE) RETURNING *`,
     );
     return reply.code(201).send(result.rows[0]);
+  });
+  app.get(`${base}/templates/:id`,{preHandler:readGuards},async(request,reply)=>{
+    const [selected,stack]=await Promise.all([db.execute(sql`SELECT template.*,CASE WHEN template.is_premium THEN EXISTS(SELECT 1 FROM tenant_entitlements entitlement WHERE entitlement.tenant_id=${tenant(request)} AND entitlement.active=TRUE AND entitlement.entitlement_key=template.required_entitlement) ELSE TRUE END AS usable FROM brandforge_templates template WHERE template.id=${param(request,'id')} AND (template.tenant_id=${tenant(request)} OR template.is_global=TRUE) AND template.deleted_at IS NULL LIMIT 1`),tenantHasActiveApplicationStackCompanion(tenant(request),'brandforgeos')]);
+    const template=selected.rows[0] as Row|undefined;
+    if(!template)return reply.code(404).send({error:'Template not found',code:'BRANDFORGE_TEMPLATE_NOT_FOUND'});
+    if(!stack&&!template.usable)return reply.code(403).send({error:'Template requires an OperatorOS entitlement',code:'BRANDFORGE_TEMPLATE_ENTITLEMENT_REQUIRED'});
+    return reply.header('Cache-Control','private, no-store').send({...template,usable:true});
+  });
+  app.patch(`${base}/templates/:id/brief`,{preHandler:writeGuards,bodyLimit:65536},async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(templateBriefEdit,body(request));}catch(error){return failure(reply,error);}
+    const updated=await db.execute(sql`UPDATE brandforge_templates SET name=${input.name},description=${input.description||null},category=${input.category},content=jsonb_set(content,'{brief}',to_jsonb(${input.brief}::text),true),version=version+1,updated_at=NOW()
+      WHERE id=${param(request,'id')} AND tenant_id=${tenant(request)} AND is_global=FALSE AND is_premium=FALSE AND deleted_at IS NULL AND version=${input.expectedVersion} RETURNING *`);
+    if(!updated.rows[0])return reply.code(409).send({error:'Custom template changed or is unavailable',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send({...updated.rows[0],usable:true});
   });
   app.post(`${base}/templates/:id/use`, { preHandler: writeGuards }, async (request, reply) => {
     const [selected, applicationStack] = await Promise.all([

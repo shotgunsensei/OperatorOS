@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changePunch,createPunch,listPunch,PunchError} from '../lib/industry/construction-punch-list.js';
+import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,reviewPunchDailyBatch,applyPunchDailyBatch} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -12,6 +12,8 @@ const create=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),lo
   trade:z.string().trim().min(1).max(120),assigneeId:uuid,beforeEvidenceId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const revision=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const change=z.discriminatedUnion('action',[
+  z.object({action:z.literal('report_blocker'),expectedVersion:revision,reason:z.string().trim().min(4).max(750)}).strict(),
+  z.object({action:z.literal('resolve_blocker'),expectedVersion:revision,expectedBlockerId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reassign'),expectedVersion:revision,expectedAssigneeId:uuid,assigneeId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reopen'),expectedVersion:revision,expectedAcceptanceId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('submit'),expectedVersion:revision,afterEvidenceId:uuid}).strict(),
@@ -30,6 +32,75 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
     const identity=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
     return {tenantId:identity.tenantContext.tenantId,actorId:identity.user.id,manager:hasManager(r),projectId};
   }
+  app.get('/v1/modules/permit-warranty/punch-agenda',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!queries.safeParse(r.query).success)return invalid(reply);
+    return await listPunchAgenda(scope(r,''));
+  });
+  const dailyReview=z.object({requestId:uuid,items:z.array(item.extend({expectedVersion:revision,expectedAssigneeId:uuid,decision:z.enum(['accept','return']),note:z.string().trim().min(4).max(750)}).strict()).min(2).max(20)}).strict();
+  app.post('/v1/modules/permit-warranty/punch-agenda/manager-review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+    if(!hasManager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Independent punch review not available.'});
+    const b=dailyReview.safeParse(r.body);if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await reviewPunchDailyBatch(scope(r,''),b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/permit-warranty/punch-agenda/manager-apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    if(!hasManager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Independent punch review not available.'});
+    const b=z.object({input:dailyReview,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyPunchDailyBatch(scope(r,''),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/permit-warranty/punch-agenda/worker-batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const b=z.object({requestId:uuid,items:z.array(item.extend({expectedVersion:revision,afterEvidenceId:uuid}).strict()).min(2).max(20)}).strict().safeParse(r.body);
+    if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await submitPunchWorkerBatch(scope(r,''),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/capture-after-work',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const p=item.safeParse(r.params),b=z.object({requestId:uuid,expectedVersion:revision,observed:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),category:z.enum(['photo_reference','report_reference','correction']),
+      title:z.string().trim().min(2).max(160),reference:z.string().trim().min(1).max(240),observation:z.string().trim().min(1).max(750),confirmedActualReference:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const {confirmedActualReference:_,...input}=b.data;const result=await capturePunchAfterWork(scope(r,p.data.projectId),p.data.id,input);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/capture-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const p=item.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await readPunchCapture(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/agenda-proof',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=item.safeParse(r.params),q=z.object({version:z.coerce.number().int().positive().max(2147483647)}).strict().safeParse(r.query);
+    if(!p.success||!q.success)return invalid(reply);
+    try{return await listPunchAgendaProof(scope(r,p.data.projectId),p.data.id,q.data.version);}catch(e){return failure(reply,e);}
+  });
+  const walk=z.object({location:z.string().trim().min(1).max(180),items:z.array(create.omit({requestId:true,location:true})).min(2).max(20)}).strict();
+  app.post(base+'/walkthrough-review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+    const p=project.safeParse(r.params),b=walk.safeParse(r.body);if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await reviewPunchWalkthrough(scope(r,p.data.projectId),b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/walkthrough-apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    const p=project.safeParse(r.params),b=z.object({input:walk,requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);
+    if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyPunchWalkthrough(scope(r,p.data.projectId),b.data.input,b.data.requestId,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/walkthrough-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await readPunchWalkthrough(scope(r,p.data.projectId),p.data.requestId);}catch(e){return failure(reply,e);}
+  });
+  const selections=z.array(z.object({id:uuid,expectedVersion:revision,expectedAssigneeId:uuid}).strict()).min(2).max(20);
+  const note=z.string().trim().min(4).max(750);
+  const bulk=z.discriminatedUnion('action',[z.object({action:z.literal('reassign'),items:selections,assigneeId:uuid,note}).strict(),z.object({action:z.literal('accept'),items:selections,note}).strict()]);
+  app.post(base+'/batch-review',{onRequest:noStore,preHandler:read,bodyLimit:8192},async(r,reply)=>{
+    const p=project.safeParse(r.params),b=bulk.safeParse(r.body);if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await reviewPunchBatch(scope(r,p.data.projectId),b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/batch-apply',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    const p=project.safeParse(r.params),b=z.object({batch:bulk,requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);
+    if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyPunchBatch(scope(r,p.data.projectId),b.data.batch,b.data.requestId,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/batch-receipts',{onRequest:noStore,preHandler:read},async(r,reply)=>{const p=project.safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);try{return await listPunchBatchReceipts(scope(r,p.data.projectId));}catch(e){return failure(reply,e);}});
+  app.get(base+'/batch-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{return await readPunchBatchReceipt(scope(r,p.data.projectId),p.data.requestId);}catch(e){return failure(reply,e);}
+  });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
@@ -45,6 +116,7 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
   app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=item.safeParse(r.params),c=change.safeParse(r.body);
     if(!p.success||!c.success||!queries.safeParse(r.query).success)return invalid(reply);
+    if((c.data.action==='report_blocker'||c.data.action==='resolve_blocker')&&(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Assigned punch blocker work not available.'});
     try{return reply.send({record:await changePunch(scope(r,p.data.projectId),p.data.id,c.data)});}
     catch(e){return failure(reply,e);}
   });

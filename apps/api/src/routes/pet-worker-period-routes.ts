@@ -1,0 +1,208 @@
+import {createHash,randomUUID} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
+import {Refusal,verifyCurrentManager} from './pet-owner-report-routes.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import {boundedPetTimeDates,readPetObservedTimeEvidence} from '../lib/industry/pet-observed-time-export.js';
+import type {TenantContext} from '../lib/tenant-auth.js';
+
+const slug='pet-service-manager',prefix='industry_v1:',claimKind=prefix+'private_visit_mileage_claim',decisionKind=prefix+'private_visit_mileage_decision',periodKind=prefix+'private_worker_period_review';
+const id=z.string().uuid(),version=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/),stamp=z.string().refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
+const visitPin=z.object({visitId:id,visitVersion:version}).strict(),visitQuery=visitPin.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
+const mileageShape={mode:z.enum(['no_travel','odometer']),meterRef:z.string().regex(/^[a-z0-9][a-z0-9-]{1,23}$/).nullable(),startTenths:z.number().int().min(0).max(9999999).nullable(),endTenths:z.number().int().min(0).max(9999999).nullable()};
+const claimInput=visitPin.extend({action:z.literal('claim'),sourceDigest:digest,...mileageShape,confirmed:z.literal(true)}).strict();
+const decisionInput=visitPin.extend({action:z.literal('decide'),claimId:id,claimDigest:digest,outcome:z.enum(['approved','declined']),confirmed:z.literal(true)}).strict();
+const correctionReason=z.enum(['odometer_entry_error','wrong_internal_meter','travel_method_correction']);
+const correctInput=visitPin.extend({action:z.literal('correct'),sourceDigest:digest,claimId:id,claimDigest:digest,reason:correctionReason,...mileageShape,confirmed:z.literal(true)}).strict();
+const input=z.discriminatedUnion('action',[claimInput,decisionInput,correctInput]);
+const claimStored=visitPin.extend({sourceDigest:digest,claimDigest:digest,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:version,revision:z.number().int().min(1).max(3),
+ ...mileageShape,milesTenths:z.number().int().min(0).max(5000),recordedAt:stamp}).strict();
+const decisionStored=visitPin.extend({claimId:id,claimDigest:digest,recordedAt:stamp,reason:correctionReason.optional(),replacementClaimId:id.optional()}).strict();
+const periodPin=z.object({workerId:id,from:date,through:date}).strict(),periodCommand=periodPin.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const exportRow=z.object({visitId:id,visitVersion:version,date,observedMilliseconds:z.number().int().min(0).max(86400000),
+ mileageTenths:z.number().int().min(0).max(5000),mileageClaimId:id,approvalId:id}).strict();
+const periodStored=periodPin.extend({commandId:id,reviewDigest:digest,recordedAt:stamp,rowsJson:z.string().min(2).max(80000),rowsDigest:digest,totalMilliseconds:z.number().int().min(0).max(8640000000),totalMileageTenths:z.number().int().min(0).max(500000)}).strict();
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Actor={tenantId:string;userId:string;manager:boolean};type Pin=z.infer<typeof visitPin>;
+type Claim=z.infer<typeof claimStored>;
+const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,k),isNull(items.deletedAt));
+const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const missing=()=>new Refusal(404,'Exact visit mileage or worker period authorization unavailable.');
+const changed=(s='Current mileage, visit time or worker review evidence changed. Reopen the exact current records.')=>new Refusal(409,s);
+async function now(tx:Tx){const r=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);return stamp.parse(r.rows[0]?.at);}
+function units(p:{mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null}){
+ if(p.mode==='no_travel'){if(p.meterRef!==null||p.startTenths!==null||p.endTenths!==null)throw changed('No-travel attestation cannot contain odometer readings.');return 0;}
+ if(p.meterRef===null||p.startTenths===null||p.endTenths===null||p.endTenths<=p.startTenths||p.endTenths-p.startTenths>5000)throw changed('Enter actual increasing odometer readings, in tenths of a mile, up to 500 miles per visit.');
+ return p.endTenths-p.startTenths;
+}
+async function source(tx:Tx,t:string,p:Pin){
+ const [visit]=await tx.select().from(items).where(and(scope(t,prefix+'service_booking'),eq(items.id,p.visitId),eq(items.version,p.visitVersion),eq(items.status,'completed'))).limit(1).for('share');
+ if(!visit||!id.safeParse(visit.data.actualCompletionWorkerId).success||visit.data.actualArrivalWorkerId!==visit.data.actualCompletionWorkerId||
+  !id.safeParse(visit.data.workerQualificationId).success||!stamp.safeParse(visit.data.actualArrivedAt).success||!stamp.safeParse(visit.data.actualCompletedAt).success||
+  String(visit.data.actualCompletedAt)<String(visit.data.actualArrivedAt)||Date.parse(String(visit.data.actualCompletedAt))-Date.parse(String(visit.data.actualArrivedAt))>86400000||!date.safeParse(visit.data.date).success)throw missing();
+ const worker=String(visit.data.actualCompletionWorkerId);
+ const [q]=await tx.select().from(items).where(and(scope(t,prefix+'worker_qualification'),eq(items.id,String(visit.data.workerQualificationId)))).limit(1).for('share');
+ if(!q||q.data.workerId!==worker)throw missing();
+ const sourceDigest=hash(['pet-business-mileage-v1',t,visit.id,visit.version,visit.data.date,worker,q.id,visit.data.actualArrivedAt,visit.data.actualCompletedAt]);
+ return {visit,worker,q,sourceDigest};
+}
+async function activeWorker(tx:Tx,t:string,s:Awaited<ReturnType<typeof source>>){
+ const q=s.q,day=String(s.visit.data.date),today=(await now(tx)).slice(0,10);
+ if(q.status!=='qualified'||!date.safeParse(q.data.effectiveFrom).success||!date.safeParse(q.data.validThrough).success||String(q.data.effectiveFrom)>day||String(q.data.validThrough)<day||String(q.data.effectiveFrom)>today||String(q.data.validThrough)<today)return null;
+ const m=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${s.worker} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
+ await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${s.worker} and mod.slug=${slug} for share of a`);
+ const access=await resolveTenantModuleAccess(s.worker,t,slug);
+ return m.rows.length===1&&access.hasAccess&&!access.viaPlatformRole&&['user','manager'].includes(access.accessLevel)?{membershipId:m.rows[0].id,qualificationId:q.id,qualificationVersion:q.version}:null;
+}
+const claimHash=(p:Omit<Claim,'claimDigest'|'recordedAt'>)=>hash(['pet-mileage-claim-v1',p.visitId,p.visitVersion,p.sourceDigest,p.workerId,p.membershipId,p.qualificationId,p.qualificationVersion,p.revision,p.mode,p.meterRef,p.startTenths,p.endTenths,p.milesTenths]);
+function checkedClaim(row:Item){
+ const p=claimStored.safeParse(row.data);if(!p.success||row.deletedAt||row.status!=='recorded'||row.version!==1||row.createdByUserId!==p.data.workerId||units(p.data)!==p.data.milesTenths||claimHash(p.data)!==p.data.claimDigest)throw changed();
+ return {row,data:p.data};
+}
+function checkedDecision(row:Item,c:ReturnType<typeof checkedClaim>){
+ const d=decisionStored.safeParse(row.data);if(!d.success||row.deletedAt||row.version!==1||!['approved','declined','withdrawn'].includes(row.status)||!id.safeParse(row.createdByUserId).success||
+  (row.status==='withdrawn'?(row.createdByUserId!==c.data.workerId||!d.data.reason||!d.data.replacementClaimId):(row.createdByUserId===c.data.workerId||d.data.reason!==undefined||d.data.replacementClaimId!==undefined))||
+  d.data.claimId!==c.row.id||d.data.claimDigest!==c.data.claimDigest||d.data.visitId!==c.data.visitId||d.data.visitVersion!==c.data.visitVersion||d.data.recordedAt<c.data.recordedAt)throw changed();
+ return {row,data:d.data};
+}
+async function history(tx:Tx,t:string,s:Awaited<ReturnType<typeof source>>){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),inArray(items.itemType,[claimKind,decisionKind]),sql`${items.data}->>'visitId'=${s.visit.id}`)).limit(7).for('share');
+ const claims=rows.filter(r=>r.itemType===claimKind).map(checkedClaim).sort((a,b)=>a.data.revision-b.data.revision),decisions=rows.filter(r=>r.itemType===decisionKind);
+ if(claims.length>3||decisions.length>3||claims.some((c,i)=>c.data.revision!==i+1||c.data.visitVersion!==s.visit.version||c.data.sourceDigest!==s.sourceDigest||c.data.workerId!==s.worker||c.data.qualificationId!==s.q.id||
+  c.data.recordedAt<String(s.visit.data.actualCompletedAt))||decisions.some(d=>!claims.some(c=>d.data.claimId===c.row.id)))throw changed();
+ let current:null|ReturnType<typeof checkedClaim>=null,decision:null|ReturnType<typeof checkedDecision>=null;
+ for(const [i,c] of claims.entries()){
+  const ds=decisions.filter(d=>d.data.claimId===c.row.id);if(ds.length>1)throw changed();
+  current=c;decision=ds[0]?checkedDecision(ds[0],c):null;
+  if(i<claims.length-1&&decision?.row.status!=='declined'&&
+   !(decision?.row.status==='withdrawn'&&decision.data.replacementClaimId===claims[i+1].row.id&&claims[i+1].data.recordedAt>=decision.data.recordedAt))throw changed();
+  if(i===claims.length-1&&decision?.row.status==='withdrawn')throw changed();
+ }
+ return {current,decision,claims,decisions};
+}
+async function overlappingApproved(tx:Tx,t:string,c:ReturnType<typeof checkedClaim>){
+ if(c.data.mode==='no_travel')return false;
+ const claims=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,claimKind),sql`${items.data}->>'meterRef'=${c.data.meterRef}`)).limit(1001).for('share');
+ if(claims.length>1000)throw changed('Too much odometer history for this vehicle reference; individual review required.');
+ const relevant=claims.map(checkedClaim).filter(x=>x.row.id!==c.row.id&&x.data.mode==='odometer'&&Number(x.data.startTenths)<Number(c.data.endTenths)&&Number(c.data.startTenths)<Number(x.data.endTenths));
+ if(!relevant.length)return false;
+ const decisions=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,decisionKind),
+  sql`${items.data}->>'claimId' in (${sql.join(relevant.map(x=>sql`${x.row.id}`),sql`,`)})`)).limit(1001).for('share');
+ if(decisions.length>1000)throw changed();
+ return relevant.some(x=>{const ds=decisions.filter(d=>d.data.claimId===x.row.id);if(ds.length>1)throw changed();return ds.length===1&&checkedDecision(ds[0],x).row.status==='approved';});
+}
+function matchesWorker(c:ReturnType<typeof checkedClaim>,a:Awaited<ReturnType<typeof activeWorker>>){return !!a&&c.data.membershipId===a.membershipId&&c.data.qualificationVersion===a.qualificationVersion&&c.data.qualificationId===a.qualificationId;}
+async function period(tx:Tx,a:Actor,p:z.infer<typeof periodPin>){
+ if(!boundedPetTimeDates(p.from,p.through))throw changed('Choose 1–14 service dates.');
+ const time=await readPetObservedTimeEvidence(tx,a.tenantId,p.workerId,p.from,p.through,missing,changed);
+ const selected=time.evidence.filter(r=>r.date>=p.from&&r.date<=p.through);
+ if(selected.length>100)throw changed('Review a shorter worker period with at most 100 visit records.');
+ const rows:{visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;state:'ready'|'time_excluded'|'mileage_missing'|'mileage_pending'|'mileage_declined'|'mileage_conflict'}[]=[];
+ for(const r of selected){
+  const base={visitId:r.id,visitVersion:r.version,date:r.date,observedMilliseconds:r.excluded?null:r.end-r.start,mileageTenths:null,mileageClaimId:null,approvalId:null};
+  if(r.excluded){rows.push({...base,state:'time_excluded'});continue;}
+  const s=await source(tx,a.tenantId,{visitId:r.id,visitVersion:r.version}),h=await history(tx,a.tenantId,s);
+  if(!h.current){rows.push({...base,state:'mileage_missing'});continue;}
+  if(!h.decision||h.decision.row.status!=='approved'){rows.push({...base,mileageClaimId:h.current.row.id,state:h.decision?'mileage_declined':'mileage_pending'});continue;}
+  if(await overlappingApproved(tx,a.tenantId,h.current)){rows.push({...base,mileageClaimId:h.current.row.id,approvalId:h.decision.row.id,state:'mileage_conflict'});continue;}
+  rows.push({...base,mileageTenths:h.current.data.milesTenths,mileageClaimId:h.current.row.id,approvalId:h.decision.row.id,state:'ready'});
+ }
+ rows.sort((x,y)=>x.date.localeCompare(y.date)||x.visitId.localeCompare(y.visitId));
+ const verifiedTime=rows.reduce((n,r)=>n+(r.observedMilliseconds??0),0),verifiedMileage=rows.reduce((n,r)=>n+(r.mileageTenths??0),0),canSeal=!time.oversized&&time.unplaced===0&&rows.length>0&&rows.every(r=>r.state==='ready');
+ const view={tenantId:a.tenantId,...p,rows,unplaced:time.unplaced,oversized:time.oversized,verifiedTime,verifiedMileage,canSeal,reviewDigest:hash(['pet-worker-period-v1',a.userId,time.digest,p,rows,time.unplaced,time.oversized])};
+ return view;
+}
+async function savedPeriod(tx:Tx,a:Actor,commandId:string,expected?:z.infer<typeof periodPin>&{reviewDigest:string}){
+ const all=await tx.select().from(items).where(and(scope(a.tenantId,periodKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+ if(!all.length)return null;
+ const row=all[0],p=periodStored.safeParse(row.data);
+ if(all.length!==1||row.status!=='recorded'||row.version!==1||row.createdByUserId!==a.userId||!p.success||expected&&Object.keys(expected).some(k=>expected[k as keyof typeof expected]!==p.data[k as keyof typeof p.data]))throw changed();
+ const d=p.data,rows=z.array(exportRow).min(1).max(100).parse(JSON.parse(d.rowsJson));
+ if(hash(rows)!==d.rowsDigest||new Set(rows.map(r=>r.visitId)).size!==rows.length||rows.some(r=>r.date<d.from||r.date>d.through)||rows.reduce((n,r)=>n+r.observedMilliseconds,0)!==d.totalMilliseconds||rows.reduce((n,r)=>n+r.mileageTenths,0)!==d.totalMileageTenths)throw changed();
+ const {rowsJson:_json,rowsDigest:_digest,...rest}=d;void _json;void _digest;return {...rest,receiptId:row.id,rows};
+}
+export function registerPetWorkerPeriod(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
+ const options={preHandler:guards,bodyLimit:4096,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ function actor(request:FastifyRequest):Actor{
+  const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+  const c=r.tenantContext;if(!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||!r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||
+   (r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
+  return {tenantId:c.tenantId,userId:r.user.id,manager:canManage(request)};
+ }
+ function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Check exact visit, odometer readings, worker period and confirmation.'}):reply.code(503).send({error:'Review unavailable. Reopen the exact current receipt before another write.'});}
+ async function mileage(tx:Tx,a:Actor,p:Pin|z.infer<typeof input>){
+  await lock(tx,a.tenantId);const s=await source(tx,a.tenantId,p),worker=await activeWorker(tx,a.tenantId,s),isWorker=!!worker&&s.worker===a.userId;
+  if(a.manager)await verifyCurrentManager(tx,a.tenantId,a.userId);else if(!isWorker)throw missing();
+  const h=await history(tx,a.tenantId,s);
+  const view=async()=>{const x=await history(tx,a.tenantId,s),c=x.current,d=x.decision;
+   const prior=x.claims.length>1?x.claims[x.claims.length-2]:null;
+   const priorDecision=prior?x.decisions.find(r=>r.data.claimId===prior.row.id&&r.status==='withdrawn'):null;
+   const correction=prior&&priorDecision?{previousClaimId:prior.row.id,previousMilesTenths:prior.data.milesTenths,reason:checkedDecision(priorDecision,prior).data.reason}:null;
+   return {tenantId:a.tenantId,visitId:s.visit.id,visitVersion:s.visit.version,date:s.visit.data.date,sourceDigest:s.sourceDigest,state:d?.row.status??(c?'pending':'none'),
+    canClaim:isWorker&&(!c||d?.row.status==='declined'&&x.claims.length<3),canCorrect:isWorker&&!!c&&!d&&x.claims.length<3&&matchesWorker(c,worker),canApprove:a.manager&&a.userId!==s.worker&&!!c&&!d&&matchesWorker(c,worker),canDecline:a.manager&&a.userId!==s.worker&&!!c&&!d,
+    claim:c?{id:c.row.id,digest:c.data.claimDigest,revision:c.data.revision,mode:c.data.mode,meterRef:c.data.meterRef,startTenths:c.data.startTenths,endTenths:c.data.endTenths,milesTenths:c.data.milesTenths,recordedAt:c.data.recordedAt}:null,
+    decision:d?{id:d.row.id,recordedAt:d.data.recordedAt}:null,...(correction?{correction}:{})};};
+  if(!('action' in p))return {status:200,body:await view()};
+  if(p.action==='claim'){
+   if(!isWorker||!worker||p.sourceDigest!==s.sourceDigest)throw missing();const milesTenths=units(p);
+   if(h.current&&h.current.data.mode===p.mode&&h.current.data.meterRef===p.meterRef&&h.current.data.startTenths===p.startTenths&&h.current.data.endTenths===p.endTenths){
+    if(!matchesWorker(h.current,worker))throw changed();return {status:200,body:await view()};
+   }
+   if(h.current&&(h.decision?.row.status!=='declined'||h.claims.length>=3))throw changed('An unresolved or approved mileage claim already exists.');
+   const body={visitId:s.visit.id,visitVersion:s.visit.version,sourceDigest:s.sourceDigest,workerId:s.worker,...worker,revision:h.claims.length+1,mode:p.mode,meterRef:p.meterRef,startTenths:p.startTenths,endTenths:p.endTenths,milesTenths};
+   const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:claimKind,createdByUserId:a.userId,status:'recorded',title:'Private business travel mileage attestation',data:{...body,claimDigest:claimHash(body),recordedAt:await now(tx)}}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_visit_mileage_claimed',entityType:claimKind,entityId:row.id,metadata:{moduleSlug:slug,visitId:s.visit.id}});
+   return {status:201,body:await view()};
+  }
+  if(p.action==='correct'){
+   if(!isWorker||!worker||p.sourceDigest!==s.sourceDigest||!h.current)throw missing();
+   const milesTenths=units(p),previous=h.claims.find(c=>c.row.id===p.claimId&&c.data.claimDigest===p.claimDigest);
+   if(!previous||!matchesWorker(previous,worker))throw missing();
+   const sameValues=(c:ReturnType<typeof checkedClaim>)=>c.data.mode===p.mode&&c.data.meterRef===p.meterRef&&c.data.startTenths===p.startTenths&&c.data.endTenths===p.endTenths;
+   // Exact retry identifies original withdrawal and its exact current successor.
+   if(h.current.row.id!==previous.row.id){
+    const d=h.decisions.find(x=>x.data.claimId===previous.row.id),decision=d?checkedDecision(d,previous):null;
+    if(decision?.row.status!=='withdrawn'||decision.data.reason!==p.reason||decision.data.replacementClaimId!==h.current.row.id||!sameValues(h.current)||!matchesWorker(h.current,worker))throw changed();
+    return {status:200,body:await view()};
+   }
+   if(h.decision||h.claims.length>=3||sameValues(previous))throw changed('Only changed, unresolved mileage evidence can be corrected by its original worker.');
+   const replacementId=randomUUID(),recordedAt=await now(tx);
+   const [withdrawal]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:decisionKind,createdByUserId:a.userId,status:'withdrawn',title:'Private pending mileage withdrawal for correction',
+    data:decisionStored.parse({visitId:s.visit.id,visitVersion:s.visit.version,claimId:previous.row.id,claimDigest:previous.data.claimDigest,recordedAt,reason:p.reason,replacementClaimId:replacementId})}).returning();
+   const body={visitId:s.visit.id,visitVersion:s.visit.version,sourceDigest:s.sourceDigest,workerId:s.worker,...worker,revision:h.claims.length+1,mode:p.mode,meterRef:p.meterRef,startTenths:p.startTenths,endTenths:p.endTenths,milesTenths};
+   const [replacement]=await tx.insert(items).values({id:replacementId,tenantId:a.tenantId,moduleSlug:slug,itemType:claimKind,createdByUserId:a.userId,status:'recorded',title:'Private corrected business mileage attestation',
+    data:{...body,claimDigest:claimHash(body),recordedAt}}).returning();
+   if(!withdrawal||!replacement)throw changed();
+   await tx.insert(activityFeed).values([{tenantId:a.tenantId,userId:a.userId,action:'pet_visit_mileage_withdrawn_for_correction',entityType:decisionKind,entityId:withdrawal.id,metadata:{moduleSlug:slug,visitId:s.visit.id}},
+    {tenantId:a.tenantId,userId:a.userId,action:'pet_visit_mileage_claimed',entityType:claimKind,entityId:replacement.id,metadata:{moduleSlug:slug,visitId:s.visit.id,source:'worker_pending_correction'}}]);
+   return {status:201,body:await view()};
+  }
+  if(!a.manager||a.userId===s.worker||!h.current||h.current.row.id!==p.claimId||h.current.data.claimDigest!==p.claimDigest)throw missing();
+  if(h.decision){if(h.decision.row.status!==p.outcome)throw changed();return {status:200,body:await view()};}
+  if(p.outcome==='approved'&&(!matchesWorker(h.current,worker)||await overlappingApproved(tx,a.tenantId,h.current)))throw changed('Exact worker authority changed or the odometer interval overlaps an approved trip.');
+  const [d]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:decisionKind,createdByUserId:a.userId,status:p.outcome,title:'Independent business mileage decision',
+   data:{visitId:s.visit.id,visitVersion:s.visit.version,claimId:h.current.row.id,claimDigest:h.current.data.claimDigest,recordedAt:await now(tx)}}).returning();
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_visit_mileage_reviewed',entityType:decisionKind,entityId:d.id,metadata:{moduleSlug:slug,visitId:s.visit.id,outcome:p.outcome}});
+  return {status:201,body:await view()};
+ }
+ app.get(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=visitQuery.parse(req.query),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
+ app.post(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=input.parse(req.body),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
+ app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=periodPin.parse(req.body);if(!a.manager)throw missing();return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return period(tx,a,p);});}catch(e){return fail(reply,e);}});
+ app.post(path+'/seal',options,async(req,reply)=>{try{const a=actor(req),p=periodCommand.parse(req.body);if(!a.manager)throw missing();
+  const r=await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const {commandId,reviewDigest,confirmed,...pin}=p;void confirmed;
+   const prior=await savedPeriod(tx,a,commandId,{...pin,reviewDigest});if(prior)return {receipt:prior,replayed:true};
+   const view=await period(tx,a,pin);if(!view.canSeal||view.reviewDigest!==reviewDigest)throw changed('Every visit needs verified recorded interval and independent mileage approval. No incomplete handoff sealed.');
+   const rows=view.rows.map(({state:_state,...row})=>{void _state;return exportRow.parse(row);});
+   const data={...pin,commandId,reviewDigest,recordedAt:await now(tx),rowsJson:JSON.stringify(rows),rowsDigest:hash(rows),totalMilliseconds:view.verifiedTime,totalMileageTenths:view.verifiedMileage};
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:periodKind,createdByUserId:a.userId,status:'recorded',title:'Private verified worker visit-time and mileage handoff',data}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_period_sealed',entityType:periodKind,entityId:saved.id,metadata:{moduleSlug:slug,workerId:pin.workerId,from:pin.from,through:pin.through,count:rows.length}});
+   const receipt=await savedPeriod(tx,a,commandId,{...pin,reviewDigest});if(!receipt)throw changed();return {receipt,replayed:false};
+  });return reply.code(r.replayed?200:201).send({tenantId:a.tenantId,...r});
+ }catch(e){return fail(reply,e);}});
+ app.get(path+'/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);if(!a.manager)throw missing();
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const r=await savedPeriod(tx,a,p.commandId);if(!r)throw missing();return {tenantId:a.tenantId,receipt:r};});
+ }catch(e){return fail(reply,e);}});
+}

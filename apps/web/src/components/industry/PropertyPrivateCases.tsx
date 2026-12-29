@@ -1,10 +1,13 @@
 'use client';
+import PropertyCaseClarification from './PropertyCaseClarification';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import {exactPrivateReport,exactPrivateFollowup,exactPrivateReview} from './property-private-exact-receipts';
+import PropertyCaseAcknowledgment from './PropertyCaseAcknowledgment';
 import PropertyOperations from './PropertyOperations';
+import {useIndustryRecords} from './useIndustryRecords';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
@@ -29,6 +32,21 @@ type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
 type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
+type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
+type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
+type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
+type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
+const progressStages={assessing:'The reviewer is assessing the work required.',visit_planning:'The reviewer is working on a suitable visit window.',parts_pending:'The reviewer is checking materials or parts needed for the repair.',work_in_progress:'The reported repair work is in progress.',verification_pending:'The repair is awaiting follow-up verification.',clarification_needed:'The reviewer needs further clarification before progressing the report.'} as const;
+type ProgressStage=keyof typeof progressStages;
+const startReviewUpdate='A reviewer has begun reviewing your report.';
+const closureRequestNotes={
+  resolved:'Resident requests reviewer closure: I believe the reported concern has been resolved. Please review before closing; this is not repair acceptance or a waiver.',
+  no_longer_needed:'Resident requests reviewer closure: I no longer need action on this report. Please review before closing; this is not repair acceptance or a waiver.',
+  duplicate:'Resident requests reviewer closure: I believe this duplicates another report. Please review before closing; this is not repair acceptance or a waiver.',
+} as const;
+type ClosureRequestReason=keyof typeof closureRequestNotes;
+const closureReasonLabels={resolved:'I believe the concern has been resolved',no_longer_needed:'I no longer need action on this report',duplicate:'I believe this duplicates another report'} as const;
+
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
@@ -37,7 +55,8 @@ type Mode='resident'|'reviewer'|'manager';
 type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
 type Followup={id:string;note:string;receivedAt:string};
 type ClosureBasis={caseId:string;caseVersion:number;noteCount:number;digest:string|null};
-type Thread={caseId:string;notes:Followup[];closureBasis?:ClosureBasis};
+type ClosureRequest={id:string;reason:ClosureRequestReason};
+type Thread={caseId:string;notes:Followup[];closureBasis?:ClosureBasis;closureRequests?:ClosureRequest[]};
 const reviewedThread=(item:Review,thread:Thread|null)=>{
   const basis=thread?.closureBasis;
   return thread?.caseId===item.id&&basis?.caseId===item.id&&basis.caseVersion===item.version&&basis.noteCount===thread.notes.length&&
@@ -94,6 +113,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [reviewStatus,setReviewStatus]=useState<'under_review'|'closed'>('under_review');
   const [threadConfirmed,setThreadConfirmed]=useState(false);
   const [retryFollowup,setRetryFollowup]=useState(false);
+  const [closureReason,setClosureReason]=useState<ClosureRequestReason|''>('');
+  const [closureConfirmed,setClosureConfirmed]=useState(false);
+  const [closureBasis,setClosureBasis]=useState<Receipt|null>(null);
   const followupForm=useRef<HTMLFormElement|null>(null);
   const pendingFollowup=useRef<{caseId:string;id:string;note:string}|null>(null);
   const [error,setError]=useState('');
@@ -103,6 +125,11 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
   const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [batchSelection,setBatchSelection]=useState<string[]>([]);
+  const [batchReviewer,setBatchReviewer]=useState('');
+  const [batchConfirmed,setBatchConfirmed]=useState(false);
+  const [batchRetry,setBatchRetry]=useState<RoutingBatch|null>(null);
+  const [reviewStartRetry,setReviewStartRetry]=useState<ReviewStartBatch|null>(null);
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
   const returnActive=useRef(false);
@@ -145,7 +172,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   },[load,run]);
 
   function refresh() {
-    setSelected(null);setThread(null);setAnnouncement('');
+    setBatchSelection([]);setBatchConfirmed(false);setBatchRetry(null);setReviewStartRetry(null);
+    setSelected(null);setThread(null);setAnnouncement('');setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
     void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
   function submitReport(event?:FormEvent<HTMLFormElement>) {
@@ -203,7 +231,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   }
   function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
     event.preventDefault();
-    if(routingNeedsRefresh)return;
+    if(routingNeedsRefresh||batchRetry)return;
     const user=text(new FormData(event.currentTarget),'reviewer')||null;
     const same=user===item.reviewerId;
     const version=item.version+(same?0:1);
@@ -243,20 +271,117 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         return;
       }
       // After exact confirmation, never leave the old actionable row on a failed reload.
-      setOverview(null);
+      setOverview(null);setBatchSelection([]);setBatchConfirmed(false);
       setAnnouncement(same?(user?'Reviewer already assigned.':'Case already unassigned.'):user?'Reviewer assigned.':'Assignment removed.');
       const next=await load(signal);
       if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
     });
   }
+  function routeBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(routingNeedsRefresh||batchRetry||!batchConfirmed||!batchReviewer||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.reviewerId===null&&row.status!=='closed');
+    if(rows.length!==batchSelection.length){setRoutingNeedsRefresh(true);return;}
+    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitBatch(draft:RoutingBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<RoutingBatchReceipt>(tenantId,'/routing-batch'+reference(draft.requestId),signal,'PUT',
+          {reviewerId:draft.reviewerId,entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||saved.reviewerId!==draft.reviewerId||
+          !Array.isArray(saved.assignments)||saved.assignments.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.assignments.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1).length===1))
+          throw new Error('The exact routing batch receipt could not be verified.');
+        setBatchRetry(null);setBatchSelection([]);setBatchConfirmed(false);setOverview(null);
+        setAnnouncement('Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setBatchRetry(null);setBatchConfirmed(false);setRoutingNeedsRefresh(true);
+          if([401,403,404].includes(problem.status))setOverview(null);
+          throw problem;
+        }
+        setBatchRetry(draft);
+        throw new CaseError(503,'The exact batch outcome could not be confirmed. Recheck the same batch below without creating another assignment.');
+      }
+      const next=await load(signal);
+      if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
+    });
+  }
+  function startReviewBatch(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(selected||reviewStartRetry||!batchConfirmed||batchSelection.length<2||batchSelection.length>20)return;
+    const rows=(overview?.assigned??[]).filter(row=>batchSelection.includes(row.id)&&row.status==='received'&&row.update===null);
+    if(rows.length!==batchSelection.length){setError('The selected reports changed. Refresh cases.');return;}
+    commitReviewStart({requestId:crypto.randomUUID(),entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+  }
+  function commitReviewStart(draft:ReviewStartBatch){
+    setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<ReviewStartReceipt>(tenantId,'/review-start-batch'+reference(draft.requestId),signal,'PUT',
+          {entries:draft.entries,confirmed:true});
+        if(signal.aborted)return;
+        if(saved.requestId!==draft.requestId||!Array.isArray(saved.reviews)||saved.reviews.length!==draft.entries.length||
+          !draft.entries.every(entry=>saved.reviews.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1&&
+            row.status==='under_review'&&row.update===startReviewUpdate).length===1))throw new Error('Unconfirmed review batch');
+        setReviewStartRetry(null);setBatchSelection([]);setBatchConfirmed(false);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>saved.reviews.find(changed=>changed.id===row.id)??row)}));
+        setAnnouncement('Review started for '+draft.entries.length+' reports. No notices were sent.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setReviewStartRetry(null);setBatchConfirmed(false);setBatchSelection([]);setOverview(null);throw problem;
+        }
+        setReviewStartRetry(draft);
+        throw new CaseError(503,'Could not confirm the start-review batch. Recheck the exact same selected reviews.');
+      }
+    });
+  }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
   async function readThread(id:string,signal:AbortSignal,forClosure=false) {
-    const result=await request<{followups:Followup[];closureBasis?:ClosureBasis}>(tenantId,threadPath(id)+(forClosure?'?forClosure=1':''),signal);
-    if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis});
+    const result=await request<{followups:Followup[];closureBasis?:ClosureBasis;closureRequests?:ClosureRequest[]}>(tenantId,threadPath(id)+(forClosure?'?forClosure=1':''),signal);
+    if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis,closureRequests:result.closureRequests});
   }
   function openFollowups(id:string) {
-    setThread(null);
+    setThread(null);setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
     void run(signal=>readThread(id,signal));
+  }
+  function prepareClosure(row:Receipt){
+    if(mode!=='resident'||thread?.caseId!==row.id||busy||retryFollowup)return;
+    setClosureBasis(null);setClosureReason('');setClosureConfirmed(false);
+    void run(async signal=>{
+      const current=await request<Receipt>(tenantId,reference(row.id),signal);
+      if(!exactPrivateReport(current,row.id)||current.status==='closed')throw new CaseError(409,'The report is no longer open. Refresh its receipt.');
+      await readThread(row.id,signal);
+      if(!signal.aborted){setClosureBasis(current);setOverview(prior=>({...prior,reports:prior?.reports?.map(item=>item.id===row.id?current:item)}));}
+    });
+  }
+  function requestClosure(event:FormEvent<HTMLFormElement>,row:Receipt){
+    event.preventDefault();
+    if(mode!=='resident'||!closureReason||!closureConfirmed||retryFollowup||busy||row.status==='closed'||thread?.caseId!==row.id||closureBasis?.id!==row.id||closureBasis.version!==row.version)return;
+    const reason=closureReason,note=closureRequestNotes[reason];
+    if(thread.notes.some(item=>item.note===note))return;
+    void run(async signal=>{
+      try{
+        const current=await request<{caseId:string;followup:Followup}>(tenantId,reference(row.id)+'/request-closure',signal,'PUT',{expectedVersion:row.version,reason,confirmed:true});
+        if(current.caseId!==row.id||!exactPrivateFollowup(current.followup,current.followup?.id,note))throw new Error('The request could not be verified.');
+        const [receipt,notes]=await Promise.all([
+          request<Receipt>(tenantId,reference(row.id),signal),request<{followups:Followup[]}>(tenantId,threadPath(row.id),signal),
+        ]);
+        if(!exactPrivateReport(receipt,row.id)||!Array.isArray(notes.followups)||!notes.followups.some(item=>exactPrivateFollowup(item,current.followup.id,note)))throw new Error('The exact request readback could not be verified.');
+        if(signal.aborted)return;
+        setOverview(prior=>({...prior,reports:prior?.reports?.map(item=>item.id===row.id?receipt:item)}));
+        setThread({caseId:row.id,notes:notes.followups});setClosureReason('');setClosureConfirmed(false);setClosureBasis(null);
+        setAnnouncement('Closure request recorded privately. Only the assigned reviewer can decide whether to close the report.');
+      }catch(problem){
+        if(!signal.aborted){setThread(null);setClosureConfirmed(false);setClosureReason('');setClosureBasis(null);}
+        throw problem instanceof CaseError?problem:new CaseError(409,'The request could not be confirmed. Reopen follow-ups and check whether it is already recorded before trying again.');
+      }
+    });
   }
   function sendFollowup(caseId:string,event?:FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -273,6 +398,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         pendingFollowup.current=null;setRetryFollowup(false);followupForm.current?.reset();
         setThread(current=>current?.caseId===caseId?{caseId,notes:[...current.notes.filter(row=>row.id!==saved.id),saved]}:current);
         setAnnouncement('Follow-up received.');
+        setClosureBasis(null);setClosureReason('');setClosureConfirmed(false);
       }catch(problem){
         if(!signal.aborted){
           if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
@@ -297,6 +423,25 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       if(!signal.aborted)setSelected(detail);
     });
   }
+  function decideClosure(event:FormEvent<HTMLFormElement>,item:Review){
+    event.preventDefault();const fields=new FormData(event.currentTarget),digest=reviewedThread(item,thread),id=text(fields,'requestId'),decision=text(fields,'decision'),reason=text(fields,'reason');
+    if(mode!=='reviewer'||busy||item.status!=='under_review'||!digest||fields.get('confirm')!=='on'||!thread?.closureRequests?.some(row=>row.id===id)||!['close','continue'].includes(decision)||reason.length<3||reason.length>240)return;
+    const update=(decision==='close'?'Closure request reviewed; report closed. ':'Closure request reviewed; report remains open. ')+reason;
+    void run(async signal=>{
+      try{
+        const receipt=await request<Receipt>(tenantId,reference(item.id)+'/closure-decision',signal,'PUT',{expectedVersion:item.version,digest,requestId:id,decision,reason,reviewConfirmed:true});
+        if(!exactPrivateReport(receipt,item.id)||receipt.version!==item.version+1||receipt.status!==(decision==='close'?'closed':'under_review')||receipt.update!==update)throw new Error('Unconfirmed closure decision');
+        if(signal.aborted)return;
+        setSelected(null);setThread(null);setThreadConfirmed(false);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>row.id===receipt.id?receipt:row)}));
+        setAnnouncement(decision==='close'?'Reviewed closure request; report closed.':'Reviewed closure request; report remains open.');
+      }catch(cause){
+        if(!signal.aborted){setSelected(null);setThread(null);setThreadConfirmed(false);}
+        throw cause instanceof CaseError?cause:new CaseError(409,'The decision could not be confirmed. Reopen the exact assigned report before another action.');
+      }
+    });
+  }
+
   function saveReview(event:FormEvent<HTMLFormElement>,item:Review) {
     event.preventDefault();const fields=new FormData(event.currentTarget),status=text(fields,'status');
     const acknowledge=status==='closed'&&followups&&thread?.caseId===item.id&&thread.notes.length>0;
@@ -403,6 +548,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
             {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {followups&&<PropertyCaseClarification key={'clarify:'+row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady} onChanged={refresh}/>}
+            {row.update&&<PropertyCaseAcknowledgment key={row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady}/>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
               onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
             {followups&&thread?.caseId===row.id&&<section aria-label="Private follow-ups" style={card}>
@@ -414,7 +561,19 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
                   onClick={()=>sendFollowup(row.id)}>Retry the same follow-up</button>:
                   <button style={buttonStyles.primary} disabled={busy}>Send follow-up</button>}
               </form>}
-            </section>}</li>)}
+            {row.status!=='closed'&&<form style={label} aria-label="Request reviewer closure" onSubmit={event=>requestClosure(event,row)}>
+                  <h3 style={{margin:0}}>No further action needed?</h3>
+                  <p style={{margin:0}}>You can request closure privately. The original report and follow-ups stay on record; a reviewer still decides whether the report should close.</p>
+                  {thread.notes.some(note=>Object.values(closureRequestNotes).some(value=>value===note.note))&&<p role="status">A closure request is already recorded in this thread. If circumstances change, add a follow-up.</p>}
+                  {closureBasis?.id!==row.id?<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup} onClick={()=>prepareClosure(row)}>Check current report for closure request</button>:<>
+                  <p>Current status: {statuses[closureBasis.status]} · version {closureBasis.version}</p>
+                  <label style={label}>Reason for requesting closure<select required value={closureReason} disabled={busy||retryFollowup} onChange={event=>{setClosureReason(event.target.value as ClosureRequestReason|'');setClosureConfirmed(false);}}>
+                    <option value="">Choose the current reason</option>{Object.entries(closureReasonLabels).map(([key,value])=><option key={key} value={key} disabled={thread.notes.some(note=>note.note===closureRequestNotes[key as ClosureRequestReason])}>{value}</option>)}
+                  </select></label>
+                  <label><input type="checkbox" required checked={closureConfirmed} disabled={busy||retryFollowup||!closureReason} onChange={event=>setClosureConfirmed(event.target.checked)}/> I am requesting reviewer closure, not certifying repairs or waiving rights.</label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={busy||retryFollowup||!closureReason||!closureConfirmed}>Request reviewer closure</button></>}
+                </form>}
+              </section>}</li>)}
         </ul>}
       </section>
     </div>}
@@ -432,9 +591,10 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
             <label style={label}>Private reporting access<select name="access" defaultValue="grant" disabled={busy}>
               <option value="grant">Grant access</option><option value="revoke">Remove access</option>
             </select></label>
-            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access.</small>
+            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access; any old same-unit reviewer assignment is also cleared so private access cannot return accidentally.</small>
             <button style={buttonStyles.primary} disabled={busy}>Save resident access</button>
           </form>}
+        {!!unitChoices.length&&<ResidencyRevocationDesk tenantId={tenantId} units={unitChoices} disabled={busy} onChanged={refresh}/>}
         {!!residentChoices.length&&<details>
           <summary>Restrict a vendor or reviewer to the portal</summary>
           <form style={label} onSubmit={limitToPortal}>
@@ -448,34 +608,80 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         </details>}
       </section>
       <section style={card} aria-label="Case routing queue">
-      <label style={label}>Case queue<select value={routingFilter} disabled={busy} onChange={event=>{
-        setOverview(null);setAnnouncement('');setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+      <label style={label}>Case queue<select value={routingFilter} disabled={busy||Boolean(batchRetry)} onChange={event=>{
+        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':'unassigned');
       }}>
         <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
       {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
+      {routingFilter==='unassigned'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+        <h3 style={{margin:0}}>Route several cases together</h3>
+        <small>Choose 2–20 unassigned cases and one eligible reviewer. Every case is checked again; if any is unavailable, none are assigned. No report content or notifications.</small>
+        {overview.routing?.filter(row=>row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
+          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+            onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+          {' '+row.id+' — '+statuses[row.status]}
+        </label>)}
+        <label style={label}>Batch reviewer<select value={batchReviewer} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>{setBatchReviewer(event.target.value);setBatchConfirmed(false);}}>
+          <option value="">Select a reviewer</option>{reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
+          onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm these exact assignments.</label>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||!batchConfirmed||!batchReviewer||batchSelection.length<2}>
+          Assign {batchSelection.length} selected cases together
+        </button>
+        {batchRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitBatch(batchRetry)}>Recheck same routing batch</button>}
+      </form>}
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh}>
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
           <option value="">No reviewer</option>
           {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
           {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh}>Save reviewer assignment</button>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>Save reviewer assignment</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>
       <section style={card} aria-label="Assigned reports">
         {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
-        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)}
-          aria-pressed={selected?.id===row.id} onClick={()=>openReview(row.id)}>{statuses[row.status]} · {row.id}</button>)}
+        {!selected&&!returnRetry&&!reviewStartRetry&&<RepairProgressDesk tenantId={tenantId} assigned={overview.assigned??[]} disabled={busy} onChanged={refresh}/>}
+        {!selected&&!returnRetry&&((overview.assigned?.filter(row=>row.status==='received'&&row.update===null).length??0)>=2||reviewStartRetry)&&
+          <form style={card} aria-label="Begin selected private reviews" onSubmit={startReviewBatch}>
+            <h3 style={{margin:0}}>Start reviewing several new reports</h3>
+            <small>Choose 2–20 reports already assigned to you. Each moves to Under review and shows only this fixed resident update: "{startReviewUpdate}" This does not close any report or notify anyone.</small>
+            {overview.assigned?.filter(row=>row.status==='received'&&row.update===null).map(row=><label key={row.id} style={wrap}>
+              <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||Boolean(reviewStartRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+                onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
+              {' '+row.id}
+            </label>)}
+            <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||Boolean(reviewStartRetry)}
+              onChange={event=>setBatchConfirmed(event.target.checked)}/> Confirm starting these exact reviews.</label>
+            <button style={buttonStyles.primary} disabled={busy||Boolean(reviewStartRetry)||!batchConfirmed||batchSelection.length<2}>Begin {batchSelection.length} selected reviews</button>
+            {reviewStartRetry&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>commitReviewStart(reviewStartRetry)}>Recheck same review batch</button>}
+          </form>}
+        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)||Boolean(reviewStartRetry)}
+          aria-pressed={selected?.id===row.id} onClick={()=>{setBatchSelection([]);setBatchConfirmed(false);openReview(row.id);}}>{statuses[row.status]} · {row.id}</button>)}
       </section>
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
         <p style={wrap}>{selected.description}</p>
+        {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
+        {selected.status==='under_review'&&thread?.caseId===selected.id&&reviewedThread(selected,thread)&&!!thread.closureRequests?.length&&<form style={card} aria-label="Decide resident closure request" key={selected.id+':closure:'+selected.version} onSubmit={event=>decideClosure(event,selected)}>
+          <h3 style={{margin:0}}>Decide resident closure request</h3>
+          <p style={{margin:0}}>Review the full current thread and the original report. Decide whether work is complete or needs further attention; private board notes remain unchanged. This is not an external notice or legal release.</p>
+          <label style={label}>Current resident request<select name="requestId" required disabled={busy}>
+            <option value="">Choose an exact request</option>{thread.closureRequests.map(row=><option key={row.id} value={row.id}>{closureReasonLabels[row.reason]}</option>)}
+          </select></label>
+          <label style={label}>Reviewer decision<select name="decision" required disabled={busy}><option value="">Select a decision</option><option value="close">Close this reviewed report</option><option value="continue">Keep open for further action</option></select></label>
+          <label style={label}>Resident-visible reason<textarea name="reason" rows={3} required minLength={3} maxLength={240} disabled={busy}/></label>
+          <label><input type="checkbox" name="confirm" required disabled={busy}/> I reviewed the exact current report and all resident follow-ups before deciding.</label>
+          <button style={buttonStyles.primary} disabled={busy}>Save closure request decision</button>
+        </form>}
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
           <form style={label} onSubmit={event=>saveReview(event,selected)}>
@@ -494,6 +700,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
               <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
+        {followups&&<PropertyCaseClarification key={'clarify:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy||Boolean(returnRetry)} onChanged={refresh}/>}
         {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{
           event.preventDefault();if(returnConfirmed)returnReview({id:selected.id,version:selected.version});
         }}>
@@ -576,14 +783,15 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
   const [preventiveOrder,setPreventiveOrder]=useState<PreventiveNativeOrder|null>(null);
-  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
+  const [dailyMaintenanceFilter,setDailyMaintenanceFilter]=useState('all');
+  const [view,setView]=useState<'daily'|'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
   const [moreOpen,setMoreOpen]=useState(false);
   const secondaryId=useId();
   const secondaryLabel: string|undefined=({'routing':'Private case routing','ownership':'Primary ownership','assessment':'Assessment review','board-minutes':'Board minutes','vendor-closeout':'Vendor closeout review','arc':'Architectural review','issue-cure':'Issue and cure review','board-followthrough':'Board follow-through','policy-records':'Policy and records','dispatch':'Dispatch vendor work','review':'Assigned private reviews'} as Partial<Record<typeof view,string>>)[view];
 
   useEffect(()=>{
     const controller=new AbortController();
-    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setView('operations');setMoreOpen(false);
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');setMoreOpen(false);
     void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setAccess(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
@@ -617,7 +825,8 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
           .hoa-workspaces .hoa-secondary-actions[data-expanded='true'] {display:flex;flex-basis:100%;gap:8px;flex-wrap:wrap}
         }
       `}</style>
-      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setView('operations');}}>Property operations</button>
+      {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='daily'} onClick={()=>setView('daily')}>Daily property work</button>}
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');}}>Property operations</button>
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
       <button type="button" className="hoa-more-button" style={{...buttonStyles.secondary,display:undefined}}
         aria-expanded={moreOpen} aria-controls={secondaryId} onClick={()=>setMoreOpen(open=>!open)}>More property tools</button>
@@ -641,14 +850,16 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {access.canRoute&&canWrite&&<PropertyVendorHistoricalReferenceEntry key={'vendor-ref:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyArcConditionEntry key={'arc-conditions:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyMaintenanceHandoffEntry key={'maintenance-handoff:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
-    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite} preventiveOrder={preventiveOrder}/>{renderLegacy?.()}</>}
+    {view==='daily'&&access.canRoute&&<PropertyDailyWork key={tenantId} tenantId={tenantId} canWrite={canWrite} access={access}
+      onOpen={next=>{setPreventiveOrder(null);setDirectoryError('');if(next==='assign'||next==='schedule'||next==='accept'){setDailyMaintenanceFilter(({assign:'reported',schedule:'assigned',accept:'awaiting_acceptance'})[next]);setView('operations');}else{setDailyMaintenanceFilter('all');setView(next);}}}/>}
+    {view==='operations'&&<><PropertyOperations key={tenantId+':'+dailyMaintenanceFilter} tenantId={tenantId} canWrite={canWrite} preventiveOrder={preventiveOrder} initialFilter={dailyMaintenanceFilter}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}
       {!choices&&!directoryError&&<p role="status">Loading authorized routing choices…</p>}
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
-    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={order=>{setPreventiveOrder(order);setView('operations');}}/>}
+    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={order=>{setPreventiveOrder(order);setDailyMaintenanceFilter('all');setView('operations');}}/>}
     {view==='ownership'&&access.canRoute&&canWrite&&<PropertyOwnershipDesk tenantId={tenantId}/>}
     {view==='assessment'&&access.canRoute&&canWrite&&<PropertyAssessmentReviewDesk tenantId={tenantId}/>}
     {view==='board-minutes'&&access.canRoute&&canWrite&&<PropertyBoardMinutes tenantId={tenantId}/>}
@@ -660,4 +871,116 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='dispatch'&&access.canDispatchVendorWork&&<VendorWorkWithOffers tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
+}
+
+
+type DailyView='assign'|'schedule'|'accept'|'routing'|'review'|'dispatch'|'preventive';
+type DailyCount={state:'loading'|'unavailable'|'ready';count?:number};
+const dailyPending:DailyCount={state:'loading'};
+function PropertyDailyWork({tenantId,canWrite,access,onOpen}:{tenantId:string;canWrite:boolean;access:CaseAccess;onOpen:(view:DailyView)=>void}){
+ const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
+ const [revision,setRevision]=useState(0),[routing,setRouting]=useState<DailyCount>(dailyPending),[review,setReview]=useState<DailyCount>(dailyPending),[vendor,setVendor]=useState<DailyCount>(dailyPending),[hidden,setHidden]=useState(false);
+ const batch=useRef<AbortController|null>(null);
+ useEffect(()=>{
+  const clear=()=>{batch.current?.abort();setHidden(true);setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);};
+  const visibility=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',visibility);
+  return()=>{batch.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',visibility);};
+ },[tenantId]);
+ useEffect(()=>{
+  const controller=new AbortController();batch.current=controller;
+  setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);
+  if(hidden||!access.canRoute||access.portalOnly)return()=>controller.abort();
+  const publish=(setter:(value:DailyCount)=>void,count?:number)=>{if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setter(count===undefined?{state:'unavailable'}:{state:'ready',count});};
+  void request<RouteItem[]>(tenantId,'/routing?attention=unassigned',controller.signal).then(rows=>{
+   if(!Array.isArray(rows))throw Error();publish(setRouting,rows.filter(row=>row.reviewerId===null&&row.status!=='closed').length);
+  }).catch(()=>publish(setRouting));
+  if(access.canReview)void request<Overview>(tenantId,'/assigned',controller.signal).then(result=>{
+   if(!Array.isArray(result.assigned))throw Error();publish(setReview,result.assigned.filter(row=>row.status!=='closed').length);
+  }).catch(()=>publish(setReview));
+  if(access.canDispatchVendorWork)void (async()=>{
+   if(getActiveTenantId()!==tenantId)throw Error();
+   const response=await fetch('/api/modules/hoa-property-management/vendor-work/routing',{signal:controller.signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+   if(!response.ok)throw Error();
+   const result=await response.json() as {work?:{state:string;revokedAt?:string|null}[]};
+   if(!Array.isArray(result.work))throw Error();publish(setVendor,result.work.filter(row=>row.state==='proof_submitted'&&row.revokedAt===null).length);
+  })().catch(()=>publish(setVendor));
+  return()=>controller.abort();
+ },[tenantId,access,revision,hidden]);
+ const nativeReady=!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
+ const active=ops.records.filter(row=>row.tenantId===tenantId&&row.kind==='maintenance'&&row.status!=='accepted');
+ const count=(n:number):DailyCount=>nativeReady?{state:'ready',count:n}:ops.loading?dailyPending:{state:'unavailable'};
+ const items:{title:string;description:string;result:DailyCount;view:DailyView;action:string}[]=[
+  {title:'New private reports',description:'Route unassigned reports to an eligible reviewer. No private descriptions are loaded here.',result:routing,view:'routing',action:'Open unassigned case routing'},
+  {title:'Maintenance assignments',description:'Open reported work needing a responsible staff member or vendor.',result:count(active.filter(row=>row.status==='reported').length),view:'assign',action:canWrite?'Assign reported maintenance':'View reported maintenance'},
+  {title:'Maintenance scheduling',description:'Open assigned work needing a scheduled work date.',result:count(active.filter(row=>row.status==='assigned').length),view:'schedule',action:canWrite?'Schedule assigned maintenance':'View assigned maintenance'},
+  {title:'Maintenance completion review',description:'Inspect current work awaiting independent acceptance.',result:count(active.filter(row=>row.status==='awaiting_acceptance').length),view:'accept',action:'Open maintenance acceptance desk'},
+ ];
+ if(access.canReview)items.push({title:'My private reviews',description:'Review reports already assigned to this login.',result:review,view:'review',action:'Open my assigned reviews'});
+ if(access.canDispatchVendorWork)items.push({title:'Vendor proof review',description:'Inspect submitted proof from current, non-revoked assignments.',result:vendor,view:'dispatch',action:'Open vendor proof desk'});
+ const visible=!hidden&&getActiveTenantId()===tenantId;
+ return <section aria-label="Daily property work desk" style={{...card,gap:space.md}}>
+  <header><small>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0'}}>What needs attention?</h1><p>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
+  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
+  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:<div style={split}>{items.map(item=><article key={item.title} style={{...card,borderInlineStart:'3px solid #0f766e'}}>
+   <h2 style={{fontSize:'1rem',margin:0}}>{item.title}</h2>
+   <strong style={{fontSize:'1.5rem'}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
+   <p style={{margin:0,color:semantic.textMuted}}>{item.description}</p>
+   <button type="button" style={buttonStyles.secondary} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
+  </article>)}</div>}
+  {visible&&canWrite&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen('preventive');}}>Open preventive scheduling</button>}
+ </section>;
+}
+
+
+function RepairProgressDesk({tenantId,assigned,disabled,onChanged}:{tenantId:string;assigned:Receipt[];disabled:boolean;onChanged:()=>void}){
+ const [selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<{row:Receipt;description:string}[]|null>(null),[stages,setStages]=useState<Record<string,ProgressStage|''>>({}),[confirmed,setConfirmed]=useState(false),[sent,setSent]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const running=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{running.current?.abort();running.current=null;setSelected([]);setLoaded(null);setStages({});setConfirmed(false);setSent(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{running.current?.abort();running.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ const available=assigned.filter(r=>r.status==='under_review');
+ async function run(op:(s:AbortSignal)=>Promise<void>){if(disabled||running.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();running.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage('The exact progress changes could not be confirmed. Check current assigned reports or reload before another action.');}finally{if(running.current===c){running.current=null;setBusy(false);}}}
+ function load(){if(!selected.length||sent)return;const chosen=available.filter(r=>selected.includes(r.id));if(chosen.length!==selected.length)return;
+  void run(async signal=>{const next=[];for(const row of chosen){const r=await request<Review>(tenantId,reference(row.id)+'/review',signal);if(r.id!==row.id||r.version!==row.version||r.status!=='under_review'||r.update!==row.update||typeof r.description!=='string')throw Error();next.push({row,description:r.description});}if(!signal.aborted){setLoaded(next);setStages({});setConfirmed(false);}});}
+ function entries(){return loaded?.map(({row})=>({id:row.id,expectedVersion:row.version,stage:stages[row.id]}))??[];}
+ const valid=!!loaded&&loaded.length>0&&loaded.every(({row})=>{const stage=stages[row.id];return !!stage&&progressStages[stage]!==row.update;});
+ const exact=(reports:Receipt[],p:ReturnType<typeof entries>)=>p.every(e=>!!e.stage&&reports.some(r=>r.id===e.id&&r.version===e.expectedVersion+1&&r.status==='under_review'&&r.update===progressStages[e.stage as ProgressStage]));
+ function save(){if(!valid||!confirmed||sent)return;const p=entries();void run(async signal=>{setSent(true);try{const r=await request<{reports:Receipt[]}>(tenantId,'/review-progress',signal,'PUT',{entries:p,confirmed:true});if(signal.aborted)return;if(!Array.isArray(r.reports)||r.reports.length!==p.length||!exact(r.reports,p))throw Error();setMessage('Current resident-visible repair progress updated. No report was closed and no notifications were sent.');setLoaded(null);setSelected([]);setSent(false);onChanged();}catch{if(!signal.aborted)setMessage('Progress was not confirmed. Check the exact currently assigned reports without resending.');}});}
+ function check(){if(!sent)return;const p=entries();void run(async signal=>{const current=await request<Overview>(tenantId,'/assigned',signal);if(signal.aborted)return;if(!Array.isArray(current.assigned)||!exact(current.assigned,p))throw Error();setMessage('Exact resident-visible progress is currently recorded; no write was repeated.');setLoaded(null);setSelected([]);setSent(false);onChanged();});}
+ if(!available.length&&!loaded)return null;
+ return <details style={card}><summary>Update resident repair progress</summary><section aria-label="Resident repair progress desk" style={card}>
+ <p>Choose current reports assigned to you and record their actual operational stage. Private staff notes, closure and external communications are unchanged.</p>
+ {!loaded&&<>{available.map(row=><label key={row.id} style={wrap}><input type="checkbox" checked={selected.includes(row.id)} disabled={disabled||busy||(!selected.includes(row.id)&&selected.length>=20)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/> Load report {row.id} — {row.update??'Under review'}</label>)}<button type="button" style={buttonStyles.secondary} disabled={disabled||busy||!selected.length} onClick={load}>Load exact repair report context</button></>}
+ {loaded&&<>{loaded.map(({row,description})=><article key={row.id} style={card}><strong style={wrap}>{row.id}</strong><p style={wrap}>{description}</p><small style={wrap}>Current resident update: {row.update??'None'}</small><label style={label}>Progress stage for {row.id}<select style={{maxWidth:'100%',minWidth:0}} disabled={busy||disabled||sent} value={stages[row.id]??''} onChange={e=>{setConfirmed(false);setStages(prior=>({...prior,[row.id]:e.target.value as ProgressStage|''}));}}><option value="">Select actual current stage</option>{Object.entries(progressStages).map(([stage,update])=><option key={stage} value={stage} disabled={update===row.update}>{update}</option>)}</select></label></article>)}
+ {!sent?<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed each report and selected its actual current progress.</label><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!valid||!confirmed} onClick={save}>Record selected resident progress stages</button></>:<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={check}>Check current exact repair progress without writing</button>}
+ <button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>{setLoaded(null);setSent(false);setSelected([]);setStages({});setConfirmed(false);onChanged();}}>Close progress review and reload</button></>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
+}
+
+
+type ResidencyGrant={userId:string;name:string;active:boolean;epoch:string};
+function ResidencyRevocationDesk({tenantId,units,disabled,onChanged}:{tenantId:string;units:Choice[];disabled:boolean;onChanged:()=>void}){
+ const [unit,setUnit]=useState(''),[grants,setGrants]=useState<ResidencyGrant[]|null>(null),[selected,setSelected]=useState<string[]>([]),[more,setMore]=useState(false),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<{unit:string;entries:{userId:string;epoch:string}[]}|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const active=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setUnit('');setGrants(null);setSelected([]);setMore(false);setConfirmed(false);setPending(null);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{active.current?.abort();active.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ async function run(op:(signal:AbortSignal)=>Promise<void>){if(disabled||active.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();active.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage('Exact current access state could not be verified. Check the current unit access or reload before another action.');}finally{if(active.current===c){active.current=null;setBusy(false);}}}
+ async function fetchLedger(id:string,signal:AbortSignal){const r=await request<{unitId:string;grants:ResidencyGrant[];more:boolean}>(tenantId,'/residency-ledger'+reference(id),signal);if(r.unitId!==id||typeof r.more!=='boolean'||!Array.isArray(r.grants)||!r.grants.every(g=>typeof g.userId==='string'&&typeof g.epoch==='string'&&typeof g.name==='string'&&typeof g.active==='boolean')||new Set(r.grants.map(g=>g.userId)).size!==r.grants.length)throw Error();return r;}
+ function load(){if(!unit||pending)return;setGrants(null);setSelected([]);setConfirmed(false);void run(async signal=>{const r=await fetchLedger(unit,signal);if(!signal.aborted){setGrants(r.grants);setMore(r.more);}});}
+ function apply(){if(!grants||!confirmed||pending||!selected.length)return;const entries=grants.filter(g=>g.active&&selected.includes(g.userId)).map(g=>({userId:g.userId,epoch:g.epoch}));if(entries.length!==selected.length||entries.length>20)return;
+  const draft={unit,entries};void run(async signal=>{setPending(draft);try{const r=await request<{unitId:string;revoked:{userId:string;active:boolean;epoch:string;previousEpoch:string;reviewerAssignmentsRemoved:number}[]}>(tenantId,'/residency-ledger'+reference(unit)+'/revoke',signal,'PUT',{entries,revocationConfirmed:true});if(signal.aborted)return;
+    if(r.unitId!==unit||!Array.isArray(r.revoked)||r.revoked.length!==entries.length||!entries.every(e=>r.revoked.filter(x=>x.userId===e.userId&&x.active===false&&x.previousEpoch===e.epoch&&x.epoch!==e.epoch&&Number.isInteger(x.reviewerAssignmentsRemoved)&&x.reviewerAssignmentsRemoved>=0).length===1))throw Error();
+    const current=await fetchLedger(unit,signal);if(signal.aborted)return;setPending(null);setSelected([]);setConfirmed(false);setGrants(current.grants);setMore(current.more);setMessage('Selected unit access revoked. '+r.revoked.reduce((n,x)=>n+x.reviewerAssignmentsRemoved,0)+' old same-unit reviewer assignments cleared; other unit access and portal limits preserved.');onChanged();
+   }catch{if(!signal.aborted)setMessage('Revocation response was not confirmed. Check the exact current access without sending again.');}});
+ }
+ function check(){if(!pending)return;const draft=pending;void run(async signal=>{const r=await fetchLedger(draft.unit,signal);if(signal.aborted)return;if(!draft.entries.every(e=>r.grants.some(g=>g.userId===e.userId&&!g.active&&g.epoch!==e.epoch)))throw Error();setPending(null);setSelected([]);setConfirmed(false);setGrants(r.grants);setMore(r.more);setMessage('Selected grants currently show revoked. This check did not resend a write or attribute who revoked them.');onChanged();});}
+ return <details><summary>Review and revoke current unit access</summary><section aria-label="Exact resident access ledger" style={card}>
+ <p>Review existing private reporting grants for one unit. Revocation also removes old same-unit reviewer assignments for the selected accounts, preventing access returning after move-out. Other unit grants and permanent portal limits are not changed.</p>
+ <label style={label}>Unit access ledger<select value={unit} disabled={disabled||busy||!!pending} onChange={e=>{setUnit(e.target.value);setGrants(null);setSelected([]);setConfirmed(false);setMessage('');}}><option value="">Choose unit</option>{units.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+ <button type="button" style={buttonStyles.secondary} disabled={disabled||busy||!unit||!!pending} onClick={load}>Load exact current resident grants</button>
+ {more&&<p>Showing up to 100 existing grants for this unit.</p>}{grants&&!grants.length&&<p>No private reporting grants exist for this unit.</p>}
+ {grants?.map(g=><div key={g.userId} style={wrap}>{g.active?<label><input type="checkbox" checked={selected.includes(g.userId)} disabled={disabled||busy||!!pending||(!selected.includes(g.userId)&&selected.length>=20)} onChange={e=>{setConfirmed(false);setSelected(ids=>e.target.checked?[...ids,g.userId]:ids.filter(id=>id!==g.userId));}}/> Revoke {g.name} ({g.userId})</label>:<p>Revoked: {g.name} ({g.userId})</p>}</div>)}
+ {selected.length>0&&!pending&&<><label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> Revoke these exact grant epochs and clear any old masked same-unit reviewer assignments only.</label><button type="button" style={buttonStyles.primary} disabled={disabled||busy||!confirmed} onClick={apply}>Revoke selected exact unit access</button></>}
+ {pending&&<><button type="button" style={buttonStyles.secondary} disabled={disabled||busy} onClick={check}>Check current exact revoked grants</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setPending(null);setSelected([]);setGrants(null);setConfirmed(false);}}>Close uncertain action and reload</button></>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
 }

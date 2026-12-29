@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { build } from 'esbuild';
 
@@ -11,6 +12,11 @@ const require = createRequire(resolve(assets, 'package.json'));
 let script: string;
 
 test.beforeAll(async () => {
+  // New field review components use shared design tokens. Keep the unrelated
+  // Next application shell outside this browser-only bundle, using its actual
+  // palette (the same boundary used by the existing workspace fixtures).
+  const palette=readFileSync(resolve(web,'src/components/SaasLayout.tsx'),'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
+  if(!palette)throw Error('Canonical palette not found');
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
       import React from 'react'; import { createRoot } from 'react-dom/client';
@@ -29,9 +35,11 @@ test.beforeAll(async () => {
     nodePaths: [resolve(assets, 'node_modules'), resolve(assets, '../../node_modules')],
     alias: { '@': resolve(web, 'src'), react: dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
     plugins: [{ name: 'fixture-boundaries', setup(plugin) {
-      plugin.onResolve({ filter: /^@\/lib\/auth$|^@\/components\/(AuthProvider|TenantProvider)$|\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      plugin.onResolve({filter:/components[\\/]SaasLayout(?:\.tsx)?$/},()=>({path:'palette',namespace:'fixture-palette'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture-palette'},()=>({loader:'js',contents:'export '+palette}));
+      plugin.onResolve({ filter: /^@\/lib\/auth$|^(?:@\/components\/|\.\/)(AuthProvider|TenantProvider)$|\.\/(OutcomeWorkflowAction|SharedCustomerPicker)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
-        args.path === '@/lib/auth' ? `export const moduleShellApi={snapproofos:window.api}; export const getActiveTenantId=()=>window.scope.tenantId;`
+        args.path === '@/lib/auth' ? `export const moduleShellApi={snapproofos:window.api}; export const getActiveTenantId=()=>window.scope.tenantId; export const modulesApi={list:async()=>{throw Error('Unrelated workspace listing is unavailable in this isolated fixture')}};`
           : args.path.endsWith('AuthProvider') ? `export const useAuth=()=>({user:window.user,loading:false,captureIdentity:window.captureIdentity});`
             : args.path.endsWith('TenantProvider') ? `export const useTenant=()=>({activeTenant:{id:window.scope.tenantId},loading:false});`
               : 'export default function Fixture(){return null;}',
@@ -59,15 +67,16 @@ async function setup(page: Page) {
     w.selectJob = () => {}; w.uploads = []; w.uploadRequests = [];
     w.api = {
       jobs: async () => ({ jobs: [{ id: 'job-a', title: 'Current job', reference: 'A' }] }),
-      job: async () => ({ job: { id: 'job-a' }, files: [] }),
+      job: async () => ({ job: { id: 'job-a',...(w.guideScenario??{}) }, files: [] }),
       uploadJobFile: async (jobId: string, payload: any) => {
         w.uploadRequests.push({ jobId, payload });
         if (w.switchAtPost) { w.serverUser = { id: 'other', currentTenantId: 'tenant-a' }; w.switchAtPost = false; }
         const identity = w.captureIdentityStatus(payload, { userId: w.serverUser.id, tenantId: w.serverUser.currentTenantId });
         if (identity !== 'match') throw { status: identity === 'mismatch' ? 409 : 400, code: 'SNAPPROOF_CAPTURE_IDENTITY_CHANGED' };
+        if(w.guideScenario&&!payload.guideRecovery)throw {status:409,code:'SNAPPROOF_CAPTURE_GUIDE_CHANGED'};
         w.uploads.push({ jobId, payload });
         const file = { id: 'stored-evidence', attachmentId: 'stored-attachment', caseId: jobId,
-          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null };
+          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null,...(payload.guideRecovery?{privacyMetadata:{captureGuide:payload.guideStep,captureGuideRecovery:payload.guideRecovery.originalGuide}}:{}) };
         return { file: w.wrongFileReceipt ? { ...file, caseId: 'job-other' } : file };
       },
     };
@@ -81,7 +90,13 @@ async function setup(page: Page) {
       };
     });
   });
-  await page.addScriptTag({ content: script });
+  const bootstrapErrors:string[]=[];
+  const captureBootstrapError=(error:Error)=>bootstrapErrors.push(error.message);
+  page.on('pageerror',captureBootstrapError);
+  try {
+    await page.addScriptTag({ content: script });
+    expect(await page.evaluate(()=>typeof (window as any).queue?.queueSnapProofCapture==='function'&&typeof (window as any).renderFixture==='function'),bootstrapErrors.join('\n')||'Actual offline fixture did not initialize').toBe(true);
+  } finally { page.off('pageerror',captureBootstrapError); }
 }
 
 test.beforeEach(async ({ page }) => setup(page));
@@ -312,4 +327,57 @@ test('mobile capture retains immutable bytes until the receipt matches the exact
   const requests = await page.evaluate(() => (window as any).uploadRequests);
   expect(requests).toHaveLength(2);
   expect(requests[0]).toEqual(requests[1]);
+});
+
+test('phone explicitly recovers only unchanged held guide step and retains original IndexedDB bytes and replay key',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const original=await page.evaluate(async()=>{
+  const w=window as any,step={key:'before',label:'Before',guidance:'Observe original condition'};
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),(x:number)=>x.toString(16).padStart(2,'0')).join('');
+  const old={templateId:'guided-example',templateVersion:1,stepKey:'before',stepDigest:digest};
+  const item=w.capture('held-guide');item.payload.guideStep=old;item.payload.capturedAt=item.createdAt;
+  w.guideScenario={templateId:old.templateId,sourceContext:{templateVersion:2,templateSections:[step]}};
+  await w.queue.queueSnapProofCapture(item,w.scope);
+  let denied=false;try{await w.queue.prepareSnapProofGuideRecovery(item.id,item.jobId,{...w.scope,userId:'other'},old,{...old,templateVersion:2});}catch{denied=true;}
+  if(!denied)throw Error('Foreign queue recovery was accepted');
+  w.renderFixture();return item;
+ });
+ const guide=page.getByTestId('snapproof-capture-guide');await guide.locator('summary').click();
+ const recovery=guide.getByRole('region',{name:'Held guide capture recovery'});
+ await recovery.getByRole('button',{name:'Check held captures for this job'}).click();await expect(recovery).toContainText('Same exact step: Before');
+ await recovery.getByLabel('Review this original capture').check();await expect(recovery.getByRole('button',{name:'Recover reviewed original capture'})).toBeDisabled();
+ await recovery.getByLabel(/I reviewed the original recorded capture/).check();await recovery.getByRole('button',{name:'Recover reviewed original capture'}).click();
+ await expect.poll(()=>page.evaluate(async()=>{const w=window as any;return (await w.queue.listSnapProofCaptures(w.scope)).items.length;})).toBe(0);
+ const uploads=await page.evaluate(()=>(window as any).uploads);
+ expect(uploads).toHaveLength(1);expect(uploads[0].jobId).toBe(original.jobId);expect(uploads[0].payload.contentBase64).toBe(original.payload.contentBase64);
+ expect(uploads[0].payload.clientMutationId).toBe(original.id);expect(uploads[0].payload.guideStep).toEqual({...original.payload.guideStep,templateVersion:2});
+ expect(uploads[0].payload.guideRecovery).toEqual({originalGuide:original.payload.guideStep,confirmed:true});
+});
+
+test('phone guided capture skips exact queued steps without treating local originals as stored evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.evaluate(async()=>{
+  const w=window as any,steps=[{key:'before',label:'Before',guidance:'Observe original condition'},{key:'after',label:'After',guidance:'Observe actual repair'}];
+  const pin=async(step:any)=>({templateId:'offline-example',templateVersion:1,stepKey:step.key,stepDigest:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),(x:number)=>x.toString(16).padStart(2,'0')).join('')});
+  w.guideScenario={templateId:'offline-example',sourceContext:{templateVersion:1,templateSections:steps}};
+  const own=w.capture('owned-before');own.payload.guideStep=await pin(steps[0]);await w.queue.queueSnapProofCapture(own,w.scope);
+  const foreign=w.capture('foreign-after');foreign.payload.guideStep=await pin(steps[1]);await w.queue.queueSnapProofCapture(foreign,{...w.scope,userId:'other'});
+  const otherJob=w.capture('other-job-after');otherJob.jobId='job-b';otherJob.payload.guideStep=await pin(steps[1]);await w.queue.queueSnapProofCapture(otherJob,w.scope);
+  Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
+  w.renderFixture();
+ });
+ const coverage=page.getByRole('region',{name:'Exact guide capture coverage'});
+ await expect(coverage).toContainText('1 exact guide step has original captures waiting on this device');
+ await expect(coverage).toContainText('0 of 2 steps have a linked clean-scanned file');
+ await expect(coverage.getByRole('button',{name:'Capture next missing step: Before'})).toHaveCount(0);
+ await coverage.getByRole('button',{name:'Capture next missing step: After'}).click();
+ await page.getByLabel('Camera, file, or voice note').setInputFiles({name:'after.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic original after evidence')});
+ await page.getByRole('button',{name:'Secure capture'}).click();
+ await expect(coverage).toContainText('2 exact guide steps have original captures waiting on this device');
+ await expect(coverage).toContainText('0 of 2 steps have a linked clean-scanned file');
+ await expect(coverage).toContainText('No additional missing step suggested');
+ await expect(coverage.getByRole('button',{name:/Capture next missing step/})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).uploadRequests)).toEqual([]);
+ const local=await page.evaluate(async()=>{const w=window as any;return (await w.queue.listSnapProofCaptures(w.scope)).items.filter((item:any)=>item.jobId==='job-a').map((item:any)=>item.payload.guideStep.stepKey);});
+ expect(local).toEqual(['before','after']);
 });

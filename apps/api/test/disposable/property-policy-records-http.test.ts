@@ -65,7 +65,7 @@ test('HOA private policy index supersedes versions and distinct people control r
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -165,6 +165,40 @@ test('HOA private policy index supersedes versions and distinct people control r
     await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
       [tenant,secondRequest,manager.id,'closed']);
     assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+    await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
+      [tenant,secondRequest,reviewer.id,'closed']);
+    assert.equal(closed.canRecallPrepared,true);
+    const recallPath=req(secondRequest)+'/recalls/'+randomUUID();
+    const recall={expectedVersion:3,documentDigest:v2.json().digest,closedEventId:closed.events[1].id,
+      reason:'Withdraw access to the prepared internal request.',recallConfirmed:true};
+    assert.equal((await call('PUT',recallPath,reviewer,recall)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,resident,recall)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,vendor,recall)).statusCode,403);
+    assert.equal((await call('PUT',recallPath,outsider,recall,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,closedEventId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,documentDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,recallConfirmed:false})).statusCode,400);
+    const recalled=await call('PUT',recallPath,manager,recall);
+    assert.equal(recalled.statusCode,201,recalled.body);
+    const redacted=recalled.json();
+    assert.equal(redacted.requestVersion,4);assert.equal(redacted.closedEventId,closed.events[1].id);
+    assert.doesNotMatch(recalled.body,/PREPARED-RECORD-2|private source|Withdraw access|officerId|requesterId/);
+    assert.deepEqual((await call('PUT',recallPath,manager,recall)).json(),redacted);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,reason:'Changed withdrawal reason.'})).statusCode,409);
+    assert.equal((await call('GET',req(secondRequest),reviewer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),reviewer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+    assert.equal((await state(secondRequest,randomUUID(),reviewer,close)).statusCode,404);
+    assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===secondRequest));
+    const retained=(await call('GET',req(secondRequest),manager)).json();
+    assert.equal(retained.canDownloadRecallReceipt,true);assert.equal(retained.canRecallPrepared,undefined);
+    assert.deepEqual(retained.events.map((row:{state:string})=>row.state),['working','closed','withdrawn']);
+    assert.equal(retained.events[1].responseRef,'PREPARED-RECORD-2');
+    const recallReceiptPath=req(secondRequest)+'/recall-receipt?expectedVersion=4';
+    assert.deepEqual((await call('GET',recallReceiptPath,manager)).json(),redacted);
+    assert.equal((await call('GET',recallReceiptPath,reviewer)).statusCode,404);
+    assert.equal((await call('GET',recallReceiptPath.replace('=4','=3'),manager)).statusCode,409);
+
 
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue,[]);
     const corrupt=randomUUID();
@@ -188,6 +222,72 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(revokedBadSource.json().request.requestedDigest,'f'.repeat(64));
     assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,404);
     assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===corrupt));
+    const oldRequest=randomUUID(),transferKey=randomUUID(),transferPath=req(oldRequest)+'/transfers/'+transferKey;
+    assert.equal((await call('PUT',req(oldRequest),manager,open)).statusCode,201);
+    assert.equal((await state(oldRequest,randomUUID(),reviewer,start)).statusCode,201);
+    const source=(await call('GET',req(oldRequest),manager)).json();
+    assert.equal(source.transferCurrentOfficerId,reviewer.id);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).json().transferCurrentOfficerId,undefined);
+    const transfer={expectedVersion:2,documentDigest:open.digest,officerId:resident.id,reason:'Original preparation officer unavailable.',transferConfirmed:true};
+    assert.equal((await call('PUT',transferPath,reviewer,transfer)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,outsider,transfer,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,officerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,officerId:vendor.id})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,documentDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...transfer,expectedVersion:1})).statusCode,409);
+    assert.equal((await call('POST',transferPath+'/recover',manager,transfer)).statusCode,409);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).json().request.state,'working');
+    const both=await Promise.all([call('PUT',transferPath,manager,transfer),call('PUT',transferPath,manager,transfer)]);
+    assert.deepEqual(both.map(r=>r.statusCode).sort(),[200,201],both.map(r=>r.body).join('\n'));
+    assert.deepEqual(both[0].json(),both[1].json());
+    const transferReceipt=both[0].json(),replacement=transferReceipt.newRequestId;
+    assert.equal(transferReceipt.oldRequestId,oldRequest);assert.equal(transferReceipt.oldVersion,3);assert.equal(transferReceipt.eventId,transferKey);
+    assert.equal((await call('GET',req(oldRequest),reviewer)).statusCode,404);
+    assert.equal((await state(oldRequest,randomUUID(),reviewer,close)).statusCode,404);
+    const replacementDetail=(await call('GET',req(replacement),resident)).json();
+    assert.equal(replacementDetail.request.state,'open');assert.equal(replacementDetail.request.requestedRevision,1);
+    assert.equal(replacementDetail.request.requestedDigest,open.digest);assert.equal(replacementDetail.request.purpose,open.purpose);
+    assert.equal(replacementDetail.requestedVersionSuperseded,true);
+    assert.deepEqual((await call('GET',req(oldRequest),manager)).json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
+    assert.deepEqual((await call('POST',transferPath+'/recover',manager,transfer)).json(),transferReceipt);
+    assert.equal((await call('POST',transferPath+'/recover',resident,transfer)).statusCode,404);
+    assert.equal((await call('POST',transferPath+'/recover',manager,{...transfer,reason:'Changed transfer reason.'})).statusCode,409);
+    assert.equal((await state(replacement,randomUUID(),resident,start)).statusCode,201);
+    assert.deepEqual((await call('POST',transferPath+'/recover',manager,transfer)).json(),transferReceipt);
+    const prepared=randomUUID(),prepareAgainPath=req(prepared)+'/transfers/'+randomUUID(),preparePurpose='Prepare a fresh isolated reference after quality review.';
+    assert.equal((await call('PUT',req(prepared),manager,{...open,purpose:preparePurpose})).statusCode,201);
+    assert.equal((await state(prepared,randomUUID(),reviewer,start)).statusCode,201);
+    const closedKey=randomUUID();assert.equal((await state(prepared,closedKey,reviewer,close)).statusCode,201);
+    const preparation={expectedVersion:3,documentDigest:open.digest,officerId:resident.id,closedEventId:closedKey,reason:'Prior preparation requires independent fresh work.',transferConfirmed:true};
+    assert.equal((await call('PUT',prepareAgainPath,reviewer,preparation)).statusCode,404);
+    assert.equal((await call('PUT',prepareAgainPath,manager,{...preparation,closedEventId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',prepareAgainPath,manager,{...preparation,officerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('GET',req(prepared),manager)).json().request.state,'closed');
+    const freshPrep=await call('PUT',prepareAgainPath,manager,preparation);assert.equal(freshPrep.statusCode,201,freshPrep.body);
+    const freshReceipt=freshPrep.json(),freshId=freshReceipt.newRequestId;assert.equal(freshReceipt.closedEventId,closedKey);assert.equal(freshReceipt.oldVersion,4);assert.equal(freshReceipt.purpose,preparePurpose);
+    assert.equal((await call('GET',req(prepared),reviewer)).statusCode,404);assert.equal((await call('GET',req(freshId),reviewer)).statusCode,404);
+    const freshRead=(await call('GET',req(freshId),resident)).json();assert.equal(freshRead.request.state,'open');assert.deepEqual(freshRead.events,[]);
+    assert.deepEqual((await call('GET',req(prepared),manager)).json().events.map((e:{state:string})=>e.state),['working','closed','withdrawn']);
+    assert.equal((await call('GET',receiptPath(prepared),reviewer)).statusCode,404);
+    assert.deepEqual((await call('POST',prepareAgainPath+'/recover',manager,preparation)).json(),freshReceipt);
+    const {closedEventId:_omitted,...falseNormalTransfer}=preparation;
+    assert.equal((await call('POST',prepareAgainPath+'/recover',manager,falseNormalTransfer)).statusCode,409);
+    assert.equal((await state(freshId,randomUUID(),resident,start)).statusCode,201);
+    const outdated=randomUUID(),replacementPath=req(outdated)+'/replace-source/'+randomUUID();
+    assert.equal((await call('PUT',req(outdated),manager,open)).statusCode,201);
+    assert.equal((await state(outdated,randomUUID(),reviewer,start)).statusCode,201);
+    const prior=(await call('GET',req(outdated),manager)).json();assert.equal(prior.replacementSource.revision,3);assert.equal(prior.replacementSource.digest,v3.json().digest);
+    assert.equal((await call('GET',req(outdated),reviewer)).json().replacementSource,undefined);
+    const replace={expectedVersion:2,documentDigest:open.digest,latestRevision:3,latestDigest:v3.json().digest,reason:'Please prepare the revised policy version instead.',replacementConfirmed:true};
+    assert.equal((await call('PUT',replacementPath,reviewer,replace)).statusCode,404);
+    assert.equal((await call('PUT',replacementPath,manager,{...replace,latestDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('POST',replacementPath+'/recover',manager,replace)).statusCode,409);
+    const replaced=await call('PUT',replacementPath,manager,replace);assert.equal(replaced.statusCode,201,replaced.body);
+    assert.deepEqual((await call('POST',replacementPath+'/recover',manager,replace)).json(),replaced.json());
+    assert.equal((await call('GET',req(outdated),reviewer)).statusCode,404);
+    const next=(await call('GET',req(replaced.json().newRequestId),reviewer)).json();assert.equal(next.request.state,'open');assert.equal(next.request.requestedRevision,3);assert.equal(next.request.requestedDigest,v3.json().digest);assert.equal(next.request.purpose,open.purpose);
+    assert.deepEqual((await call('GET',req(outdated),manager)).json().events.map((e:{state:string})=>e.state),['working','withdrawn']);
+    assert.equal((await call('POST',replacementPath+'/recover',manager,{...replace,reason:'A different reason cannot alter the receipt.'})).statusCode,409);
   } finally {
     await app?.close();
     if(tenants.length){

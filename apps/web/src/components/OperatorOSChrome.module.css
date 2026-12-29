@@ -31,3 +31,15 @@
 @media(max-width:600px) {
   .systemBar [aria-label="Open help and support"] { display: none !important; }
 }
+
+.quickTrigger { min-height:44px; min-width:44px; display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 10px; border:1px solid #344158; border-radius:8px; color:#f1f5f9; background:#121b28; font:inherit; font-size:12px; cursor:pointer; }
+.quickOverlay { position:fixed; inset:0; background:#000b; z-index:12000; }
+.quickDialog { position:fixed; z-index:12001; top:50%; left:50%; transform:translate(-50%,-50%); width:min(600px,calc(100vw - 24px)); max-height:min(760px,calc(100dvh - 24px)); overflow:auto; box-sizing:border-box; padding:16px; border:1px solid #435269; border-radius:16px; color:#eef5ff; background:#111923; box-shadow:0 24px 80px #000a; display:grid; gap:12px; }
+.quickHeader { display:grid; grid-template-columns:42px minmax(0,1fr) 44px; align-items:center; gap:12px; padding:12px; border-radius:10px; background:linear-gradient(90deg,#111b2cf5,#111b2cbf 65%,#111b2c70);background-position:center;background-size:cover; }
+.quickHeader h2 { font-size:20px; margin:0; } .quickHeader p { font-size:12px; color:#ccd6e8; margin:4px 0 0; overflow-wrap:anywhere; }
+.quickClose,.quickDialog button { min-height:44px; color:inherit; background:#1a2b40; border:1px solid #435269; border-radius:8px; padding:8px; cursor:pointer; }
+.quickSearch { display:flex; gap:9px; padding:7px 10px; align-items:center; border:1px solid #435269; border-radius:8px; } .quickSearch input { min-width:0; width:100%; min-height:32px; background:transparent; border:0; color:inherit; font:inherit; }
+.quickResults { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,238px),1fr)); gap:8px; } .quickResults p { font-size:14px; color:#bdc9d8; }
+.quickEntry { display:grid; grid-template-columns:36px minmax(0,1fr) 18px; gap:10px; align-items:center; min-height:60px; border:1px solid #344158; border-radius:9px; padding:10px; box-sizing:border-box; background:#182435; color:#eef5ff; text-decoration:none; } .quickEntry:hover { background:#253952; }
+.quickEntry strong,.quickEntry small { display:block; overflow-wrap:anywhere; } .quickEntry small { color:#aeb9c7; font-size:12px; margin-top:3px; }
+.quickDialog footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:12px; color:#aeb9c7; } .quickDialog :focus-visible,.quickTrigger:focus-visible { outline:2px solid #8bb9ff; outline-offset:3px; }

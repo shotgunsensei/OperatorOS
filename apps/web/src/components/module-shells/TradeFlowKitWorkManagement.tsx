@@ -1,7 +1,9 @@
 'use client';
+import TradeFlowKitMyWork from './TradeFlowKitMyWork';
 
 import { useAuth } from '@/components/AuthProvider';
 import TradeFlowKitRecordPicker from './TradeFlowKitRecordPicker';
+import TradeFlowKitFollowupOutcome,{type FollowupOutcomeReceipt} from './TradeFlowKitFollowupOutcome';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -30,6 +32,7 @@ import {
   type TradeFlowKitWorkflow,
 } from '@/lib/auth';
 
+const sourceFollowup=(t:TradeFlowKitTask)=>String((t as TradeFlowKitTask&{sourceId?:unknown}).sourceId??'').startsWith('tfk_quote_followup_v1:');
 const taskStatuses: TradeFlowKitTask['status'][] = ['todo', 'in_progress', 'blocked', 'completed', 'canceled'];
 
 function errorMessage(error: unknown): string {
@@ -77,6 +80,7 @@ type WorkManagementProps = {
   canManage: boolean;
   view?: TradeFlowKitWorkView;
   recordId?: string;
+  routePrefix?: string;
 };
 
 export default function TradeFlowKitWorkManagement(props: WorkManagementProps) {
@@ -86,14 +90,15 @@ export default function TradeFlowKitWorkManagement(props: WorkManagementProps) {
     return () => ownsIdentity() && getActiveTenantId() === props.tenantKey;
   }, [captureIdentity, user, props.tenantKey]);
   if (loading || !user || !current()) return <p role="status">Waiting for the current account and workspace.</p>;
-  return <WorkManagementWorkspace key={`${user.id}:${props.tenantKey}`} {...props} current={current} />;
+  return <WorkManagementWorkspace key={`${user.id}:${props.tenantKey}:${props.view??"all"}:${props.recordId??""}`} {...props} current={current} />;
 }
 
 function WorkManagementWorkspace({
-  tenantKey, canWrite, canManage, view = 'all', recordId, current,
+  tenantKey, canWrite, canManage, view = 'all', recordId, routePrefix='',current,
 }: WorkManagementProps & { current: () => boolean }) {
   const [workflows, setWorkflows] = useState<TradeFlowKitWorkflow[]>([]);
   const [tasks, setTasks] = useState<TradeFlowKitTask[]>([]);
+  const [followupReceipt,setFollowupReceipt]=useState<FollowupOutcomeReceipt|null>(null);
   const [jobs, setJobs] = useState<TradeFlowKitJob[]>([]);
   const [recurringSchedules, setRecurringSchedules] = useState<TradeFlowKitRecurringSchedule[]>([]);
   const [activity, setActivity] = useState<TradeFlowKitActivity[]>([]);
@@ -122,7 +127,14 @@ function WorkManagementWorkspace({
     if (!current()) return;
     setLoading(true);
     setError(null);
+    if(view==='tasks'&&recordId)setTasks([]);
     try {
+      if(view==='tasks'&&recordId){
+        const task=await moduleShellApi.tradeflowkit.task(recordId) as TradeFlowKitTask;
+        if(!current())return;
+        if(!task||task.id!==recordId||!task.jobId||!Number.isSafeInteger(task.version)){setTasks([]);throw Error('Exact task could not be verified.');}
+        setTasks([task]);return;
+      }
       const [workflowRows, taskRows, activityRows, operations, recurring] = await Promise.all([
         moduleShellApi.tradeflowkit.workflows(),
         moduleShellApi.tradeflowkit.tasks({
@@ -146,7 +158,7 @@ function WorkManagementWorkspace({
     } finally {
       if (current()) setLoading(false);
     }
-  }, [taskSearch, taskStatus, current]);
+  }, [taskSearch, taskStatus, current,view,recordId]);
 
   useEffect(() => {
     void load();
@@ -246,6 +258,7 @@ function WorkManagementWorkspace({
         <button type="button" onClick={() => void load()} disabled={loading || pending}>Refresh</button>
       </header>
 
+      {view==='tasks'&&!recordId&&<TradeFlowKitMyWork key={tenantKey} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
       {error && <div className="tfk-work-alert" role="alert" data-testid="tradeflowkit-work-management-error"><AlertTriangle size={17} />{error}</div>}
       {loading ? (
         <div className="tfk-work-state" aria-busy="true" data-testid="tradeflowkit-work-management-loading">
@@ -402,12 +415,12 @@ function WorkManagementWorkspace({
           <section id="tradeflowkit-tasks" className="tfk-work-section tfk-tasks-route" aria-labelledby="tfk-team-task-heading" data-testid="tradeflowkit-tasks-route" tabIndex={-1}>
             <div className="tfk-work-section-heading">
               <div><CheckCircle2 size={18} /><div><h3 id="tfk-team-task-heading">Team tasks</h3><p>Search, assign, and manage job tasks across the current workspace.</p></div></div>
-              <div className="tfk-task-filters">
+              {!(view==='tasks'&&recordId)&&<div className="tfk-task-filters">
                 <label><Search size={14} /><input value={taskSearch} onChange={event => setTaskSearch(event.target.value)} placeholder="Search tasks" /></label>
                 <select aria-label="Filter team tasks by status" value={taskStatus} onChange={event => setTaskStatus(event.target.value)}><option value="">All statuses</option>{taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}</select>
-              </div>
+              </div>}
             </div>
-            {tasks.length === 0 ? <div className="tfk-work-state">No job tasks match this view. Create a task from the operations board.</div> : (
+            {followupReceipt&&current()&&<section aria-label="Verified original quote follow-up handoff" style={{display:"grid",gap:8,border:"1px solid var(--tfk-border,#8795a8)",padding:12,borderRadius:8}}><strong>Native outcome receipt {followupReceipt.receiptId}</strong><span>Original task revision {followupReceipt.newVersion} · {followupReceipt.status}</span><a href={routePrefix+"/quotes/"+encodeURIComponent(followupReceipt.quoteId)}>{followupReceipt.quoteStatus==="accepted"?"Open exact accepted quote to review field handoff":"Open current original quote"}</a></section>}{tasks.length === 0 ? <div className="tfk-work-state">No job tasks match this view. Create a task from the operations board.</div> : (
               <div className="tfk-team-tasks">
                 {tasks.map(task => (
                   <article key={task.id} className={recordId === task.id ? 'selected' : undefined} aria-current={recordId === task.id ? 'true' : undefined} data-testid={`tradeflowkit-team-task-${task.id}`}>
@@ -415,7 +428,7 @@ function WorkManagementWorkspace({
                     <select
                       aria-label={`Status for ${task.title}`}
                       value={task.status}
-                      disabled={!canWrite || pending}
+                      disabled={!canWrite || pending || sourceFollowup(task)}
                       onChange={event => void run(() => moduleShellApi.tradeflowkit.updateTask(task.id, {
                         expectedVersion: task.version,
                         status: event.target.value,
@@ -423,7 +436,9 @@ function WorkManagementWorkspace({
                     >
                       {taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
                     </select>
-                    {canWrite && <button type="button" className="icon danger" title="Archive task" disabled={pending} onClick={() => void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version))}><Archive size={14} /><span className="sr-only">Archive {task.title}</span></button>}
+                    {sourceFollowup(task)&&<small>Native quote follow-up: complete or reschedule using reviewed quote outcome.</small>}{recordId!==task.id&&<a href={routePrefix+'/tasks/'+encodeURIComponent(task.id)}>{sourceFollowup(task)?"Review original quote follow-up":"Open exact task"}</a>}
+                    {recordId===task.id&&<div style={{gridColumn:'1 / -1',minWidth:0,display:'grid',gap:8}}><a href={routePrefix+'/jobs/'+encodeURIComponent(task.jobId)}>Open original job</a>{task.dueAt&&<small>Task due {new Date(task.dueAt).toLocaleDateString()}</small>}{typeof (task as TradeFlowKitTask&{sourceId?:unknown}).sourceId==='string'&&String((task as TradeFlowKitTask&{sourceId?:unknown}).sourceId).startsWith('tfk_quote_followup_v1:')&&<TradeFlowKitFollowupOutcome key={task.id+':'+task.version} tenantKey={tenantKey} task={task} current={current} canWrite={canWrite} pending={pending} routePrefix={routePrefix} onSaved={receipt=>{setFollowupReceipt(receipt);void load();}}/>}</div>}
+                    {canWrite && !sourceFollowup(task) && <button type="button" className="icon danger" title="Archive task" disabled={pending} onClick={() => void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version))}><Archive size={14} /><span className="sr-only">Archive {task.title}</span></button>}
                   </article>
                 ))}
               </div>

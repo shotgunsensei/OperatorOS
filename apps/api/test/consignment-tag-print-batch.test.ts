@@ -26,3 +26,10 @@ test('a price-reviewed batch cannot silently print different server cents even a
    ...reviewed,selection:[{...reviewed.selection[0],askingCents},reviewed.selection[1]],
  }),null);
 });
+
+test('standard batch supports exact longer Code 39 tags while retaining thermal and stale price safeguards',()=>{
+ const long='LONG-CODE39-TAG-123456789012',priced={...request,format:'standard',selection:[{...request.selection[0],sku:long,askingCents:2301},{...request.selection[1],askingCents:1903}]};
+ const parsed=parseFloorPrintBatch(priced);assert.ok(parsed);const current=[stock[0],{...stock[1],data:{...stock[1].data,sku:long}}];
+ assert.deepEqual(floorPrintBatch(parsed,current)?.map(x=>x.sku),[long,'TAG-A']);assert.equal(parseFloorPrintBatch({...priced,format:'thermal'}),null);assert.equal(parseFloorPrintBatch({selection:priced.selection,reviewed:true}),null);
+ assert.equal(parseFloorPrintBatch({...priced,selection:[{...priced.selection[0],sku:'A'.repeat(33)},priced.selection[1]]}),null);assert.equal(floorPrintBatch(parsed,[current[0],{...current[1],data:{...current[1].data,askingPriceCents:2302}}]),null);
+});

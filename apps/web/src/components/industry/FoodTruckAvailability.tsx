@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { foodRegisterApi as api, getActiveTenantId, type FoodRegisterAvailabilityCommand, type FoodRegisterMenu } from '@/lib/auth';
+import FoodTruckAvailabilityBatch from './FoodTruckAvailabilityBatch';
 import { buttonStyles } from '@/lib/design-tokens';
 
 const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase();
@@ -28,6 +29,7 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   const [view,setView]=useState<{key:string;menu?:FoodRegisterMenu;error?:string}>();
   const [reload,setReload]=useState(0);
   const [pending,setPending]=useState<Pending|null>(null);
+  const [batchBlocked,setBatchBlocked]=useState(false);
   const [query,setQuery]=useState('');
   const [soldOnly,setSoldOnly]=useState(false);
   const search=useRef<HTMLInputElement>(null);
@@ -78,7 +80,7 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
     finally{lock.current=false;if(mounted.current)setBusy(false);}
   }
   async function change(next:Pending) {
-    if(lock.current||getActiveTenantId()!==tenant)return;
+    if(lock.current||batchBlocked||getActiveTenantId()!==tenant)return;
     lock.current=true;setPending(next);setBusy(true);setError('');setNotice('');
     const isCount=next.command.countedUnits!==undefined;
     try {
@@ -125,7 +127,7 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
       {currentView?.error&&<p role="alert">{currentView.error}</p>}
       {loading&&<p role="status">Loading availability…</p>}
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
-        <button type="button" style={button} disabled={busy||loading||!!pending} onClick={()=>{setError('');refresh();}}>Refresh availability</button>
+        <button type="button" style={button} disabled={busy||loading||!!pending||batchBlocked} onClick={()=>{setError('');refresh();}}>Refresh availability</button>
         {pending?.command.countedUnits!==undefined&&<button type="button" style={button} disabled={busy}
           onClick={()=>void checkPendingCount(pending)}>Check saved physical count</button>}
         {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void change(pending)}>Retry availability change</button>}
@@ -138,6 +140,7 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
         {query&&<button type="button" style={button} onClick={()=>{setQuery('');search.current?.focus();}}>Clear menu item search</button>}
         <button type="button" style={button} aria-pressed={soldOnly} onClick={()=>setSoldOnly(value=>!value)}>Show sold-out items only</button>
       </div>
+      <FoodTruckAvailabilityBatch tenant={tenant} station={station} menu={menu} disabled={busy||!!pending||loading} onBusy={setBatchBlocked} refresh={()=>{refresh();updated();}}/>
       {visible?.length===0&&<p role="status">{soldOnly?(words.length?'No sold-out items match this search.':'No items are currently marked sold out.'):
         (words.length?'No menu items match this search.':'This menu has no items.')}</p>}
       {menu&&visible?.map(item=>{
@@ -156,9 +159,9 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
               soldOut,countedUnits:Number(value),commandId:crypto.randomUUID()}});
           }}>
             <label>Counted units for {item.name}<input name="units" type="number" inputMode="numeric" required min={0} max={10000} step={1}/></label>
-            <button type="submit" style={button} disabled={busy||!!pending}>Record count for {item.name}</button>
+            <button type="submit" style={button} disabled={busy||!!pending||batchBlocked}>Record count for {item.name}</button>
           </form>
-          <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void change({
+          <button type="button" style={button} disabled={busy||!!pending||batchBlocked} onClick={()=>void change({
             itemId:item.id,command:{expectedMenuId:menu.id,revision:current?.revision??0,soldOut:!soldOut,commandId:crypto.randomUUID()},
           })}>{soldOut?'Restock ':'Mark sold out: '}{item.name}</button>
         </div>;

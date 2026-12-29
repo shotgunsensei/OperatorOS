@@ -16,7 +16,7 @@ test.beforeAll(async()=>{
  const widget=<App tenantId="tenant-sample" canWrite={true}/>;
  createRoot(document.getElementById('root')).render(location.search==='?signed=1'?<AuthProvider>{widget}</AuthProvider>:widget);
  `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'pet-service-browser-fixture.js',
- format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+ format:'iife',platform:'browser',jsx:'automatic',external:['/app-brand/*'],define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  bundle=result.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
 });
@@ -89,7 +89,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      const seal=visit&&session?.restartSeals ? session.restartSeals[visit.id] : session?.restartSeal;
      if(!seal||!visit||visit.data.actualArrivalWorkerId!==session?.userId||visit.version!==Number(u.searchParams.get('expectedVersion')))
        return r.fulfill({status:404,json:{error:'No current scope'}});
-     return r.fulfill({json:{scopeSeal:seal}});
+     return r.fulfill({json:{scopeSeal:seal},headers:{'Cache-Control':'private, no-store'}});
    }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
@@ -139,6 +139,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const visit=rows.find(row=>row.id===body.data.visitId)!;
        Object.assign(saved.data,{originalDate:visit.data.date,originalTime:visit.data.startTime});
      }
+     if(body.kind==='group_class'&&body.data.timeZone==='UTC')saved.data.startsAtUtc=body.data.date+'T'+body.data.startTime+':00.000Z';
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
      }
@@ -774,8 +775,15 @@ test('pet progress can go on an owner report only after an explicit share choice
   const completion=page.getByRole('form',{name:'Complete visit'});
   await completion.getByLabel('Follow-up for staff').fill('Internal-only progress detail');
   await completion.getByLabel('Record progress on a training goal').selectOption({label:'Calm doorway'});
-  await completion.getByLabel('Observed attempts',{exact:true}).fill('5');
-  await completion.getByLabel('Successful attempts',{exact:true}).fill('4');
+  await expect(completion.getByLabel('Observed attempts',{exact:true})).toHaveValue('');
+  await completion.getByRole('button',{name:'+ Successful attempt'}).click();
+  await completion.getByRole('button',{name:'Clear unsaved attempt tally'}).click();
+  await expect(completion.getByLabel('Observed attempts',{exact:true})).toHaveValue('');
+  for(let i=0;i<4;i++)await completion.getByRole('button',{name:'+ Successful attempt'}).click();
+  await completion.getByRole('button',{name:'+ Unsuccessful attempt'}).click();
+  await expect(completion.getByLabel('Observed attempts',{exact:true})).toHaveValue('5');
+  await expect(completion.getByLabel('Successful attempts',{exact:true})).toHaveValue('4');
+  expect(records.find(item=>item.id==='visit')?.status).toBe('arrived');
   await completion.getByLabel('Add an owner-facing visit report').check();
   await completion.getByLabel('Visit outcome').selectOption('as_planned');
   await expect(completion.getByLabel('Include this goal name and measurement on the owner report')).not.toBeChecked();
@@ -1423,9 +1431,13 @@ test('pet assigned care checklist is timestamped and only explicitly shared obse
   await page.getByRole('button',{name:'Record completion'}).click();
   const form=page.getByRole('form',{name:'Complete visit'});
   await form.getByLabel('Record the care I provided on this visit').check();
-  await form.getByLabel('Water',{exact:true}).selectOption('offered');
-  await form.getByLabel('Planned activity').selectOption('adapted');
-  await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await form.getByRole('button',{name:'Water: Offered'}).click();
+  await form.getByRole('button',{name:'Planned activity: Adapted'}).click();
+  await form.getByRole('button',{name:'End-of-visit observation: Needs follow-up'}).click();
+  await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
+  await expect(form.getByLabel('Planned activity',{exact:true})).toHaveValue('adapted');
+  await expect(form.getByLabel('End-of-visit observation',{exact:true})).toHaveValue('needs_followup');
+  expect(records.find(item=>item.id==='visit')?.status).toBe('arrived');
   await form.getByLabel('Follow-up for staff').fill('Internal care memo');
   await form.getByLabel('Add an owner-facing visit report').check();
   await form.getByLabel('Visit outcome').selectOption('adapted');
@@ -2793,7 +2805,11 @@ test('Pet manager checks exact room capacity while moving a visit without reserv
   await form.getByLabel('Replace with qualified worker').selectOption('q1');
   await expect(form.getByRole('status')).toContainText('room is at recorded capacity',{timeout:1800});
   expect(checked).toEqual(['10:00']);
-  await form.getByLabel('New local time').fill('10:45');
+  const quick=form.getByRole('group',{name:'Quick same-day reschedule'});
+  await quick.getByRole('button',{name:'30 min later'}).click();
+  await quick.getByRole('button',{name:'15 min later'}).click();
+  await expect(form.getByLabel('New local time')).toHaveValue('10:45');
+  await expect(quick.getByLabel('Proposed appointment time')).toContainText('10:45');
   await expect(form.getByRole('status')).toHaveCount(0);
   await form.getByRole('button',{name:'Check selected room capacity'}).click();
   await expect(form.getByRole('status')).toContainText('This is not a reservation');
@@ -2801,6 +2817,27 @@ test('Pet manager checks exact room capacity while moving a visit without reserv
   expect(writes).toEqual([]);
   expect(records[2]).toMatchObject({version:1,status:'booked',data:{startTime:'10:00'}});
   expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
+test('Pet front desk shifts exact same-day appointment and saves only reviewed native time on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10',records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('target','service_booking','Morning walking appointment','booked',{petId:'pet',date,startTime:'10:00',duration:30,serviceType:'walking',location:'Original location',instruction:'Private instructions',followUp:'Private memo'}),
+    row('unrelated','service_booking','Other appointment','booked',{petId:'pet',date,startTime:'13:00',duration:30,serviceType:'walking'})];
+  const original=structuredClone(records[2]),other=structuredClone(records[3]);
+  await openFixture(page,'pet',records,{userId:'manager',manager:true});
+  const writes:unknown[]=[];page.on('request',request=>{if(request.method()!=='GET')writes.push(request.postDataJSON());});
+  await page.getByLabel('Agenda date').fill(date);
+  const target=page.getByRole('article',{name:'Morning walking appointment'});await target.getByRole('button',{name:'Reschedule'}).click();
+  const form=target.getByRole('form',{name:'Reschedule visit'}),quick=form.getByRole('group',{name:'Quick same-day reschedule'});
+  await form.getByLabel('New local time').fill('00:10');await expect(quick.getByRole('button',{name:'15 min earlier'})).toBeDisabled();
+  await form.getByLabel('New local time').fill('10:00');await quick.getByRole('button',{name:'30 min later'}).click();
+  await expect(form.getByLabel('New local time')).toHaveValue('10:30');await expect(quick.getByLabel('Proposed appointment time')).toContainText('10:30');
+  expect(writes).toEqual([]);expect(records[2]).toEqual(original);
+  await form.getByRole('button',{name:'Save new time'}).click();
+  await expect(target).toContainText('10:30');expect(records[2]).toMatchObject({version:2,status:'booked',data:{...original.data,startTime:'10:30'}});
+  expect(records[3]).toEqual(other);expect(writes).toHaveLength(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test('Pet manager opens an exact agenda dispatch incident without changing the visit on a phone',async({page})=>{
@@ -4186,4 +4223,284 @@ test('Pet signed worker cannot download cached owner report or handout after exa
   for await(const part of await file.createReadStream())pieces.push(Buffer.from(part));
   expect(Buffer.concat(pieces).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2027-06-09\nOutcome: Completed with adjustments\n\nWe practiced a shorter care plan.\n');
   expect(writes).toEqual([]);
+});
+
+test('mobile workday opens exact native completion and training panels without discarding another draft or showing other worker assignments',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+  const date='2027-12-10',worker='worker-a';
+  const qualified=row('qual-a','worker_qualification','Own worker','qualified',{workerId:worker,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+  const other=row('qual-b','worker_qualification','Other worker','qualified',{workerId:'worker-b',effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+  const visit=(id:string,title:string,status:string,qual:string,service:string,startTime:string)=>row(id,'service_booking',title,status,{petId:'pet-a',date,startTime,duration:30,staff:'Morgan',workerQualificationId:qual,serviceType:service,location:'Studio',instruction:'Review exact visit handoff'});
+  const ownBooked=visit('booked-a','Own training appointment','booked','qual-a','training','14:00');
+  const ownArrived=visit('arrived-a','Own active visit','arrived','qual-a','walking','11:00');
+  const unrelated=visit('booked-b','Other worker appointment','booked','qual-b','walking','15:00');
+  await openFixture(page,'pet',[qualified,other,row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),ownBooked,ownArrived,unrelated],{userId:worker,manager:false});
+  const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'});
+  await expect(workday).toContainText('Own active visit');await expect(workday).toContainText('Own training appointment');await expect(workday).not.toContainText('Other worker appointment');
+  await page.route('**/booked-handoff?*',r=>r.fulfill({json:{visitId:ownBooked.id,version:1,state:'not_acknowledged',canAcknowledge:true,acknowledgedAt:null},headers:{'Cache-Control':'private, no-store'}}));
+  await page.route('**/training-followup?*',r=>r.fulfill({json:{tenantId:'tenant-sample',state:'none'},headers:{'Cache-Control':'private, no-store'}}));
+  await workday.getByRole('button',{name:'Check current access blockers, handoffs and training plans'}).click();
+  await expect(workday).toContainText('Handoff: not acknowledged');await expect(workday).toContainText('Training plan: none recorded');
+  const mutations:string[]=[];page.on('request',r=>{if(r.url().includes('/industry-operations')&&r.method()!=='GET')mutations.push(r.method());});
+  await workday.getByRole('button',{name:'Open completion workflow: Own active visit'}).click();
+  const active=agenda.getByRole('article',{name:'Own active visit'}),form=active.getByRole('form',{name:'Complete visit'});
+  await expect(form.getByLabel('Follow-up for staff')).toBeFocused();await form.getByLabel('Follow-up for staff').fill('Keep unsaved draft');
+  const followup=workday.getByRole('button',{name:'Open training follow-up: Own training appointment'});await expect(followup).toBeDisabled();
+  await expect(form.getByLabel('Follow-up for staff')).toHaveValue('Keep unsaved draft');await active.getByRole('button',{name:'Cancel',exact:true}).click();
+  await followup.click();
+  const training=agenda.getByRole('article',{name:'Own training appointment'}).locator('details[aria-label="Training follow-up plan"]');
+  await expect(training).toHaveAttribute('open','');await expect(training.locator('summary')).toBeFocused();
+  await expect(page.getByText('My assigned classes',{exact:true})).toBeVisible();expect(mutations).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager handles actual access blocker from workday, then opens exact native scheduling form without changing appointment',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+  const date='2027-12-10',id='00000000-0000-4000-8000-000000000001',issueId='00000000-0000-4000-8000-000000000002',reviewId='00000000-0000-4000-8000-000000000003';
+  const appointment=row(id,'service_booking','Blocked morning visit','booked',{petId:'pet-a',date,startTime:'14:00',duration:30,staff:'Morgan',workerQualificationId:'qual-a',serviceType:'walking',location:'Studio'});
+  const records=[row('qual-a','worker_qualification','Morgan','qualified',{workerId:'worker-a',effectiveFrom:'2027-01-01',validThrough:'2027-12-31'}),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),appointment];
+  await openFixture(page,'pet',records,{userId:'manager',manager:true});
+  let review:null|{id:string;decision:string;recordedAt:string}=null,writes=0;
+  await page.route('**/arrival-exception**',async r=>{
+    if(r.request().method()==='POST'){const x=r.request().postDataJSON();expect(x).toEqual({visitId:id,visitVersion:1,action:'review',issueId,decision:'review_scheduling',confirmed:true});writes++;review={id:reviewId,decision:'review_scheduling',recordedAt:'2027-12-10T12:00:00Z'};}
+    else {const q=new URL(r.request().url()).searchParams;expect(q.get('visitId')).toBe(id);expect(q.get('visitVersion')).toBe('1');}
+    return r.fulfill({json:{tenantId:'tenant-sample',visitId:id,visitVersion:1,issue:{id:issueId,reason:'unable_to_access',recordedAt:'2027-12-10T11:59:00Z'},review,resolution:null,canReport:false,canReview:!review,canResolve:false},headers:{'Cache-Control':'private, no-store'}});
+  });
+  const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'}),scan=workday.getByRole('button',{name:'Check current access blockers, handoffs and training plans'});
+  await scan.click();const blockers=workday.getByRole('region',{name:'Current pre-service exceptions'});
+  await expect(blockers).toContainText('Independent manager direction needed');
+  await blockers.getByRole('button',{name:'Open exact pre-service exception: Blocked morning visit'}).click();
+  const article=agenda.getByRole('article',{name:appointment.title}),panel=article.locator('details[aria-label="Pre-service access or assignment exception"]');
+  await expect(panel).toHaveAttribute('open','');await expect(panel.locator('summary')).toBeFocused();
+  await panel.getByRole('button',{name:'Check pre-service exception'}).click();
+  await panel.getByLabel('Manager exception direction').selectOption('review_scheduling');
+  await panel.getByLabel(/I independently reviewed/).check();await panel.getByRole('button',{name:'Record manager exception direction'}).click();
+  await expect(panel.getByRole('status')).toContainText('Exact pre-service exception action recorded');
+  await expect(blockers).toHaveCount(0);await scan.click();await expect(blockers).toContainText('Manager scheduling review needed');
+  await blockers.getByRole('button',{name:'Review appointment reschedule: Blocked morning visit'}).click();
+  const form=article.getByRole('form',{name:'Reschedule visit'});await expect(form.getByLabel('New visit date')).toBeFocused();await expect(form.getByLabel('New visit date')).toHaveValue(date);
+  expect(records.find(x=>x.id===id)).toEqual(appointment);expect(writes).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile assigned worker records actual arrival directly in workday through the native visit transition',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',worker='worker-a',id='arrival-now';
+ const qualify=(id:string,workerId:string)=>row(id,'worker_qualification','Synthetic worker','qualified',{workerId,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=(id:string,title:string,qualification:string)=>row(id,'service_booking',title,'booked',{petId:'pet-a',date,startTime:'12:00',duration:30,staff:'Morgan',workerQualificationId:qualification,serviceType:'walking',location:'Studio'});
+ const appointment=visit(id,'My morning visit','qual-a'),other=visit('other-arrival','Other worker visit','qual-b');
+ const records=[qualify('qual-a',worker),qualify('qual-b','worker-b'),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),appointment,other];
+ await openFixture(page,'pet',records,{userId:worker,manager:false});
+ let writes=0;
+ await page.route('**/industry-operations/'+id,async r=>{
+  expect(r.request().method()).toBe('PATCH');expect(r.request().postDataJSON()).toEqual({status:'arrived',expectedVersion:1});writes++;
+  const saved={...appointment,status:'arrived',version:2,data:{...appointment.data,actualArrivalWorkerId:worker,actualArrivedAt:'2027-12-10T12:00:00.000Z'}};
+  records[records.indexOf(appointment)]=saved;return r.fulfill({json:saved});
+ });
+ const workday=page.getByRole('region',{name:'Service workday plan'}),action=workday.getByRole('button',{name:'Record my arrival: My morning visit'});
+ await expect(action).toBeVisible();await expect(workday).not.toContainText('Other worker visit');
+ await action.click();await workday.getByRole('button',{name:'Not yet'}).click();expect(writes).toBe(0);
+ await action.click();const confirm=workday.getByRole('region',{name:'Confirm actual service arrival'});
+ await expect(confirm).toContainText('My morning visit');await confirm.getByRole('button',{name:'Confirm actual arrival'}).click();
+ await expect(workday).toContainText('Your actual arrival:');await expect(action).toHaveCount(0);
+ await expect(workday.getByRole('button',{name:'Open completion workflow: My morning visit'})).toBeVisible();
+ expect(writes).toBe(1);expect(records.find(r=>r.id===other.id)).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile worker finishes observed activity then opens actual completion without submitting or discarding report',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',worker='worker-a',id='care-current',startId='00000000-0000-4000-8000-000000000001',startCommand='00000000-0000-4000-8000-000000000002',finishId='00000000-0000-4000-8000-000000000003';
+ const q=row('qual','worker_qualification','Assigned worker','qualified',{workerId:worker,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=row(id,'service_booking','Current care visit','arrived',{petId:'pet-a',date,startTime:'11:00',duration:90,staff:'Morgan',workerQualificationId:q.id,serviceType:'walking',location:'Studio',actualArrivalWorkerId:worker,actualArrivedAt:'2027-12-10T11:00:00.000Z'});
+ const records=[q,row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),visit];
+ await openFixture(page,'pet',records,{userId:worker,manager:false,secure:true});
+ let events=[{id:startId,commandId:startCommand,milestone:'activity_started',recordedAt:'2027-12-10T11:01:00.000Z'}],posts=0,patches=0;
+ page.on('request',r=>{if(r.method()==='PATCH'&&r.url().includes('/industry-operations'))patches++;});
+ await page.route('**/active-care-timeline**',r=>{
+  if(r.request().method()==='POST'){posts++;const p=r.request().postDataJSON();expect(p).toEqual({visitId:id,visitVersion:1,commandId:p.commandId,previousId:startId,milestone:'activity_finished',confirmed:true});events.push({id:finishId,commandId:p.commandId,milestone:'activity_finished',recordedAt:'2027-12-10T12:00:00.000Z'});return r.abort('failed');}
+  const params=new URL(r.request().url()).searchParams;expect(params.get('visitId')).toBe(id);expect(params.get('visitVersion')).toBe('1');
+  return r.fulfill({json:{tenantId:'tenant-sample',visitId:id,visitVersion:1,visitStatus:'arrived',activityState:posts?'finished':'in_progress',events,available:posts?['water_offered','rest_break_provided']:['activity_finished','activity_paused','water_offered']},headers:{'Cache-Control':'private, no-store'}});
+ });
+ const article=page.getByRole('region',{name:'Visit agenda'}).getByRole('article',{name:visit.title});
+ const timeline=article.locator('details[aria-label="In-service care timeline"]');
+ await timeline.locator('summary').click();await timeline.getByRole('button',{name:'Review current care timeline'}).click();
+ await timeline.getByLabel('Actual care milestone').selectOption('activity_finished');
+ const combined=timeline.getByRole('button',{name:'Record activity finish and open completion'});
+ await expect(combined).toBeDisabled();await timeline.getByRole('checkbox').check();await combined.click();
+ const form=article.getByRole('form',{name:'Complete visit'});await expect(form.getByLabel('Follow-up for staff')).toBeFocused();
+ expect(posts).toBe(1);expect(patches).toBe(0);
+ await form.getByLabel('Follow-up for staff').fill('Pending actual review');
+ await form.getByRole('button',{name:'Review recorded care activity without discarding this draft'}).click();
+ await expect(timeline.locator('summary')).toBeFocused();await expect(form.getByLabel('Follow-up for staff')).toHaveValue('Pending actual review');
+ expect(posts).toBe(1);expect(patches).toBe(0);expect(records.find(r=>r.id===id)).toEqual(visit);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',id='target-dispatch-visit',primary='primary-q',backup='backup-q';
+ const qual=(id:string,title:string,workerId:string)=>row(id,'worker_qualification',title,'qualified',{workerId,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+ const visit=row(id,'service_booking','Current customer visit','booked',{petId:'pet-a',date,startTime:'14:00',duration:30,staff:'Original worker',workerQualificationId:primary,serviceType:'walking',location:'Studio'});
+ const stale=row('stale-visit','service_booking','Different revised visit','booked',{...visit.data,startTime:'16:00'});
+ const incident=row('exact-dispatch','visit_dispatch','Actual worker delay','open',{visitId:id,originalBookingVersion:1,originalQualificationId:primary,originalWorkerId:'worker-a',originalStaff:'Original worker',visitDate:date,visitTime:'14:00',incident:'late',incidentNote:'Exact delay evidence'});
+ const old=row('old-dispatch','visit_dispatch','Historical report','open',{...incident.data,visitId:stale.id,originalBookingVersion:2,visitTime:'16:00',incidentNote:'Historical evidence'});
+ const records=[qual(primary,'Original worker','worker-a'),qual(backup,'Backup worker','worker-b'),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),visit,stale,incident,old];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='PATCH'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ await expect(workday.getByRole('button',{name:'Resolve current dispatch incident: Current customer visit'})).toBeVisible();
+ await expect(workday.getByRole('button',{name:'Resolve current dispatch incident: Different revised visit'})).toHaveCount(0);
+ await workday.getByRole('button',{name:'Resolve current dispatch incident: Current customer visit'}).click();
+ const card=page.getByRole('article',{name:date+' dispatch'}).filter({hasText:'Exact delay evidence'});
+ await expect(card).toBeFocused();
+ await card.getByLabel('Backup worker').selectOption(backup);await card.getByLabel('Decision reason').fill('Backup confirmed available');
+ await card.getByRole('button',{name:'Record dispatch decision'}).click();
+ await expect(card).toContainText('Reassigned to Backup worker');await expect(card.getByRole('button',{name:'Open exact reassigned appointment'})).toBeEnabled();
+ await card.getByRole('button',{name:'Open exact reassigned appointment'}).click();
+ const current=agenda.getByRole('article',{name:visit.title});await expect(current).toBeFocused();await expect(current).toContainText('Backup worker');
+ expect(writes).toEqual([{expectedVersion:1,status:'reassigned',data:{resolutionNote:'Backup confirmed available',replacementQualificationId:backup}}]);
+ expect(records.find(r=>r.id===id)?.version).toBe(2);expect(records.find(r=>r.id===stale.id)?.version).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager repeats exact completed service without copying private notes, resources or old package',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const date='2027-12-10',id='completed-repeat',house='house-a',pet='pet-a';
+ const prior=row(id,'service_booking','Routine walking visit','completed',{petId:pet,date,startTime:'09:00',duration:30,staff:'Old worker',serviceType:'walking',location:'PRIVATE previous address',instruction:'PRIVATE old handoff',followUp:'PRIVATE old follow-up',ownerSummary:'PRIVATE old report',packageId:'old-credit'});
+ const records=[row(house,'household','Household','active',{}),row(pet,'pet_profile','Moss','active',{householdId:house,species:'Dog'}),prior];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];
+ page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const agenda=page.getByRole('region',{name:'Visit agenda'});await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
+ await agenda.getByRole('article',{name:prior.title}).getByRole('button',{name:'Book this completed service again'}).click();
+ const form=page.getByRole('form',{name:'Book service',exact:true});
+ await expect(form.getByRole('region',{name:'Repeat completed service draft'})).toBeVisible();
+ await expect(form.getByLabel('Pet and household')).toHaveValue(pet);await expect(form.getByLabel('Visit service category')).toHaveValue('walking');
+ await expect(form.getByLabel('Service',{exact:true})).toHaveValue(prior.title);await expect(form.getByLabel('Duration in minutes')).toHaveValue('30');
+ await expect(form.getByLabel('Visit date')).toHaveValue('');await expect(form.getByLabel('Local start time')).toHaveValue('');
+ await expect(form.getByLabel('Assigned staff member')).toHaveValue('');await expect(form.getByLabel('Service location')).toHaveValue('');
+ await expect(form.getByLabel('Service handoff (optional)')).toHaveValue('');await expect(form.locator('input[name=packageId]')).toHaveValue('');
+ expect(writes).toEqual([]);
+ await form.getByLabel('Visit date').fill('2027-12-11');await form.getByLabel('Local start time').fill('14:00');
+ await form.getByLabel('Assigned staff member').fill('New worker');await form.getByLabel('Service location').fill('Studio');
+ await form.getByRole('button',{name:'Save appointment'}).click();
+ await expect(form).toHaveCount(0);expect(writes).toEqual([{kind:'service_booking',title:prior.title,status:'booked',data:{petId:pet,serviceType:'walking',packageId:null,date:'2027-12-11',startTime:'14:00',duration:30,staff:'New worker',location:'Studio',instruction:'',followUp:''}}]);
+ expect(records.find(r=>r.id===id)).toEqual(prior);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager starts intake from exact selected pet and adds household sibling without copying contact',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const records=[row('house','household','Current household','active',{}),row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),row('waiver','waiver_edition','Waiver edition 1','published',{revision:1,terms:'Synthetic current terms'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profile=page.getByRole('region',{name:'Households and pets'});await profile.getByRole('button',{name:'Moss',exact:true}).click();await profile.getByRole('button',{name:'Start current intake for Moss'}).click();
+ const desk=page.getByLabel('Private household intake'),form=desk.getByRole('form',{name:'Record multi-pet intake'});
+ await expect(desk.getByRole('region',{name:'Intake from selected pet'})).toContainText('Moss');await expect(form.getByLabel('Emergency contact name')).toBeFocused();
+ await expect(form.locator('input[type=hidden][name=pet]')).toHaveValue('moss');await expect(form.getByLabel('Emergency contact phone')).toHaveValue('');
+ await form.getByRole('checkbox',{name:'Birch',exact:true}).check();await form.getByLabel('Emergency contact name').fill('Current contact');
+ await profile.getByRole('button',{name:'Birch',exact:true}).click();await profile.getByRole('button',{name:'Start current intake for Birch'}).click();await expect(desk).toContainText('Finish or cancel the open intake draft');
+ await expect(form.getByLabel('Emergency contact name')).toHaveValue('Current contact');
+ await form.getByLabel('Emergency contact phone').fill('+1 202 555 0102');await form.getByLabel('Private intake note').fill('New intake note');
+ await form.getByRole('button',{name:'Record intake for edition 1'}).click();
+ await expect(desk.getByRole('article',{name:'Birch, Moss intake'})).toContainText('Pending acknowledgement');
+ expect(writes).toHaveLength(1);expect(writes[0]).toMatchObject({kind:'household_intake',status:'pending',data:{householdId:'house',waiverId:'waiver',petIds:JSON.stringify(['birch','moss']),contactName:'Current contact'}});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+test('mobile front desk books from exact current pet profile without re-entering identity or copying private care',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const house='house',pet='moss',records=[row(house,'household','Current household','active',{handoff:'Private old contact notes'}),row(pet,'pet_profile','Moss','active',{householdId:house,species:'Dog',handling:'Private handling instructions'}),row('birch','pet_profile','Birch','active',{householdId:house,species:'Dog'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profile=page.getByRole('region',{name:'Households and pets'});await profile.getByRole('button',{name:'Moss',exact:true}).click();
+ await profile.getByRole('button',{name:'Book new service for Moss'}).click();
+ const form=page.getByRole('form',{name:'Book service',exact:true}),draft=form.getByRole('region',{name:'Exact current pet booking draft'});
+ await expect(draft).toContainText('Moss');await expect(form.locator('input[name=pet]')).toHaveValue(pet);await expect(form.getByLabel('Pet and household')).toHaveCount(0);
+ await expect(form.getByLabel('Service',{exact:true})).toBeFocused();await expect(form.getByLabel('Service location')).toHaveValue('');await expect(form.getByLabel('Service handoff (optional)')).toHaveValue('');await expect(form.locator('input[name=packageId]')).toHaveValue('');
+ expect(writes).toEqual([]);await form.getByLabel('Visit service category').selectOption('walking');await form.getByLabel('Service',{exact:true}).fill('New walking visit');
+ await form.getByLabel('Visit date').fill('2027-12-11');await form.getByLabel('Local start time').fill('14:00');await form.getByLabel('Duration in minutes').fill('30');
+ await form.getByLabel('Assigned staff member').fill('New worker');await form.getByLabel('Service location').fill('Studio');
+ await form.getByRole('button',{name:'Save appointment'}).click();await expect(form).toHaveCount(0);
+ expect(writes).toEqual([{kind:'service_booking',title:'New walking visit',status:'booked',data:{petId:pet,serviceType:'walking',packageId:null,date:'2027-12-11',startTime:'14:00',duration:30,staff:'New worker',location:'Studio',instruction:'',followUp:''}}]);
+ expect(records.find(r=>r.id===pet)?.data.handling).toBe('Private handling instructions');expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+test('mobile manager starts exact verified staff request directly from current appointment',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-10',records=[row('house','household','Current household','active',{handoff:'Private household note'}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),row('one','service_booking','Current morning appointment','booked',{petId:'pet',date,startTime:'09:00',duration:30,staff:'Private worker',location:'Private address',instruction:'Private handoff'}),row('two','service_booking','Other afternoon appointment','booked',{petId:'pet',date,startTime:'15:00',duration:30})];
+ const prior=structuredClone(records[2]),other=structuredClone(records[3]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const agenda=page.getByRole('region',{name:'Visit agenda'});await page.getByLabel('Agenda date').fill(date);
+ await agenda.getByRole('article',{name:prior.title}).getByRole('button',{name:'Record verified request for this visit'}).click();
+ const desk=page.getByLabel('Staff-recorded Pet requests'),form=desk.getByRole('form',{name:'Record a verified visit request'});
+ await expect(form.getByRole('region',{name:'Request from exact booked visit'})).toContainText(prior.title);
+ await expect(form.getByLabel('How staff verified the request')).toBeFocused();await expect(form.getByRole('combobox',{name:'Exact booked visit'})).toHaveCount(0);
+ await form.getByLabel('How staff verified the request').selectOption('in_person_verified');await form.getByLabel('Preferred date').fill('2027-06-12');await form.getByLabel('Preferred time window').selectOption('afternoon');
+ await agenda.getByRole('article',{name:other.title}).getByRole('button',{name:'Record verified request for this visit'}).click();
+ await expect(desk).toContainText('Finish or cancel the open staff request');await expect(form.getByLabel('Preferred date')).toHaveValue('2027-06-12');expect(writes).toEqual([]);
+ await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Record as pending'}).click();
+ await expect(desk.getByRole('article',{name:'Alternate timing request'})).toContainText('Pending staff review');
+ expect(writes).toEqual([{kind:'staff_request_intake',title:'Staff-recorded request',status:'pending',data:{householdId:'house',petId:'pet',visitId:'one',visitVersion:1,requestType:'alternate_time',source:'in_person_verified',staffVerified:true,preferredDate:'2027-06-12',preferredWindow:'afternoon'}}]);
+ expect(records.find(r=>r.id==='one')).toEqual(prior);expect(records.find(r=>r.id==='two')).toEqual(other);
+ await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+test('mobile manager opens exact appointment no-send reminder review from agenda',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-10',records=[row('house','household','Current household','active',{handoff:'Private household note'}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+ row('one','service_booking','Current morning appointment','booked',{petId:'pet',date,startTime:'09:00',duration:30,staff:'Private worker',location:'Private address',instruction:'Private handoff'}),row('two','service_booking','Other afternoon appointment','booked',{petId:'pet',date,startTime:'15:00',duration:30}),
+ row('wording','reminder_template','Reminder wording','approved',{channel:'email',revision:1,body:'Reminder for {{pet}} on {{date}} at {{time}}.'}),row('preference','reminder_preference','Contact preference','recorded',{householdId:'house',channel:'email',preference:'allowed',source:'written_record',preferenceRevision:1})];
+ const prior=structuredClone(records[2]),other=structuredClone(records[3]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const agenda=page.getByRole('region',{name:'Visit agenda'});await page.getByLabel('Agenda date').fill(date);
+ await agenda.getByRole('article',{name:prior.title}).getByRole('button',{name:'Review no-send reminder for this visit'}).click();
+ const desk=page.getByLabel('Private reminder review'),form=desk.getByRole('form',{name:'Review an appointment reminder'});
+ await expect(form.getByRole('region',{name:'Reminder review from exact appointment'})).toContainText(prior.title);
+ await expect(form.getByLabel('Approved wording')).toBeFocused();await form.getByLabel('Approved wording').selectOption('wording');
+ await expect(form).toContainText('No message will be sent');expect(writes).toEqual([]);
+ await agenda.getByRole('article',{name:other.title}).getByRole('button',{name:'Review no-send reminder for this visit'}).click();
+ await expect(desk).toContainText('Finish or clear the open reminder review');await expect(form.getByLabel('Approved wording')).toHaveValue('wording');
+ await form.getByRole('button',{name:'Record no-send review'}).click();
+ const receipt=desk.getByRole('article',{name:'Reminder '+date+' 09:00'});await expect(receipt).toContainText('Reminder for Moss on '+date+' at 09:00.');
+ expect(writes).toEqual([{kind:'reminder_review',title:'No-send reminder review',data:{visitId:'one',templateId:'wording'}}]);
+ expect(records.find(r=>r.id==='one')).toEqual(prior);expect(records.find(r=>r.id==='two')).toEqual(other);
+ await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+test('mobile manager reserves and waitlists exact selected pet from current household profile',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-11',records=[row('house','household','Current household','active',{handoff:'Private notes'}),row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+ row('open','group_class','Open group class','open',{classLabel:'Open group class',date,startTime:'09:00',duration:45,capacity:2}),row('full','group_class','Full group class','open',{classLabel:'Full group class',date,startTime:'11:00',duration:30,capacity:1}),
+ row('existing','class_enrollment','Existing reservation','reserved',{classId:'full',petId:'birch'})];
+ const other=structuredClone(records[5]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profiles=page.getByRole('region',{name:'Households and pets'}),desk=page.getByRole('region',{name:'Group class desk'});
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const pinned=desk.getByRole('region',{name:'Class registration from exact pet profile'});await expect(pinned).toContainText('Moss');
+ await profiles.getByRole('button',{name:'Birch',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Birch'}).click();
+ await expect(desk).toContainText('Finish or clear the current class draft');await expect(pinned).toContainText('Moss');
+ const open=desk.getByRole('article',{name:'Open group class'});await open.getByRole('button',{name:'Show class roster'}).click();
+ const reserve=open.getByRole('form',{name:'Reserve class seat'});await expect(reserve.locator('input[name=pet]')).toHaveValue('moss');expect(writes).toEqual([]);
+ await reserve.getByRole('button',{name:'Reserve seat'}).click();await expect(desk).toContainText('Exact class reservation recorded');await expect(pinned).toHaveCount(0);
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const full=desk.getByRole('article',{name:'Full group class'});await full.getByRole('button',{name:'Show class roster'}).click();
+ await expect(full.getByRole('form',{name:'Reserve class seat'})).toHaveCount(0);const queue=full.getByRole('form',{name:'Join class waitlist'});await expect(queue.locator('input[name=pet]')).toHaveValue('moss');
+ await queue.getByRole('button',{name:'Add to waitlist'}).click();await expect(desk).toContainText('Exact class waitlist entry recorded');
+ expect(writes).toEqual([{kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:'open',petId:'moss'}},{kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:'full',petId:'moss'}}]);expect(records.find(r=>r.id==='existing')).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager schedules standalone zoned group class and records actual drop-in through native workflow',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const records=[row('house','household','Current household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('worker','worker_qualification','Morgan','qualified',{workerId:'manager',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const desk=page.getByRole('region',{name:'Group class desk'});await desk.getByRole('button',{name:'Schedule class'}).click();
+ const form=desk.getByRole('form',{name:'Schedule group class'});await form.getByLabel('Class name').fill('Standalone zoned lesson');await form.getByLabel('Class date').fill('2027-06-10');await form.getByLabel('Local class time').fill('11:45');await form.getByLabel('Class time zone (IANA)').fill('UTC');
+ await form.getByRole('button',{name:'Open class roster'}).click();
+ const roster=desk.getByRole('article',{name:'Standalone zoned lesson'});await expect(roster).toContainText('11:45 UTC');
+ const drop=roster.getByRole('form',{name:'Record same-day class drop-in'});await expect(drop).toBeVisible();
+ await drop.getByLabel('Drop-in pet').selectOption('pet');await drop.getByLabel('Qualified worker').selectOption('worker');await drop.getByRole('checkbox').check();await drop.getByRole('button',{name:'Record attendance'}).click();
+ await expect(roster).toContainText('Moss');await expect(roster).toContainText('Attended');
+ expect(writes).toHaveLength(2);expect(writes[0]).toMatchObject({kind:'group_class',data:{date:'2027-06-10',startTime:'11:45',timeZone:'UTC'}});expect(writes[1]).toMatchObject({kind:'class_drop_in',data:{petId:'pet',qualificationId:'worker',date:'2027-06-10'}});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

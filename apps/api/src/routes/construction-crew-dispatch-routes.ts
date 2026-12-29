@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -16,9 +16,9 @@ const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const reason=z.string().trim().min(1).max(750);
 const appointment=z.object({requestId:uuid,milestoneId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,
   assignmentNote:z.string().trim().max(750)}).strict();
-const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version}).strict().optional()});
+const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version,expectedMilestoneVersion:version.optional()}).strict().optional()});
 const replacement=appointment.extend({expectedVersion:version,reason});
-const recovery=replacement.extend({expectedMilestoneVersion:version});
+const recovery=replacement.extend({expectedMilestoneVersion:version,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()});
 const stage=z.discriminatedUnion('action',[
   z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
   z.object({action:z.literal('report_blocker'),expectedVersion:version,expectedMilestoneVersion:version,
@@ -61,6 +61,47 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
     return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r),projectId};
   };
+  app.get('/v1/modules/'+slug+'/crew-completion-review-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew review work not available.'});
+    if(!query.safeParse(r.query).success)return invalid(reply);
+    try{return await listCrewCompletionReviewWork({tenantId:tenantContext.tenantId,actorId:user.id});}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/'+slug+'/crew-completion-review-work/batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew review work not available.'});
+    const review=handoffBase.extend({action:z.literal('review'),offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
+      decision:z.enum(['ready_for_manager_completion','return_for_new_reference'])});
+    const parsed=z.object({items:z.array(z.object({projectId:uuid,appointmentId:uuid,command:review}).strict()).min(2).max(20)}).strict().safeParse(r.body);
+    if(!parsed.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordBatchCrewReviews({tenantId:tenantContext.tenantId,actorId:user.id},parsed.data.items);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
+  });
+  const batchDispatch=z.object({batchId:uuid,items:z.array(project.extend({expectedMilestoneVersion:version,appointment}).strict()).min(2).max(10)}).strict();
+  const batchScope=(r:FastifyRequest)=>r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  const batchBase='/v1/modules/'+slug+'/crew-batch-dispatch';
+  app.get(batchBase,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listBatchDispatchCandidates(tenantContext.tenantId,user.id);}catch(e){return failure(reply,e);}
+  });
+  app.post(batchBase+'/review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   const p=batchDispatch.safeParse(r.body);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await reviewBatchDispatch(tenantContext.tenantId,user.id,p.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(batchBase+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   const p=z.object({body:batchDispatch,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyBatchDispatch(tenantContext.tenantId,user.id,p.data.body,p.data.reviewSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/'+slug+'/my-crew-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned field work not available.'});
+    if(!query.safeParse(r.query).success)return invalid(reply);
+    try{return await listPersonalCrewWork({tenantId:tenantContext.tenantId,actorId:user.id});}catch(e){return failure(reply,e);}
+  });
   app.get('/v1/modules/'+slug+'/crew-agenda',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const {tenantContext}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean}};
     if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew agenda not available.'});
@@ -106,6 +147,20 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await recordCrewDependency(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return dependencyFailure(r,reply,e);}
+  });
+  const move=z.object({milestoneId:uuid,deltaDays:z.number().int().min(-90).max(90).refine(n=>n!==0)}).strict();
+  app.get(base+'/dependency-schedule-moves',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listCrewScheduleMoves(scope(r,p.data.projectId)));}catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/dependency-schedule-moves/preview',{onRequest:noStore,preHandler:read,bodyLimit:1024},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=move.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({review:await previewCrewScheduleMove(scope(r,p.data.projectId),c.data)});}catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/dependency-schedule-moves',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=move.extend({requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(6).max(550),confirmMove:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyCrewScheduleMove(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return dependencyFailure(r,reply,e);}
   });
   app.post(base+'/preflight',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
     const p=project.safeParse(r.params),c=preflight.safeParse(r.body);
@@ -170,8 +225,8 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     const p=path.safeParse(r.params),c=recovery.safeParse(r.body);
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{
-      const {expectedVersion,expectedMilestoneVersion,reason,...data}=c.data;
-      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,expectedMilestoneVersion,reason});
+      const {expectedVersion,expectedMilestoneVersion,reason,reviewSha256,...data}=c.data;
+      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,expectedMilestoneVersion,reason,...(reviewSha256?{reviewSha256}:{})});
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){
       if(e instanceof DispatchError)return failure(reply,e);

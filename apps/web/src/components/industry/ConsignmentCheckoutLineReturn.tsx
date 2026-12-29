@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi,type IndustryData} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+import ConsignmentCheckoutReturnBatch from './ConsignmentCheckoutReturnBatch';
 import ConsignmentReturnQuarantine from './ConsignmentReturnQuarantine';
 import ConsignmentReturnMediumReview from './ConsignmentReturnMediumReview';
 import {eligibleReturnLines,returnEvidenceScope,exactSavedLineReturn} from './consignment-exact-return-evidence';
@@ -14,10 +15,10 @@ const cents=(value:string)=>{
   const [major,small='']=value.trim().split('.');
   return Number(major)*100+Number(small.padEnd(2,'0'));
 };
-export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned}:{
-  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;
+export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId}:{
+  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;
 }){
-  const [selected,setSelected]=useState(''),[error,setError]=useState('');
+  const [selected,setSelected]=useState(initialStockId??''),[error,setError]=useState(''),[batchBusy,setBatchBusy]=useState(false);
   const [pending,setPending]=useState<{tenantId:string;data:IndustryData}|null>(null);
   const [checking,setChecking]=useState(false),[verified,setVerified]=useState('');
   const checkRequest=useRef<AbortController|null>(null);
@@ -60,10 +61,13 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
   const stock=selectedLine&&ops.records.find(row=>row.id===selectedLine.id&&row.tenantId===receipt.tenantId&&row.kind==='stock_item'&&
     row.status==='sold'&&row.data.checkoutReceiptId===receipt.id);
   const evidenceKey=returnEvidenceScope(receipt,selectedLine,stock);
-  const locked=!!pending||!!verified||checking||ops.working;
+  const singleBusy=!!pending||!!verified||checking||ops.working,locked=singleBusy||batchBusy;
+  const lastCounterLine=useRef(initialStockId);
+  const counterEligible=eligible.some(line=>line.id===initialStockId);
+  useEffect(()=>{if(lastCounterLine.current===initialStockId)return;lastCounterLine.current=initialStockId;if(initialStockId&&!locked&&counterEligible){setSelected(initialStockId);setError('');}},[initialStockId,locked,counterEligible]);
   async function record(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!canEdit||pending||verified||submitting.current||getActiveTenantId()!==receipt.tenantId)return;
+    if(!canEdit||batchBusy||pending||verified||submitting.current||getActiveTenantId()!==receipt.tenantId)return;
     setError('');
     const form=new FormData(event.currentTarget);
     if(!selectedLine||!stock)return;
@@ -103,7 +107,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
     {receipt.data.externalTaxCents!==0?<p>Taxed checkout: refer to finance; this desk does not allocate basket tax.</p>:
     typeof receipt.data.drawerShiftId==='string'?<p>Cash-shift-linked checkout: reconcile externally before recording a return through finance.</p>:
     !eligible.length?<p>No unsettled, unreturned native checkout items are eligible.</p>:
-      <details style={panel}>
+      <details style={panel} open={initialStockId&&selectedLine?.id===initialStockId?true:undefined}>
         <summary>Record one original receipt item return</summary>
         <form aria-label="Record one original receipt item return" onSubmit={record} style={panel}>
           <label>Original receipt item <select value={selectedLine?.id??''} disabled={locked} onChange={e=>{setSelected(e.target.value);setError('');}} required>
@@ -125,6 +129,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
           <button type="submit" disabled={!canEdit||!selectedLine||locked}>Record original item return</button>
         </form>
       </details>}
+    <ConsignmentCheckoutReturnBatch key={receipt.id} receipt={receipt} stock={ops.records} today={today} canEdit={canEdit&&!singleBusy} onRecorded={onReturned} onBusy={setBatchBusy}/>
     {history.map(item=><details key={item.id} style={panel}>
       <summary>{String(item.data.sku)} · {usd.format(Number(item.data.refundedItemCents)/100)} outside refund · {String(item.data.refundReference)}</summary>
       <p>Original checkout {receipt.id} · Return {item.id}</p>

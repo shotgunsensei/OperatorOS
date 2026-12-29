@@ -1,16 +1,17 @@
+import {createHash} from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { registerMovementNet } from './food-register-movements.js';
 import { registerRefundTotal } from './food-register-refund-totals.js';
 
-type Scope = { tenant: string; actor: string; drawer: string };
+type Scope = { tenant: string; actor: string; drawer: string; pickupPilotTenantId?:string|null };
 type Closure = {
   drawerId: string; cashierId: string | null; closedAt: string | Date; openingFloatCents: number;
   appliedCashCents: string | number; movementNetCents: string | number; refundedCashCents: string | number; expectedCents: string | number; countedCents: number; varianceCents: string | number;
 };
 type Refusal = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_DRAWER_NOT_FOUND' | 'REGISTER_DRAWER_ORDERS_PENDING' |
-  'REGISTER_DRAWER_CLOSE_CONFLICT' | 'REGISTER_DRAWER_CLOSE_NOT_FOUND';
+  'REGISTER_DRAWER_CLOSE_CONFLICT' | 'REGISTER_DRAWER_CLOSE_NOT_FOUND' | 'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED' | 'REGISTER_DRAWER_PICKUPS_PENDING';
 
 export class RegisterCloseError extends Error {
   constructor(readonly code: Refusal) { super(code); }
@@ -26,7 +27,41 @@ const serialize = (c: Closure) => ({
   movementNetCents: Number(c.movementNetCents), refundedCashCents: Number(c.refundedCashCents), expectedCents: Number(c.expectedCents), varianceCents: Number(c.varianceCents),
 });
 
-export async function closeRegisterDrawer(s: Scope, countedCents: number) {
+type Tx=Pick<typeof db,'execute'>;
+/** Drawer lock is held by callers. Admission and collection use its share lock. */
+async function unresolvedPaidPickupCodes(tx:Tx,s:Scope){
+  // Do not strand a drawer if this tenant's staff pickup desk is disabled.
+  if(s.pickupPilotTenantId!==s.tenant)return [];
+  const result=await tx.execute<{code:string}>(sql`SELECT e.code FROM food_register_pickup_display e JOIN food_register_cash_postings p ON p.tenant_id=e.tenant_id AND p.drawer_id=e.drawer_id AND p.receipt_id=e.receipt_id JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=e.station_id WHERE e.tenant_id=${s.tenant} AND e.drawer_id=${s.drawer} AND e.terminal_action IS NULL AND e.admitted_at>statement_timestamp()-interval '4 hours' AND p.posted_at>statement_timestamp()-interval '4 hours' AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.create_request->>'channel'='pickup' AND NOT EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=e.tenant_id AND f.drawer_id=e.drawer_id AND f.receipt_id=e.receipt_id) ORDER BY e.admitted_at,e.code`);
+  return result.rows.map(r=>r.code);
+}
+async function blindCloseBasis(tx:Tx,s:Scope){
+  // Every cash-affecting journal is append-only and shares the exact drawer lock.
+  // Counts and order revision totals change monotonically; no expected cash is exposed.
+  const evidence=(await tx.execute<{orders:string;versions:string;held:number;postings:string;movements:string;refunds:string}>(sql`
+    SELECT (SELECT count(*)::text FROM food_register_orders WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) AS orders,
+      (SELECT coalesce(sum(version),0)::text FROM food_register_orders WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) AS versions,
+      (SELECT count(*)::int FROM food_register_orders WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND remaining_cents>0 AND voided_at IS NULL) AS held,
+      (SELECT count(*)::text FROM food_register_cash_postings WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) AS postings,
+      (SELECT count(*)::text FROM food_register_movements WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) AS movements,
+      (SELECT count(*)::text FROM food_register_cash_refunds WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) AS refunds
+    `)).rows[0];
+  if(!evidence)throw new RegisterCloseError('REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');
+  const offline=await drawerHasOfflineHold(tx,s.tenant,s.drawer),pickupCodes=await unresolvedPaidPickupCodes(tx,s);
+  const basis=createHash('sha256').update(JSON.stringify([s.tenant,s.actor,s.drawer,evidence.orders,evidence.versions,evidence.held,evidence.postings,evidence.movements,evidence.refunds,offline,...(pickupCodes.length?[pickupCodes]:[])])).digest('hex');
+  return {drawerId:s.drawer,basis,heldTickets:evidence.held,offlinePending:offline,ready:evidence.held===0&&!offline&&pickupCodes.length===0,...(pickupCodes.length?{pendingPickupCodes:pickupCodes}:{})};
+}
+export async function reviewBlindDrawerClose(s:Scope){
+  return db.transaction(async tx=>{
+    const row=(await tx.execute(sql`SELECT d.id FROM food_register_drawers d
+      JOIN tenant_users u ON u.tenant_id=d.tenant_id AND u.user_id=d.cashier_id
+      WHERE d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.cashier_id=${s.actor} AND d.station_id IS NOT NULL
+        AND d.closed_at IS NULL AND u.role IN ('owner','admin','member') FOR UPDATE OF d FOR SHARE OF u`)).rows[0];
+    if(!row)throw new RegisterCloseError('REGISTER_DRAWER_NOT_FOUND');
+    return blindCloseBasis(tx,s);
+  });
+}
+export async function closeRegisterDrawer(s: Scope, countedCents: number, reviewBasis?:string) {
   return db.transaction(async tx => {
     // Same drawer-first locking as order creation and cash posting.
     const locked = await tx.execute<{ floatCents: number; isClosed: boolean }>(sql`
@@ -44,6 +79,11 @@ export async function closeRegisterDrawer(s: Scope, countedCents: number) {
       return { created: false, value: serialize(saved) };
     }
     if (drawer.isClosed) throw new RegisterCloseError('REGISTER_DRAWER_CLOSE_CONFLICT');
+    if((await unresolvedPaidPickupCodes(tx,s)).length)throw new RegisterCloseError('REGISTER_DRAWER_PICKUPS_PENDING');
+    if(reviewBasis!==undefined){
+      const review=await blindCloseBasis(tx,s);
+      if(!review.ready||review.basis!==reviewBasis)throw new RegisterCloseError('REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');
+    }
     if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterCloseError('REGISTER_DRAWER_OFFLINE_PENDING');
     const pending = await tx.execute(sql`SELECT 1 FROM food_register_orders
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`);

@@ -91,12 +91,24 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/)).not.toBeChecked();
     await expect(cashier.getByText('Selected line before tax: $8.25 each · $8.25 total.')).toBeVisible();
     await cashier.getByRole('button',{name:'Add to ticket'}).click();
+    const draft=cashier.getByRole('region',{name:'Ticket draft'});
+    await draft.getByRole('button',{name:'Edit choices for Lunch special line 1'}).click();
+    await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
+    await cashier.getByRole('button',{name:'Set quantity to 2'}).click();
+    await cashier.getByRole('button',{name:'Update draft choices'}).click();
+    await expect(draft.getByText('2 × Lunch special',{exact:true})).toBeVisible();
+    await draft.getByRole('button',{name:'Customize one Lunch special from line 1'}).click();
+    await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
+    await cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/).check();
+    await cashier.getByRole('button',{name:'Save separate item'}).click();
+    await expect(draft.getByRole('button',{name:/Remove Lunch special/})).toHaveCount(2);
+    await expect(draft.getByText('Main: Taco combo / Regular', {exact:false})).toHaveCount(2);
     const held= cashier.waitForResponse(response=>response.request().method()==='PUT'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(new URL(response.url()).pathname));
     await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();
     const response=await held;expect(response.status()).toBe(201);
     const snapshot=await response.json();
-    expect(snapshot.quote).toMatchObject({subtotalCents:825,taxCents:66,totalCents:891,lines:[{name:'Lunch special',unitCents:825,
-      modifiers:[{name:'Main: Taco combo / Regular',cents:0},{name:'Side: Taco combo / Regular',cents:125}]}]});
+    expect(snapshot.quote).toMatchObject({subtotalCents:1525,taxCents:122,totalCents:1647,lines:[{name:'Lunch special',unitCents:825,quantity:1,
+      modifiers:[{name:'Main: Taco combo / Regular',cents:0},{name:'Side: Taco combo / Regular',cents:125}]},{name:'Lunch special',unitCents:700,quantity:1,modifiers:[{name:'Main: Taco combo / Regular',cents:0},{name:'Side: Synthetic tea / Regular',cents:0}]}]});
     const refused=await cashier.evaluate(async({tenant,url,body})=>{
       const next=JSON.parse(body);next.lines[0].modifierIds.pop();
       const copy=url.replace(/[^/]+$/,crypto.randomUUID());
@@ -108,9 +120,9 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
     await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
     await open(cashier);
-    await expect(cashier.getByRole('button',{name:/Resume Lunch special.*8.91/})).toBeVisible();
-    await cashier.getByRole('button',{name:/Resume Lunch special.*8.91/}).click();
-    await expect(cashier.getByRole('heading',{name:'Balance due $8.91'})).toBeVisible();
+    await expect(cashier.getByRole('button',{name:/Resume Lunch special.*16.47/})).toBeVisible();
+    await cashier.getByRole('button',{name:/Resume Lunch special.*16.47/}).click();
+    await expect(cashier.getByRole('heading',{name:'Balance due $16.47'})).toBeVisible();
     await expect(cashier.getByLabel('Cash received')).toBeEmpty();
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{

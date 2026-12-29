@@ -362,6 +362,21 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         const partial=check(await call('PUT',handoff+'/2/'+randomUUID(),coworker,{...input,reviewRevision:4,readyUnits:1,shortfall:1,
           reference:'SYN-PREP-022'}),201);
         assert.equal(partial.shortfall,1);assert.equal(partial.readyUnits,1);
+        const dispatch=catPath+'/quotes/'+approval.requestId+'/internal-dispatch',closeout=catPath+'/quotes/'+approval.requestId+'/internal-closeout';
+        const beforeCloseout=check(await call('GET',closeout,manager),200);assert.equal(beforeCloseout.eligible,false);assert.deepEqual(beforeCloseout.blocked,[1,2]);
+        const d=check(await call('GET',dispatch,manager),200),dispatchInput={stationId:s,reference:'SYN-DISPATCH-62',physicallyChecked:true,lines:d.lines.map((l:any)=>({lineNo:l.lineNo,basis:l.basis,dispatchedUnits:l.lineNo===1?2:1,reason:l.lineNo===1?'One portion retained internally':''}))};
+        check(await call('PUT',dispatch+'/'+randomUUID(),coworker,dispatchInput),403);check(await call('PUT',dispatch+'/'+randomUUID(),manager,dispatchInput),201);
+        const review=check(await call('GET',closeout,manager),200);assert.equal(review.eligible,true);assert.deepEqual(review.blocked,[]);
+        assert.deepEqual(review.lines.map((l:any)=>[l.plannedUnits,l.preparedUnits,l.shortfall,l.dispatchedUnits,l.retainedUnits]),[[3,3,0,2,1],[2,1,1,1,0]]);
+        const closeCmd=closeout+'/'+randomUUID(),closeInput={basis:review.basis,confirmedInternalOnly:true};
+        check(await call('PUT',closeCmd,cashier,closeInput),403);check(await call('PUT',closeCmd,outsider,closeInput,outsider.currentTenantId),404);
+        check(await call('PUT',closeCmd,manager,{...closeInput,basis:'0'.repeat(64)}),409);
+        const closed=check(await call('PUT',closeCmd,manager,closeInput),201);assert.deepEqual(closed.lines,review.lines);
+        assert.deepEqual(check(await call('PUT',closeCmd,manager,closeInput),200),closed);
+        check(await call('PUT',closeout+'/'+randomUUID(),manager,closeInput),409);
+        assert.equal(check(await call('GET',readinessPath,manager),200).internalCloseout,true);
+        check(await call('PUT',readinessPath+'/1/'+randomUUID(),manager,{state:'needs_review',revision:1}),409);
+        assert.deepEqual(check(await call('GET',closeout,manager),200).recorded,closed);
         assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
       }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
     })();
@@ -883,6 +898,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',move(companion),manager,{kind:'receive',quantity:10,revision:3,reason:'Later actual delivery'}),201);
     assert.deepEqual(check(await call('PUT',recountWrite,manager,recountInput),200),recordedRecount);
     assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    const followupPath=recountPath+'/followup',followupCommand=randomUUID(),followupWrite=followupPath+'/'+followupCommand;
+    assert.equal(check(await call('GET',followupPath,manager),200).state,'awaiting_recount_reference');check(await call('GET',followupPath,cashier),403);check(await call('GET',followupPath,outsider,undefined,outsider.currentTenantId),404);
+    const witness=check(await call('GET',followupPath+'?recountCommandId='+commandId,manager),200);assert.equal(witness.state,'reviewable');assert.deepEqual(witness.counts,recordedRecount.counts);check(await call('GET',followupPath+'?recountCommandId='+randomUUID(),manager),409);
+    const followupInput={recountCommandId:commandId,basis:witness.basis,outcome:'recipe_process_followup_required',reason:'Reviewed measured physical stock and missing original deduction',reviewed:true};
+    check(await call('PUT',followupWrite,cashier,followupInput),403);check(await call('PUT',followupWrite,manager,{...followupInput,basis:'0'.repeat(64)}),409);
+    const followup=check(await call('PUT',followupWrite,manager,followupInput),201);assert.deepEqual(followup.counts,recordedRecount.counts);assert.deepEqual(check(await call('PUT',followupWrite,manager,followupInput),200),followup);check(await call('PUT',followupPath+'/'+randomUUID(),manager,followupInput),409);assert.deepEqual(check(await call('GET',followupPath,manager),200).review,followup);
     assert.equal(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,10);
     assert.equal(check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt).status,'insufficient_stock');
     assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_sale_stock_components
@@ -952,6 +973,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const [result, replay] = await Promise.all([call('POST',orderPath+'/cash',cashier,finish),call('POST',orderPath+'/cash',cashier,finish)]);
     const final = check(result,200);
     assert.deepEqual(check(replay,200),final);
+    const repeatPath=receipts+'/'+final.receiptId+'/repeat-selections';
+    assert.deepEqual(check(await call('GET',repeatPath,cashier),200),{orderId,drawerId:d,stationId:s,receiptId:final.receiptId,sourceMenuId:v1,lines:orderInput.lines});
+    check(await call('GET',repeatPath,coworker),404);check(await call('GET',repeatPath,manager),404);
+    check(await call('GET',repeatPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',receipts+'/'+randomUUID()+'/repeat-selections',cashier),404);
+
     const manualBalances=check(await call('GET',stock+'/ingredients',manager),200).ingredients;
     assert.equal(manualBalances.find((i:{id:string})=>i.id===beansId).onHand,1150,'unsupported modifier orders never deduct stock');
     const modifierGap=check(await call('GET',stock+'/sale-usage',manager),200).entries.find((e:{receiptId:string})=>e.receiptId===final.receiptId);
@@ -976,6 +1003,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',hot+'/assignment',manager,{...hotAssignment,staffId:coworker.id}),409);
     check(await call('PUT',hot+'/assignment',manager,staff(null,0)),409);
     check(await call('PUT',cold+'/assignment',manager,coldAssignment),200);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,cashier),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'hot']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,coworker),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'cold']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,manager),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'cold'],[s,'hot']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,outsider,undefined,outsider.currentTenantId),200),{lanes:[],nextCursor:null});
+    check(await call('GET',kitchen+'?station='+s+'&after='+s,manager),400);
+
     const hotQueue=check(await call('GET',hot,cashier),200);
     const ticketPath=hot+'/tickets/'+d+'/'+orderId+'/action';
     const readyCommand={action:'ready',revision:0,commandId:randomUUID()};
@@ -1012,6 +1045,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(hotQueue.tickets[0].lines[0].name,'Taco combo');
     assert.deepEqual(Object.keys(hotQueue.tickets[0]).sort(),['drawerId','lines','orderId','queuedAt','readyAt','revision']);
     assert.equal(check(await call('GET',cold,coworker),200).tickets[0].lines[0].name,'Cold salsa');
+    const suffix=orderId.slice(-6).toUpperCase();
+    assert.deepEqual(check(await call('GET',hot+'?ticketSuffix='+suffix,cashier),200),{tickets:liveHotQueue.tickets,next:null});
+    assert.deepEqual(check(await call('GET',hot+'?state=ready&ticketSuffix='+suffix,cashier),200),{tickets:[],next:null});
+    check(await call('GET',hot+'?ticketSuffix='+suffix,coworker),404);
+    check(await call('GET',hot+'?ticketSuffix='+suffix+'&drawerId='+d+'&orderId='+orderId,cashier),400);
     const validAnchor='?drawerId='+d+'&orderId='+orderId;
     assert.deepEqual(check(await call('GET',hot+validAnchor,cashier),200),{tickets:[],next:null});
     check(await call('GET',hot+'?drawerId='+d+'&orderId='+randomUUID(),cashier),404);
@@ -1228,6 +1266,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(refund.recordedBy,manager.id);
     assert.equal(refund.amountCents,200);
     assert.equal(refund.reason,refundInput.reason);
+    assert.deepEqual(check(await call('GET',refundUrl,manager),200),refund);
+    check(await call('GET',refundUrl,cashier),403);check(await call('GET',refundUrl,coworker),403);
+    check(await call('GET',refundUrl,outsider,undefined,outsider.currentTenantId),404);check(await call('GET',refundUrl.replace(refundId,randomUUID()),manager),404);
+
     check(await call('PUT',refundUrl,manager,{...refundInput,reason:'Changed reason'}),409);
     assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,{...refundInput,amountCents:368}),409).code,
       'REGISTER_REFUND_EXCEEDS_RECEIPT');
@@ -1274,6 +1316,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',refundUrl,manager,refundInput),200),refund);
     assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,refundInput),409).code,'REGISTER_DRAWER_CLOSED');
     assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,splitEvidenceAvailable:true});
+    assert.deepEqual(check(await call('GET',refundUrl,manager),200),refund);
     assert.deepEqual(check(await call('PUT',payInPath,cashier,payIn),200),sameMove);
     assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_CLOSED');
     check(await call('PUT',closePath,cashier,{countedCents:5551}),409);
@@ -1433,6 +1476,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
       assert.deepEqual(check(await call('PUT',reviewPath,manager,command),200),firstAudit);
     })();
+    check(await call('GET',repeatPath,cashier),404);
     const historyResult = { shifts:[{ ...closed, openedAt:session.openedAt }], nextCursor:null };
     for(const authorized of [cashier,manager]){
       const matched=check(await call('GET',receipts+'?orderId='+orderId,authorized),200).receipts;
@@ -2600,6 +2644,36 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(compClose.expectedCents,1500);
     assert.equal(compClose.varianceCents,0);
     assert.deepEqual(check(await call('PUT',compRef,manager,compInput),200),compApproval);
+    {
+      const rs=randomUUID(),rm=randomUUID(),rd=randomUUID(),ro=randomUUID(),spot='/stations/'+rs,desk='/drawers/'+rd+'/orders/'+ro;
+      check(await call('PUT',spot,manager,{...setup,label:'Reviewed pickup removal fixture'}),201);
+      check(await call('PUT',spot+'/menus/'+rm,manager,definition),201);
+      check(await call('PUT',spot+'/drawers/'+rd,cashier,{floatCents:1000}),201);
+      check(await call('PUT',desk,cashier,{...orderInput,expectedMenuId:rm}),201);
+      const paid=check(await call('POST',desk+'/cash',cashier,{operationId:'reviewed-pickup-removal-fixture',expectedVersion:1,receivedCents:700}),200).receiptId;
+      const display=spot+'/pickup-display',code=check(await call('PUT',display+'/receipts/'+paid,cashier,{}),201).code;
+      const closePath='/drawers/'+rd+'/close',closeReview=check(await call('GET',closePath+'/review',cashier),200);assert.equal(closeReview.ready,false);assert.deepEqual(closeReview.pendingPickupCodes,[code]);assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1700}),409).code,'REGISTER_DRAWER_PICKUPS_PENDING');check(await call('GET',closePath+'/review',coworker),404);
+      const command=randomUUID(),path=display+'/entries/'+code+'/reviewed-removal/'+command;
+      const input={expectedActorId:cashier.id,expectedState:'ready',reason:'customer_no_show',confirmedNotHandedOff:true};
+      const verifyPath=path+'?'+new URLSearchParams({expectedActorId:cashier.id,expectedState:'ready'});
+      const notReady=check(await call('GET',verifyPath,cashier),200);assert.equal(notReady.state,'not_recorded');assert.equal(notReady.retryAllowed,false);assert.equal(notReady.receipt,null);
+      check(await call('GET',verifyPath,manager),404);check(await call('GET',verifyPath,coworker),404);
+      check(await call('PUT',path,cashier,input),409);check(await call('PUT',path,coworker,{...input,expectedActorId:coworker.id}),404);
+      for(const lane of ['hot','cold'])check(await call('PUT',spot+'/kitchen/'+lane+'/tickets/'+rd+'/'+ro+'/action',manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
+      const before=check(await call('GET',display+'/board',cashier),200);assert.deepEqual(before.ready,[code]);
+      const readyToRetry=check(await call('GET',verifyPath,cashier),200);assert.equal(readyToRetry.state,'not_recorded');assert.equal(readyToRetry.retryAllowed,true);
+      const saved=check(await call('PUT',path,cashier,input),201);assert.equal(saved.action,'dismissed');assert.equal(saved.input.reason,'customer_no_show');
+      const recovered=check(await call('GET',verifyPath,cashier),200);assert.equal(recovered.state,'recorded');assert.equal(recovered.retryAllowed,false);assert.deepEqual(recovered.receipt,saved);check(await call('GET',verifyPath,manager),404);
+      assert.deepEqual(check(await call('PUT',path,cashier,input),200),saved);
+      check(await call('PUT',path,cashier,{...input,reason:'customer_declined'}),409);
+      check(await call('PUT',display+'/entries/'+code,cashier,{action:'collected',commandId:randomUUID()}),409);
+      assert.deepEqual(check(await call('GET',display+'/board',cashier),200),{ready:[]});
+      const row=check(await call('GET',display+'/staff-queue',manager),200).entries.find((v:any)=>v.code===code);
+      assert.equal(row.state,'dismissed');assert.equal(row.removalReason,'customer_no_show');
+      const readyClose=check(await call('GET',closePath+'/review',cashier),200);assert.equal(readyClose.ready,true);assert.equal(readyClose.pendingPickupCodes,undefined);assert.notEqual(readyClose.basis,closeReview.basis);assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1700,reviewBasis:closeReview.basis}),409).code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');const actualClose=check(await call('PUT',closePath,cashier,{countedCents:1567,reviewBasis:readyClose.basis}),201);assert.equal(actualClose.varianceCents,0);
+      const ledger=await db.execute(sql`SELECT (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${rd}) AS sales,
+       (SELECT count(*)::int FROM food_register_cash_refunds WHERE tenant_id=${t} AND drawer_id=${rd}) AS refunds`);assert.deepEqual(ledger.rows[0],{sales:1,refunds:0});
+    }
     const expediteStation=randomUUID(),expediteMenu=randomUUID(),expediteDrawer=randomUUID();
     const expediteSpot='/stations/'+expediteStation,expHot=expediteSpot+'/kitchen/hot';
     const [ordinaryId,expeditedId]=[randomUUID(),randomUUID()];
@@ -2619,6 +2693,23 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     }
     const priorQueue=check(await call('GET',expHot,cashier),200);
     assert.deepEqual(priorQueue.tickets.map((row:{orderId:string})=>row.orderId),[ordinaryId,expeditedId]);
+    const delayPath=expeditePath(expeditedId).replace('/expedite','/delay'),delay={action:'report',reason:'ingredient_wait',ticketRevision:0,expectedDelayId:null,commandId:randomUUID()};
+    check(await call('PUT',delayPath,coworker,delay),404);check(await call('PUT',delayPath,outsider,delay,outsider.currentTenantId),404);
+    const delayed=check(await call('PUT',delayPath,cashier,delay),201);
+    assert.deepEqual(check(await call('PUT',delayPath,cashier,delay),200),delayed);
+    check(await call('PUT',delayPath,cashier,{...delay,reason:'equipment_wait'}),409);
+    const visibleDelay=check(await call('GET',expHot,manager),200).tickets.find((r:any)=>r.orderId===expeditedId);
+    assert.equal(visibleDelay.delay.reason,'ingredient_wait');assert.equal(visibleDelay.readyAt,null);assert.equal(visibleDelay.revision,0);assert.equal('actorId' in visibleDelay.delay,false);
+    const delayReviewPath=delayPath+'-review',delayReview={commandId:randomUUID(),ticketRevision:0,delayId:delayed.commandId,nextAction:'hold_for_ingredient'};
+    check(await call('PUT',delayReviewPath,cashier,delayReview),403);check(await call('PUT',delayReviewPath,outsider,delayReview,outsider.currentTenantId),404);
+    const reviewedDelay=check(await call('PUT',delayReviewPath,manager,delayReview),201);assert.deepEqual(check(await call('PUT',delayReviewPath,manager,delayReview),200),reviewedDelay);
+    check(await call('PUT',delayReviewPath,manager,{...delayReview,nextAction:'manager_followup'}),409);
+    const reviewedLane=check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId);assert.deepEqual(reviewedLane.delay.review,{nextAction:'hold_for_ingredient',recordedAt:reviewedDelay.recordedAt});assert.equal(reviewedLane.readyAt,null);assert.equal(reviewedLane.revision,0);
+    const clearDelay={action:'clear',reason:null,ticketRevision:0,expectedDelayId:delayed.commandId,commandId:randomUUID()};
+    check(await call('PUT',delayPath,manager,clearDelay),201);
+    check(await call('PUT',delayReviewPath,manager,{...delayReview,commandId:randomUUID()}),409);
+    check(await call('PUT',delayPath,cashier,{...delay,commandId:randomUUID()}),409);
+    assert.equal(check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId).delay.action,'clear');
     check(await call('GET',expeditePath(expeditedId),cashier),403);
     check(await call('PUT',expeditePath(expeditedId),cashier,askPriority),403);
     check(await call('PUT',expeditePath(expeditedId),outsider,askPriority,outsider.currentTenantId),404);
@@ -2672,6 +2763,410 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('GET',raceOrder+'/discount',manager),404);
     }
 
+    // Separate daily measured spoilage incident; failed multi-item loss never changes any prior movement.
+    const spoilageIds=[randomUUID(),randomUUID()].sort();
+    for(const id of spoilageIds){
+      const path=stock+'/ingredients/'+id;
+      check(await call('PUT',path,manager,{name:'Spoilage fixture '+id.slice(0,8),unit:'each',lowStockAt:null}),201);
+      check(await call('PUT',move(path),manager,{...countStock,quantity:10}),201);
+    }
+    const spoilagePath=stock+'/waste-batches/'+randomUUID();
+    const measuredSpoilage={reason:'Measured delivery spill',additionalOnly:true,measurements:spoilageIds.map(ingredientId=>({ingredientId,unit:'each',revision:1,quantity:2}))};
+    check(await call('PUT',spoilagePath,cashier,measuredSpoilage),403);
+    check(await call('PUT',spoilagePath,outsider,measuredSpoilage,outsider.currentTenantId),404);
+    check(await call('PUT',spoilagePath,manager,{...measuredSpoilage,measurements:[measuredSpoilage.measurements[0],{...measuredSpoilage.measurements[1],quantity:11}]}),409);
+    assert.deepEqual(check(await call('GET',stock+'/ingredients/'+spoilageIds[0]+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[10]);
+    const spoilageSaved=check(await call('PUT',spoilagePath,manager,measuredSpoilage),201);
+    assert.deepEqual(spoilageSaved.movements.map((m:{onHand:number})=>m.onHand),[8,8]);
+    check(await call('PUT',move(stock+'/ingredients/'+spoilageIds[0]),manager,{...receive,revision:2,quantity:1}),201);
+    assert.deepEqual(check(await call('PUT',spoilagePath,manager,measuredSpoilage),200),spoilageSaved);
+    check(await call('PUT',spoilagePath,manager,{...measuredSpoilage,reason:'Different loss'}),409);
+    assert.deepEqual(check(await call('GET',stock+'/ingredients/'+spoilageIds[0]+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-2,10]);
+    // Count multiple measured shelf amounts in one station-locked transaction.
+    // A blank ingredient is never submitted; a zero is an explicit business measurement.
+    const countedIds=[randomUUID(),randomUUID()].sort();
+    for(const id of countedIds)check(await call('PUT',stock+'/ingredients/'+id,manager,{name:'Count sheet '+id.slice(0,8),unit:'each',lowStockAt:null}),201);
+    const firstCount=stock+'/ingredients/'+countedIds[0],secondCount=stock+'/ingredients/'+countedIds[1];
+    check(await call('PUT',move(firstCount),manager,{...countStock,quantity:7}),201);
+    const countBatchPath=stock+'/count-batches/'+randomUUID();
+    const sheet={reason:'End of shift count',physicallyCounted:true,measurements:[
+      {ingredientId:countedIds[0],unit:'each',revision:1,priorOnHand:7,quantity:0},
+      {ingredientId:countedIds[1],unit:'each',revision:0,priorOnHand:null,quantity:4}]};
+    check(await call('PUT',countBatchPath,cashier,sheet),403);
+    check(await call('PUT',countBatchPath,outsider,sheet,outsider.currentTenantId),404);
+    check(await call('PUT',countBatchPath,manager,{...sheet,measurements:[sheet.measurements[0],{...sheet.measurements[1],priorOnHand:0}]}),409);
+    assert.deepEqual(check(await call('GET',firstCount+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[7]);
+    assert.deepEqual(check(await call('GET',secondCount+'/movements',manager),200).movements,[]);
+    const countBatchSaved=check(await call('PUT',countBatchPath,manager,sheet),201);
+    assert.deepEqual(countBatchSaved.movements.map((m:{onHand:number;delta:number})=>[m.onHand,m.delta]),[[0,-7],[4,4]]);
+    check(await call('PUT',move(firstCount),manager,{...receive,revision:2,quantity:1}),201);
+    assert.deepEqual(check(await call('PUT',countBatchPath,manager,sheet),200),countBatchSaved);
+    check(await call('PUT',countBatchPath,manager,{...sheet,reason:'Changed count'}),409);
+    assert.deepEqual(check(await call('GET',firstCount+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-7,7]);
+    // Exact sold ingredient quantities, source dates and cents; no stock movement from recording cost evidence.
+    for(const ingredientPath of [companion,supply]){
+      const current=check(await call('GET',ingredientPath+'/movements',manager),200).movements[0];
+      check(await call('PUT',move(ingredientPath),manager,{kind:'count',quantity:1000,revision:current.revision,reason:'Synthetic batch cost setup'}),201);
+    }
+    const batchCostOrder=usagePath+randomUUID();
+    check(await call('PUT',batchCostOrder,cashier,salsaOrder(1)),201);
+    const costSale=check(await call('POST',batchCostOrder+'/cash',cashier,{operationId:'batch-catalog-cost',expectedVersion:1,receivedCents:200}),200);
+    const batchCostPath=usageStock+'/drawers/'+usageDrawer+'/receipts/'+costSale.receiptId+'/cost-evidence';
+    const usageBefore=check(await call('GET',batchCostPath,manager),200);
+    assert.equal(usageBefore.components.length,2);assert.equal(usageBefore.estimatedCents,null);
+    const sourceBatch={reviewedSource:true,entries:usageBefore.components.map((c:{ingredientId:string;unit:string;quantity:number})=>({
+      ingredientId:c.ingredientId,unit:c.unit,consumedQuantity:c.quantity,purchaseDate:'2000-01-01',sourceRef:'BATCH-'+c.unit,netCents:100,netQuantity:1000
+    })).sort((a:{ingredientId:string},b:{ingredientId:string})=>a.ingredientId.localeCompare(b.ingredientId))};
+    const batchWrite=batchCostPath+'-batches/'+randomUUID();
+    check(await call('PUT',batchWrite,cashier,sourceBatch),403);
+    check(await call('PUT',batchWrite,outsider,sourceBatch,outsider.currentTenantId),404);
+    check(await call('PUT',batchWrite,manager,{...sourceBatch,entries:[sourceBatch.entries[0],{...sourceBatch.entries[1],purchaseDate:'2099-01-01'}]}),409);
+    assert.deepEqual(check(await call('GET',batchCostPath,manager),200),usageBefore);
+    const stockBeforeBatch=(await Promise.all([companion,supply].map(path=>call('GET',path+'/movements',manager)))).map(response=>check(response,200));
+    const savedCostBatch=check(await call('PUT',batchWrite,manager,sourceBatch),201);
+    assert.equal(savedCostBatch.components.length,2);
+    assert.equal(check(await call('GET',batchCostPath,manager),200).estimatedCents,'35');
+    assert.deepEqual(check(await call('PUT',batchWrite,manager,sourceBatch),200),savedCostBatch);
+    check(await call('PUT',batchWrite,manager,{...sourceBatch,entries:[{...sourceBatch.entries[0],netCents:101},sourceBatch.entries[1]]}),409);
+    const stockAfterBatch=(await Promise.all([companion,supply].map(path=>call('GET',path+'/movements',manager)))).map(response=>check(response,200));
+    assert.deepEqual(stockAfterBatch,stockBeforeBatch);
+    // Daily availability changes are independent of cap reservations and existing paid/held quotes.
+    const availabilityStation='/stations/'+randomUUID(),availabilityMenu=randomUUID(),availabilityDrawer=randomUUID();
+    check(await call('PUT',availabilityStation,manager,{...setup,label:'Synthetic batch availability'}),201);
+    check(await call('PUT',availabilityStation+'/menus/'+availabilityMenu,manager,definition),201);
+    check(await call('PUT',availabilityStation+'/drawers/'+availabilityDrawer,cashier,{floatCents:100}),201);
+    const heldAvailability='/drawers/'+availabilityDrawer+'/orders/'+randomUUID();
+    const heldAvailabilityInput={...orderInput,expectedMenuId:availabilityMenu};
+    const originalHeldAvailability=check(await call('PUT',heldAvailability,cashier,heldAvailabilityInput),201);
+    const activeAvailability=check(await call('GET',availabilityStation+'/menus/active',manager),200);
+    const availableItems=activeAvailability.definition.items.slice(0,2).map((item:{id:string})=>{
+      const old=activeAvailability.availability.find((r:{itemId:string})=>r.itemId===item.id);
+      return {itemId:item.id,revision:old?.revision??0,soldOut:!(old?.soldOut??false)};
+    }).sort((a:{itemId:string},b:{itemId:string})=>a.itemId.localeCompare(b.itemId));
+    assert.equal(availableItems.length,2);
+    const availabilityBatchPath=availabilityStation+'/availability-batches/'+randomUUID();
+    const availabilityBatch={expectedMenuId:activeAvailability.id,reviewed:true,entries:availableItems};
+    check(await call('PUT',availabilityBatchPath,cashier,availabilityBatch),403);
+    check(await call('PUT',availabilityBatchPath,outsider,availabilityBatch,outsider.currentTenantId),404);
+    check(await call('PUT',availabilityBatchPath,manager,{...availabilityBatch,entries:[availableItems[0],{...availableItems[1],revision:availableItems[1].revision+1}]}),409);
+    assert.deepEqual(check(await call('GET',availabilityStation+'/menus/active',manager),200).availability,activeAvailability.availability);
+    const savedAvailabilityBatch=check(await call('PUT',availabilityBatchPath,manager,availabilityBatch),201);
+    assert.deepEqual(savedAvailabilityBatch.items,availableItems.map((r:{itemId:string;revision:number;soldOut:boolean})=>({...r,revision:r.revision+1})));
+    assert.deepEqual(check(await call('GET',heldAvailability,cashier),200),originalHeldAvailability);
+    check(await call('PUT','/drawers/'+availabilityDrawer+'/orders/'+randomUUID(),cashier,heldAvailabilityInput),409);
+    const firstBatchItem=savedAvailabilityBatch.items[0];
+    check(await call('PUT',availabilityStation+'/availability/'+firstBatchItem.itemId,manager,{expectedMenuId:activeAvailability.id,revision:firstBatchItem.revision,soldOut:!firstBatchItem.soldOut,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('PUT',availabilityBatchPath,manager,availabilityBatch),200),savedAvailabilityBatch);
+    check(await call('PUT',availabilityBatchPath,manager,{...availabilityBatch,entries:[{...availableItems[0],soldOut:!availableItems[0].soldOut},availableItems[1]]}),409);
+    {
+    // Cashier requests a bounded refund without moving money; independent manager records exact actual returned cash.
+    const refundRequestStation='/stations/'+randomUUID(),refundRequestMenu=randomUUID(),refundRequestDrawer=randomUUID();
+    check(await call('PUT',refundRequestStation,manager,{...setup,label:'Synthetic refund request'}),201);
+    check(await call('PUT',refundRequestStation+'/menus/'+refundRequestMenu,manager,definition),201);
+    check(await call('PUT',refundRequestStation+'/drawers/'+refundRequestDrawer,cashier,{floatCents:1000}),201);
+    const requestedOrder='/drawers/'+refundRequestDrawer+'/orders/'+randomUUID();
+    check(await call('PUT',requestedOrder,cashier,{...orderInput,expectedMenuId:refundRequestMenu}),201);
+    const requestedSale=check(await call('POST',requestedOrder+'/cash',cashier,{operationId:'refund-request-sale',expectedVersion:1,receivedCents:1000}),200);
+    const requestReceipt='/drawers/'+refundRequestDrawer+'/receipts/'+requestedSale.receiptId;
+    const requestRoute=requestReceipt+'/cash-refund-request',requestLedger=requestReceipt+'/cash-refunds';
+    const initialRequest=check(await call('GET',requestRoute,cashier),200);
+    assert.equal(initialRequest.canRequest,true);assert.equal(initialRequest.refundedCents,0);
+    const requestInput={basis:initialRequest.basis,amountCents:50,reason:'Returned original item'};
+    const requestId=randomUUID(),requestWrite=requestRoute+'/'+requestId;
+    check(await call('PUT',requestWrite,manager,requestInput),404);
+    check(await call('GET',requestRoute,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('PUT',requestWrite,cashier,{...requestInput,amountCents:initialRequest.totalCents+1}),409);
+    const asked=check(await call('PUT',requestWrite,cashier,requestInput),201);
+    assert.equal(asked.status,'pending');assert.deepEqual(check(await call('PUT',requestWrite,cashier,requestInput),200),asked);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
+    check(await call('PUT',requestLedger+'/'+randomUUID(),manager,{amountCents:50,reason:'Alternate direct refund'}),409);
+    const decline={basis:requestInput.basis,outcome:'decline',reason:'Customer retained item',physicallyReturned:false};
+    check(await call('PUT',requestWrite+'/decision',cashier,decline),403);
+    const declined=check(await call('PUT',requestWrite+'/decision',manager,decline),201);
+    assert.equal(declined.status,'declined');assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
+    const secondRequestWrite=requestRoute+'/'+randomUUID();
+    check(await call('PUT',secondRequestWrite,cashier,requestInput),201);
+    const returned={basis:requestInput.basis,outcome:'record-returned-cash',reason:'Witnessed exact returned cash',physicallyReturned:true};
+    check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,physicallyReturned:false}),400);
+    const recordedRequest=check(await call('PUT',secondRequestWrite+'/decision',manager,returned),201);
+    assert.equal(recordedRequest.status,'recorded');assert.equal(recordedRequest.refund.amountCents,50);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,50);
+    assert.deepEqual(check(await call('PUT',secondRequestWrite+'/decision',manager,returned),200),recordedRequest);
+    check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,reason:'Different claim'}),409);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).refunds.length,1);
+    }
+
+    {
+      const scheduleStop=randomUUID(),scheduleStation=randomUUID(),scheduleMenu=randomUUID(),scheduleDrawer=randomUUID(),scheduleDate='2089-12-14';
+      const scheduleSpot='/stations/'+scheduleStation,schedulePlan='/stops/'+scheduleStop+'/stations/'+scheduleStation+'/pickup-plan';
+      await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES(${scheduleStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Atomic preorder fixture','planned',
+          ${JSON.stringify({date:scheduleDate,startTime:'17:00',location:'Synthetic',lead:'Fixture',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+      check(await call('PUT',scheduleSpot,manager,{...setup,label:'Atomic scheduled pickup station'}),201);
+      check(await call('PUT',scheduleSpot+'/menus/'+scheduleMenu,manager,definition),201);
+      check(await call('PUT',scheduleSpot+'/drawers/'+scheduleDrawer,cashier,{floatCents:1000}),201);
+      check(await call('PUT',schedulePlan+'/'+randomUUID(),manager,{...allocationInput,date:scheduleDate}),201);
+      check(await call('PUT',schedulePlan+'/menu-review/'+randomUUID(),manager,{planRevision:1,menuId:scheduleMenu,reviewed:true}),201);
+      const scheduleOrders='/drawers/'+scheduleDrawer+'/orders/',preorderInput={order:{...orderInput,expectedMenuId:scheduleMenu,channel:'pickup'},planRevision:1,slotStart:'17:15',reviewed:true};
+      const firstPreorder=randomUUID(),secondPreorder=randomUUID(),preorder=(id:string)=>schedulePlan+'/preorders/'+scheduleDrawer+'/'+id;
+      check(await call('PUT',preorder(firstPreorder),coworker,preorderInput),404);
+      check(await call('PUT',preorder(firstPreorder),outsider,preorderInput,outsider.currentTenantId),404);
+      check(await call('PUT',preorder(firstPreorder),cashier,{...preorderInput,order:{...preorderInput.order,channel:'walk-up'}}),400);
+      const accepted=check(await call('PUT',preorder(firstPreorder),cashier,preorderInput),201);
+      assert.equal(accepted.orderId,firstPreorder);assert.equal(accepted.allocation.localStart,'17:15');
+      const heldPreorder=check(await call('GET',scheduleOrders+firstPreorder,cashier),200);
+      assert.equal(heldPreorder.remainingCents,heldPreorder.quote.totalCents);
+      assert.equal(check(await call('PUT',preorder(secondPreorder),cashier,preorderInput),409).code,'PICKUP_ALLOCATION_FULL');
+      check(await call('GET',scheduleOrders+secondPreorder,cashier),404);
+      const later=check(await call('PUT',preorder(secondPreorder),cashier,{...preorderInput,slotStart:'17:30'}),201);
+      assert.equal(later.allocation.localStart,'17:30');
+      assert.deepEqual(check(await call('PUT',preorder(firstPreorder),cashier,preorderInput),200),accepted);
+      check(await call('PUT',preorder(firstPreorder),cashier,{...preorderInput,slotStart:'17:30'}),409);
+      const cancellation=schedulePlan+'/cancel-reservation/'+scheduleDrawer+'/'+firstPreorder+'/'+randomUUID();
+      const cancelInput={orderVersion:1,revision:1,reason:'Customer cancelled scheduled pickup',reviewed:true};
+      check(await call('PUT',cancellation,manager,cancelInput),404);
+      check(await call('PUT',cancellation,outsider,cancelInput,outsider.currentTenantId),404);
+      check(await call('PUT',cancellation,cashier,{...cancelInput,revision:2}),409);
+      assert.deepEqual(check(await call('GET',scheduleOrders+firstPreorder,cashier),200),heldPreorder);
+      const cancelled=check(await call('PUT',cancellation,cashier,cancelInput),201);
+      assert.equal(cancelled.allocation.action,'release');assert.equal(cancelled.allocation.revision,2);assert.equal(cancelled.voidReceipt.version,2);
+      const closedOriginal=check(await call('GET',scheduleOrders+firstPreorder,cashier),200);assert.ok(closedOriginal.voidedAt);assert.deepEqual(closedOriginal.quote,heldPreorder.quote);
+      const newlyBooked=randomUUID();check(await call('PUT',preorder(newlyBooked),cashier,preorderInput),201);
+      assert.deepEqual(check(await call('PUT',cancellation,cashier,cancelInput),200),cancelled);
+      check(await call('PUT',cancellation,cashier,{...cancelInput,reason:'Changed reason'}),409);
+      assert.equal(check(await call('GET',schedulePlan+'/allocations',cashier),200).tickets.some((x:{orderId:string})=>x.orderId===firstPreorder),false);
+      assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${scheduleDrawer}`)).rows,[{n:0}]);
+    }
+
+    {
+      const incoming=[{ingredientId:randomUUID(),worksheetId:randomUUID(),unit:'each',name:'Incoming cups'},
+        {ingredientId:randomUUID(),worksheetId:randomUUID(),unit:'g',name:'Incoming dry goods'}].sort((a,b)=>a.ingredientId.localeCompare(b.ingredientId));
+      for(const row of incoming){
+        const path=stock+'/ingredients/'+row.ingredientId,plan=path+'/reorder-worksheets/'+row.worksheetId;
+        check(await call('PUT',path,manager,{name:row.name,unit:row.unit,lowStockAt:5}),201);
+        check(await call('PUT',move(path),manager,{kind:'count',quantity:5,revision:0,reason:'Measured initial receiving basis'}),201);
+        check(await call('PUT',plan,manager,{stockRevision:1,targetQuantity:15,sourceRef:'PLAN-'+row.unit,note:'Reviewed incoming supplies'}),201);
+        check(await call('PUT',plan+'/reviews/'+randomUUID(),manager,{reason:'Reviewed stock need',reviewed:true}),201);
+      }
+      const batchDeskPath=stock+'/reorder-delivery-batches',batchDesk=check(await call('GET',batchDeskPath,manager),200);
+      check(await call('GET',batchDeskPath,cashier),403);check(await call('GET',batchDeskPath,outsider,undefined,outsider.currentTenantId),404);
+      const batchLines=incoming.map((row,i)=>{const plan=batchDesk.entries.find((r:{ingredientId:string})=>r.ingredientId===row.ingredientId);assert.equal(plan.remaining,10);
+        return {ingredientId:row.ingredientId,worksheetId:row.worksheetId,input:{basis:plan.basis,stockRevision:plan.currentRevision,quantity:i+3,netCents:250+i*100,
+          purchaseDate:'2000-01-01',sourceRef:'BATCH-INVOICE-'+i,witnessed:true}};});
+      const batchReceive={entries:batchLines,reviewed:true},batchWrite=batchDeskPath+'/'+randomUUID();
+      check(await call('PUT',batchWrite,cashier,batchReceive),403);
+      check(await call('PUT',batchWrite,manager,{...batchReceive,entries:[batchLines[0],{...batchLines[1],input:{...batchLines[1].input,quantity:11}}]}),409);
+      for(const row of incoming)assert.equal(check(await call('GET',stock+'/ingredients/'+row.ingredientId+'/movements',manager),200).movements.length,1);
+      const savedDeliveryBatch=check(await call('PUT',batchWrite,manager,batchReceive),201);
+      assert.deepEqual(savedDeliveryBatch.receipts.map((r:{onHand:number;netCents:number})=>[r.onHand,r.netCents]),[[8,250],[9,350]]);
+      check(await call('PUT',move(stock+'/ingredients/'+incoming[0].ingredientId),manager,{kind:'receive',revision:2,quantity:1,reason:'Separate physical receipt'}),201);
+      assert.deepEqual(check(await call('PUT',batchWrite,manager,batchReceive),200),savedDeliveryBatch);
+      check(await call('PUT',batchWrite,manager,{...batchReceive,entries:[{...batchLines[0],input:{...batchLines[0].input,netCents:251}},batchLines[1]]}),409);
+      assert.deepEqual(check(await call('GET',stock+'/ingredients/'+incoming[0].ingredientId+'/movements',manager),200).movements.map((r:{delta:number})=>r.delta),[1,3,5]);
+    }
+
+    {
+      const newId=randomUUID(),base='/catering/'+newId,newInquiry={reference:'SYN-CLOSE-35',serviceAt:'2090-02-01T19:00:00.000Z',headcount:25};
+      check(await call('PUT',base,manager,newInquiry),201);
+      const path=base+'/disposition/'+randomUUID(),input={...newInquiry,reason:'capacity_unavailable',confirmed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,headcount:26}),409);
+      check(await call('PUT',catPath+'/disposition/'+randomUUID(),manager,{...inq,reason:'not_proceeding',confirmed:true}),409);
+      const saved=check(await call('PUT',path,manager,input),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,reason:'duplicate_inquiry'}),409);
+      check(await call('PUT',base+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'}),409);
+      const view=check(await call('GET',base,manager),200);assert.equal(view.quote,null);assert.equal(view.prepBrief,null);assert.deepEqual(view.closure,saved);
+      const list=check(await call('GET','/catering',manager),200);
+      assert.equal(list.entries.find((r:{id:string})=>r.id===newId).closed,true);
+      const raceId=randomUUID(),racePath='/catering/'+raceId,raceInput={...newInquiry,reference:'SYN-RACE-35'};
+      check(await call('PUT',racePath,manager,raceInput),201);
+      const race=await Promise.all([call('PUT',racePath+'/disposition/'+randomUUID(),manager,{...raceInput,reason:'customer_withdrew',confirmed:true}),
+        call('PUT',racePath+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'})]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409]);
+      const result=check(await call('GET',racePath,manager),200);assert.notEqual(!!result.quote,!!result.closure);
+    }
+
+    {
+      const id=randomUUID(),replacementId=randomUUID(),base='/catering/'+id,
+        original={reference:'SYN-REVISION-44',serviceAt:'2090-02-01T19:00:00.000Z',headcount:25},
+        replacement={reference:'SYN-REVISED-44',serviceAt:'2090-02-02T19:00:00.000Z',headcount:50};
+      check(await call('PUT',base,manager,original),201);
+      const path=base+'/revision/'+randomUUID(),input={original,replacement,replacementId,confirmed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,original:{...original,headcount:26}}),409);
+      check(await call('PUT',catPath+'/revision/'+randomUUID(),manager,{...input,original:inq}),409);
+      const saved=check(await call('PUT',path,manager,input),201);
+      assert.equal(saved.closure.reason,'inquiry_revised');assert.equal(saved.closure.replacementId,replacementId);
+      assert.equal(saved.replacement.headcount,50);
+      const old=check(await call('GET',base,manager),200);assert.deepEqual(old.closure,saved.closure);
+      assert.equal(old.inquiry.headcount,25);assert.equal(old.quote,null);
+      check(await call('PUT',base+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'}),409);
+      check(await call('PUT','/catering/'+replacementId+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-02T18:00:00.000Z'}),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,replacement:{...replacement,headcount:51}}),409);
+    }
+    {
+      const handoffStation='/stations/'+randomUUID(),oldDrawer=randomUUID(),newDrawer=randomUUID();
+      check(await call('PUT',handoffStation,manager,{...setup,label:'Synthetic shift cashier rotation'}),201);
+      check(await call('PUT',handoffStation+'/drawers/'+oldDrawer,cashier,{floatCents:500}),201);
+      const reviewPath=handoffStation+'/cashier-assignment',review=check(await call('GET',reviewPath,manager),200);
+      assert.equal(review.activeDrawer,true);assert.equal(review.revision,0);assert.equal(review.cashierId,cashier.id);
+      const path=reviewPath+'/'+randomUUID(),input={expectedCashierId:cashier.id,expectedRevision:0,cashierId:coworker.id,reason:'Next scheduled crew shift',reviewed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,input),409);
+      const close=check(await call('PUT','/drawers/'+oldDrawer+'/close',cashier,{countedCents:500}),201);
+      assert.equal(check(await call('GET',reviewPath,manager),200).activeDrawer,false);
+      check(await call('PUT',path,manager,{...input,cashierId:outsider.id}),404);
+      const recorded=check(await call('PUT',path,manager,input),201);
+      assert.equal(recorded.revision,1);assert.equal(recorded.input.cashierId,coworker.id);
+      check(await call('PUT',handoffStation+'/drawers/'+newDrawer,cashier,{floatCents:100}),404);
+      check(await call('PUT',handoffStation+'/drawers/'+newDrawer,coworker,{floatCents:100}),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),recorded);
+      assert.deepEqual(check(await call('GET','/drawers/'+oldDrawer+'/close',cashier),200),close);
+      check(await call('PUT',reviewPath+'/'+randomUUID(),manager,{...input,expectedCashierId:coworker.id,cashierId:cashier.id}),409);
+    }
+    {
+      const st='/stations/'+randomUUID();check(await call('PUT',st,manager,{...setup,label:'Synthetic low-stock planning'}),201);
+      const ingredient=st+'/stock/ingredients/'+randomUUID(),initial={name:'Synthetic flour threshold',unit:'g',lowStockAt:200};
+      const created=check(await call('PUT',ingredient,manager,initial),201);
+      check(await call('PUT',move(ingredient),manager,{kind:'count',quantity:500,revision:0,reason:'Actual opening count'}),201);
+      const path=ingredient+'/threshold',review=check(await call('GET',path,manager),200);
+      assert.equal(review.ingredient.onHand,500);assert.equal(review.thresholdRevision,0);
+      const command=path+'/'+randomUUID(),input={expectedStockRevision:1,expectedThresholdRevision:0,expectedLowStockAt:200,lowStockAt:600,reason:'High-volume dinner service',reviewed:true};
+      check(await call('PUT',command,cashier,input),403);check(await call('PUT',command,outsider,input,outsider.currentTenantId),404);
+      const priorHistory=check(await call('GET',ingredient+'/movements',manager),200);
+      check(await call('PUT',command,manager,{...input,expectedStockRevision:0}),409);
+      const saved=check(await call('PUT',command,manager,input),201);
+      const revised=check(await call('GET',path,manager),200);
+      assert.equal(revised.ingredient.onHand,500);assert.equal(revised.ingredient.revision,1);
+      assert.equal(revised.ingredient.lowStockAt,600);assert.equal(revised.thresholdRevision,1);
+      assert.deepEqual(check(await call('GET',ingredient+'/movements',manager),200),priorHistory);
+      assert.deepEqual(check(await call('PUT',ingredient,manager,initial),200),created);
+      check(await call('PUT',path+'/'+randomUUID(),manager,{...input,expectedLowStockAt:600,lowStockAt:null}),409);
+      check(await call('PUT',path+'/'+randomUUID(),manager,{...input,expectedThresholdRevision:1,expectedLowStockAt:600,lowStockAt:null}),201);
+      assert.deepEqual(check(await call('PUT',command,manager,input),200),saved);
+    }
+    {
+      const id=randomUUID(),base='/catering/'+id,newInq={reference:'SYN-WITHDRAW-56',serviceAt:'2090-02-04T19:00:00.000Z',headcount:25};
+      check(await call('PUT',base,manager,newInq),201);
+      const newApproval={...approval,requestId:randomUUID(),prepDueAt:'2090-02-04T18:00:00.000Z'};
+      const frozen=check(await call('PUT',base+'/approval',manager,newApproval),201),quoteBase=base+'/quotes/'+newApproval.requestId;
+      const path=quoteBase+'/withdraw/'+randomUUID(),input={expectedSubtotalCents:frozen.subtotalCents,expectedApprovedAt:frozen.approvedAt,reason:'service_changed',confirmedNoCommitment:true};
+      check(await call('PUT',path,cashier,input),403);check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,expectedSubtotalCents:1}),409);
+      const blocked=check(await call('PUT',catPath+'/quotes/'+approval.requestId+'/withdraw/'+randomUUID(),manager,{...input,expectedSubtotalCents:cateringRead.quote.subtotalCents,expectedApprovedAt:cateringRead.quote.approvedAt}),409);
+      assert.equal(blocked.code,'CATERING_WITHDRAWAL_BLOCKED');
+      const saved=check(await call('PUT',path,manager,input),201);
+      const view=check(await call('GET',base,manager),200);assert.deepEqual(view.quote,frozen);assert.deepEqual(view.withdrawal,saved);assert.equal(view.prepBrief,null);
+      assert.equal(view.witnessedAcceptanceAvailable,undefined);assert.equal(view.costPlanAvailable,undefined);assert.equal(view.depositPlanAvailable,undefined);
+      for(const route of ['prep-readiness','deposit-plan','estimated-costs','internal-dispatch'])check(await call('GET',quoteBase+'/'+route,manager),404);
+      const witnessRoute=await call('GET',quoteBase+'/witnessed-acceptance',manager);
+      if(cateringRead.witnessedAcceptanceAvailable)check(witnessRoute,404);else assert.equal(witnessRoute.statusCode,404); // optional pilot route deliberately absent
+      check(await call('PUT',quoteBase+'/prep-readiness/1/'+randomUUID(),manager,{state:'ready',revision:0}),404);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,reason:'customer_withdrew'}),409);
+      const raceId=randomUUID(),raceBase='/catering/'+raceId;
+      check(await call('PUT',raceBase,manager,{...newInq,reference:'SYN-WITHDRAW-RACE-56'}),201);
+      const raceQuote={...newApproval,requestId:randomUUID()},raceFrozen=check(await call('PUT',raceBase+'/approval',manager,raceQuote),201),racePath=raceBase+'/quotes/'+raceQuote.requestId;
+      const outcomes=await Promise.all([call('PUT',racePath+'/withdraw/'+randomUUID(),manager,{...input,expectedApprovedAt:raceFrozen.approvedAt}),
+        call('PUT',racePath+'/prep-readiness/1/'+randomUUID(),manager,{state:'ready',revision:0})]);
+      assert.equal(outcomes.filter(o=>o.statusCode===201).length,1);assert.ok(outcomes.some(o=>[404,409].includes(o.statusCode)));
+    }
+    {
+      const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
+      check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
+      check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);
+      check(await call('PUT',blindStation+'/drawers/'+blindDrawer,cashier,{floatCents:1000}),201);
+      const base='/drawers/'+blindDrawer,reviewPath=base+'/close/review';
+      check(await call('GET',reviewPath,coworker),404);
+      check(await call('GET',reviewPath,outsider,undefined,outsider.currentTenantId),404);
+      const review=check(await call('GET',reviewPath,cashier),200);
+      assert.deepEqual(Object.keys(review).sort(),['basis','drawerId','heldTickets','offlinePending','ready'].sort());
+      assert.equal(review.ready,true);assert.equal(review.heldTickets,0);
+      const cashMovement=base+'/movements/'+randomUUID(),cashMovementInput={kind:'pay-in',amountCents:200,reason:'Actual added change'};
+      check(await call('GET',cashMovement,cashier),404);
+      const cashMovementSaved=check(await call('PUT',cashMovement,cashier,cashMovementInput),201);
+      assert.deepEqual(check(await call('GET',cashMovement,cashier),200),cashMovementSaved);
+      check(await call('GET',cashMovement,manager),404);check(await call('GET',cashMovement,coworker),404);check(await call('GET',cashMovement,outsider,undefined,outsider.currentTenantId),404);
+
+      const stale=check(await call('PUT',base+'/close',cashier,{countedCents:1000,reviewBasis:review.basis}),409);
+      assert.equal(stale.code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');check(await call('GET',base+'/close',cashier),404);
+      const refreshed=check(await call('GET',reviewPath,cashier),200);assert.notEqual(refreshed.basis,review.basis);
+      const closeInput={countedCents:1200,reviewBasis:refreshed.basis},seal=check(await call('PUT',base+'/close',cashier,closeInput),201);
+      assert.equal(seal.expectedCents,1200);assert.equal(seal.varianceCents,0);assert.equal(seal.movementNetCents,200);
+      assert.deepEqual(check(await call('PUT',base+'/close',cashier,closeInput),200),seal);
+      check(await call('PUT',base+'/close',cashier,{...closeInput,countedCents:1201}),409);
+    }
+
+    {
+      const fleet=[{id:randomUUID(),menu:randomUUID(),drawer:randomUUID()},{id:randomUUID(),menu:randomUUID(),drawer:randomUUID()}].sort((a,b)=>a.id.localeCompare(b.id));
+      const orders=[];
+      for(const [i,st] of fleet.entries()){
+        check(await call('PUT','/stations/'+st.id,manager,{...setup,label:'Fleet synthetic '+i}),201);
+        check(await call('PUT','/stations/'+st.id+'/menus/'+st.menu,manager,definition),201);
+        check(await call('PUT','/stations/'+st.id+'/drawers/'+st.drawer,cashier,{floatCents:100}),201);
+        const path='/drawers/'+st.drawer+'/orders/'+randomUUID(),held=check(await call('PUT',path,cashier,{...orderInput,expectedMenuId:st.menu}),201);
+        orders.push({path,held});
+      }
+      const itemId=definition.items[0].id,entries=fleet.map(st=>({stationId:st.id,expectedMenuId:st.menu,itemId,revision:0,soldOut:true}));
+      const command='/stations/fleet-availability/'+randomUUID(),input={entries,reviewed:true};
+      check(await call('PUT',command,cashier,input),403);check(await call('PUT',command,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',command,manager,{...input,entries:[entries[0],{...entries[1],revision:1}]}),409);
+      for(const st of fleet)assert.equal(check(await call('GET','/stations/'+st.id+'/menus/active',manager),200).availability.some((a:{itemId:string;soldOut:boolean})=>a.itemId===itemId&&a.soldOut),false);
+      const saved=check(await call('PUT',command,manager,input),201);
+      assert.deepEqual(saved.items,entries.map(e=>({...e,revision:1})));
+      for(const [i,st] of fleet.entries()){
+        assert.deepEqual(check(await call('GET',orders[i].path,cashier),200),orders[i].held);
+        check(await call('PUT','/drawers/'+st.drawer+'/orders/'+randomUUID(),cashier,{...orderInput,expectedMenuId:st.menu}),409);
+      }
+      check(await call('PUT','/stations/'+fleet[0].id+'/availability/'+itemId,manager,{expectedMenuId:fleet[0].menu,revision:1,soldOut:false,commandId:randomUUID()}),200);
+      assert.deepEqual(check(await call('PUT',command,manager,input),200),saved);
+      check(await call('PUT',command,manager,{...input,entries:[{...entries[0],soldOut:false},entries[1]]}),409);
+    }
+
+    {
+      const priceStation='/stations/'+randomUUID(),priceMenu=randomUUID(),priceDrawer=randomUUID();
+      check(await call('PUT',priceStation,manager,{...setup,label:'Synthetic quick price revision'}),201);
+      check(await call('PUT',priceStation+'/menus/'+priceMenu,manager,definition),201);
+      check(await call('PUT',priceStation+'/drawers/'+priceDrawer,cashier,{floatCents:1000}),201);
+      const oldPath='/drawers/'+priceDrawer+'/orders/'+randomUUID(),oldInput={...orderInput,expectedMenuId:priceMenu};
+      const frozen=check(await call('PUT',oldPath,cashier,oldInput),201);
+      const changes=definition.items.map(i=>({itemId:i.id,variantId:i.variants[0].id,previousCents:i.variants[0].priceCents,priceCents:i.variants[0].priceCents+25})).sort((a,b)=>a.itemId.localeCompare(b.itemId));
+      const revision=randomUUID(),path=priceStation+'/price-revisions/'+revision,input={baseMenuId:priceMenu,reviewed:true,changes};
+      check(await call('PUT',path,cashier,input),403);check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,changes:[changes[0],{...changes[1],previousCents:changes[1].previousCents+1}]}),409);
+      assert.equal(check(await call('GET',priceStation+'/menus/active',manager),200).id,priceMenu);
+      const saved=check(await call('PUT',path,manager,input),201);
+      const active=check(await call('GET',priceStation+'/menus/active',manager),200);assert.equal(active.id,revision);
+      const expected=structuredClone(definition);
+      for(const c of changes)expected.items.find(i=>i.id===c.itemId)!.variants.find(v=>v.id===c.variantId)!.priceCents=c.priceCents;
+      assert.deepEqual(active.definition,expected);assert.deepEqual(check(await call('GET',oldPath,cashier),200),frozen);
+      const latest=check(await call('PUT','/drawers/'+priceDrawer+'/orders/'+randomUUID(),cashier,{...oldInput,expectedMenuId:revision}),201);
+      assert.equal(latest.quote.subtotalCents-frozen.quote.subtotalCents,50);
+      check(await call('PUT',priceStation+'/price-revisions/'+randomUUID(),manager,input),409);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,changes:[{...changes[0],priceCents:changes[0].priceCents+1},changes[1]]}),409);
+    }
+
+    {
+      const stationId=randomUUID(),oldMenu=randomUUID(),newMenu=randomUUID(),stockId=randomUUID(),spot='/stations/'+stationId,stock=spot+'/stock',item=definition.items[0],variant=item.variants[0];
+      check(await call('PUT',spot,manager,{...setup,label:'Recipe carry-forward station'}),201);check(await call('PUT',spot+'/menus/'+oldMenu,manager,definition),201);
+      const ingredient=stock+'/ingredients/'+stockId;check(await call('PUT',ingredient,manager,{name:'Carry-forward ingredient',unit:'g',lowStockAt:5}),201);check(await call('PUT',ingredient+'/movements/'+randomUUID(),manager,{kind:'count',quantity:1000,revision:0,reason:'Actual counted fixture'}),201);
+      const oldPath=stock+'/menus/'+oldMenu+'/recipes',recipe={baseRecipeId:null,itemId:item.id,variantId:variant.id,batchYield:4,ingredients:[{ingredientId:stockId,quantity:100}]};const saved=check(await call('PUT',oldPath+'/'+randomUUID(),manager,recipe),201);
+      const modifierIds=[item.modifierGroups[0].options[0].id],modified={itemId:item.id,variantId:variant.id,modifierIds,baseRecipeId:null,completeRecipe:true,ingredients:[{ingredientId:stockId,quantity:35}]};
+      const oldModified=stock+'/menus/'+oldMenu+'/modifier-recipes',priorModified=check(await call('PUT',oldModified+'/'+randomUUID(),manager,modified),201);
+      check(await call('PUT',spot+'/menus/'+newMenu,manager,{...definition,label:'Revised carry-forward edition'}),201);
+      const current=stock+'/menus/'+newMenu+'/recipes',query='?'+new URLSearchParams({itemId:item.id,variantId:variant.id});assert.equal(check(await call('GET',current+query,manager),200).recipes.length,0);
+      const endpoint=current+'/carry-forward'+query;check(await call('GET',endpoint,cashier),403);check(await call('GET',endpoint,outsider,undefined,outsider.currentTenantId),404);check(await call('GET',oldPath+'/carry-forward'+query,manager),409);
+      const options=check(await call('GET',endpoint,manager),200);assert.equal(options.menuId,newMenu);assert.equal(options.candidates.length,1);assert.equal(options.candidates[0].id,saved.id);assert.equal(options.candidates[0].batchYield,4);assert.equal(options.candidates[0].ingredients[0].quantity,25);assert.equal(options.candidates[0].sourceItemName,item.name);
+      const newModified=stock+'/menus/'+newMenu+'/modifier-recipes',modifierQuery=query+'&'+new URLSearchParams({modifierIds:modifierIds.join(',')}),modifierTemplates=newModified+'/carry-forward'+modifierQuery;
+      check(await call('GET',modifierTemplates,cashier),403);check(await call('GET',oldModified+'/carry-forward'+modifierQuery,manager),409);const priorOptions=check(await call('GET',modifierTemplates,manager),200);assert.equal(priorOptions.candidates.length,1);assert.equal(priorOptions.candidates[0].id,priorModified.id);assert.equal(priorOptions.candidates[0].sourceOptionNames[0],item.modifierGroups[0].options[0].name);assert.equal(check(await call('GET',newModified+modifierQuery,manager),200).recipe,null);const carriedModified=check(await call('PUT',newModified+'/'+randomUUID(),manager,modified),201);assert.equal(carriedModified.ingredients[0].quantity,35);
+      const carried=check(await call('PUT',current+'/'+randomUUID(),manager,recipe),201);assert.equal(carried.menuId,newMenu);assert.equal(carried.revision,1);assert.equal(carried.ingredients[0].quantity,25);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements.length,1);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements[0].onHand,1000);
+    }
 
   } finally {
     await app.close();

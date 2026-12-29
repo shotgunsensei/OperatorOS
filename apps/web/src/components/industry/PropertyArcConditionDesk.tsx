@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyArcConditionPlan from './PropertyArcConditionPlan';
 import {getActiveTenantId} from '@/lib/auth';
 import {filterAssignedArcInspections,inspectionWindows,type InspectionWindow} from './property-arc-due-filter';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -178,6 +179,11 @@ function Desk({tenantId}:{tenantId:string}){
       })}
       {overview.moreConditions&&<p>Showing the first 100 accessible conditions, with assigned inspections first.</p>}
     </section>}
+    {overview&&<InspectionVisit tenantId={tenantId} assigned={assigned} disabled={locked} onChanged={refresh}/>}
+    {overview&&<InspectionVisit round tenantId={tenantId} assigned={assigned} disabled={locked} onChanged={refresh}/>}
+    {!!overview?.sources.length&&<details><summary>Build a multi-condition inspection plan</summary>
+      <PropertyArcConditionPlan tenantId={tenantId} sources={overview.sources} officers={overview.officers} disabled={locked} onSaved={refresh}/>
+    </details>}
     {!!overview?.sources.length&&<form style={card} onSubmit={open}>
       <label style={field}>Exact recommended ARC version<select style={{minWidth:0,width:'100%'}} value={sourceId} required disabled={locked}
         onChange={e=>setSourceId(e.target.value)}>
@@ -215,4 +221,38 @@ function Desk({tenantId}:{tenantId:string}){
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload selected condition</button>
     </section>}
   </section>;
+}
+
+
+type VisitFinding={outcome:Attempt['outcome']|'';nextDue:string;referenceCode:string;finding:string};
+type VisitEntry={conditionId:string;attemptId:string;inspection:{expectedCount:number;snapshotDigest:string;inspectedOn:string;outcome:Attempt['outcome'];nextDue:string|null;referenceCode:string;finding:string;internalOnlyConfirmed:true}};
+function InspectionVisit({tenantId,assigned,disabled,onChanged,round=false}:{tenantId:string;assigned:Due[];disabled:boolean;onChanged:()=>void;round?:boolean}){
+ const [selected,setSelected]=useState<string[]>([]),[details,setDetails]=useState<Condition[]|null>(null),[date,setDate]=useState(''),[findings,setFindings]=useState<Record<string,VisitFinding>>({}),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<VisitEntry[]|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const active=useRef<AbortController|null>(null);
+ const today=new Date().toISOString().slice(0,10),blank:VisitFinding={outcome:'',nextDue:'',referenceCode:'',finding:''};
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setSelected([]);setDetails(null);setDate('');setFindings({});setConfirmed(false);setPending(null);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{active.current?.abort();active.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ async function run(op:(signal:AbortSignal)=>Promise<void>){if(disabled||active.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();active.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage(round?'Exact current round or retained finding could not be verified. Check original receipts before retrying the exact round.':'Exact current inspection or retained finding could not be verified. Do not resend the visit; check the original receipts or reload.');}finally{if(active.current===c){active.current=null;setBusy(false);}}}
+ function load(){const rows=assigned.filter(r=>selected.includes(r.id));if(rows.length<2||rows.length!==selected.length)return;void run(async signal=>{const exact:Condition[]=[];for(const r of rows){const d=await request<Detail>(tenantId,ref(r.id),signal),c=d.condition;if(!d.canInspect||c.id!==r.id||c.unitId!==r.unitId||c.sourceHash!==r.sourceHash||c.sourceRevision!==r.sourceRevision||c.count!==r.count||c.nextDue!==r.dueOn||!c.digest||!c.directive)throw Error();exact.push(c);}if(signal.aborted)return;if(round?new Set(exact.map(c=>c.caseId)).size<2:exact.some(c=>c.caseId!==exact[0].caseId||c.sourceHash!==exact[0].sourceHash||c.unitId!==exact[0].unitId))throw Error();setDetails(exact);setFindings({});setConfirmed(false);});}
+ function change(id:string,patch:Partial<VisitFinding>){setConfirmed(false);setFindings(old=>({...old,[id]:{...(old[id]??blank),...patch}}));}
+ const valid=!!details&&date.length===10&&date<=today&&details.every(c=>{const f=findings[c.id]??blank;return !!f.outcome&&f.referenceCode.trim().length>=4&&f.finding.trim().length>=8&&(f.outcome!=='needs_reinspection'||f.nextDue>date);});
+ function submit(write:boolean,retryExact=false){const entries=write&&!retryExact?details?.map(c=>{const f=findings[c.id];return {conditionId:c.id,attemptId:crypto.randomUUID(),inspection:{expectedCount:c.count,snapshotDigest:c.digest!,inspectedOn:date,outcome:f.outcome as Attempt['outcome'],nextDue:f.outcome==='needs_reinspection'?f.nextDue:null,referenceCode:f.referenceCode.trim(),finding:f.finding.trim(),internalOnlyConfirmed:true as const}};}):pending;
+  if(!entries||write&&!retryExact&&(!valid||!confirmed||pending)||retryExact&&!round)return;
+  void run(async signal=>{if(write){setPending(entries);try{await request(tenantId,round?'/inspection-round':'/visit-inspections',signal,{entries});}catch{/* immutable attempt receipt recovery below */}}
+   for(const e of entries){const d=await request<Detail>(tenantId,ref(e.conditionId),signal),input=e.inspection,r=d.attempts.find(a=>a.id===e.attemptId),prior=details?.find(c=>c.id===e.conditionId);if(!prior||d.condition.id!==e.conditionId||d.condition.unitId!==prior.unitId||d.condition.caseId!==prior.caseId||d.condition.sourceHash!==prior.sourceHash||!r||r.scheduledDue!==prior.nextDue||r.attempt!==input.expectedCount+1||r.inspectedOn!==input.inspectedOn||r.outcome!==input.outcome||r.nextDue!==input.nextDue||r.referenceCode!==input.referenceCode||r.finding!==input.finding||!r.receiptHash||!/^[a-f0-9]{64}$/.test(r.receiptHash))throw Error();}
+   if(!signal.aborted){setPending(null);setSelected([]);setDetails(null);setConfirmed(false);setDate('');setFindings({});setMessage('Verified '+entries.length+' actual inspection findings. Satisfied conditions closed internally; reinspection dates retained. No legal approval or notice.');onChanged();}
+  });
+ }
+ const first=assigned.find(r=>r.id===selected[0]);
+ if((assigned.length<2||round&&new Set(assigned.map(r=>r.sourceHash)).size<2)&&!details&&!message)return null;
+ return <details style={card}><summary>{round?'Record a cross-property architectural inspection round':'Record multiple conditions from one inspection visit'}</summary><section aria-label={round?'Actual ARC inspection round':'Actual ARC inspection visit'} style={card}>
+ <p>{round?'Choose personally inspected assigned conditions from at least two separate recommended cases on the same date. Each native source is independently checked. No legal approval or notification.':'Choose conditions from the same unit and approved recommendation which you personally inspected on one date. Record each actual finding and outcome; satisfied conditions close internally only.'}</p>
+ {!details&&<>{assigned.map(r=><label key={r.id} style={wrap}><input type="checkbox" checked={selected.includes(r.id)} disabled={disabled||busy||(!selected.includes(r.id)&&(selected.length>=10||!round&&!!first&&(first.unitId!==r.unitId||first.sourceHash!==r.sourceHash)))} onChange={e=>setSelected(ids=>e.target.checked?[...ids,r.id]:ids.filter(id=>id!==r.id))}/> {round?'Inspection round:':'Inspect together:'} {r.title}</label>)}<button type="button" style={buttonStyles.secondary} disabled={disabled||busy||selected.length<2||round&&new Set(assigned.filter(r=>selected.includes(r.id)).map(r=>r.sourceHash)).size<2} onClick={load}>{round?'Load exact round conditions':'Load exact visit conditions'}</button></>}
+ {details&&<><label style={field}>{round?'Actual round date':'Actual visit date'}<input type="date" max={today} value={date} disabled={busy||disabled||!!pending} onChange={e=>{setConfirmed(false);setDate(e.target.value);}}/></label>
+ {details.map(c=>{const f=findings[c.id]??blank;return <article key={c.id} style={card}><strong style={wrap}>{c.title}</strong><p style={wrap}>{c.directive}</p><small>Scheduled due {c.nextDue}</small><label style={field}>Outcome for {c.title}<select value={f.outcome} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{outcome:e.target.value as VisitFinding['outcome']})}><option value="">Select actual outcome</option><option value="satisfied_internally">Satisfied internally</option><option value="needs_reinspection">Needs reinspection</option></select></label>
+ {f.outcome==='needs_reinspection'&&<label style={field}>Next due for {c.title}<input type="date" value={f.nextDue} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{nextDue:e.target.value})}/></label>}
+ <label style={field}>Evidence reference for {c.title}<input value={f.referenceCode} maxLength={100} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{referenceCode:e.target.value})}/></label><label style={field}>Finding for {c.title}<textarea value={f.finding} maxLength={600} rows={3} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{finding:e.target.value})}/></label></article>;})}
+ {!pending?<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I inspected every selected condition and recorded its actual separate finding.</label><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!confirmed||!valid} onClick={()=>submit(true)}>{round?'Record all exact round findings':'Record all exact visit findings'}</button></>:<><button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>submit(false)}>{round?'Check original round inspection receipts':'Check original visit inspection receipts'}</button>{round&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>submit(true,true)}>Retry exact inspection round</button>}</>}
+ {!pending&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>{setDetails(null);setSelected([]);setConfirmed(false);}}>Change visit selection</button>}</>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
 }

@@ -1,0 +1,136 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId,moduleShellApi} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Row=Record<string,unknown>;
+type ReviewReport={id:string;caseId:string;title:string;status:string;version:number;contentHash:string;content:Row};
+type Decision='approve'|'reject';
+const object=(v:unknown):v is Row=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const text=(v:unknown)=>typeof v==='string'?v:typeof v==='number'&&Number.isFinite(v)?String(v):'';
+const rows=(v:unknown):Row[]=>Array.isArray(v)?v.filter(object):[];
+const sectionKeys=['findings','notes','evidence','parts','labor'] as const;
+const hash=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+function validReport(row:unknown,jobId:unknown,id:unknown):row is ReviewReport{
+ return object(row)&&typeof row.id==='string'&&row.id===id&&row.caseId===jobId&&typeof row.title==='string'&&typeof row.status==='string'&&
+  typeof row.version==='number'&&Number.isSafeInteger(row.version)&&row.version>0&&hash(row.contentHash)&&object(row.content);
+}
+function same(r:ReviewReport,meta:Row){return r.id===meta.id&&r.title===meta.title&&r.version===meta.version&&r.status===meta.status&&r.contentHash===meta.contentHash;}
+const cash=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)?'$'+(v/100).toFixed(2):'Not recorded';
+function SnapshotRows({title,items,fields}:{title:string;items:Row[];fields:Record<string,string>}){
+ return <details open style={{minWidth:0}}><summary>{title} ({items.length})</summary>
+  {items.length===0?<p>No records in this saved section.</p>:items.slice(0,200).map((r,i)=><article key={i} style={{...stack,padding:space.sm,borderBottom:'1px solid currentColor'}}>{Object.entries(fields).flatMap(([key,label])=>text(r[key])?[<div key={key}><strong>{label}: </strong>{text(r[key])}</div>]:[])}</article>)}
+  {items.length>200&&<p>First 200 of this saved section shown. This preview cannot support a complete review.</p>}
+ </details>;
+}
+export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:{job:Row;report:Row;canReview:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+ const [snapshot,setSnapshot]=useState<ReviewReport>(),[working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[decision,setDecision]=useState<Decision>('reject'),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[uncertain,setUncertain]=useState(false);
+ const [handoff,setHandoff]=useState(''),[handoffKind,setHandoffKind]=useState<'internal'|'customer'>('internal'),[handoffReady,setHandoffReady]=useState(false);
+ const active=useRef<AbortController>(),current=useRef({canReview,saving,report,job});current.current={canReview,saving,report,job};
+ useEffect(()=>()=>active.current?.abort(),[]);
+ async function read(signal:AbortSignal,owns:()=>boolean){
+  const tenant=getActiveTenantId();if(!tenant||!owns())throw Error('Reopen the current organization and report.');
+  const res=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(String(report.id)),{signal,cache:'no-store',redirect:'error',credentials:'same-origin',headers:{'X-Tenant-Id':tenant}});
+  const value=await res.json();if(signal.aborted||!owns()||getActiveTenantId()!==tenant||!res.ok||!res.headers.get('cache-control')?.includes('no-store')||!validReport(value.report,job.id,report.id))throw Error('The exact private report could not be verified.');
+  return value.report;
+ }
+ function load(){if(active.current||saving)return;const owns=bind(String(job.id));if(!owns())return;const c=new AbortController();active.current=c;setWorking(true);setError('');setMessage('');setSnapshot(undefined);setConfirmed(false);setHandoff('');setHandoffReady(false);setHandoffKind('internal');
+  void (async()=>{try{
+   const r=await read(c.signal,owns);if(!same(r,current.current.report)){if(uncertain){setMessage('Current saved status: '+r.status+' (revision '+r.version+'). No repeat action was sent. Refresh the report list.');return;}throw Error('The saved report changed. Refresh the job before reviewing it.');}
+   if(r.content.schema!=='operatoros.snapproof.report.v2'||!object(r.content.job)||r.content.job.id!==job.id||sectionKeys.some(k=>!Array.isArray(r.content[k])||rows(r.content[k]).length!==(r.content[k] as unknown[]).length))throw Error('This saved report is not a complete supported field snapshot. Use the original review queue.');
+   setSnapshot(r);setMessage(uncertain?'Current saved report checked. Check the original review history before preparing another decision.':'Private saved report snapshot loaded.');
+  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'Private review unavailable.');}
+  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
+ }
+ const complete=!!snapshot&&sectionKeys.every(k=>rows(snapshot.content[k]).length<=200);
+ function record(){
+  if(!snapshot||!complete||!confirmed||!canReview||saving||working||active.current||uncertain||snapshot.status!=='in_review'||(decision==='approve'&&job.proofStatus!=='approved')||(decision==='reject'&&!reason.trim()))return;
+  const original=snapshot,selected=decision,explanation=reason.trim(),owns=bind(String(job.id),true),c=new AbortController();if(!owns())return;active.current=c;setWorking(true);setError('');setMessage('');
+  mutate(async()=>{try{
+   const fresh=await read(c.signal,owns);const now=current.current;
+   if(!now.canReview||!same(fresh,original)||!same(fresh,now.report)||(selected==='approve'&&now.job.proofStatus!=='approved'))throw Error('The reviewed report or approval eligibility changed. No decision was sent.');
+   const expected=selected==='approve'?'approved':'rejected';let receiptConfirmed=false;setUncertain(true);
+   try{const receipt=await moduleShellApi.snapproofos.decideReport(original.id,{expectedVersion:original.version,decision:selected,reason:explanation||undefined});
+    receiptConfirmed=receipt.id===original.id&&receipt.caseId===original.caseId&&receipt.version===original.version+1&&receipt.status===expected&&receipt.contentHash===original.contentHash;
+   }catch{/* Read the original revision outcome; never send another decision automatically. */}
+   if(!owns()||c.signal.aborted)return;
+   const after=await read(c.signal,owns);
+   if(after.version!==original.version+1||after.contentHash!==original.contentHash||after.status!==expected)throw Error('Decision unconfirmed. Read the current saved report and original review history before any separate action.');
+   setSnapshot(after);setConfirmed(false);setMessage(receiptConfirmed?'Exact reviewed report decision confirmed. Nothing was shared.':'Current saved report status confirmed; original submission identity or note is not inferred. Nothing was repeated.');
+  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'The reviewed report decision could not be confirmed.');}
+  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}});
+ }
+ const c=snapshot?.content,j=object(c?.job)?c.job:{},brand=object(c?.branding)?c.branding:{},customer=object(c?.customer)?c.customer:{},totals=object(c?.totals)?c.totals:{};
+ function prepareHandoff(kind:'internal'|'customer'){
+  if(!snapshot||!complete||uncertain||working||saving||(kind==='customer'&&snapshot.status!=='approved'))return;
+  const ref=text(j.reference)||'the selected job';
+  setHandoffKind(kind);setHandoffReady(false);
+  setHandoff(kind==='internal'?[
+   'INTERNAL HANDOFF DRAFT - NOT SENT','Job reference: '+ref,'Saved report: '+snapshot.title,
+   'Revision: '+snapshot.version+' / '+snapshot.status.replaceAll('_',' '),'Stored fingerprint: '+snapshot.contentHash,
+   '', 'Next action: [add the actual assigned task and owner]','Evidence or file to review: [select the exact record separately]',
+   'Due date: [confirm with assignee]','Delivery status: not sent'
+  ].join('\n'):[
+   'Subject: Field report for '+ref,'','Hello,','','The approved field report "'+snapshot.title+'" is available for the referenced job.',
+   'Please review the accompanying report once it has been attached or shared through our approved channel.',
+   '', 'If you have any questions about the report, please contact our team.','','Thank you.'
+  ].join('\n'));
+ }
+ function saveHandoff(){
+  if(!snapshot||!complete||uncertain||working||saving||!handoffReady||!handoff.trim()||active.current)return;
+  const original=snapshot,body=handoff,kind=handoffKind,owns=bind(String(job.id)),controller=new AbortController();
+  if(!owns())return;active.current=controller;setWorking(true);setError('');setMessage('');
+  void(async()=>{try{
+   const fresh=await read(controller.signal,owns);
+   if(!same(fresh,original)||!same(fresh,current.current.report)||(kind==='customer'&&fresh.status!=='approved'))throw Error('The saved report changed. Reload it before preparing delivery.');
+   if(controller.signal.aborted||!owns())return;
+   const blob=new Blob([body],{type:'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+   try{link.href=url;link.download='snapproof-'+original.id+'-r'+original.version+'-'+kind+'-draft.txt';link.click();}
+   finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+   setMessage('Local delivery draft prepared. No message, attachment or report was sent.');setHandoffReady(false);
+  }catch(e){if(!controller.signal.aborted&&owns())setError(e instanceof Error?e.message:'Unable to prepare the exact report delivery draft.');}
+  finally{if(active.current===controller){active.current=undefined;if(!controller.signal.aborted)setWorking(false);}}})();
+ }
+
+ return <section aria-label="Private saved report review" style={{...cardStyle,...stack,padding:space.sm,marginTop:space.sm}}>
+  <strong>Review saved field report</strong><p>Inspect the stored snapshot, not today's editable job. This is a private review aid, not an exported PDF or a customer share.</p>
+  <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={load}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
+  {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+  {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>mutate(async()=>{})}>Refresh current report list</button>}
+  {snapshot&&c&&<>
+   <div style={{...stack,padding:space.md,borderTop:'3px solid #dc2626',background:'var(--panel-bg,#17191d)'}}>
+    <small>PRIVATE FIELD SNAPSHOT / REVISION {snapshot.version}</small><strong>{text(brand.companyName)||'Organization branding not recorded'}</strong>
+    <h4 style={{margin:0}}>{snapshot.title}</h4><p>{text(j.reference)} / {text(j.title)}<br/>{text(customer.name)}<br/>{text(j.description)}</p>
+    <p>Saved {text(c.generatedAt)} / {snapshot.status.replaceAll('_',' ')}<br/><small>Stored fingerprint: <code>{snapshot.contentHash}</code></small></p>
+    <SnapshotRows title="Findings" items={rows(c.findings)} fields={{title:'Finding',issue:'Issue',cause:'Cause',resolution:'Resolution',description:'Description',recommendation:'Recommendation',category:'Category',severity:'Severity',status:'Status'}}/>
+    <SnapshotRows title="Customer-visible notes" items={rows(c.notes)} fields={{body:'Note',createdAt:'Recorded'}}/>
+    <SnapshotRows title="Evidence records (metadata only)" items={rows(c.evidence)} fields={{title:'Evidence',evidenceType:'Type',caption:'Caption',description:'Description',status:'Status',attachmentSha256:'Recorded file fingerprint'}}/>
+    <SnapshotRows title="Parts" items={rows(c.parts)} fields={{name:'Part',partNumber:'Part number',quantity:'Quantity',notes:'Note'}}/>
+    <SnapshotRows title="Labor" items={rows(c.labor)} fields={{description:'Work',hours:'Hours',workDate:'Date'}}/>
+    <div style={stack}><strong>Stored customer totals (USD)</strong><span>Parts {cash(totals.partsPriceCents)} / Labor {cash(totals.laborCents)} / Total {cash(totals.totalCents)}</span><small>Recorded totals only; no new billing action.</small></div>
+   </div>
+   {complete&&!uncertain&&<div style={{...stack,padding:space.md,border:'1px solid currentColor',borderRadius:8}} aria-label="Private delivery draft" role="region">
+    <strong>Prepare the handoff</strong><p>Build an editable local note tied to this exact saved revision. No recipient is selected and no mail, external link, report, or attachment is sent.</p>
+    <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+     <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>prepareHandoff('internal')}>Prepare internal handoff note</button>
+     {snapshot.status==='approved'&&<button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>prepareHandoff('customer')}>Prepare customer cover note</button>}
+    </div>
+    {snapshot.status!=='approved'&&<small>Customer cover note is available only after report approval.</small>}
+    {handoff&&<>
+     <label>{handoffKind==='internal'?'Internal handoff draft':'Customer cover draft'}<textarea rows={11} maxLength={8000} value={handoff} disabled={working||saving} style={{display:'block',width:'100%',boxSizing:'border-box',color:'inherit',background:'transparent',resize:'vertical'}} onChange={e=>{setHandoff(e.target.value);setHandoffReady(false);}}/></label>
+     <label><input type="checkbox" checked={handoffReady} disabled={working||saving} onChange={e=>setHandoffReady(e.target.checked)}/> I checked this draft and will verify any recipient and accompanying file separately.</label>
+     <button type="button" style={buttonStyles.primary} disabled={!handoffReady||!handoff.trim()||working||saving} onClick={saveHandoff}>Download private text draft</button>
+     <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>{setHandoff('');setHandoffReady(false);}}>Discard local draft</button>
+    </>}
+   </div>}
+   {canReview&&snapshot.status==='in_review'&&!uncertain&&<>
+    <label>Internal decision<select value={decision} disabled={saving||working} onChange={e=>{setDecision(e.target.value as Decision);setConfirmed(false);}}><option value="reject">Return for changes</option><option value="approve" disabled={job.proofStatus!=='approved'}>Approve exact report</option></select></label>
+    {job.proofStatus!=='approved'&&<p>Approval requires the existing approved proof case; return for changes is still available.</p>}
+    <label>Review decision note<textarea style={{width:'100%',boxSizing:'border-box',color:'inherit',background:'transparent'}} maxLength={2000} value={reason} disabled={working||saving} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+    <label><input type="checkbox" checked={confirmed} disabled={saving||working||!complete} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact saved report revision and checked the native evidence separately.</label>
+    <button type="button" style={buttonStyles.primary} disabled={working||saving||!complete||!confirmed||(decision==='reject'&&!reason.trim())||(decision==='approve'&&job.proofStatus!=='approved')} onClick={record}>Record exact report review decision</button>
+   </>}
+  </>}
+ </section>;
+}

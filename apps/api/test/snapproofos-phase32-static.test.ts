@@ -118,7 +118,16 @@ test('Phase 32 web surface is mobile capture, reconnect, branded report, and sou
   assert.match(queue, /clientMutationId/);
   assert.match(publicReport, /snapproofos-public-report/);
   assert.match(publicReport, /Download PDF/);
-  // The capture-guide search has real input help, not a fabricated report.
-  const fieldWithoutGuideHint = field.replace('placeholder="Search by job type or capture step"', '');
-  assert.doesNotMatch(`${fieldWithoutGuideHint}\n${publicReport}`, /placeholder|fake report|Math\.random/iu);
+  // These exact field hints guide real operator input; no report content is fabricated.
+  const realInputHints = [
+    'placeholder="Search by job type or capture step"',
+    'placeholder="Actual action already taken, if any."',
+    'placeholder="Actual next step or corrective action recommendation."',
+  ];
+  let fieldWithoutInputHints = field;
+  for (const hint of realInputHints) {
+    assert.equal(field.split(hint).length, 2, `Expected one explicit operator input hint: ${hint}`);
+    fieldWithoutInputHints = fieldWithoutInputHints.replace(hint, '');
+  }
+  assert.doesNotMatch(`${fieldWithoutInputHints}\n${publicReport}`, /placeholder|fake report|Math\.random/iu);
 });

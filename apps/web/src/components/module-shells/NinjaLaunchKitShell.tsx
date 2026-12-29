@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -13,7 +13,8 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { moduleShellApi,getActiveTenantId } from '@/lib/auth';
+import DeployOpsActionDesk from './DeployOpsActionDesk';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { ShellWorkspaceBadge, ShellLaunchButton } from './ShellChrome';
 
@@ -79,6 +80,7 @@ export default function NinjaLaunchKitShell({
   const [templates, setTemplates] = useState<Row[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const requestSequence=useRef(0),taskWriting=useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<Row | null>(null);
@@ -99,37 +101,43 @@ export default function NinjaLaunchKitShell({
 
   const load = useCallback(
     async (preferredId?: string | null) => {
-      setError(null);
+      const sequence=++requestSequence.current,tenant=getActiveTenantId();
+      const current=()=>sequence===requestSequence.current&&tenant===getActiveTenantId();
+      setLoading(true);setError(null);
       try {
         const [root, catalog] = await Promise.all([
           moduleShellApi.launchkit.workspace() as Promise<Workspace>,
           moduleShellApi.launchkit.templates() as Promise<{ templates: Row[] }>,
         ]);
+        if(!current())return;
         setTemplates(catalog.templates ?? []);
         const id = preferredId ?? selectedId ?? root.launches?.[0]?.id ?? null;
         if (id) {
           const detail = (await moduleShellApi.launchkit.detail(id)) as Workspace;
-          setWorkspace(detail);
+          if(!current())return;
+          if(detail.selected?.id!==id)throw Error('Exact launch could not be confirmed.');
+          setWorkspace({...detail,launches:root.launches,summary:root.summary});
           setSelectedId(id);
         } else {
           setWorkspace(root);
           setSelectedId(null);
         }
       } catch (caught) {
-        setError(errorMessage(caught, 'Could not load campaign launch workspaces'));
+        if(current()){setWorkspace(null);setError(errorMessage(caught, 'Could not load campaign launch workspaces'));}
       } finally {
-        setLoading(false);
+        if(current())setLoading(false);
       }
     },
     [selectedId],
   );
 
   useEffect(() => {
-    void load();
+    void load();return ()=>{requestSequence.current++;};
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const readiness = workspace?.readiness;
   const selected = workspace?.selected;
+  useEffect(()=>{setExternalLaunchConfirmed(false);setExternalLaunchEvidence('');setExportResult(null);},[selectedId]);
   const draftingAvailable = workspace?.ai?.name === 'test'
     || (workspace?.ai?.configured === true && workspace.ai.name !== 'disabled');
   const channels = useMemo(
@@ -200,6 +208,23 @@ export default function NinjaLaunchKitShell({
     } finally {
       setBusy(null);
     }
+  }
+
+  async function recordReviewedTask(task:Row,status:string){
+    if(!canWrite||busy||loading||taskWriting.current||!selected||task.launchId!==selected.id||['launched','archived'].includes(selected.status)||!['in_progress','blocked','complete'].includes(status))return false;
+    const tenant=getActiveTenantId(),launchId=selected.id;
+    const exact=workspace?.tasks?.find(r=>r.id===task.id&&r.launchId===launchId&&r.version===task.version&&r.status===task.status);
+    if(!exact||status===exact.status||status==='complete'&&exact.dependsOnTaskId&&!workspace?.tasks?.some(r=>r.id===exact.dependsOnTaskId&&r.launchId===launchId&&r.status==='complete'))return false;
+    taskWriting.current=true;setBusy('task:'+task.id);setError(null);
+    const match=(row:Row|undefined)=>row?.id===task.id&&row?.launchId===launchId&&row?.version===task.version+1&&row?.status===status;
+    try{
+      let verified=false;try{const result=await moduleShellApi.launchkit.updateTask(task.id,{status,expectedVersion:task.version}) as {task:Row};verified=match(result.task);}catch{/* Read exact native task; do not retry write. */}
+      if(tenant!==getActiveTenantId())return false;
+      if(!verified){const detail=await moduleShellApi.launchkit.detail(launchId) as Workspace;verified=detail.selected?.id===launchId&&match(detail.tasks?.find(r=>r.id===task.id));}
+      if(tenant!==getActiveTenantId()||!verified)throw Error('Original task outcome could not be confirmed.');
+      await load(launchId);return tenant===getActiveTenantId();
+    }catch(e){if(tenant===getActiveTenantId())setError(errorMessage(e,'Could not confirm reviewed task outcome'));return false;}
+    finally{taskWriting.current=false;setBusy(null);}
   }
 
   async function advanceArtifact(artifact: Row) {
@@ -544,7 +569,9 @@ export default function NinjaLaunchKitShell({
               <button
                 key={item.id}
                 data-testid={`button-launchkit-open-${item.id}`}
-                onClick={() => void load(item.id)}
+                disabled={!!busy||loading}
+                aria-current={item.id===selectedId?'true':undefined}
+                onClick={() => {setExternalLaunchConfirmed(false);setExternalLaunchEvidence('');void load(item.id);}}
                 style={{
                   ...cardStyle,
                   textAlign: 'left',
@@ -565,7 +592,7 @@ export default function NinjaLaunchKitShell({
         )}
       </section>
 
-      {selected && (
+      {selected && !loading && (
         <>
           <section
             id={sectionId('launchkit-readiness')}
@@ -666,6 +693,7 @@ export default function NinjaLaunchKitShell({
 
           <section id={sectionId('launchkit-plan')} style={{ marginBottom: space.xl }}>
             <h2 style={{ color: '#fff' }}>Launch plan and checklist</h2>
+            <DeployOpsActionDesk key={'workday:'+selected.id} launch={selected} tasks={workspace.tasks??[]} canWrite={canWrite} busy={!!busy||loading} onAction={recordReviewedTask} onLocate={id=>{const target=document.querySelector('[data-testid="button-launchkit-task-'+CSS.escape(id)+'"]');if(target instanceof HTMLElement){target.focus();target.scrollIntoView({block:'center'});}}}/>
             <div
               style={{
                 display: 'grid',

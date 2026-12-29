@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyVisitProposalService} from '../lib/industry/property-vendor-visit-proposals.js';
+import {propertyVisitProposalService,PropertyVisitOverlapError} from '../lib/industry/property-vendor-visit-proposals.js';
 
 const base='/v1/modules/'+slug+'/vendor-visit-proposals';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -24,6 +24,7 @@ function actor(request:FastifyRequest):PropertyActor{
 }
 function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
   if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_VISIT_PROPOSAL_INVALID',error:'Check the work fields.'});
+  if(error instanceof PropertyVisitOverlapError)return reply.code(409).send({code:'HOA_VISIT_WINDOW_OVERLAP',error:'This overlaps another current internal window for the assigned vendor. Choose a different time.'});
   if(error instanceof PropertyCaseError){
     if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
     if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_VISIT_PROPOSAL_CONFLICT',error:'Refresh the source. Pick an unambiguous future local start and end.'});
@@ -49,6 +50,18 @@ export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=
   catch(error){return sendError(reply,request,error);}
  });
  if(ackEnabled){
+  const decline=z.object({proposalHash:hash,revision:z.number().int().positive(),reason:z.string().trim().min(8).max(500),requestId:uuid,internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:jobId/vendor-window/decline',write,async(request,reply)=>{
+   try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=decline.parse(request.body);
+    const result=await service.vendorDecline(actor(request),path.parse(request.params).jobId,input);
+    return reply.code(result.created?201:200).send(result.receipt);
+   }catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/:jobId/vendor-window/decline/recover',write,async(request,reply)=>{
+   try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=decline.parse(request.body);
+    return (await service.vendorDecline(actor(request),path.parse(request.params).jobId,input,true)).receipt;
+   }catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/vendor-window-access',read,async(request,reply)=>{
    try{
     empty.parse(request.query);
@@ -72,6 +85,15 @@ export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=
    }catch(error){return sendError(reply,request,error);}
   });
  }
+ const cancel=z.object({proposalHash:hash,revision:z.number().int().positive(),reason:z.string().trim().min(8).max(500),requestId:uuid,internalOnlyConfirmed:z.literal(true)}).strict();
+ app.put(base+'/:jobId/cancel',write,async(request,reply)=>{
+  try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=cancel.parse(request.body);const result=await service.cancel(actor(request),path.parse(request.params).jobId,input);return reply.code(result.created?201:200).send(result.receipt);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.post(base+'/:jobId/cancel/recover',write,async(request,reply)=>{
+  try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=cancel.parse(request.body);return (await service.cancel(actor(request),path.parse(request.params).jobId,input,true)).receipt;}
+  catch(error){return sendError(reply,request,error);}
+ });
  app.put(base+'/:jobId/proposals/:proposalId',write,async(request,reply)=>{
   try{
    empty.parse(request.query);

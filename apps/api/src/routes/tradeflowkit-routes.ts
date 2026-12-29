@@ -1,3 +1,12 @@
+import {registerTradeFlowKitExecutionHandoff} from './tradeflowkit-execution-handoff.js';
+import {registerTradeFlowKitJobRevenueDesk} from './tradeflowkit-job-revenue-desk.js';
+import {registerTradeFlowKitMyWork} from './tradeflowkit-my-work-routes.js';
+import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
+import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup-outcome-routes.js';
+import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
+import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
+import {registerTradeFlowKitFieldStart} from './tradeflowkit-field-start.js';
+import {registerTradeFlowKitDispatchRoutes} from './tradeflowkit-dispatch-routes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -477,6 +486,15 @@ async function audit(executor: Executor, input: {
 }
 
 export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<void> {
+  registerTradeFlowKitDispatchRoutes(app);
+  registerTradeFlowKitDispatchDay(app);
+  registerTradeFlowKitCloseoutRoutes(app);
+  registerTradeFlowKitFieldStart(app);
+  registerTradeFlowKitQuoteFollowupRoutes(app);
+  registerTradeFlowKitFollowupOutcomeRoutes(app);
+  registerTradeFlowKitMyWork(app);
+  registerTradeFlowKitJobRevenueDesk(app);
+  registerTradeFlowKitExecutionHandoff(app);
   app.get('/v1/modules/tradeflowkit/operations', { preHandler: [...readGuards] }, async (request, reply) => {
     let query;
     try { query = pageQuery(request.query); } catch (error) { if (inputFailure(reply, error)) return; throw error; }
@@ -1644,6 +1662,8 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
     catch (error) { if (inputFailure(reply, error)) return; throw error; }
     const tenant = tenantId(request);
     const actor = userId(request);
+    const [sourceTask]=await db.select({sourceId:tradeflowkitTasks.sourceId}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,tenant),eq(tradeflowkitTasks.id,id),isNull(tradeflowkitTasks.deletedAt))).limit(1);
+    if(String(sourceTask?.sourceId??"").startsWith("tfk_quote_followup_v1:"))return reply.code(409).send({error:"Use the original reviewed quote follow-up workflow. Source-bound follow-up tasks cannot be archived here.",code:"QUOTE_FOLLOWUP_REVIEW_REQUIRED"});
     const [archived] = await db.transaction(async tx => {
       const rows = await tx.update(tradeflowkitTasks).set({
         deletedAt: new Date(),
@@ -1653,6 +1673,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
         eq(tradeflowkitTasks.tenantId, tenant),
         eq(tradeflowkitTasks.id, id),
         eq(tradeflowkitTasks.version, expectedVersion),
+        sql`coalesce(left(${tradeflowkitTasks.sourceId},length('tfk_quote_followup_v1:'))<>'tfk_quote_followup_v1:',true)`,
         isNull(tradeflowkitTasks.deletedAt),
       )).returning();
       if (!rows[0]) return [];
@@ -1961,6 +1982,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
     } catch (error) { if (inputFailure(reply, error)) return; throw error; }
     const [current] = await db.select().from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.id, id), eq(tradeflowkitTasks.tenantId, tenant), isNull(tradeflowkitTasks.deletedAt))).limit(1);
     if (!current) return reply.code(404).send({ error: 'Task not found', code: 'TASK_NOT_FOUND' });
+    if(String(current.sourceId??"").startsWith("tfk_quote_followup_v1:"))return reply.code(409).send({error:"Use the original reviewed quote follow-up workflow. Source-bound follow-up tasks cannot be edited here.",code:"QUOTE_FOLLOWUP_REVIEW_REQUIRED"});
     if (body.workflowStageId) {
       const [stage] = await db.select({ id: tradeflowkitWorkflowStages.id }).from(tradeflowkitWorkflowStages).innerJoin(
         tradeflowkitWorkflows,
@@ -1997,7 +2019,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
         ...patch,
         ...(body.status === 'completed' ? { completedAt: new Date() } : body.status ? { completedAt: null } : {}),
         version: sql`${tradeflowkitTasks.version} + 1`, updatedAt: new Date(),
-      }).where(and(eq(tradeflowkitTasks.id, id), eq(tradeflowkitTasks.tenantId, tenant), eq(tradeflowkitTasks.version, body.expectedVersion), isNull(tradeflowkitTasks.deletedAt))).returning();
+      }).where(and(eq(tradeflowkitTasks.id, id), eq(tradeflowkitTasks.tenantId, tenant), eq(tradeflowkitTasks.version, body.expectedVersion), sql`coalesce(left(${tradeflowkitTasks.sourceId},length('tfk_quote_followup_v1:'))<>'tfk_quote_followup_v1:',true)`, isNull(tradeflowkitTasks.deletedAt))).returning();
       if (!rows[0]) return [];
       await audit(tx, { tenantId: tenant, userId: userId(request), action: body.status === 'completed' ? 'completed' : 'updated', entityType: 'task', entityId: id, metadata: { jobId: current.jobId } });
       return rows;

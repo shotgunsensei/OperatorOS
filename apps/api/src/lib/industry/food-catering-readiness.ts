@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
+import {isCateringQuoteWithdrawn,authorizeFoodCatering,FoodCateringError} from './food-catering.js';
 import {cateringApproval} from './food-catering-shape.js';
 
 import type {CateringReadiness,CateringPrepBatch} from './food-catering-readiness-shape.js';
@@ -17,6 +17,9 @@ const columns=sql`state,shortfall,revision,quote_id AS "quoteId",inquiry_id AS "
 const iso=(value:string|Date)=>new Date(value).toISOString();
 const wire=(row:Stored)=>({state:row.state,shortfall:row.shortfall,revision:row.revision,reviewedAt:iso(row.reviewedAt)});
 const target=(s:Scope)=>sql`tenant_id=${s.tenant} AND inquiry_id=${s.inquiry}::uuid AND quote_id=${s.quote}::uuid`;
+async function closedPrep(tx:Tx,s:Scope){return (await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops'
+ AND item_type='private_food_catering_internal_closeout_v1' AND status='recorded' AND version=1 AND deleted_at IS NULL AND data->>'inquiryId'=${s.inquiry} AND data->>'quoteId'=${s.quote}`)).rows.length>0;}
+async function refuseClosedPrep(tx:Tx,s:Scope){if(await closedPrep(tx,s))throw refuse('CATERING_PREP_VERSION');}
 export async function findBrief(tx:Tx,s:Scope,write:boolean){
   try{await authorizeFoodCatering(tx,s);}
   catch(e){if(e instanceof FoodCateringError)throw refuse('CATERING_PREP_UNAVAILABLE');throw e;}
@@ -26,7 +29,7 @@ export async function findBrief(tx:Tx,s:Scope,write:boolean){
     WHERE q.tenant_id=${s.tenant} AND q.inquiry_id=${s.inquiry}::uuid AND q.command_id=${s.quote}::uuid
     ${write?sql`FOR UPDATE OF q`:sql``}
   `)).rows[0];
-  if(!row)throw refuse('CATERING_PREP_UNAVAILABLE');
+  if(!row||await isCateringQuoteWithdrawn(tx,s.tenant,s.quote))throw refuse('CATERING_PREP_UNAVAILABLE');
   const approval=cateringApproval.parse({requestId:row.commandId,prepDueAt:iso(row.dueAt),lines:row.lines,managerApproved:true});
   const matchCode=createHash('sha256').update('operatoros:approved-catering-prep-match:v1:').update(row.commandId).digest('hex').slice(0,12);
   return {serviceAt:iso(row.serviceAt),dueAt:approval.prepDueAt,headcount:row.headcount,matchCode,
@@ -38,7 +41,7 @@ export async function readCateringReadiness(s:Scope){
     const rows=await tx.execute<Stored>(sql`SELECT DISTINCT ON(line_no) ${columns}
       FROM food_catering_prep_reviews WHERE ${target(s)} ORDER BY line_no,revision DESC`);
     const reviewed=new Map(rows.rows.map(row=>[row.lineNo,wire(row)]));
-    return {...brief,lines:brief.lines.map(line=>({...line,review:reviewed.get(line.lineNo)??null}))};
+    return {...brief,lines:brief.lines.map(line=>({...line,review:reviewed.get(line.lineNo)??null})),...(await closedPrep(tx,s)?{internalCloseout:true as const}:{})};
   });
 }
 export async function recordCateringReadiness(s:Scope,lineNo:number,commandId:string,input:CateringReadiness){
@@ -55,6 +58,7 @@ export async function recordCateringReadiness(s:Scope,lineNo:number,commandId:st
         existing.revision!==input.revision+1||existing.state!==input.state||existing.shortfall!==shortfall)throw refuse('CATERING_PREP_REPLAY');
       return {created:false,value:wire(existing)};
     }
+    await refuseClosedPrep(tx,s);
     const current=(await tx.execute<{revision:number}>(sql`SELECT revision FROM food_catering_prep_reviews
       WHERE ${target(s)} AND line_no=${lineNo} ORDER BY revision DESC LIMIT 1`)).rows[0];
     if((current?.revision??0)!==input.revision)throw refuse('CATERING_PREP_VERSION');
@@ -101,6 +105,7 @@ export async function recordCateringPrepBatch(s:Scope,batchId:string,input:Cater
     };
     const result=(rows:BatchStored[],created:boolean)=>({created,value:{inquiryId:s.inquiry,quoteId:s.quote,batchId,lines:exact(rows)}});
     if(existing.rows.length)return result(existing.rows,false);
+    await refuseClosedPrep(tx,s);
     const current=await tx.execute<{lineNo:number;revision:number}>(sql`SELECT DISTINCT ON(line_no) line_no AS "lineNo",revision
       FROM food_catering_prep_reviews WHERE ${target(s)} ORDER BY line_no,revision DESC`);
     if(commands.some(c=>(current.rows.find(row=>row.lineNo===c.lineNo)?.revision??0)!==c.revision))throw refuse('CATERING_PREP_VERSION');

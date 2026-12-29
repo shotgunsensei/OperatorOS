@@ -1,0 +1,340 @@
+'use client';
+
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {cardStyle,semantic} from '@/lib/design-tokens';
+import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './CallCommandRoutingControls';
+import {TicketRouteEditor} from './CallCommandTicketRouting';
+import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
+type Row=Record<string,any>;
+type Stage='assignment'|'receptionist'|'destination'|'security'|'answering'|'evidence';
+const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,borderRadius:8,padding:10,textAlign:'left' as const,whiteSpace:'normal' as const,cursor:'pointer'};
+const field={width:'100%',minHeight:44,boxSizing:'border-box' as const,border:'1px solid #39716d',background:semantic.bg,color:semantic.text,padding:9,borderRadius:8};
+
+/** Existing-number setup never provisions, activates, verifies against a provider, or sends a ticket.
+ * Directly reuse the existing guarded saved assignment and published-revision ticket editors. */
+export default function CallCommandExistingLine({lines,profiles,flows,numbers,canAdmin,disabled,runtimeConfigured,isSavedReady,onSave,hrefFor,onRefresh}:{
+  lines:Row[];profiles:Row[];flows:Row[];numbers:Row[];canAdmin:boolean;disabled:boolean;runtimeConfigured:boolean;
+  isSavedReady:(number:Row)=>boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;hrefFor:(path:string)=>string;onRefresh?:()=>Promise<unknown>;
+}){
+  const tenant=getActiveTenantId()??'',eligible=lines.filter(assignableLine);
+  const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null);
+  useEffect(()=>{setSelection('');setStage(null);},[tenant]);
+  const line=eligible.find(l=>String(l.id)===selection)??(!selection&&eligible.length===1?eligible[0]:undefined);
+  const profile=line&&profiles.find(p=>p.id===line.profileId&&p.status==='active');
+  const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
+  const number=line&&numbers.find(n=>n.id===line.id&&n.profileId===line.profileId&&n.activeFlowId===line.activeFlowId);
+  const savedReady=!!number&&isSavedReady(number),current=!!tenant&&!disabled&&getActiveTenantId()===tenant;
+  const sharedProfileLines=profile?eligible.filter(l=>l.profileId===profile.id):[];
+  const sharedWorkflowLines=flow?eligible.filter(l=>l.activeFlowId===flow.id):[];
+  const canEdit=current&&canAdmin;
+  if(!eligible.length)return null;
+  return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+    <h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2>
+    <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app and optional caller identity codes, then review actual inbound evidence. No additional number is needed.</p>
+    <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);}}>
+      <option value="">Choose a saved business number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select></label>
+    {!line?<p>Select a number before editing or reviewing its current settings.</p>:<>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default receptionist</strong><div>{profile?.name??'No available assigned receptionist'}</div></div>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Saved connection checks</strong><div>{!current?'Refresh required':savedReady?'Saved number, routing and billing checks passed':'Saved number, routing or billing checks need attention'}</div><small>{runtimeConfigured?'Realtime configuration present':'Realtime configuration not confirmed'}. Not a live call result.</small></div>
+      </div>
+      <div style={{border:'1px solid #39716d',borderRadius:10,padding:12,display:'grid',gap:8}}>
+        <strong>Next step for {lineLabel(line)}</strong>
+        {!profile||!flow?<><span>Assign the receptionist and published workflow before choosing how calls are handled.</span><button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('assignment')}>Start with missing answering defaults</button></>:<>
+          <span>Both answering defaults are assigned. Review how this number answers, then choose where reviewed requests go.</span>
+          <button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('answering')}>Review this number's answering policy</button>
+          {sharedProfileLines.length>1&&<small>The receptionist is shared with {sharedProfileLines.length-1} other saved business {sharedProfileLines.length===2?'number':'numbers'}. Review affected numbers before editing.</small>}
+          {sharedWorkflowLines.length>1&&<small>The ticket preference is shared with {sharedWorkflowLines.length-1} other saved business {sharedWorkflowLines.length===2?'number':'numbers'} using the same workflow.</small>}
+        </>}
+        <small>Saved routing is not proof of a successful call, live activation, or external ticket delivery.</small>
+      </div>
+      <div role="group" aria-label="Saved number setup sections" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
+        {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
+          {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
+          {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow},
+          {id:'destination',label:'2. Choose the ticket destination',ready:!!flow},
+          {id:'security',label:'Optional: configure caller identity codes',ready:!!flow},
+          {id:'evidence',label:'3. Review actual calls and readiness',ready:true}] as const).map(item=><button type="button" key={item.id}
+          style={{...button,...(stage===item.id?{background:'#126a58'}:{})}} aria-pressed={stage===item.id}
+          disabled={!current||!canAdmin||item.id!=='assignment'&&!item.ready} onClick={()=>setStage(item.id)}>{item.label}</button>)}
+      </div>
+      {!canAdmin&&<p>An organization administrator must change these assignments and review exact line evidence.</p>}
+      {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId} style={{display:'grid',gap:8}}>
+        <p style={{margin:0}}>Changing the assigned workflow can require reviewing its existing Security Confirmation policy again before callers can reach the receptionist. After saving, review caller identity codes for this exact number; a prior enabled policy is never silently skipped.</p>
+        <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin} busy={disabled} onSave={onSave}/>
+        {(!line.profileId||!line.activeFlowId)&&<StarterDefaults key={tenant+':'+line.id+':'+line.version+':starter'} tenant={tenant} line={line} disabled={disabled} onRefresh={onRefresh}/>}
+
+        {!profiles.some(p=>p.status==='active')&&<a href={hrefFor('/agents')}>Create a receptionist first</a>}
+        {!flows.some(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0)&&<a href={hrefFor('/workflows')}>Create and publish a workflow first</a>}
+      </div>}
+      {stage==='receptionist'&&canAdmin&&profile&&current&&<ReceptionistBehavior key={tenant+':'+line.id+':'+line.version+':'+profile.id} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='receptionist'&&canAdmin&&profile&&current&&eligible.filter(l=>l.profileId===profile.id).length>1&&<DedicatedReceptionist key={tenant+':'+line.id+':'+line.version+':dedicated'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='receptionist'&&canAdmin&&profile&&current&&<PublicFaqEditor key={tenant+':'+line.id+':'+line.version+':'+profile.id+':faq'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='answering'&&canAdmin&&profile&&flow&&current&&<LineAnsweringPolicy key={tenant+':'+line.id+':'+line.version+':'+profile.id+':'+flow.activeVersion}
+        tenant={tenant} line={line} profileId={String(profile.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+        disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
+      {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
+        <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
+        {sharedWorkflowLines.length>1&&<div style={{...cardStyle,padding:10}}>
+          <strong>Review all affected saved business numbers</strong>
+          <ul aria-label="Numbers sharing this workflow" style={{marginBlock:6,paddingInlineStart:20}}>{sharedWorkflowLines.map(l=><li key={l.id}>{lineLabel(l)}{l.id===line.id?' (selected number)':''}</li>)}</ul>
+        </div>}
+        {sharedWorkflowLines.length>1&&<DedicatedWorkflow key={tenant+':'+line.id+':'+line.version+':workflow-split'} tenant={tenant} line={line} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled} onRefresh={onRefresh}/>}
+        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+          onContinue={()=>setStage('evidence')}/>
+      </div>}
+      {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}
+      {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
+        <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
+        <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
+      </div>}
+      {stage==='evidence'&&canAdmin&&current&&<div style={{display:'grid',gap:8}}>
+        <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor}/>
+        {!savedReady&&<a href={hrefFor('/numbers')}>Review the saved number's connection checks</a>}
+        {!runtimeConfigured&&<a href={hrefFor('/health')}>Review deployment and Realtime readiness</a>}
+        <a href={hrefFor('/calls')}>Open actual call history</a>
+      </div>}
+    </>}
+  </section>;
+}
+
+type StarterView={lineId:string;lineName:string;lineVersion:number;profile:{id:string;name:string;version:number}|null;workflow:{id:string;name:string;version:number}|null;liveBehavior:string;afterHoursBehavior:string;status:string;lifecycleState:string;recordingEnabled:boolean;recordingConsentRequired:boolean;digest:string};
+type StarterCommand={digest:string;requestId:string;businessName:string;greeting:string;confirmed:true};
+function StarterDefaults({tenant,line,disabled,onRefresh}:{tenant:string;line:Row;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<StarterView|null>(null),[business,setBusiness]=useState(''),[greeting,setGreeting]=useState('Thank you for calling. How may I help you today?'),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<StarterCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/starter';
+ async function act(command?:StarterCommand){if(active.current||disabled||getActiveTenantId()!==tenant)return;
+  const controller=new AbortController();active.current=controller;setBusy(true);setNote('');
+  try{const response=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const data=await response.json();if(controller.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(response.status)){setPending(null);setView(null);setConfirmed(false);}throw Error(data.error??'Exact saved starter unavailable.');}
+   const v=data as StarterView;
+   if(v.lineId!==line.id||v.lineVersion!==Number(line.version)+(command?1:0)||!/^[0-9a-f]{64}$/.test(v.digest)||
+     command&&(!view||!v.profile?.id||!v.workflow?.id||view.profile&&v.profile.id!==view.profile.id||view.workflow&&v.workflow.id!==view.workflow.id||
+       v.status!==view.status||v.lifecycleState!==view.lifecycleState||v.liveBehavior!==view.liveBehavior||v.afterHoursBehavior!==view.afterHoursBehavior||v.recordingEnabled!==view.recordingEnabled||v.recordingConsentRequired!==view.recordingConsentRequired)||
+     !command&&((v.profile?.id??null)!==(line.profileId??null)||(v.workflow?.id??null)!==(line.activeFlowId??null)))throw Error('Exact saved assignment unconfirmed. Reload current defaults.');
+   setView(v);setPending(null);setConfirmed(false);if(command){setNote('Saved missing defaults on this number. No number activation or provider change. Review the ticket destination next.');await onRefresh?.();}
+  }catch(e){if(!controller.signal.aborted)setNote(e instanceof Error?e.message:'Starter save unconfirmed.');}
+  finally{if(active.current===controller)active.current=null;if(!controller.signal.aborted)setBusy(false);}
+ }
+ return <section aria-label="Set up missing defaults on this saved number" style={{display:'grid',gap:8,minWidth:0,border:'1px solid #39716d',borderRadius:8,padding:10}}>
+ <strong>Start with a simple business receptionist</strong><p style={{margin:0}}>Create only the missing assigned receptionist or published internal follow-up workflow. Existing assigned settings, call history, recording choices and provider configuration are retained.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review missing saved defaults</button>
+ {view&&!pending&&(!view.profile||!view.workflow)&&<><p>Receptionist: {view.profile?view.profile.name+' (keep)':'Create for this number'}. Workflow: {view.workflow?view.workflow.name+' (keep)':'Create basic internal follow-up'}. No external ticket route is assumed.</p>
+ {!view.profile&&<><label>Your public business name<input style={field} maxLength={120} value={business} disabled={busy||disabled} onChange={e=>{setBusiness(e.target.value);setConfirmed(false);}}/></label>
+ <label>Greeting for this new receptionist<input style={field} maxLength={1000} value={greeting} disabled={busy||disabled} onChange={e=>{setGreeting(e.target.value);setConfirmed(false);}}/></label></>}
+ <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact number and want to create and assign only these missing defaults.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!view.profile&&(!business.trim()||!greeting.trim())} onClick={()=>{const c={digest:view.digest,requestId:crypto.randomUUID(),businessName:view.profile?'':business.trim(),greeting:view.profile?'':greeting.trim(),confirmed:true as const};setPending(c);void act(c);}}>Create and assign missing defaults</button></>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact starter configuration</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</section>;
+}
+
+type DedicatedView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;workflowId:string;workflowVersion:number;affectedLines:{id:string;name:string;version:number}[];faqCount:number;reasons:string[];eligible:boolean;digest:string};
+type DedicatedCommand={name:string;requestId:string;digest:string;confirmed:true};
+function DedicatedReceptionist({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<DedicatedView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<DedicatedCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const running=useRef<AbortController|null>(null);useEffect(()=>()=>running.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/dedicated-receptionist';
+ async function act(command?:DedicatedCommand){if(disabled||running.current||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();running.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setView(null);setPending(null);setConfirmed(false);}throw Error(v.error??'Exact shared receptionist review unavailable.');}
+   if(command){if(!view||v.lineId!==line.id||v.lineVersion!==line.version+1||!v.profile?.id||v.profile.id===profileId||v.profile.name!==command.name||v.workflow?.id!==view.workflowId||v.workflow.version!==view.workflowVersion)throw Error('Exact separate assignment unconfirmed. Refresh the saved line.');
+     setPending(null);setView(null);setConfirmed(false);setNote('Separate receptionist assigned only to this number. The original receptionist and other numbers are unchanged.');await onRefresh?.();
+   }else{if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==profileId||!Array.isArray(v.affectedLines)||v.affectedLines.length<1||!Array.isArray(v.reasons)||!Number.isSafeInteger(v.faqCount)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact shared receptionist review unavailable.');
+     setView(v);setName((String(line.name??'Business number')+' receptionist').slice(0,120));setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Exact assignment unconfirmed.');}finally{if(running.current===c)running.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Give this number its own receptionist</summary><p>Keep the current behavior and reviewed public FAQs, but separate future edits for this number. The workflow, caller verification, recording and other numbers remain unchanged. Advanced prompts and non-reviewed knowledge need separate review.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review shared receptionist split</button>
+ {view&&<section aria-label="Review separate receptionist"><strong>{view.profileName}</strong><p>{view.faqCount} enabled reviewed FAQ records. Current shared numbers:</p><ul>{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (will change)':' (keeps original)'}</li>)}</ul>
+ {view.reasons.map(r=><p key={r}>{r}</p>)}
+ {view.eligible&&!pending&&<><label>Separate receptionist name<input style={field} maxLength={120} value={name} disabled={busy||disabled} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label>
+ <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the current shared receptionist and want a separate copy for only this number.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const c={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(c);void act(c);}}>Create separate assigned receptionist</button></>}</section>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact separate assignment</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</details>;
+}
+
+type WorkflowSplitView={lineId:string;lineVersion:number;profileId:string;workflowId:string;workflowVersion:number;workflowName:string;previousDestination:string;affectedLines:{id:string;name:string;version:number}[];reasons:string[];eligible:boolean;digest:string};
+function DedicatedWorkflow({tenant,line,flowId,flowVersion,disabled,onRefresh}:{tenant:string;line:Row;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<WorkflowSplitView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<DedicatedCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const running=useRef<AbortController|null>(null);useEffect(()=>()=>running.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/dedicated-workflow';
+ async function act(command?:DedicatedCommand){if(disabled||running.current||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();running.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setView(null);setPending(null);setConfirmed(false);}throw Error(v.error??'Exact shared workflow unavailable.');}
+   if(command){if(!view||v.lineId!==line.id||v.lineVersion!==line.version+1||!v.workflow?.id||v.workflow.id===flowId||v.workflow.name!==command.name||v.workflow.version!==1||v.profile?.id!==view.profileId)throw Error('Exact separate workflow unconfirmed. Refresh the saved number.');
+     setPending(null);setView(null);setConfirmed(false);setNote('Separate basic workflow assigned. The original ticket destination is unchanged. Choose a new preference for this number after refreshing.');await onRefresh?.();
+   }else{if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==line.profileId||v.workflowId!==flowId||v.workflowVersion!==flowVersion||!Array.isArray(v.affectedLines)||!Array.isArray(v.reasons)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact shared workflow review unavailable.');
+     setView(v);setName((String(line.name??'Business number')+' follow-up').slice(0,120));setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Exact workflow assignment unconfirmed.');}finally{if(running.current===c)running.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Give this number its own basic ticket workflow</summary><div style={{display:'grid',gap:8}}>
+ <p>Separate a basic internal follow-up workflow without copying its ticket destination. Other numbers keep the original. The new workflow requires its own reviewed destination. Existing caller confirmation or custom workflow behavior blocks this shortcut.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review shared workflow separation</button>
+ {view&&<section aria-label="Review separate basic workflow"><strong>{view.workflowName} - revision {view.workflowVersion}</strong><p>Previous preference: {view.previousDestination}. No destination will be copied.</p><ul>{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (will change)':' (keeps original)'}</li>)}</ul>{view.reasons.map(reason=><p key={reason}>{reason}</p>)}
+ {view.eligible&&!pending&&<><label>Separate workflow name<input style={field} maxLength={120} value={name} disabled={busy||disabled} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact number and want a separate basic follow-up workflow with no inherited ticket preference.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const command={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void act(command);}}>Create separate assigned workflow</button></>}</section>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact workflow separation</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain workflow save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</div></details>;
+}
+
+const voices=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
+const fallbacks=[['voicemail','Take voicemail'],['transfer','Transfer to configured route'],['callback','Request a callback'],['end_call','End politely']] as const;
+type Behavior={greeting:string;voiceId:string;fallbackBehavior:string;afterHoursInstructions:string;voicemailGreeting:string};
+type BusinessContext={businessName:string;department:string;purpose:string;description:string};
+const contextKeys=['businessName','department','purpose','description'] as const;
+const contextLimits={businessName:160,department:120,purpose:1500,description:2000};
+type BehaviorView=Behavior&{businessContext:BusinessContext;lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;digest:string;affectedLines:{id:string;version:number;name:string}[]};
+const behaviorKeys=['greeting','voiceId','fallbackBehavior','afterHoursInstructions','voicemailGreeting'] as const;
+const draft=(view:BehaviorView):Behavior=>({greeting:view.greeting,voiceId:view.voiceId,fallbackBehavior:view.fallbackBehavior,afterHoursInstructions:view.afterHoursInstructions,voicemailGreeting:view.voicemailGreeting});
+function ReceptionistBehavior({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<BehaviorView|null>(null),[edit,setEdit]=useState<Behavior|null>(null),[context,setContext]=useState<BusinessContext|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const work=useRef<AbortController|null>(null);useEffect(()=>()=>work.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/receptionist';
+ const contextChanged=!!view&&!!context&&contextKeys.some(k=>context[k]!==view.businessContext[k]);
+ const contextFits=!!context&&contextKeys.every(k=>context[k].trim().length<=contextLimits[k]);
+ function valid(v:BehaviorView){return !!v&&v.lineId===line.id&&v.lineVersion===line.version&&v.profileId===profileId&&Number.isSafeInteger(v.profileVersion)&&/^[a-f0-9]{64}$/.test(v.digest)&&typeof v.profileName==='string'&&behaviorKeys.every(k=>typeof v[k]==='string')&&!!v.businessContext&&contextKeys.every(k=>typeof v.businessContext[k]==='string')&&voices.includes(v.voiceId)&&fallbacks.some(f=>f[0]===v.fallbackBehavior)&&Array.isArray(v.affectedLines)&&v.affectedLines.some(l=>l.id===line.id&&l.version===line.version)&&v.affectedLines.every(l=>typeof l.id==='string'&&Number.isSafeInteger(l.version)&&typeof l.name==='string');}
+ async function action(save=false){if(disabled||work.current||getActiveTenantId()!==tenant||save&&(!view||!edit||!confirmed||contextChanged&&!contextFits))return;const c=new AbortController();work.current=c;setBusy(true);setNote('');const prior=view,change=edit&&Object.fromEntries(behaviorKeys.map(k=>[k,edit[k].trim()])) as Behavior|null;
+   const businessContext=contextChanged&&context?Object.fromEntries(contextKeys.map(k=>[k,context[k].trim()])) as BusinessContext:undefined;
+   try{const r=await fetch(path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},...(save?{body:JSON.stringify({...change,...(businessContext?{businessContext}:{}),digest:prior!.digest,confirmed:true})}:{})});
+     if(c.signal.aborted||getActiveTenantId()!==tenant)return;const v=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Could not verify the saved receptionist.');
+     if(!valid(v)||save&&(!prior||v.profileVersion!==prior.profileVersion+1||behaviorKeys.some(k=>v[k]!==change?.[k])||contextKeys.some(k=>v.businessContext[k]!== (businessContext??prior.businessContext)[k])))throw Error('Exact saved receptionist could not be verified. Reload before another change.');
+     setView(v);setEdit(draft(v));setContext(v.businessContext);setConfirmed(false);if(save){setNote('Saved receptionist behavior. No call or provider action was performed.');await onRefresh?.();}
+   }catch(e){if(!c.signal.aborted){setView(null);setEdit(null);setContext(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Receptionist change unconfirmed.');}}finally{if(work.current===c)work.current=null;if(!c.signal.aborted)setBusy(false);}}
+ const change=(key:keyof Behavior,value:string)=>{if(edit){setEdit({...edit,[key]:value});setConfirmed(false);}};
+ return <section aria-label="Current receptionist behavior" style={{display:'grid',gap:8,minWidth:0}}><strong>Current assigned receptionist settings</strong><p style={{margin:0}}>Tell the actual assigned receptionist who your business is, what calls it should handle, and how it should answer. Shared receptionists affect all listed numbers. This does not activate calling or change recording policy.</p><button type="button" style={button} disabled={busy||disabled} onClick={()=>void action()}>Load current receptionist behavior</button>
+ {view&&edit&&<><strong>{view.profileName} - revision {view.profileVersion}</strong><ul style={{margin:0,paddingInlineStart:20}} aria-label="Affected saved business lines">{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (selected number)':''}</li>)}</ul>{context&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Public business and call purpose</legend>
+ <p style={{margin:0}}>Use only public details. Do not include caller records, credentials, patient or private account information. This context guides future AI calls; it does not grant tools or override routing, identity checks or policy.</p>
+ {contextKeys.map(k=><label key={k}>{({businessName:'Business name',department:'Department or team',purpose:'What should the receptionist help callers with?',description:'Public business description and services'})[k]}{k==='businessName'||k==='department'?<input style={field} maxLength={contextLimits[k]} value={context[k]} disabled={busy||disabled} onChange={e=>{setContext({...context,[k]:e.target.value});setConfirmed(false);}}/>:<textarea style={field} maxLength={contextLimits[k]} value={context[k]} disabled={busy||disabled} onChange={e=>{setContext({...context,[k]:e.target.value});setConfirmed(false);}}/>}</label>)}
+ {!contextFits&&<p role="status">Existing text exceeds the live context limit. Shorten it to edit business context; unchanged business context is preserved when saving other settings.</p>}</fieldset>}<label>Greeting callers hear<textarea style={field} maxLength={1000} value={edit.greeting} disabled={busy||disabled} onChange={e=>change('greeting',e.target.value)}/></label>
+ <label>Receptionist voice<select style={field} value={edit.voiceId} disabled={busy||disabled} onChange={e=>change('voiceId',e.target.value)}>{voices.map(v=><option key={v} value={v}>{v}</option>)}</select></label><label>Fallback when assistance is unavailable<select style={field} value={edit.fallbackBehavior} disabled={busy||disabled} onChange={e=>change('fallbackBehavior',e.target.value)}>{fallbacks.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+ <label>After-hours instructions<textarea style={field} maxLength={4000} value={edit.afterHoursInstructions} disabled={busy||disabled} onChange={e=>change('afterHoursInstructions',e.target.value)}/></label><label>Voicemail greeting<textarea style={field} maxLength={2000} value={edit.voicemailGreeting} disabled={busy||disabled} onChange={e=>change('voicemailGreeting',e.target.value)}/></label>
+ <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the settings and all {view.affectedLines.length} affected saved business lines.</label><button type="button" style={button} disabled={busy||disabled||!confirmed||!edit.greeting.trim()||contextChanged&&!contextFits||(!contextChanged&&JSON.stringify(edit)===JSON.stringify(draft(view)))} onClick={()=>void action(true)}>Save current receptionist behavior</button></>}{note&&<p role="status">{note}</p>}</section>;
+}
+
+
+type PublicFaq={id:string;version:number;question:string;answer:string;enabled:boolean;priority:number};
+type PublicFaqView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;affectedLines:{id:string;name:string;version:number}[];faqs:PublicFaq[];knowledgeCount:number;enabledKnowledgeCount:number;digest:string};
+function PublicFaqEditor({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<PublicFaqView|null>(null),[question,setQuestion]=useState(''),[answer,setAnswer]=useState(''),[retire,setRetire]=useState<PublicFaq|null>(null),[replace,setReplace]=useState<PublicFaq|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const request=useRef<AbortController|null>(null);useEffect(()=>()=>request.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/public-faq';
+ const valid=(v:PublicFaqView)=>v&&v.lineId===line.id&&v.lineVersion===line.version&&v.profileId===profileId&&Number.isSafeInteger(v.profileVersion)&&/^[a-f0-9]{64}$/.test(v.digest)&&Array.isArray(v.affectedLines)&&v.affectedLines.some(r=>r.id===line.id&&r.version===line.version)&&Array.isArray(v.faqs)&&v.faqs.length<=100&&v.faqs.every(r=>typeof r.id==='string'&&Number.isSafeInteger(r.version)&&typeof r.question==='string'&&typeof r.answer==='string'&&typeof r.enabled==='boolean');
+ async function act(mode:'load'|'create'|'disable'|'replace'){
+  if(request.current||disabled||getActiveTenantId()!==tenant||mode!=='load'&&(!view||!confirmed||mode==='disable'&&!retire||mode==='replace'&&!replace))return;
+  const c=new AbortController();request.current=c;setBusy(true);setNote('');const prior=view;
+  try{
+   const body=mode==='load'?undefined:mode==='create'||mode==='replace'?{digest:prior!.digest,action:mode,question:question.trim(),answer:answer.trim(),confirmed:true,...(replace?{faqId:replace.id,faqVersion:replace.version}:{})}:{digest:prior!.digest,action:mode,faqId:retire!.id,faqVersion:retire!.version,confirmed:true};
+   const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   const result=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(result.error??'Exact receptionist FAQ unavailable.');
+   const v:PublicFaqView=body?result.view:result;
+   if(!valid(v)||body&&(v.profileVersion!==prior!.profileVersion+1||!v.faqs.some(f=>f.id===result.faqId&&(mode==='create'||mode==='replace'?f.enabled&&f.question===question.trim()&&f.answer===answer.trim():!f.enabled&&f.id===retire!.id&&f.version===retire!.version+1)))||mode==='replace'&&(!replace||result.previousId!==replace.id||!v.faqs.some(f=>f.id===replace.id&&!f.enabled&&f.version===replace.version+1)))throw Error('Exact saved FAQ could not be confirmed. Reload before acting.');
+   setView(v);setRetire(null);setReplace(null);setConfirmed(false);setQuestion('');setAnswer('');
+   if(body){setNote(mode==='create'?'Saved public FAQ reference. Live AI answer is not verified.':mode==='replace'?'Replaced public FAQ; prior answer retained disabled.':'FAQ disabled; original record retained.');await onRefresh?.();}
+  }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setRetire(null);setReplace(null);setNote(e instanceof Error?e.message:'FAQ change unconfirmed. Reload before trying again.');}}
+  finally{if(request.current===c)request.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Public business questions and answers</summary><section aria-label="Assigned receptionist public FAQs" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  <p>Give the selected receptionist short, public facts such as services, parking or booking policy. Never enter customer, patient, credential or private account information. The saved reference may be used by future AI calls; an answer is not guaranteed.</p>
+  <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act('load')}>Load shared receptionist FAQs</button>
+  {view&&<><strong>{view.profileName} - revision {view.profileVersion}</strong><p>Affects all listed numbers.</p><ul style={{margin:0,paddingInlineStart:20}}>{view.affectedLines.map(r=><li key={r.id}>{r.name}{r.id===line.id?' (selected number)':''}</li>)}</ul>
+  {view.faqs.map(f=><article key={f.id} style={{borderTop:'1px solid currentColor',paddingBlock:8}}><strong>{f.question}</strong><p>{f.answer}</p><small>{f.enabled?'Enabled reference':'Disabled, retained'}</small>{f.enabled&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setReplace(f);setRetire(null);setQuestion(f.question);setAnswer(f.answer);setConfirmed(false);}}>Review updating FAQ: {f.question}</button><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setRetire(f);setReplace(null);setConfirmed(false);}}>Review disabling FAQ: {f.question}</button></>}</article>)}
+  {retire?<div><strong>Disable: {retire.question}</strong><p>The original record is retained. Future live AI sessions no longer receive this enabled FAQ.</p><button type="button" style={button} onClick={()=>{setRetire(null);setConfirmed(false);}}>Keep FAQ enabled</button></div>:<>
+  {replace&&<><p>Replacing: {replace.question}. The old reference is retained disabled.</p><button type="button" style={button} onClick={()=>{setReplace(null);setQuestion('');setAnswer('');setConfirmed(false);}}>Cancel FAQ edit</button></>}
+  <label>Public question<input style={field} maxLength={160} value={question} disabled={busy||disabled} onChange={e=>{setQuestion(e.target.value);setConfirmed(false);}}/></label>
+  <label>Public answer<input style={field} maxLength={500} value={answer} disabled={busy||disabled} onChange={e=>{setAnswer(e.target.value);setConfirmed(false);}}/></label>
+  {(!replace&&view.enabledKnowledgeCount>=50||view.knowledgeCount>=100)&&<p>Enabled reference limit reached. Review existing records before adding.</p>}</>}
+  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact shared receptionist and {retire?'the FAQ retirement':'public business information for all affected numbers'}.</label>
+  <button type="button" style={button} disabled={busy||disabled||!confirmed||!retire&&((!replace&&view.enabledKnowledgeCount>=50||view.knowledgeCount>=100)||question.trim().length<3||answer.trim().length<3)} onClick={()=>void act(retire?'disable':replace?'replace':'create')}>{retire?'Disable reviewed FAQ':replace?'Replace reviewed public FAQ':'Save reviewed public FAQ'}</button></>}
+  {note&&<p role="status">{note}</p>}
+ </section></details>;
+}
+
+const scheduleDays=[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]] as const;
+type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
+const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
+type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
+ liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
+ schedule?:WeeklySchedule|null;recordingEnabled:boolean;recordingConsentRequired:boolean;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string}[]};
+const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
+const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
+function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
+ tenant:string;line:Row;profileId:string;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>;onHumanHelp:()=>void;
+}){
+ const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [hours,setHours]=useState<WeeklySchedule|null>(null),[hoursReviewed,setHoursReviewed]=useState(false);
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/answering-policy';
+ function valid(v:AnsweringView,expected:number){return !!v&&v.lineId===line.id&&v.lineVersion===expected&&v.profileId===profileId&&v.flowId===flowId&&v.flowVersion===flowVersion&&Number.isSafeInteger(v.profileVersion)&&
+  /^[a-f0-9]{64}$/.test(v.digest)&&typeof v.timezone==='string'&&typeof v.liveBehavior==='string'&&typeof v.afterHoursBehavior==='string'&&typeof v.fallbackBehavior==='string'&&
+  typeof v.alwaysOpen==='boolean'&&typeof v.businessHoursOpen==='boolean'&&typeof v.recordingEnabled==='boolean'&&typeof v.recordingConsentRequired==='boolean'&&
+  Array.isArray(v.verifiedTargets)&&v.verifiedTargets.length<=20&&v.verifiedTargets.every(t=>typeof t.id==='string'&&typeof t.label==='string'&&Number.isFinite(Date.parse(t.verifiedAt))&&Number.isFinite(Date.parse(t.updatedAt)));}
+ async function act(save=false,saveHours=false){
+  if(active.current||disabled||getActiveTenantId()!==tenant||save&&(!view||(!saveHours&&!confirmed)||(saveHours&&(!hours||!hoursReviewed))))return;
+  const c=new AbortController();active.current=c;setBusy(true);setNote('');const prior=view;
+  try{
+   const r=await fetch(saveHours?path.replace(/answering-policy$/,'business-hours'):path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
+     ...(save?{body:JSON.stringify(saveHours?{digest:prior!.digest,schedule:hours,confirmed:true}:{digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true})}:{})});
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   const v=await r.json();
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Exact saved answering policy unavailable.');
+   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&((saveHours?(JSON.stringify(v.schedule)!==JSON.stringify(hours)||v.liveBehavior!==prior!.liveBehavior||v.afterHoursBehavior!==prior!.afterHoursBehavior):(v.liveBehavior!==live||v.afterHoursBehavior!==after))||v.profileVersion!==prior!.profileVersion||
+      v.recordingEnabled!==prior!.recordingEnabled||v.recordingConsentRequired!==prior!.recordingConsentRequired))throw Error('Exact saved line change could not be verified. Refresh before another change.');
+   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);
+   if(save){setNote(saveHours?'Saved exact weekly business hours. No call, activation, or message was performed.':'Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
+  }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Answering policy unconfirmed.');}}
+  finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ const updateHours=(next:WeeklySchedule)=>{setHours(next);setHoursReviewed(false);};
+ const validHours=!!hours&&!!hours.timezone.trim()&&scheduleDays.every(([day])=>hours.weekly[day].every((r,i,list)=>/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.open)&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.close)&&r.open<r.close&&(!i||list[i-1].close<=r.open)));
+ const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0);
+ return <section aria-label="Selected number answering policy" style={{display:'grid',gap:8,minWidth:0}}>
+  <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent or any provider settings. Weekly business hours have a separate reviewed save.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act()}>Load exact answering policy</button>
+  {view&&<>
+   <strong>Saved line v{view.lineVersion} / workflow revision {view.flowVersion}</strong>
+   <p>{view.alwaysOpen?'Always-open schedule':'Business hours '+(view.businessHoursOpen?'open':'closed')+' at last check'} ({view.schedule?.timezone??view.timezone}). Existing receptionist fallback: {view.fallbackBehavior.replaceAll('_',' ')}.</p>
+   {view.schedule!==undefined&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Weekly business hours for this number</legend>
+    {view.schedule&&!view.schedule.always&&<ul style={{margin:0,paddingInlineStart:20}}>{scheduleDays.map(([day,label])=><li key={day}>{label}: {view.schedule!.weekly[day].map(r=>r.open+' - '+r.close).join(', ')||'Closed'}</li>)}</ul>}
+    {view.schedule===null&&<p>Existing schedule cannot be edited in place. Review and explicitly replace it instead.</p>}
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours(view.schedule?JSON.parse(JSON.stringify(view.schedule)) as WeeklySchedule:blankSchedule(view.timezone))}>{view.schedule===null?'Review replacement business hours':'Edit weekly business hours'}</button>
+    {hours&&<>
+    <label>Schedule timezone (IANA name)<input style={field} value={hours.timezone} onChange={e=>updateHours({...hours,timezone:e.target.value})} disabled={busy||disabled} placeholder="America/New_York"/></label>
+    <label><input type="checkbox" checked={hours.always} disabled={busy||disabled} onChange={e=>updateHours({...blankSchedule(hours.timezone),always:e.target.checked})}/> Open 24 hours every day (clears weekly intervals)</label>
+    {!hours.always&&<><p>Enter up to four separate same-day shifts per day, in time order. Empty days are closed; overnight intervals cannot be entered here.</p>
+    {scheduleDays.map(([day,label])=><section key={day} style={{display:'grid',gap:4}}><strong>{label}</strong>{hours.weekly[day].map((interval,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:4}}>
+     {(['open','close'] as const).map(type=><label key={type}>{label} {type} {i+1}<input type="time" style={field} value={interval[type]} disabled={busy||disabled} onChange={e=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].map((r,j)=>j===i?{...r,[type]:e.target.value}:r)}})}/></label>)}
+     <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].filter((_,j)=>j!==i)}})}>Remove {label} shift {i+1}</button></div>)}
+     <button type="button" style={button} disabled={busy||disabled||hours.weekly[day].length>=4} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:[...hours.weekly[day],{open:'09:00',close:'17:00'}]}})}>Add {label} shift</button></section>)}</>}
+    <label><input type="checkbox" checked={hoursReviewed} disabled={busy||disabled} onChange={e=>setHoursReviewed(e.target.checked)}/> I reviewed all days and the timezone for this selected number. Outside these hours its saved after-hours policy applies.</label>
+    <button type="button" style={button} disabled={busy||disabled||!hoursReviewed||!validHours||JSON.stringify(hours)===JSON.stringify(view.schedule)} onClick={()=>void act(true,true)}>Save reviewed weekly business hours</button>
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>{setHours(null);setHoursReviewed(false);}}>Cancel schedule edit</button>
+    </>}
+   </fieldset>}
+   <p>Recording {view.recordingEnabled?'enabled':'disabled'}; recording consent {view.recordingConsentRequired?'required':'not required'} (unchanged). Security Confirmation is a separate optional caller-routing step, not account authentication.</p>
+   <label>During business hours<select style={field} value={live} disabled={busy||disabled} onChange={e=>{setLive(e.target.value);setConfirmed(false);}}>
+    {!liveChoices.some(([id])=>id===live)&&<option value={live}>Current saved mode: {live.replaceAll('_',' ')}</option>}
+    {liveChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+   </select></label>
+   <label>Outside business hours<select style={field} value={after} disabled={busy||disabled} onChange={e=>{setAfter(e.target.value);setConfirmed(false);}}>
+    {!afterChoices.some(([id])=>id===after)&&<option value={after}>Current saved mode: {after.replaceAll('_',' ')}</option>}
+    {afterChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+   </select></label>
+   <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations. Scheduled availability is checked when an AI transfer is offered and attempted. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
+   {view.verifiedTargets.length>0&&<ul aria-label="Saved verified tenant transfer destinations" style={{margin:0,paddingInlineStart:20}}>{view.verifiedTargets.map(target=><li key={target.id}>{target.label}</li>)}</ul>}
+   <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
+   <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>
+   <button type="button" style={button} disabled={busy||disabled||!confirmed||!eligible||live===view.liveBehavior&&after===view.afterHoursBehavior} onClick={()=>void act(true)}>Save reviewed answering policy</button>
+  </>}{note&&<p role="status">{note}</p>}
+ </section>;
+}
