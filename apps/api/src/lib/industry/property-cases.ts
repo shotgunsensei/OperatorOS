@@ -702,7 +702,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     },
 
     /** Route a selected queue of unresolved cases as one native transaction, without exposing their evidence. */
-    async assignReviewerBatch(actor:PropertyActor,requestId:string,reviewerId:string,entries:{id:string;expectedVersion:number}[]){
+    async assignReviewerBatch(actor:PropertyActor,requestId:string,reviewerId:string,entries:{id:string;expectedVersion:number;expectedReviewerId?:string|null}[]){
       if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       if(entries.length<2||entries.length>20||new Set(entries.map(entry=>entry.id)).size!==entries.length)throw conflict();
       const ordered=[...entries].sort((a,b)=>a.id.localeCompare(b.id));
@@ -740,7 +740,9 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
                row.reviewer_id!==reviewerId||row.status==='closed'))throw conflict();
           return result;
         }
-        if(rows.some((row,index)=>row.status==='closed'||row.reviewer_id!==null||row.version!==ordered[index].expectedVersion))throw conflict();
+        // Existing callers omit expectedReviewerId and retain unassigned-only semantics.
+        if(rows.some((row,index)=>row.status==='closed'||row.reviewer_id!==(ordered[index].expectedReviewerId??null)||
+          row.reviewer_id===reviewerId||row.version!==ordered[index].expectedVersion))throw conflict();
         for(const row of rows){
           const updated=await client.query<Row>(`
             UPDATE hoa_private_cases SET reviewer_id=$3,version=version+1,updated_at=now()
