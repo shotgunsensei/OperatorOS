@@ -133,8 +133,10 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     return result.rows[0]??null;
   }
   async function row(db:Query,tenant:string,id:string,write=false){
-    const found=await db.query<Row>(`
-      SELECT ${fields} FROM hoa_board_followthrough WHERE tenant_id=$1 AND follow_id=$2 ${write?'FOR UPDATE':''}
+    // Keep full database timestamp precision for the locked compare-and-swap.
+    // Preserve the existing signed Date/ISO representation and stored evidence.
+    const found=await db.query<Row & {ack_at_exact:string|null}>(`
+      SELECT ${fields},ack_at::text AS ack_at_exact FROM hoa_board_followthrough WHERE tenant_id=$1 AND follow_id=$2 ${write?'FOR UPDATE':''}
     `,[tenant,id]);
     return found.rows[0]??null;
   }
@@ -497,7 +499,7 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
       if(input.sourceDigest!==follow.source_digest||input.basis!==basis||input.previousOfficerId!==follow.officer_id||input.officerId===follow.officer_id||!await officer(db,actor.tenantId,input.officerId))throw conflict();
       const changed=await db.query<Row>(`UPDATE hoa_board_followthrough SET officer_id=$3,ack=NULL,ack_at=NULL
         WHERE tenant_id=$1 AND follow_id=$2 AND officer_id IS NOT DISTINCT FROM $4 AND ack_at IS NOT DISTINCT FROM $5::timestamptz RETURNING ${fields}`,
-        [actor.tenantId,id,input.officerId,input.previousOfficerId,follow.ack_at]);
+        [actor.tenantId,id,input.officerId,input.previousOfficerId,follow.ack_at_exact]);
       if(!changed.rows[0])throw conflict();
       await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board officer transfer','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,officerTransferKind,JSON.stringify({followId:id,...input,...(ackDigest?{previousAcknowledgment:{notes:follow.ack,acknowledgedAt:follow.ack_at!.toISOString(),digest:ackDigest}}:{}),sequence:history.length+1,commandDigest})]);
       return {followId:id,requestId:input.requestId,sourceDigest:follow.source_digest,previousOfficerId:input.previousOfficerId,officerId:input.officerId,commandDigest,...(ackDigest?{acknowledgedTransfer:true as const}:{})};

@@ -496,6 +496,10 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
     assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Prior officer cannot acknowledge.'})).statusCode,404);
     assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'New officer acknowledges exact follow-through.'})).statusCode,200);
+    // Force a nonzero database sub-millisecond remainder. An exact compare
+    // must use the original SQL timestamp, not the rounded JavaScript Date.
+    const precision=await databasePool.query<{fraction_us:string}>("UPDATE hoa_board_followthrough SET ack_at=date_trunc('milliseconds',ack_at)+interval '123 microseconds' WHERE tenant_id=$1 AND follow_id=$2 AND ack_at IS NOT NULL RETURNING mod(extract(microseconds from ack_at)::bigint,1000)::text AS fraction_us",[tenant,recoveryFollow]);
+    assert.equal(precision.rows[0]?.fraction_us,'123');
     const acknowledgedRecovery=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
     assert.equal((await call('GET',transferPath,manager)).statusCode,409);
     await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,observer.id]);
