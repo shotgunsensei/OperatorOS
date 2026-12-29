@@ -65,6 +65,7 @@ import ConsignmentManualFloorPlacement,{canPlaceManualFloor} from './Consignment
 import ConsignmentManualFloorPlacementBatch from './ConsignmentManualFloorPlacementBatch';
 import ConsignmentManualFloorBatch from './ConsignmentManualFloorBatch';
 import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
+import {ConsignmentManualReceivingLabels} from './ConsignmentIntakeCustodyLabels';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog,ConsignmentReceivedCatalogBatch} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
@@ -683,6 +684,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         {ops.canManage&&ops.records.some(r=>r.kind==='owned_stock_item'&&r.status==='received')&&<ConsignmentMixedTagDesk key={'ConsignmentMixedTagDesk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={'ConsignmentFloorTagBatch:'+tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
+        {ops.canManage&&<ConsignmentManualReceivingLabels key={'manual-receiving-labels:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
         {ops.canManage&&<ConsignmentReceivedCatalogBatch key={'catalog-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
         {ops.canManage&&<ConsignmentManualFloorPlacementBatch key={'direct-floor-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
         {ops.canManage&&<ConsignmentManualFloorBatch key={'manual-floor-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
