@@ -315,6 +315,55 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         return view(c,updated.rows[0],false);
       });
     },
+    decisionRoundQueue(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const candidates=await db.query<{case_id:string}>(`
+          SELECT c.case_id FROM hoa_arc_cases c JOIN LATERAL(SELECT reviewer_id,recused_at,decided_at FROM hoa_arc_packets
+            WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true
+          JOIN module_workflow_items u ON u.id=c.unit_id AND u.tenant_id=c.tenant_id AND u.module_slug='hoa-property-management'
+            AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+          WHERE c.tenant_id=$1 AND p.reviewer_id=$2 AND p.recused_at IS NULL AND p.decided_at IS NULL
+          ORDER BY c.case_id LIMIT 50`,[actor.tenantId,actor.userId]);
+        const packets=[];
+        for(const item of candidates.rows){
+          const c=await arc(db,actor.tenantId,item.case_id);
+          const p=await latest(db,actor.tenantId,c.case_id);
+          if(!p||p.reviewer_id!==actor.userId||p.recused_at||p.decided_at||!(await eligible(db,actor,c,actor.userId)))continue;
+          await unit(db,actor.tenantId,c.unit_id,false);
+          packets.push(view(c,p,true));
+        }
+        return {packets};
+      });
+    },
+    decideRound(actor:PropertyActor,entries:Array<{caseId:string;unitId:string;revision:number;digest:string;outcome:NonNullable<Packet['outcome']>;reason:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.caseId)).size!==entries.length)throw conflict();
+        const selected=[];
+        for(const e of [...entries].sort((a,b)=>a.caseId.localeCompare(b.caseId))){
+          const c=await arc(db,actor.tenantId,e.caseId,true);
+          const p=await latest(db,actor.tenantId,e.caseId);
+          if(!p||c.unit_id!==e.unitId||p.revision!==e.revision||p.reviewer_id!==actor.userId||p.recused_at||digest(c,p)!==e.digest)throw conflict();
+          const decisionHash=hash([e.digest,e.outcome,e.reason]);
+          if(readOnly?(!p.decided_at||p.outcome!==e.outcome||p.decision_reason!==e.reason||p.decision_hash!==decisionHash):!!p.decided_at)throw conflict();
+          selected.push({e,c,p,decisionHash});
+        }
+        for(const unitId of [...new Set(entries.map(e=>e.unitId))].sort())await unit(db,actor.tenantId,unitId);
+        for(const {c} of selected)if(!(await eligible(db,actor,c,actor.userId)))throw conflict();
+        const receipts=[];
+        for(const {e,c,p,decisionHash} of selected){
+          let reviewed=p;
+          if(!readOnly){
+            const updated=await db.query<Packet>(`UPDATE hoa_arc_packets SET outcome=$4,decision_reason=$5,decided_at=now(),decision_hash=$6
+              WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 AND decided_at IS NULL RETURNING ${fields}`,[actor.tenantId,e.caseId,e.revision,e.outcome,e.reason,decisionHash]);
+            if(updated.rows.length!==1)throw conflict();reviewed=updated.rows[0];
+          }
+          receipts.push({caseId:c.case_id,unitId:c.unit_id,revision:reviewed.revision,outcome:reviewed.outcome,decisionHash:reviewed.decision_hash,
+            decidedAt:reviewed.decided_at,reviewerId:actor.userId});
+        }
+        if(new Set(receipts.map(r=>r.decidedAt?.toISOString())).size!==1)throw conflict();
+        return {receipts};
+      });
+    },
     decide(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Packet['outcome']>,reason:string){
       return managed(actor,async db=>{
         const c=await arc(db,actor.tenantId,id,true);

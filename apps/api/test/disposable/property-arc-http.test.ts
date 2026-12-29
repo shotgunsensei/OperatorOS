@@ -144,6 +144,35 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.equal((await call('GET','/'+roundCases[0],reviewer)).json().current.summary,body.summary);
     assert.equal((await call('GET','/'+roundCases[0],alternate)).json().current.summary,undefined);
 
+    const decisionCases=[randomUUID(),randomUUID()];
+    for(let i=0;i<2;i++){
+      const saved=await call('PUT','/'+decisionCases[i]+'/drafts/'+randomUUID(),manager,{...body,title:'Decision round '+(i+1)});
+      assert.equal(saved.statusCode,201,saved.body);
+      const assigned=await call('PUT','/'+decisionCases[i]+'/revisions/1/assign',manager,{reviewerId:reviewer.id});
+      assert.equal(assigned.statusCode,200,assigned.body);
+    }
+    const ownRound=await call('GET','/decision-round',reviewer);
+    assert.equal(ownRound.statusCode,200,ownRound.body);
+    const roundPackets=ownRound.json().packets.filter((p:any)=>decisionCases.includes(p.id));
+    assert.equal(roundPackets.length,2);
+    assert.ok(roundPackets.every((p:any)=>p.summary===body.summary&&p.reviewerId===reviewer.id));
+    const otherQueue=await call('GET','/decision-round',alternate);
+    assert.ok(otherQueue.json().packets.every((p:any)=>!decisionCases.includes(p.id)));
+    const roundDecisions=roundPackets.map((p:any,i:number)=>({caseId:p.id,unitId:p.unitId,revision:p.revision,digest:p.digest,outcome:i?'more_information':'recommended',reason:i?'Further measurements required.':'Reviewed scope fits internal criteria.',internalOnlyConfirmed:true}));
+    const incorrect=await call('PUT','/decision-round',reviewer,{entries:[roundDecisions[0],{...roundDecisions[1],digest:'0'.repeat(64)}]});
+    assert.equal(incorrect.statusCode,409,incorrect.body);
+    assert.equal((await call('GET','/'+roundDecisions[0].caseId,reviewer)).json().current.status,'assigned');
+    const roundDone=await call('PUT','/decision-round',reviewer,{entries:roundDecisions});
+    assert.equal(roundDone.statusCode,201,roundDone.body);
+    assert.equal(roundDone.json().receipts.length,2);
+    assert.equal(new Set(roundDone.json().receipts.map((r:any)=>r.decidedAt)).size,1);
+    assert.equal((await call('PUT','/decision-round',reviewer,{entries:roundDecisions})).statusCode,409);
+    const recoveredRound=await api.inject({method:'POST',url:base+'/decision-round/verify',headers:signed(reviewer),payload:{entries:roundDecisions}});
+    assert.equal(recoveredRound.statusCode,200,recoveredRound.body);
+    assert.deepEqual(recoveredRound.json(),roundDone.json());
+    const foreignReview=await api.inject({method:'POST',url:base+'/decision-round/verify',headers:signed(alternate),payload:{entries:roundDecisions}});
+    assert.equal(foreignReview.statusCode,409,foreignReview.body);
+
     const declinedPath='/'+randomUUID();
     const draftDeclined=(key:string,user:FixtureUser,data:Record<string,unknown>,tenantId=tenant)=>
       call('PUT',declinedPath+'/drafts/'+key,user,data,tenantId);
