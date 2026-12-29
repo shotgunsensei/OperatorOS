@@ -361,6 +361,7 @@ try {
       'e2e/property-preventive-program-component.spec.ts',
       'e2e/consignment-manual-floor-batch.spec.ts',
       'e2e/consignment-pos-reconciliation-worksheet.spec.ts',
+      'e2e/consignment-return-custody-counter.spec.ts',
       'e2e/property-preventive-field-cohort-component.spec.ts',
       'e2e/pet-care-followup-visit.spec.ts',
       'e2e/consignment-location-correction.spec.ts',
