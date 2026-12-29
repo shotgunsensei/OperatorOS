@@ -156,7 +156,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
    return <Existing lines={lines} profiles={${JSON.stringify(profiles)}} flows={${JSON.stringify(flows)}} numbers={lines} canAdmin disabled={false} runtimeConfigured={true} isSavedReady={()=>false} onSave={save} hrefFor={p=>p}/>;}
    createRoot(document.getElementById('root')).render(<Host/>);
  `},bundle:true,write:false,outfile:'existing-line.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
- const writes:unknown[]=[],reads:string[]=[],behaviorWrites:unknown[]=[],securityWrites:unknown[]=[];
+ const writes:unknown[]=[],reads:string[]=[],behaviorWrites:unknown[]=[],securityWrites:unknown[]=[],policyWrites:unknown[]=[];
  const root='/api/modules/callcommand-ai/product/ticket-routing';
  let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},securityEnabled=false,securityRevision=0;
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
@@ -175,6 +175,11 @@ test('390px existing-number setup uses one selected line through defaults, ticke
      if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
      else reads.push(url.pathname);
      return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[]}});
+   }
+   if(url.pathname===root+'/lines/'+lineB+'/answering-policy'){
+     const policy={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,flowId:fB,flowVersion:4,timezone:'UTC',liveBehavior:'ai_receptionist',afterHoursBehavior:'voicemail',fallbackBehavior:'callback',digest:'d'.repeat(64),alwaysOpen:true,businessHoursOpen:true,recordingEnabled:false,recordingConsentRequired:true,verifiedTargets:[{id:'help',label:'Verified support team',verifiedAt:'2026-12-29T14:00:00Z',updatedAt:'2026-12-29T14:00:00Z'}]};
+     if(req.method()==='PATCH'){const body=req.postDataJSON();policyWrites.push(body);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...policy,lineVersion:3,liveBehavior:body.liveBehavior,afterHoursBehavior:body.afterHoursBehavior,digest:'e'.repeat(64)}});}
+     return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:policy});
    }
    if(url.pathname===root+'/lines/'+lineB+'/receptionist'){
      const behavior={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,profileName:'South Reception',greeting:'Welcome to South',voiceId:'alloy',fallbackBehavior:'voicemail',afterHoursInstructions:'',voicemailGreeting:'',affectedLines:[{id:lineB,version:2,name:'South business'}],digest:'b'.repeat(64)};
@@ -221,6 +226,16 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist','/api/modules/callcommand-ai/product/security-confirmation','/api/modules/callcommand-ai/product/security-confirmation',root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
  expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
+ await desk.getByRole('button',{name:'Set how this number answers and transfers'}).click();
+ const policy=desk.getByRole('region',{name:'Selected number answering policy'});
+ await policy.getByRole('button',{name:'Load exact answering policy'}).click();
+ await expect(policy).toContainText('Verified support team');
+ await policy.getByLabel('During business hours').selectOption('ai_screen_then_transfer');
+ await policy.getByLabel('Outside business hours').selectOption('ai_intake');
+ await expect(policy.getByRole('button',{name:'Save reviewed answering policy'})).toBeDisabled();
+ await policy.getByRole('checkbox').check();await policy.getByRole('button',{name:'Save reviewed answering policy'}).click();
+ await expect(policy.getByRole('status')).toContainText('Saved exact answering policy');
+ expect(policyWrites).toEqual([{digest:'d'.repeat(64),liveBehavior:'ai_screen_then_transfer',afterHoursBehavior:'ai_intake',confirmed:true}]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
