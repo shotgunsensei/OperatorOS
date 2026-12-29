@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {getActiveTenantId,foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckPhysicalCountPad from './FoodTruckPhysicalCountPad';
 import FoodTruckCateringPrepBatch from './FoodTruckCateringPrepBatch';
 import FoodTruckCateringHandoffBatch from './FoodTruckCateringHandoffBatch';
 import FoodTruckCateringDispatch from './FoodTruckCateringDispatch';
@@ -46,6 +47,7 @@ function CountedPortions({line,disabled,record,inputRef}:{line:Line;disabled:boo
       <p>Enter the portions physically ready for this approved line. Nothing is dispatched.</p>
       <label>Counted ready portions<input ref={inputRef} inputMode="numeric" value={raw} onChange={event=>setRaw(event.currentTarget.value)}
         required maxLength={4} disabled={disabled} style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
+      <FoodTruckPhysicalCountPad line={line.lineNo} planned={line.quantity} value={raw} change={setRaw} disabled={disabled}/>
       {count!==null?<p>{count} ready · {line.quantity-count} missing</p>:raw&&<p>Enter a whole count from 0 to {line.quantity}.</p>}
       <button type="submit" style={button} disabled={disabled||count===null}>Save counted portions</button>
     </form>
