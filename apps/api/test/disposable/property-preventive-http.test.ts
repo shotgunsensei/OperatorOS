@@ -100,6 +100,20 @@ test('manager preventive schedule preserves completed observations and fixed due
     assert.equal(history.statusCode,200,history.body);
     assert.deepEqual(history.json().checks,[one.json().check]);
     assert.equal((await call('GET','',manager)).json().plans[0].timing,'upcoming');
+    const cohort={unitId:unit.id,plans:[{id:randomUUID(),assetLabel:'Pump A',checkScope:'Record pump current observed condition.',intervalDays:7,firstDue:days(2)},
+      {id:randomUUID(),assetLabel:'Vent B',checkScope:'Record vent obstruction and operation.',intervalDays:30,firstDue:days(5)}],separateSchedulesConfirmed:true};
+    assert.equal((await call('PUT','/schedule-cohort',vendor,cohort)).statusCode,403);
+    assert.equal((await call('PUT','/schedule-cohort',outsider,cohort,outsider.currentTenantId)).statusCode,404);
+    const [programA,programB]=await Promise.all([call('PUT','/schedule-cohort',manager,cohort),call('PUT','/schedule-cohort',manager,cohort)]);
+    assert.deepEqual([programA.statusCode,programB.statusCode].sort(),[200,201],programA.body+programB.body);
+    assert.deepEqual(programA.json().plans,programB.json().plans);
+    assert.deepEqual(programA.json().plans.map((plan:any)=>[plan.id,plan.nextDue,plan.intervalDays]),cohort.plans.map(plan=>[plan.id,plan.firstDue,plan.intervalDays]));
+    const changed={...cohort,plans:[cohort.plans[0],{...cohort.plans[1],id:randomUUID()}]};
+    assert.equal((await call('PUT','/schedule-cohort',manager,changed)).statusCode,409);
+    assert.equal((await call('PUT','/schedule-cohort',manager,{...cohort,plans:[cohort.plans[0],{...cohort.plans[1],intervalDays:31}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2',[tenant,changed.plans[1].id])).rows.length,0);
+    assert.equal((await call('GET','/'+cohort.plans[0].id+'/completions',manager)).json().checks.length,0);
+
   } finally {
     await app?.close();
     if(tenants.length){
