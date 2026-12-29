@@ -267,11 +267,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   });
   app.get(station+'/history/daily-close',read,async(request,reply)=>{
     const p=stationSchema.safeParse(request.params),q=stationCloseDay.safeParse(request.query);
-    if(!p.success||!q.success)return reply.code(400).send({code:'DAILY_CLOSE_INVALID',error:'Choose one exact UTC calendar date.'});
+    if(!p.success||!q.success)return reply.code(400).send({code:'DAILY_CLOSE_INVALID',error:'Choose an exact calendar date and a valid named business time zone with unique day boundaries.'});
     const s=registerReadScope(request,'');
     if(!s.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for station-level close comparison.'});
     try{
-      const report=await readStationCloseDay(s,p.data.stationId,q.data.day);
+      const report=await readStationCloseDay(s,p.data.stationId,q.data.day,q.data.timezone);
       if(!report)return reply.code(404).send({code:'DAILY_CLOSE_UNAVAILABLE',error:'This station is not available.'});
       return report;
     }catch(error){return closeFailure(request,reply,error);}

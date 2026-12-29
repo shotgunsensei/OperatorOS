@@ -1347,6 +1347,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(report.totals.counted,String(closed.countedCents));
       assert.equal(report.totals.variance,String(closed.varianceCents));
       assert.equal(report.totals.refunds,String(closed.refundedCashCents));
+      const localDay=new Date(Date.parse(closed.closedAt)-5*3600000).toISOString().slice(0,10);
+      const localClose=check(await call('GET',history+'/daily-close?day='+localDay+'&timezone=Etc%2FGMT%2B5',manager),200);
+      assert.equal(localClose.localDay,localDay);assert.equal(localClose.start,localDay+'T05:00:00.000Z');
+      assert.deepEqual(localClose.sealed.map((r:{drawerId:string})=>r.drawerId),[d]);
+      assert.equal(localClose.totals.expected,report.totals.expected);
+      const dstClose=check(await call('GET',history+'/daily-close?day=2027-03-14&timezone=America%2FNew_York',manager),200);
+      assert.equal(dstClose.start,'2027-03-14T05:00:00.000Z');assert.equal(dstClose.end,'2027-03-15T04:00:00.000Z');
+      check(await call('GET',history+'/daily-close?day=2027-03-14&timezone=Invalid%2FZone',manager),400);
       const other=check(await call('GET',dayClose.replace(spot,second),manager),200);
       assert.ok(![...other.sealed,...other.open].some((row:{drawerId:string})=>[d,nextDrawer].includes(row.drawerId)));
       try{
