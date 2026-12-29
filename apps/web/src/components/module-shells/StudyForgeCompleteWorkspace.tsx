@@ -3,11 +3,12 @@
 import CoreSuiteSection from './CoreSuiteSection';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
+import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, BookMarked, Brain, CalendarClock, Check, ChevronLeft,
-  ClipboardList, Copy, Download, FileText, FolderPlus, Gauge, GraduationCap,
+  Copy, Download, FileText, FolderPlus, Gauge, GraduationCap,
   Layers3, RefreshCw, RotateCcw, Sparkles, Trash2, Trophy,
 } from 'lucide-react';
 import { moduleShellApi } from '@/lib/auth';
@@ -287,7 +288,7 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
       </div>
       {tab === 'overview' && <Overview set={set} />}
       {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
-      {tab === 'quiz' && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} />}
+      {tab === 'quiz' && studyTenant && user?.id && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} tenantId={studyTenant} userId={user.id}/>}
       {tab === 'review' && <Review set={set} />}
       {tab === 'plan' && <Plan set={set} busy={busy} act={act} canWrite={canWrite} />}
     </div>
@@ -308,14 +309,9 @@ function Overview({ set }: { set: Item }) {
   </div>;
 }
 
-function Quiz({ set, busy, act, canWrite }: { set: Item; busy: boolean; act: (action: () => Promise<unknown>, options?: { reloadSelected?: string }) => Promise<void>; canWrite: boolean }) {
-  const [answers, setAnswers] = useState<Record<string, number>>({});
-  const submit = () => void act(() => moduleShellApi.studyforge.submitCompleteQuiz(set.id, { answers: set.questions.map((question: Item) => ({ questionId: question.id, selectedIndex: answers[question.id] })), idempotencyKey: mutationKey('studyforge-quiz') }), { reloadSelected: set.id });
-  return <div style={{ display: 'grid', gap: 14 }}>
-    {set.questions.map((question: Item, questionIndex: number) => <fieldset key={question.id} style={{ border: 0, background: '#090d1c', padding: 14, borderRadius: 10 }}><legend style={{ fontWeight: 700, paddingTop: 10 }}>{questionIndex + 1}. {question.question}</legend>{question.choices.map((choice: string, choiceIndex: number) => <label key={choiceIndex} style={{ display: 'flex', gap: 8, padding: '8px 0', color: semantic.textMuted }}><input type="radio" name={question.id} checked={answers[question.id] === choiceIndex} onChange={() => setAnswers((value) => ({ ...value, [question.id]: choiceIndex }))} />{choice}</label>)}</fieldset>)}
-    <button disabled={busy || !canWrite || Object.keys(answers).length !== set.questions.length} style={primary} onClick={submit}><ClipboardList size={16} /> Submit and review</button>
-    {!!set.attempts.length && <div><h3>Attempt history</h3><p style={{ color: semantic.textMuted }}>Open any saved attempt to review each selected answer against the recorded answer and source material.</p>{set.attempts.map((attempt: Item) => <AttemptReview key={attempt.id} attempt={attempt} questions={set.questions} />)}</div>}
-  </div>;
+function Quiz({set,busy,act,canWrite,tenantId,userId}:{set:Item;busy:boolean;act:(action:()=>Promise<unknown>,options?:{reloadSelected?:string})=>Promise<void>;canWrite:boolean;tenantId:string;userId:string}) {
+ return <div style={{display:'grid',gap:14,minWidth:0}}><StudyForgeQuizWorkbench key={tenantId+':'+userId+':'+set.id} setId={set.id} quizId={set.quizId} title={set.title} questions={set.questions} tenantId={tenantId} userId={userId} canWrite={canWrite} disabled={busy} onSaved={()=>{if(canWrite)void act(async()=>{},{reloadSelected:set.id});}}/>
+ {!!set.attempts.length&&<div><h3>Attempt history</h3><p style={{color:semantic.textMuted}}>Open any saved attempt to review each selected answer against the recorded answer and source material.</p>{set.attempts.map((attempt:Item)=><AttemptReview key={attempt.id} attempt={attempt} questions={set.questions}/>)}</div>}</div>;
 }
 
 function answerText(question: Item | undefined, index: unknown, fallback: string) {

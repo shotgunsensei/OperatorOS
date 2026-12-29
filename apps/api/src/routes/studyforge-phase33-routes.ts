@@ -709,6 +709,17 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/study-sets/:id/quiz-attempts/receipt`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request);
+      const key=idempotency((request.query as Record<string,unknown>).idempotencyKey);
+      const set=await loadStudySet(tenantId,userId,setId);
+      const result=await db.execute(sql`SELECT id,tenant_id,user_id,quiz_id,idempotency_key,correct_count,total_count,score_percent,review_json,completed_at
+        FROM studyforge_quiz_attempts WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND idempotency_key=${key} LIMIT 1`);
+      if(!result.rows[0])throw new InputError('Quiz attempt receipt not found','STUDYFORGE_QUIZ_RECEIPT_NOT_FOUND',404);
+      return reply.header('Cache-Control','no-store').send({studySetId:setId,attempt:camel(result.rows[0])});
+    }catch(error){return failure(reply,error);}
+  });
   app.get(`${base}/quiz-attempts`, { preHandler: readGuards }, async (request) => {
     const result = await db.execute(sql`SELECT attempt.id,attempt.quiz_id,attempt.correct_count,attempt.total_count,attempt.score_percent,attempt.review_json,attempt.completed_at,set.id AS study_set_id,set.title FROM studyforge_quiz_attempts attempt LEFT JOIN studyforge_study_sets set ON set.tenant_id=attempt.tenant_id AND set.quiz_id=attempt.quiz_id AND set.user_id=attempt.user_id WHERE attempt.tenant_id=${tenant(request)} AND attempt.user_id=${actor(request)} ORDER BY attempt.completed_at DESC LIMIT 200`);
     return { attempts: result.rows.map(camel) };
