@@ -2,6 +2,7 @@
 
 import CoreSuiteSection from './CoreSuiteSection';
 import FaultlineMissionDesk from './FaultlineMissionDesk';
+import FaultlineDebriefWorkbench from './FaultlineDebriefWorkbench';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -148,6 +149,8 @@ function FaultlineLabWorkspaceContent({
 }: FaultlineLabWorkspaceProps) {
   const router = useRouter();
   const { user } = useAuth();
+  const {activeTenant}=useTenant();
+  const debriefTenant=activeTenant?.id??user?.currentTenantId;
   const tab: Tab = view === 'challenges' ? 'catalog' : view === 'runs' ? 'progress' : view;
   const [challenges, setChallenges] = useState<FaultlineChallengeSummary[]>([]);
   const [catalogFacets, setCatalogFacets] = useState<{
@@ -803,6 +806,7 @@ function FaultlineLabWorkspaceContent({
 
         {!loading && hasLoaded && tab === 'progress' && (
           <section id="faultlinelab-progress" data-testid="faultlinelab-runs-route" tabIndex={-1} className="fl-grid">
+            {!error&&debriefTenant&&user?.id&&<div style={{gridColumn:'1/-1',minWidth:0}}><FaultlineDebriefWorkbench tenantId={debriefTenant} userId={user.id} sessions={sessions} hrefFor={hrefFor}/></div>}
             <div className="fl-main"><div className="fl-metrics"><article><span>Attempts</span><b>{progress.progress?.attemptsCompleted ?? 0}</b></article><article><span>Solved</span><b>{progress.progress?.challengesSolved ?? 'Unavailable'}</b></article><article><span>Current streak</span><b>{progress.progress?.currentStreak ?? 0}</b></article><article><span>Daily streak</span><b>{progress.dailyStreak ?? 0}</b></article></div><article className="fl-card"><h2>Challenge history</h2>{(progress.challengeProgress ?? []).map((item: any) => <div className="fl-progress-row" key={item.challengeId}><span>{item.title}</span><b>{item.bestPercentage ?? 0}% · {item.bestTier ?? 'No tier'}</b></div>)}{!(progress.challengeProgress ?? []).length && <p>No completed scored attempts yet.</p>}</article><article className="fl-card"><h2>Earned badges</h2><div className="fl-chip-row">{(progress.badges ?? []).map((item: any) => <span key={item.badgeKey}><ShieldCheck size={13} /> {item.badgeKey}</span>)}{!(progress.badges ?? []).length && <p>Complete scored challenges to earn badges.</p>}</div></article></div>
             <aside className="fl-side"><article className="fl-card"><span>YOUR HISTORY</span><h3>Attempt export</h3><p>Download your attempt history as a CSV. FaultlineLab does not issue certificates.</p><button onClick={() => void exportAttempts()} disabled={busy === 'export'}><Download size={14} /> Download CSV</button></article><article className="fl-card" id="faultlinelab-analytics" tabIndex={-1}><span>TEAM ANALYTICS</span><FaultlineReadFeedback label="Team analytics" panel={analyticsPanel} />{analytics ? <><h3>{analytics.summary?.completedAttempts ?? 0} completed</h3><p>{analytics.summary?.passedAttempts ?? 0} passed · {analytics.summary?.averagePercentage ?? 0}% average</p></> : analyticsPanel.state === 'error' || analyticsPanel.state === 'loading' ? null : <><h3>Manager access required</h3><p>Your personal progress remains available. Team results are available to workspace owners and managers.</p></>}</article></aside>
           </section>
