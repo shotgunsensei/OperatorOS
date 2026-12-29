@@ -651,6 +651,32 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     return {call,replayed:true};
   });
 
+  // Outstanding work is not limited to the most recent 100 history records.
+  // The exact owner can find old schedules and uncertain deliveries without a provider call.
+  app.get('/v1/modules/outcall/calls/work-queue',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request);
+    if(Object.keys(request.query as object).length)return reply.code(400).send({code:'OUTCALL_QUEUE_INVALID',error:'The queue uses your current signed owner scope.'});
+    const result=await db.execute(sql`
+      SELECT c.id,c.status,c.scheduled_at,c.started_at,c.updated_at,c.failure_code,p.name AS current_profile_name
+      FROM outcall_call_requests c LEFT JOIN outcall_profiles p
+        ON p.id=c.profile_id AND p.tenant_id=c.tenant_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
+      WHERE c.tenant_id=${tenantId} AND c.user_id=${userId}
+        AND (c.status IN ('scheduled','processing') OR c.failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN')
+      ORDER BY CASE WHEN c.failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' THEN 0 WHEN c.status='processing' THEN 1 ELSE 2 END,
+        c.scheduled_at,c.id LIMIT 101
+    `);
+    const checkedAt=new Date().toISOString();
+    const rows=result.rows.slice(0,100).map(raw=>{
+      const r=camel(raw as Row);
+      const category=r.failureCode==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':r.status==='processing'?'processing':
+        Date.parse(String(r.scheduledAt))<=Date.parse(checkedAt)?'due':'upcoming';
+      return {id:r.id,status:r.status,category,scheduledAt:r.scheduledAt,startedAt:r.startedAt??null,updatedAt:r.updatedAt,
+        currentProfileName:r.currentProfileName??null};
+    });
+    return {tenantId,userId,checkedAt,rows,hasMore:result.rows.length>100,providerContacted:false};
+  });
+
   // Owner-only current delivery evidence. This is a read of retained platform state, never a provider probe.
   app.get('/v1/modules/outcall/calls/:id/outcome', {preHandler:readGuards}, async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
