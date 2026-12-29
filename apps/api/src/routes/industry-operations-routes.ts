@@ -1,3 +1,4 @@
+import {registerPetCoverageBackupCohort} from './pet-coverage-backup-cohort-routes.js';
 import {registerPetCoverageCohort} from './pet-coverage-cohort-routes.js';
 import {registerPetWorkerHoursReplacement} from './pet-worker-hours-replacement-routes.js';
 import {registerPetArrivalCancellation} from './pet-arrival-cancellation-routes.js';
@@ -551,6 +552,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         });
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetCoverageBackupCohort(app,path+'/worker-coverage/backup-cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'visit_dispatch',kinds.visit_dispatch,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetCoverageCohort(app,path+'/worker-coverage/cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'visit_dispatch',kinds.visit_dispatch,next,actorId,undefined,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
