@@ -400,6 +400,7 @@ try {
       'e2e/tool-products.spec.ts',
       'e2e/pulsedesk-ticket-attachments-component.spec.ts',
       'e2e/deployops-native-workday.spec.ts',
+      'e2e/studyforge-session-agenda.spec.ts',
       'e2e/pulsedesk-call-intake-review.spec.ts',
       'e2e/torqueshed-phase49-routes.spec.ts',
       'e2e/tradeflowkit-exact-job-focus-component.spec.ts',
