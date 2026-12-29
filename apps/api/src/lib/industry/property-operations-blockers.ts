@@ -113,6 +113,39 @@ export function propertyOperationsBlockerService(pool:Pick<Pool,'connect'>){
     const items=[];for(const x of checked){const r=await writeClearance(db,actor,x.p.unitId,x.p.workId,x.r);items.push({...x.p,blocker:view(r)});}
     return {items,written:true};});
   },
+  reviewFilingCohort(actor:PropertyActor,pins:CohortPin[]){
+   return managed(actor,async db=>{const items=[];for(const p of ordered(pins)){
+    const source=await native(db,actor,p.unitId,p.workId,true);if(!allowed(source)||source.version!==p.workVersion)throw conflict();
+    const prior=await db.query(`SELECT 1 FROM hoa_operations_blockers WHERE tenant_id=$1 AND work_key=$2 AND order_version=$3 LIMIT 1`,[actor.tenantId,p.workId,p.workVersion]);if(prior.rowCount)throw conflict();
+    items.push({...p,status:source.status,sourceDigest:digest(actor.tenantId,p.workId,source)});
+   }return {items};});
+  },
+  fileCohort(actor:PropertyActor,batchId:string,pins:(CohortPin&{eventId:string;sourceDigest:string;kind:Kind})[],recover=false){
+   return managed(actor,async db=>{
+    const entries=ordered(pins);if(new Set(entries.map(e=>e.eventId)).size!==entries.length)throw conflict();
+    const membership=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!membership)throw missing();
+    const kind='private_hoa_blocker_filing_cohort_v1',commandDigest=hash(entries),h=hash([kind,actor.tenantId,actor.userId,membership.id,batchId]),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+    const old=(await db.query<{created_by_user_id:string;version:number;data:{commandDigest:string;receiptDigest:string;items:string}}>(`SELECT created_by_user_id,version,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,kind,marker])).rows[0];
+    if(old){const items=JSON.parse(old.data.items);if(old.created_by_user_id!==actor.userId||old.version!==1||old.data.commandDigest!==commandDigest||!Array.isArray(items)||hash(items)!==old.data.receiptDigest)throw conflict();return {created:false,batchId,items};}
+    if(recover)throw missing();
+    for(const p of entries){
+     const source=await native(db,actor,p.unitId,p.workId,true),d=digest(actor.tenantId,p.workId,source);
+     if(!allowed(source)||source.version!==p.workVersion||d!==p.sourceDigest)throw conflict();
+     const prior=await db.query(`SELECT 1 FROM hoa_operations_blockers WHERE tenant_id=$1 AND work_key=$2 AND (order_version=$3 OR event_id=$4) LIMIT 1`,[actor.tenantId,p.workId,p.workVersion,p.eventId]);if(prior.rowCount)throw conflict();
+    }
+    const items=[];
+    for(const p of entries){
+     const receiptHash=hash(['hoa-work-blocker-v1',actor.tenantId,p.unitId,p.workId,p.eventId,p.sourceDigest,p.kind,actor.userId]);
+     const written=(await db.query<Row>(`INSERT INTO hoa_operations_blockers(tenant_id,work_key,unit_key,order_version,event_id,source_digest,kind,receipt_hash,filed_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${fields}`,[actor.tenantId,p.workId,p.unitId,p.workVersion,p.eventId,p.sourceDigest,p.kind,receiptHash,actor.userId])).rows[0];
+     if(!written)throw conflict();items.push({...p,blocker:view(written)});
+    }
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Reviewed operational blocker filing cohort','recorded',$6::jsonb)`,
+      [marker,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({commandDigest,receiptDigest:hash(items),items:JSON.stringify(items)})]);
+    return {created:true,batchId,items};
+   });
+  },
   access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
   read(actor:PropertyActor,unitId:string,workId:string){
    return managed(actor,async db=>{

@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {PropertyBlockerClearanceCohort,type BlockerWorkOption} from './PropertyBlockerClearanceCohort';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyBlockerFilingCohort from './PropertyBlockerFilingCohort';
 type Receipt={id:string;workVersion:number;sourceDigest:string;kind:string;receiptHash:string;clearanceHash:string|null;
  operationalEvidenceOnly?:boolean;recordedAt?:string;reviewedAt?:string|null};
 type Desk={workVersion:number;sourceDigest:string|null;canRecord:boolean;current:Receipt|null;canClear:boolean;history:Receipt[];more:boolean};
@@ -128,6 +129,7 @@ function ScopedBlockerDesk({tenantId,unitId,workId,workOptions=[]}:Props){
    <label><input type="checkbox" required name="verified"/> I independently verified this exact blocker is no longer present.</label>
    <div><button type="submit" disabled={busy}>Record independent blocker clearance</button></div>
   </form>}
+  {workOptions.length>=2&&<PropertyBlockerFilingCohort tenantId={tenantId} options={workOptions} onChanged={()=>void run()}/>}
   {desk.canClear&&workOptions.length>=2&&<PropertyBlockerClearanceCohort tenantId={tenantId} options={workOptions} onChanged={()=>void run()}/>}
   {!!desk.history.length&&<details><summary>Blocker history</summary><ul>
    {desk.history.map(row=><li key={row.id}>Work version {row.workVersion}: {kinds[row.kind]}. {row.clearanceHash?'Independent clearance retained':'No clearance recorded'}.</li>)}

@@ -31,7 +31,7 @@ async function cohort(tx:Tx,t:string,type:string,classId:string,max:number){
  if(rows.length>max)throw changed('This roster exceeds the bounded closeout desk. Use the individual roster actions.');
  return rows.sort((a,b)=>a.id.localeCompare(b.id));
 }
-const classArrivalKind='industry_v1:private_class_reservation_arrival',classDepartureKind='industry_v1:private_class_reservation_departure',staffingKind='industry_v1:private_class_staffing',responseKind='industry_v1:private_class_staffing_response';
+const classArrivalKind='industry_v1:private_class_reservation_arrival',classDepartureKind='industry_v1:private_class_reservation_departure',classActivityKind='industry_v1:private_class_activity_observation',staffingKind='industry_v1:private_class_staffing',responseKind='industry_v1:private_class_staffing_response';
 const timestamp=z.string().datetime();
 const arrivalData=z.object({classId:id,classVersion:version,staffingId:id,membershipId:id,reservationId:id,reservationVersion:version,recordedAt:timestamp}).strict();
 const claimData=z.object({classId:id,classVersion:version,qualificationId:id,qualificationVersion:version,workerId:id,recordedAt:timestamp,replacesStaffingId:id.optional(),replacementReason:z.enum(['trainer_unavailable','schedule_change','qualification_change']).optional()}).strict();
@@ -40,7 +40,7 @@ async function arrivalEvidence(tx:Tx,t:string,session:Item,window:{start:number;
  // Historical observation: current trainer assignment may have changed. Validate
  // the original same-class claim and acknowledged membership epoch, not current
  // membership, and reveal only the bounded observed timestamp to the manager.
- const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),inArray(items.itemType,[classArrivalKind,classDepartureKind,staffingKind,responseKind]),sql`${items.data}->>'classId'=${session.id}`)).limit(121).for('share');
+ const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),inArray(items.itemType,[classArrivalKind,classDepartureKind,classActivityKind,staffingKind,responseKind]),sql`${items.data}->>'classId'=${session.id}`)).limit(121).for('share');
  if(history.length>120)throw changed('Arrival custody is too large for this closeout. Review individual reservations.');
  const witnesses=history.filter(r=>r.itemType===classArrivalKind);
  if(witnesses.some(r=>!id.safeParse(r.data.reservationId).success))throw changed('An arrival record is missing its reservation identity. Review the individual roster.');
@@ -79,6 +79,9 @@ async function plan(tx:Tx,t:string,p:Pin){
  const arrival=await arrivalEvidence(tx,t,session,window);
  const departures=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,classDepartureKind),sql`${items.data}->>'classId'=${session.id}`)).limit(41).for('share');
  if(departures.length>40||departures.some(r=>!id.safeParse(r.data.reservationId).success||!roster.some(s=>s.id===r.data.reservationId)||roster.some(s=>s.id===r.data.reservationId&&s.status==='reserved')))throw changed('An early departure was recorded. Review its exact reservation individually before bulk class closeout; arrival or departure alone does not prove attendance.');
+ const activity=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,classActivityKind),sql`${items.data}->>'classId'=${session.id}`)).limit(13).for('share');
+ const latest=activity.sort((a,b)=>Number(b.data.ordinal)-Number(a.data.ordinal))[0];
+ if(activity.length>12||activity.some(r=>r.deletedAt||r.version!==1||r.status!=='recorded'||r.data.classVersion!==session.version||!['started','paused','resumed','finished','ended_early'].includes(String(r.data.activity)))||latest&&['paused','ended_early'].includes(String(latest.data.activity))&&roster.some(s=>s.status==='reserved'))throw changed('Class interruption observed. Review each unresolved reservation individually before bulk closeout; no automatic attendance inference.');
  const seats=[];
  for(const r of roster.filter(r=>r.status==='reserved')){
   if(!id.safeParse(r.data.petId).success||!version.safeParse(r.version).success)throw changed();

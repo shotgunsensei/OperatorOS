@@ -791,6 +791,12 @@ test('signed preferred published workflow route and reviewed external ticket que
   const matchedHistory=await call('GET',matchedHistoryPath,200);
   assert.deepEqual(matchedHistory.associationScope,{id:matchedAssociation.id,revision:matchedAssociation.version});
   assert.deepEqual(matchedHistory.calls.map((x:any)=>x.id),[matchedCall]);
+  assert.equal(matchedHistory.calls[0].callerConfirmation,'matched-current');
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=matched-current',200)).calls.map((x:any)=>x.id),[matchedCall]);
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_session_v1',title:'Synthetic guest result',status:'recorded',data:{callId:noActionCall,channelId:emptyLine,providerSid:noActionSid,outcome:'guest'}});
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=guest',200)).calls.map((x:any)=>x.id),[noActionCall]);
+  assert.ok((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=not-recorded',200)).calls.some((x:any)=>x.id===manualCall));
+
   assert.doesNotMatch(JSON.stringify(matchedHistory),/codeDigest|providerSid|associationVersion|phoneE164/);
   await call('GET',matchedHistoryPath,403,undefined,staff);await call('GET',matchedHistoryPath,404,undefined,foreign,foreign.currentTenantId);
 
@@ -801,6 +807,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.match(String(matchedDescription),/code matched for support routing \(not account authentication\)/);assert.match(String(matchedDescription),/Synthetic verified company/);assert.match(String(matchedDescription),/verified@example\.invalid/);
   await db.update(moduleWorkflowItems).set({version:matchedAssociation.version+1}).where(eq(moduleWorkflowItems.id,matchedAssociation.id));
   await call('GET',matchedHistoryPath,404);
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=association-changed',200)).calls.map((x:any)=>x.id),[matchedCall]);
   assert.ok((await call('GET','/call-history?line='+emptyLine,200)).calls.some((x:any)=>x.id===matchedCall));
   assert.deepEqual(await call('POST',matchedPath,200,matchedInput),matchedSaved);
   assert.equal(await count(),externalBeforeManual);

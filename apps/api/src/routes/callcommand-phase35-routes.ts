@@ -729,7 +729,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     reply.header('Cache-Control','private, no-store');
     const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
       outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional(),
-      from:z.string().datetime({precision:3}).optional(),before:z.string().datetime({precision:3}).optional(),association:z.string().uuid().optional(),associationRevision:z.coerce.number().int().min(1).max(2147483646).optional()}).strict().safeParse(request.query);
+      from:z.string().datetime({precision:3}).optional(),before:z.string().datetime({precision:3}).optional(),association:z.string().uuid().optional(),associationRevision:z.coerce.number().int().min(1).max(2147483646).optional(),callerConfirmation:z.enum(['matched-current','guest','association-changed','pending','unconfirmed','not-recorded']).optional()}).strict().safeParse(request.query);
     if(!parsed.success||Boolean(parsed.data.association)!==Boolean(parsed.data.associationRevision)||parsed.data.association&&parsed.data.direction==='outbound'||parsed.data.from&&parsed.data.before&&Date.parse(parsed.data.before)<=Date.parse(parsed.data.from))return reply.code(400).send({error:'Invalid call history filters or time range.'});
     const q=parsed.data,tenantId=tenant(request);
     if(q.association){
@@ -747,8 +747,24 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const result=await db.execute(sql`WITH facts AS (
       SELECT c.id,c.channel_id,c.created_at,c.direction,c.status,c.phone_masked,c.subject_name,left(c.summary,300) AS summary,
         c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome,
-        ${signedTransferOutcome} AS transfer_outcome,ch.name AS historical_line_name,(ch.deleted_at IS NOT NULL OR ch.status='archived') AS historical_line_retired
+        ${signedTransferOutcome} AS transfer_outcome,ch.name AS historical_line_name,(ch.deleted_at IS NOT NULL OR ch.status='archived') AS historical_line_retired,
+        CASE WHEN c.direction<>'inbound' OR confirmation.records=0 THEN 'not-recorded'
+          WHEN confirmation.records<>1 OR confirmation.bound IS NOT TRUE OR NOT EXISTS(
+            SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') THEN 'unconfirmed'
+          WHEN confirmation.outcome='guest' THEN 'guest'
+          WHEN confirmation.outcome='pending' THEN 'pending'
+          WHEN confirmation.outcome='code_matched' THEN CASE WHEN confirmation.current_match IS TRUE THEN 'matched-current' ELSE 'association-changed' END
+          ELSE 'unconfirmed' END AS caller_confirmation
       FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      LEFT JOIN LATERAL (
+        SELECT count(*)::int AS records,bool_and(s.status='recorded' AND s.data->>'channelId'=c.channel_id AND s.data->>'providerSid'=c.provider_call_sid) AS bound,
+          max(s.data->>'outcome') AS outcome,bool_and(EXISTS(SELECT 1 FROM module_workflow_items a WHERE a.tenant_id=s.tenant_id
+            AND a.module_slug='callcommand-security-confirmation-private' AND a.item_type='security_confirmation_association_v1'
+            AND a.id=s.data->>'associationId' AND a.version::text=s.data->>'associationVersion' AND a.status='active' AND a.deleted_at IS NULL
+            AND NULLIF(btrim(a.data->>'name'),'') IS NOT NULL AND NULLIF(btrim(a.data->>'company'),'') IS NOT NULL AND (a.data->>'email') ~ '^[^[:space:]<>@,;]+@[^[:space:]<>@,;]+[.][^[:space:]<>@,;]+$')) AS current_match
+        FROM module_workflow_items s WHERE s.tenant_id=c.tenant_id AND s.module_slug='callcommand-security-confirmation-private'
+          AND s.item_type='security_confirmation_session_v1' AND s.deleted_at IS NULL AND s.data->>'callId'=c.id AND c.direction='inbound'
+      ) confirmation ON TRUE
       WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}
       AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
       AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
@@ -771,6 +787,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           OR (terminal_reconciled_at IS NOT NULL AND provider_outcome IN ('failed','busy','no_answer','canceled','refused'))
           OR transfer_outcome IN ('busy','no-answer','failed','canceled','outside_schedule')
           WHEN 'completed' THEN status='completed' WHEN 'unfinished' THEN status IN ('queued','ringing','in_progress','pending','answered','connected') ELSE FALSE END)
+      AND (${q.callerConfirmation??null}::text IS NULL OR caller_confirmation=${q.callerConfirmation??null})
       AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',subject_name,phone_masked,summary,status,realtime_status,transfer_outcome,historical_line_name)),lower(${q.search??''}))>0)
     ), anchor AS (SELECT created_at,id FROM eligible WHERE id=${q.after??null}), page AS (
       SELECT * FROM eligible WHERE (${q.after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM anchor))
