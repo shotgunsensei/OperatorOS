@@ -839,6 +839,55 @@ async function assignedOperatorDecision(request:FastifyRequest,reply:FastifyRepl
  return result.body;
 }
 
+// Manager independently clears an observed exact escalation for the same
+// assigned operator; a separate ordinary assignment is used if a new owner is needed.
+const clearanceAction='manager_escalation_clearance';
+const clearanceCommand=z.object({expectedVersion:assignmentExpected,escalationId:z.string().uuid(),commandId:z.string().uuid(),confirmed:z.literal(true)}).strict();
+const clearanceEvidence=z.object({action:z.literal(clearanceAction),expectedVersion:assignmentExpected,reviewedVersion:z.number().int().positive(),escalationId:z.string().uuid(),commandId:z.string().uuid(),reason:assignmentReason,assignedTo:z.string().uuid()}).strict();
+async function managerEscalationClearance(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request),parsed=write?clearanceCommand.safeParse(request.body):null;
+ if(!z.string().uuid().safeParse(id).success||Object.keys(request.query as object).length||parsed&&!parsed.success)return reply.code(400).send({error:'Confirm the exact observed escalation clearance.'});
+ const result=await db.transaction(async tx=>{
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+  if(!ticket)return {state:'missing' as const};
+  const scope=and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'status_changed'),eq(pulsedeskRequestEvents.visibility,'internal'));
+  const clearanceScope=and(scope,sql`${pulsedeskRequestEvents.metadata}->>'action'=${clearanceAction}`);
+  const render=(row:typeof pulsedeskRequestEvents.$inferSelect)=>{
+   const c=clearanceEvidence.safeParse(row.metadata);
+   if(!c.success||c.data.reviewedVersion!==c.data.expectedVersion+1||row.fromStatus!=='escalated'||row.toStatus!=='assigned'||c.data.reason==='ready_to_work'||row.actorUserId===c.data.assignedTo)throw new PulseDeskServiceDeskError('Exact clearance evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   return {id:row.id,escalationId:c.data.escalationId,commandId:row.actorUserId===actor?c.data.commandId:null,expectedVersion:c.data.expectedVersion,reviewedVersion:c.data.reviewedVersion,reason:c.data.reason,recordedAt:row.createdAt};
+  };
+  const [last]=await tx.select().from(pulsedeskRequestEvents).where(and(scope,sql`${pulsedeskRequestEvents.metadata}->>'action'=${assignmentAction}`)).orderBy(desc(pulsedeskRequestEvents.createdAt),desc(pulsedeskRequestEvents.id)).limit(1);
+  const evidence=assignmentEvidence.safeParse(last?.metadata);
+  const exact=ticket.status==='escalated'&&!!ticket.assignedToUserId&&ticket.assignedToUserId!==actor&&!!last&&evidence.success&&
+   evidence.data.decision==='escalate'&&evidence.data.reason!=='ready_to_work'&&last.toStatus==='escalated'&&assignmentChoices(last.fromStatus??'').canEscalate&&
+   evidence.data.reviewedVersion===ticket.version&&evidence.data.expectedVersion+1===ticket.version&&last.actorUserId===ticket.assignedToUserId?
+   {id:last.id,reason:evidence.data.reason,recordedAt:last.createdAt}:null;
+  const output=(status:string,version:number,clearance:ReturnType<typeof render>|null,active=exact)=>({state:'ok' as const,body:{tenantId:t,ticketId:id,currentVersion:version,currentStatus:status,escalation:active,clearance}});
+  if(!parsed){const [prior]=await tx.select().from(pulsedeskRequestEvents).where(clearanceScope).orderBy(desc(pulsedeskRequestEvents.createdAt),desc(pulsedeskRequestEvents.id)).limit(1);return output(ticket.status,ticket.version,prior?render(prior):null);}
+  if(!parsed.success)return {state:'changed' as const};
+  const p=parsed.data,duplicates=await tx.select().from(pulsedeskRequestEvents).where(and(clearanceScope,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${p.commandId}`)).limit(2);
+  if(duplicates.length){const old=render(duplicates[0]);if(duplicates.length!==1||old.commandId!==p.commandId||old.expectedVersion!==p.expectedVersion||old.escalationId!==p.escalationId)return {state:'changed' as const};return output(ticket.status,ticket.version,old);}
+  if(!exact||exact.id!==p.escalationId||ticket.version!==p.expectedVersion||!ticket.assignedToUserId)return {state:'changed' as const};
+  // Keep the current assignee an active eligible member through the write.
+  const members=await tx.execute<{id:string}>(sql`SELECT m.id FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${t} AND m.user_id=${ticket.assignedToUserId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`);
+  await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${t} AND a.user_id=${ticket.assignedToUserId} AND m.slug='pulsedesk' FOR SHARE OF a`);
+  const access=await resolveTenantModuleAccess(ticket.assignedToUserId,t,'pulsedesk');
+  if(members.rows.length!==1||!access.hasAccess||!['manager','user'].includes(access.accessLevel))return {state:'changed' as const};
+  assertPulseDeskTicketTransition(ticket.status,'assigned');
+  const [updated]=await tx.update(pulsedeskRequests).set({status:'assigned',updatedByUserId:actor,updatedAt:new Date(),version:ticket.version+1}).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),eq(pulsedeskRequests.assignedToUserId,ticket.assignedToUserId),eq(pulsedeskRequests.version,p.expectedVersion),isNull(pulsedeskRequests.archivedAt))).returning();
+  if(!updated)return {state:'changed' as const};
+  await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'status_changed',visibility:'requester',fromStatus:'escalated',toStatus:'assigned',metadata:{action:'assigned'}});
+  const [saved]=await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'status_changed',visibility:'internal',fromStatus:'escalated',toStatus:'assigned',metadata:clearanceEvidence.parse({action:clearanceAction,expectedVersion:p.expectedVersion,reviewedVersion:updated.version,escalationId:exact.id,commandId:p.commandId,reason:exact.reason,assignedTo:ticket.assignedToUserId})}).returning();
+  await audit(tx,{tenantId:t,userId:actor,action:clearanceAction,entityType:'ticket',entityId:id,metadata:{reviewId:saved.id,escalationId:exact.id}});
+  return output(updated.status,updated.version,render(saved),null);
+ });
+ if(result.state==='missing')return notFound(reply,'ticket');
+ if(result.state==='changed')return reply.code(409).send({code:'PULSEDESK_VERSION_CONFLICT',error:'The exact escalation or current assignment changed. Refresh before proceeding.'});
+ return result.body;
+}
+
 async function evaluateSla(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
   const ticket = await ticketRow(tenant(request), id);
@@ -1548,6 +1597,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
   app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
+  app.get('/v1/modules/pulsedesk/tickets/:id/escalation-clearance',{preHandler:managerGuards},async(req,reply)=>{try{return await managerEscalationClearance(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/:id/escalation-clearance',{preHandler:managerGuards,bodyLimit:1024},async(req,reply)=>{try{return await managerEscalationClearance(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id/assigned-decision',{preHandler:internalGuards},async(req,reply)=>{try{return await assignedOperatorDecision(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/assigned-decision',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await assignedOperatorDecision(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id/resolution-review',{preHandler:internalGuards},async(req,reply)=>{try{return await reviewTicketResolution(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
