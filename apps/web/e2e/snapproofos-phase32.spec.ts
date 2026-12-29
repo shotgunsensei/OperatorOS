@@ -243,7 +243,10 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
     const queue=persisted.getByRole('region',{name:'Manager report review across jobs'});await queue.getByRole('button',{name:'Open report review work'}).click();await queue.getByRole('button',{name:'Load current submitted field reports'}).click();await queue.getByRole('button',{name:'Review exact report: '+result.report.title}).click();
     const managerPreview=queue.getByRole('region',{name:'Private saved report review'});await managerPreview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(managerPreview.getByRole('status')).toContainText('Private saved report snapshot loaded');
-    await expect(managerPreview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();await expect(managerPreview).toContainText(issue);
+    const approveExactOption = managerPreview.getByRole('option',{name:'Approve exact report'});
+    await expect(approveExactOption).toHaveJSProperty('disabled',true);
+    await expect(approveExactOption).toHaveAttribute('disabled','');
+    await expect(managerPreview).toContainText(issue);
     await managerPreview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
     await managerPreview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
     const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),managerPreview.getByRole('button',{name:'Record exact report review decision'}).click()]);

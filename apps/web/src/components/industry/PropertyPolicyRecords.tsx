@@ -4,6 +4,7 @@ import PropertyPolicyIndexIntake from './PropertyPolicyIndexIntake';
 import PropertyPolicyEditionBatch from './PropertyPolicyEditionBatch';
 import PropertyPolicyPreparationStart from './PropertyPolicyPreparationStart';
 import PropertyPolicyPreparationTarget from './PropertyPolicyPreparationTarget';
+import PropertyPolicyPreparationTargetBatch from './PropertyPolicyPreparationTargetBatch';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,matchesPolicyBatch,type PolicyVersionInput,type PolicyRequestInput,type PolicyBatchInput} from './property-policy-creation-receipt';
@@ -502,6 +503,7 @@ function Desk({tenantId}:{tenantId:string}){
       <label><input name="allPrepared" type="checkbox" required disabled={locked}/> All selected internal preparations are complete.</label>
       <button style={buttonStyles.primary} disabled={locked||closureSelection.length<2}>Close selected internal preparations</button>
     </form>}
+    {withdrawable.length>=2&&<PropertyPolicyPreparationTargetBatch tenantId={tenantId} requests={withdrawable.map(r=>({...r,title:overview?.documents.find(d=>d.id===r.documentId)?.title??'Exact request'}))} disabled={locked} onChanged={()=>void run(signal=>load(signal))}/>}
     {!!withdrawable.length&&<section aria-label="Withdraw my pending requests" style={card}>
       <h3>Withdraw my pending requests</h3>
       <p>Withdrawal ends the assigned officer’s access to the request. It preserves the history and leaves the indexed record unchanged.</p>

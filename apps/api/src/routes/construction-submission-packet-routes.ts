@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {collectionCommand,readPacketCollection,writePacketCollection,listMyPacketCollection,freezeSubmissionReadiness,listMissingReferenceWork,reviewMissingReferences,applyMissingReferences,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch,deficiencyDraftBasis,deficiencyDraftCommand,reviewDeficiencyDraftCorrection,applyDeficiencyDraftCorrection,readDeficiencyDraftCorrection} from '../lib/industry/construction-submission-packets.js';
+import {collectionCommand,readPacketCollection,writePacketCollection,listMyPacketCollection,collectionReviewGroupCommand,listPacketCollectionReview,applyPacketCollectionReview,freezeSubmissionReadiness,listMissingReferenceWork,reviewMissingReferences,applyMissingReferences,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch,deficiencyDraftBasis,deficiencyDraftCommand,reviewDeficiencyDraftCorrection,applyDeficiencyDraftCorrection,readDeficiencyDraftCorrection} from '../lib/industry/construction-submission-packets.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -43,6 +43,10 @@ export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager
   for(const method of ['GET','POST'] as const)app.route({method,url:base+'/reference-collection',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);const p=path.safeParse(r.params),c=method==='POST'?collectionCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return invalid(reply);
    const audience={...scope(r,p.data),manager:currentManager(r)};try{return c?.success?await writePacketCollection(audience,c.data):await readPacketCollection(audience);}catch(e){return failure(reply,e);}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:'/v1/modules/permit-warranty/packet-reference-review-workday',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   if(!currentManager(r))return hidden(reply);const c=method==='POST'?collectionReviewGroupCommand.safeParse(r.body):undefined;if(!empty.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const audience=scope(r,{projectId:'',permitId:''});try{return c?.success?await applyPacketCollectionReview(audience,c.data):await listPacketCollectionReview(audience);}catch(e){return failure(reply,e);}
   }});
   app.get(missingBase,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!currentManager(r))return hidden(reply);if(!empty.safeParse(r.query).success)return invalid(reply);
    try{return await listMissingReferenceWork(scope(r,{projectId:'',permitId:''}));}catch(e){return failure(reply,e);}

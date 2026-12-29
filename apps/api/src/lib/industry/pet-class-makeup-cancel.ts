@@ -1,6 +1,7 @@
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as rows} from '../../schema.js';
+import {verifyMakeupSource} from './pet-class-makeup.js';
 import {isDefinitelyUpcomingPetClass} from './pet-class-calendar.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -39,9 +40,10 @@ export async function cancelPetUnusedMakeup({tx,tenantId,current,data,actorId,ba
   const originalSeat=await record('class_enrollment',review.data.sourceEnrollmentId),original=await record('group_class',review.data.sourceClassId);
   if(seat.status!=='reserved'||seat.version!==data.enrollmentVersion||seat.data.classId!==target.id||
      seat.data.petId!==review.data.petId||target.status!=='open'||target.version!==data.classVersion||
-     originalSeat.status!=='no_show'||originalSeat.data.petId!==review.data.petId||originalSeat.data.classId!==original.id||
+     originalSeat.data.petId!==review.data.petId||originalSeat.data.classId!==original.id||
      original.status!=='completed'||review.data.sourceDate!==original.data.date||review.data.targetDate!==target.data.date)
     throw badState('The unused reservation or original attendance could not be verified.');
+  await verifyMakeupSource(tx,tenantId,originalSeat,original,review.data.reason,badState);
   const stamps=await tx.execute<{now:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as now`);
   const now=stamps.rows[0]?.now;
   if(!Number.isFinite(now)||!definitelyFuture(target,now))

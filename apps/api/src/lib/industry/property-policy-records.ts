@@ -306,13 +306,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
       documentId:r.document_id,documentRevision:r.requested_revision,documentDigest:r.requested_digest,
       closedEventId:prior.event_id,closedAt:prior.occurred_at,recallEventId:revoked.event_id,recalledAt:revoked.occurred_at};
   }
-  return{
-    replaceRequestSource(actor:PropertyActor,id:string,key:string,input:ReplaceSource){return managed(actor,db=>replaceSource(db,actor,id,key,input,false));},
-    recoverRequestSource(actor:PropertyActor,id:string,key:string,input:ReplaceSource){return managed(actor,db=>replaceSource(db,actor,id,key,input,true));},
-    transferRequest(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,false));},
-    recoverTransfer(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,true));},
-    setPreparationTarget(actor:PropertyActor,id:string,eventId:string,input:PreparationTargetInput){
-      return managed(actor,async db=>{
+  async function setPreparationTargetOn(db:Query,actor:PropertyActor,id:string,eventId:string,input:PreparationTargetInput,mode:'normal'|'new'|'recover'='normal'){
         const r=await getReq(db,actor.tenantId,id,'write');if(!r||r.requester_id!==actor.userId||!r.officer_id)throw missing();
         await verifiedRequestSource(db,actor.tenantId,r);
         const membership=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!membership)throw missing();
@@ -320,7 +314,8 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const commandDigest=createHash('sha256').update(JSON.stringify(input)).digest('hex');
         const prior=(await db.query<{data:PreparationTarget;created_by_user_id:string;version:number}>(`SELECT data,created_by_user_id,version FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,[marker,actor.tenantId,preparationTargetKind])).rows[0];
         const receipt=(t:PreparationTarget)=>({requestId:id,eventId:t.eventId,requestVersion:t.requestVersion,documentDigest:t.documentDigest,sequence:t.sequence,dueOn:t.dueOn,reason:t.reason,recordedAt:t.recordedAt});
-        if(prior){if(prior.created_by_user_id!==actor.userId||prior.version!==1||prior.data.commandDigest!==commandDigest||prior.data.requestId!==id||prior.data.eventId!==eventId)throw conflict();return {created:false,receipt:receipt(prior.data)};}
+        if(prior){if(mode==='new'||prior.created_by_user_id!==actor.userId||prior.version!==1||prior.data.commandDigest!==commandDigest||prior.data.requestId!==id||prior.data.eventId!==eventId)throw conflict();return {created:false,receipt:receipt(prior.data)};}
+        if(mode==='recover')throw missing();
         if(!canWithdraw(r,actor)||r.version!==input.expectedVersion||r.requested_digest!==input.documentDigest||!await officer(db,actor.tenantId,r.officer_id))throw conflict();
         const old=(await preparationTargets(db,actor.tenantId,[r])).get(id);
         if((old?.sequence??0)!==input.expectedSequence||old?.dueOn===input.dueOn)throw conflict();
@@ -329,6 +324,30 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const data:PreparationTarget={requestId:id,requestVersion:r.version,documentDigest:r.requested_digest,requesterId:actor.userId,officerId:r.officer_id,sequence:input.expectedSequence+1,dueOn:input.dueOn,reason:input.reason,eventId,recordedAt:new Date().toISOString(),commandDigest};
         await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private internal preparation target','recorded',$5::jsonb)`,[marker,actor.tenantId,actor.userId,preparationTargetKind,JSON.stringify(data)]);
         return {created:true,receipt:receipt(data)};
+  }
+  return{
+    replaceRequestSource(actor:PropertyActor,id:string,key:string,input:ReplaceSource){return managed(actor,db=>replaceSource(db,actor,id,key,input,false));},
+    recoverRequestSource(actor:PropertyActor,id:string,key:string,input:ReplaceSource){return managed(actor,db=>replaceSource(db,actor,id,key,input,true));},
+    transferRequest(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,false));},
+    recoverTransfer(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,true));},
+    setPreparationTarget(actor:PropertyActor,id:string,eventId:string,input:PreparationTargetInput){
+      return managed(actor,db=>setPreparationTargetOn(db,actor,id,eventId,input));
+    },
+    setPreparationTargetBatch(actor:PropertyActor,batchId:string,input:{entries:{requestId:string;eventId:string;expectedVersion:number;documentDigest:string;expectedSequence:number}[];dueOn:string;reason:string},recover=false){
+      return managed(actor,async db=>{
+        const entries=[...input.entries].sort((a,b)=>a.requestId.localeCompare(b.requestId));
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.requestId)).size!==entries.length||new Set(entries.map(e=>e.eventId)).size!==entries.length)throw conflict();
+        const member=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!member)throw missing();
+        const kind='private_hoa_policy_preparation_target_batch_v1',hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex'),
+          commandDigest=hash({...input,entries}),h=hash([kind,actor.tenantId,actor.userId,member.id,batchId]),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[kind+':'+marker]);
+        const old=(await db.query<{created_by_user_id:string;version:number;data:{digest:string}}>(`SELECT created_by_user_id,version,data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,[marker,actor.tenantId,kind])).rows[0];
+        if(old||recover){if(!old||old.created_by_user_id!==actor.userId||old.version!==1||old.data.digest!==commandDigest)throw conflict();}
+        const receipts=[];
+        for(const e of entries){const {requestId,eventId,...pin}=e;const r=await setPreparationTargetOn(db,actor,requestId,eventId,{...pin,dueOn:input.dueOn,reason:input.reason},old?'recover':'new');
+          if(r.created===!!old)throw conflict();receipts.push(r.receipt);}
+        if(!old)await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Reviewed internal preparation target batch','recorded',$5::jsonb)`,[marker,actor.tenantId,actor.userId,kind,JSON.stringify({digest:commandDigest})]);
+        return {created:!old,batchId,receipts};
       });
     },
     overview(actor:PropertyActor){

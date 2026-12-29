@@ -102,6 +102,10 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       const {internalTargetConfirmed,...input}=p,result=await service.setPreparationTarget(actor(request),requestId,eventId,input);return reply.code(result.created?201:200).send(result.receipt);}
     catch(error){return sendError(reply,request,error);}
   });
+  const targetBatch=z.object({entries:z.array(z.object({requestId:uuid,eventId:uuid,expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),expectedSequence:z.number().int().min(0).max(9999)}).strict()).min(2).max(8),
+    dueOn:z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===v;}),reason:z.string().trim().min(8).max(300),eachInternalTargetConfirmed:z.literal(true)}).strict();
+  app.put(base+'/preparation-target-batches/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),{eachInternalTargetConfirmed,...input}=targetBatch.parse(request.body),{created,...result}=await service.setPreparationTargetBatch(actor(request),batchId,input);return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/preparation-target-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),{eachInternalTargetConfirmed,...input}=targetBatch.parse(request.body),{created,...result}=await service.setPreparationTargetBatch(actor(request),batchId,input,true);return result;}catch(error){return sendError(reply,request,error);}});
   app.get(base+'/requests/:requestId/preparation-receipt',read,async(request,reply)=>{
     try{
       const {expectedVersion}=receiptQuery.parse(request.query);

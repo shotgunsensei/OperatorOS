@@ -733,7 +733,7 @@ export const petContract = {
       const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
       const hasSnapshot=present(snapshot),hasReceipt=present(['enrollmentId']);
       const r=exact(raw,['sourceEnrollmentId','targetClassId','reason',...(hasSnapshot?snapshot:[]),...(hasReceipt?['enrollmentId']:[])]);
-      if(r.reason!=='service_recovery'&&r.reason!=='manager_exception')throw new Error('PET_CLASS_MAKEUP_REASON_INVALID');
+      if(r.reason!=='service_recovery'&&r.reason!=='manager_exception'&&r.reason!=='interrupted_service_recovery')throw new Error('PET_CLASS_MAKEUP_REASON_INVALID');
       const data:Data={sourceEnrollmentId:id(r.sourceEnrollmentId),targetClassId:id(r.targetClassId),reason:r.reason};
       if(hasSnapshot)Object.assign(data,{petId:id(r.petId),sourceClassId:id(r.sourceClassId),sourceDate:date(r.sourceDate),
         targetDate:date(r.targetDate),classLabel:string(r.classLabel,100)});
