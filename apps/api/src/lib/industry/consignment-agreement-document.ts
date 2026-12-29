@@ -29,7 +29,16 @@ async function schedule(tx:Tx,tenantId:string,id:string,asOf:string,version:numb
 }
 /** Existing manager-only unsigned schedule for offline review, no external signature or new terms. */
 export function registerConsignmentAgreementDocument(app:FastifyInstance,manager:(r:unknown)=>boolean){
- app.get('/v1/modules/consignment/industry-operations/agreement-document/:consignorId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(r,reply)=>{reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');if(!manager(r))return reply.code(403).send({error:'Existing manager access required.'});const {consignorId} = r.params as {consignorId:string},q=r.query as Record<string,unknown>;if(!uuid.test(consignorId)||!q||Object.keys(q).length!==2||!day(q.asOf)||typeof q.version!=='string'||! /^[1-9]\d{0,9}$/.test(q.version)||Number(q.version)>2147483647)return reply.code(400).send({error:'Choose an exact consignor revision and UTC date.'});
- const {tenantId}=(r as unknown as {tenantContext:{tenantId:string}}).tenantContext,result=await db.transaction(tx=>schedule(tx,tenantId,consignorId,String(q.asOf),Number(q.version)),{isolationLevel:'repeatable read',accessMode:'read only'});return result.status===200?result.body:reply.code(result.status).send({error:'Original recorded split or custody history unavailable or changed. No unsigned schedule was prepared.'});
+ app.get('/v1/modules/consignment/industry-operations/agreement-document/:consignorId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(r,reply)=>{reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');if(!manager(r))return reply.code(403).send({error:'Existing manager access required.'});const {consignorId} = r.params as {consignorId:string},q=r.query as Record<string,unknown>;if(!uuid.test(consignorId)||!q||(!Object.hasOwn(q,'compareAsOf')?Object.keys(q).sort().join(',')!=='asOf,version':Object.keys(q).sort().join(',')!=='asOf,compareAsOf,version'||!day(q.compareAsOf)||!day(q.asOf)||q.compareAsOf<=q.asOf)||!day(q.asOf)||typeof q.version!=='string'||! /^[1-9]\d{0,9}$/.test(q.version)||Number(q.version)>2147483647)return reply.code(400).send({error:'Choose an exact consignor revision and UTC date.'});
+ const {tenantId}=(r as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+ if(day(q.compareAsOf)){
+  const result=await db.transaction(async tx=>{
+   const current=await schedule(tx,tenantId,consignorId,String(q.asOf),Number(q.version)),later=await schedule(tx,tenantId,consignorId,String(q.compareAsOf),Number(q.version));
+   if(current.status!==200||later.status!==200)return null;
+   return {consignorId,consignorVersion:Number(q.version),current:current.body,later:later.body,comparisonDigest:hash([tenantId,consignorId,Number(q.version),current.body,later.body])};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result??reply.code(409).send({error:'Both dated terms must be verified from one current schedule. No comparison was prepared.'});
+ }
+ const result=await db.transaction(tx=>schedule(tx,tenantId,consignorId,String(q.asOf),Number(q.version)),{isolationLevel:'repeatable read',accessMode:'read only'});return result.status===200?result.body:reply.code(result.status).send({error:'Original recorded split or custody history unavailable or changed. No unsigned schedule was prepared.'});
  });
 }
