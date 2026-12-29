@@ -134,6 +134,16 @@ test('signed Pet service-specific hold blocks exact services and preserves unrel
   const firstHold=batch.entries[0];check(await req('PATCH',path+'/'+firstHold.holdId,manager,{expectedVersion:1,status:'released'}),200);
   assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
   check(await post('service_booking',{...booking('training','16:00'),petId:firstHold.petId}),201);check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releasePath=cohortPath+'/release',releaseInput={householdId:newHouse.id,householdVersion:newHouse.version,serviceType:'training',commandId:'6b9f943b-8f10-4899-a3ab-b93af06f1a7e',selection:[{petId:batch.entries[1].petId,petVersion:batch.entries[1].petVersion,holdId:batch.entries[1].holdId,holdVersion:1,disposition:'documents_reviewed'}],confirmed:true};
+  check(await req('POST',releasePath,member,releaseInput),404);
+  check(await req('POST',releasePath,manager,{...releaseInput,selection:[{...releaseInput.selection[0],disposition:'operational_review_complete'}]}),409);
+  check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releaseReceipt=check(await req('POST',releasePath,manager,releaseInput),200).receipt;assert.equal(releaseReceipt.entries[0].releasedVersion,2);
+  assert.deepEqual(check(await req('POST',releasePath,manager,releaseInput),200).receipt,releaseReceipt);
+  check(await req('POST',releasePath,manager,{...releaseInput,commandId:'b04d8adb-60ce-4355-b794-607afc92b9fd'}),409);
+  check(await post('service_booking',{...booking('training','17:00'),petId:batch.entries[1].petId}),201);
+  assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
+
 
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });

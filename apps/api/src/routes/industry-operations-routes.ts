@@ -580,7 +580,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       });
       registerPetProactiveRenewal(app,path+'/proactive-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetHouseholdServiceHold(app,path+'/household-service-hold',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
-        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_eligibility_hold',kinds.service_eligibility_hold,next,actorId,undefined,true);}
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'service_eligibility_hold',kinds.service_eligibility_hold,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetEligibilityRenewal(app,path+'/eligibility-renewal',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
