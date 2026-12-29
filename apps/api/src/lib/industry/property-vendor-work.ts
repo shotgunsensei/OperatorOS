@@ -8,7 +8,7 @@ import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 type Query=Pick<PoolClient,'query'>;
 type State='dispatched'|'proof_submitted'|'accepted';
 type Row={tenant_id:string;job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;proof:string|null;state:State;
-  dispatched_at:Date;proof_at:Date|null;accepted_at:Date|null;revoked_at:Date|null;dispatched_by:string|null;revoked_by:string|null};
+  dispatched_at:Date;proof_at:Date|null;accepted_at:Date|null;revoked_at:Date|null;dispatched_by:string|null;revoked_by:string|null;accepted_by:string|null};
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const managerRequired=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
@@ -303,6 +303,37 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
           WHERE tenant_id=$1 AND job_id=$2 RETURNING *
         `,[actor.tenantId,id,actor.userId]);
         return routingView(updated.rows[0]);
+      });
+    },
+    acceptReviewedCohort(actor:PropertyActor,entries:{jobId:string;proofDigest:string}[],recover=false){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);
+        if(entries.length<2||entries.length>10||new Set(entries.map(e=>e.jobId)).size!==entries.length)throw conflict();
+        // Ordered locks avoid competing cohort deadlocks. Each exact native proof is independently reviewed.
+        const locked=new Map<string,Row>();
+        for(const entry of [...entries].sort((a,b)=>a.jobId.localeCompare(b.jobId))){
+          const row=await item(db,actor.tenantId,entry.jobId);
+          if(row.revoked_at||row.vendor_id===actor.userId||!row.vendor_id||proofDigest(row)!==entry.proofDigest||
+            !['accepted','proof_submitted'].includes(row.state))throw conflict();
+          await liveUnit(db,actor.tenantId,row.unit_id);
+          locked.set(entry.jobId,row);
+        }
+        const rows=entries.map(e=>locked.get(e.jobId)!);
+        const already=rows.filter(row=>row.state==='accepted');
+        if(already.length||recover){
+          if(already.length!==rows.length||!rows[0].accepted_at||rows.some(row=>row.accepted_by!==actor.userId||
+            row.accepted_at?.getTime()!==rows[0].accepted_at?.getTime()))throw conflict();
+          return {created:false,work:rows.map(routingView)};
+        }
+        const accepted=[];
+        for(const row of rows){
+          const updated=await db.query<Row>(`UPDATE hoa_vendor_work SET state='accepted',accepted_by=$3,accepted_at=now()
+            WHERE tenant_id=$1 AND job_id=$2 AND state='proof_submitted' AND revoked_at IS NULL RETURNING *`,
+            [actor.tenantId,row.job_id,actor.userId]);
+          if(updated.rows.length!==1)throw conflict();
+          accepted.push(routingView(updated.rows[0]));
+        }
+        return {created:true,work:accepted};
       });
     },
     accept(actor:PropertyActor,id:string,expectedProof?:string){

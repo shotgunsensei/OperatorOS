@@ -183,6 +183,19 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.deepEqual((await apiCall('POST',redo+'/return-proof/recover',manager,correction)).json(),retained);
     assert.equal((await apiCall('POST',redo+'/return-proof/recover',manager,{...correction,instructions:'Changed corrective work instructions.'})).statusCode,409);
     assert.equal((await apiCall('PUT','/'+replacement.id+'/proof',vendor,{proof:'New latch measurement was documented during the second check.'})).statusCode,200);
+    const further=randomUUID();assert.equal((await apiCall('PUT','/'+further,manager,{...details,instructions:'Second reviewed exterior hardware job.'})).statusCode,201);
+    assert.equal((await apiCall('PUT','/'+further+'/proof',vendor,{proof:'Separate hardware was secured and verified.'})).statusCode,200);
+    const current=(await apiCall('GET','/routing',manager)).json().work;
+    const reviewedWork=[replacement.id,further].map(jobId=>({jobId,proofDigest:current.find((w:{id:string})=>w.id===jobId).proofDigest})),group={reviewedWork,eachProofReviewed:true};
+    assert.equal((await apiCall('PUT','/acceptance-cohort',vendor,group)).statusCode,403);
+    assert.equal((await apiCall('POST','/acceptance-cohort/recover',manager,group)).statusCode,409);
+    assert.equal((await apiCall('PUT','/acceptance-cohort',manager,{...group,reviewedWork:[reviewedWork[0],{...reviewedWork[1],proofDigest:'0'.repeat(64)}]})).statusCode,409);
+    const before=(await apiCall('GET','/routing',manager)).json().work;
+    assert.ok(reviewedWork.every(entry=>before.find((row:{id:string})=>row.id===entry.jobId).state==='proof_submitted'));
+    const cohort=await Promise.all([1,2].map(()=>apiCall('PUT','/acceptance-cohort',manager,group)));
+    assert.deepEqual(cohort.map(r=>r.statusCode).sort(),[200,201],cohort.map(r=>r.body).join('\n'));
+    assert.deepEqual(cohort[0].json(),cohort[1].json());assert.ok(cohort[0].json().work.every((row:{state:string})=>row.state==='accepted'));
+    assert.deepEqual((await apiCall('POST','/acceptance-cohort/recover',manager,group)).json(),cohort[0].json());
 
   } finally {
     await app?.close();
