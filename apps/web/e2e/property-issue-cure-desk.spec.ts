@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:47871';
 const root='/api/modules/hoa-property-management/issue-cure';
@@ -406,4 +406,29 @@ test('390px assigned investigator records distinct field observations and checks
  for(let i=0;i<rows.length;i++){const group=form.getByRole('group',{name:rows[i].title});await group.getByLabel('Separate physical evidence reference').fill('ROUND-00'+i);await group.getByLabel('Separate observed findings').fill('Personally observed '+i);await group.getByLabel('I personally observed this exact issue and reference.').check();}
  await form.getByLabel('Each separate observation is confirmed.').check();await form.getByRole('button',{name:'Record separate field observations'}).click();await page.getByRole('button',{name:'Check saved field observation round'}).click();
  await expect(page.getByText('Separate field observations recorded for independent review. No case outcome or notice was created.')).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px independent reviewer records separate internal issue outcomes and recovers exact receipts',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unit={id:randomUUID(),name:'Synthetic property'},investigator={id:randomUUID(),name:'Assigned investigator'},reviewer={id:randomUUID(),name:'Independent reviewer'};
+ const rows=[1,2].map(i=>({id:randomUUID(),unitId:unit.id,title:'Review issue '+i,dueOn:'2026-12-31',revision:3,status:'routed',summary:'Separate private review '+i,investigatorId:investigator.id,reviewerId:reviewer.id,digest:String(i).repeat(64),
+  evidence:[{id:randomUUID(),order:1,kind:i===1?'observation':'cure_check',sourceRef:'FIELD-0'+i,notes:'Actual observed finding '+i}]}));
+ let writes=0,reads=0,command:any,receipts:any;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[investigator,reviewer]}};
+  if(path==='')return {status:200,body:{issues:writes?rows.map(r=>({...r,status:'reviewed'})):rows}};
+  const row=rows.find(r=>path==='/'+r.id);
+  if(row&&method==='GET')return {status:200,body:{current:row,canAdd:false,canRoute:false,canResolve:true}};
+  if(path==='/independent-review-round'&&method==='PUT'){writes++;command=body;expect(command.eachIndependentlyReviewed).toBe(true);
+   expect(command.entries.map((e:any)=>[e.issueId,e.outcome,e.reason])).toEqual(rows.map((r,i)=>[r.id,i===0?'insufficient_evidence':'cure_recorded','Separate review '+i]));
+   receipts=command.entries.map((e:any)=>({issueId:e.issueId,unitId:e.unitId,revision:e.revision,outcome:e.outcome,resolutionHash:createHash('sha256').update(JSON.stringify([e.digest,e.outcome,e.reason])).digest('hex'),resolvedAt:'2026-12-29T12:00:00Z'}));return {status:201,abort:true};}
+  if(path==='/independent-review-round/recover'&&method==='POST'){reads++;expect(body).toEqual(command);return {status:200,body:{receipts}};}
+  return {status:404};
+ });
+ await openFixture(page);
+ for(const row of rows){await page.getByLabel('Open existing issue').selectOption(row.id);await page.getByRole('button',{name:'Add exact issue to independent review round'}).click();}
+ const form=page.getByRole('form',{name:'Separate independent internal issue reviews'});
+ for(let i=0;i<rows.length;i++){const group=form.getByRole('group',{name:rows[i].title});await group.getByLabel('Separate internal outcome').selectOption(i===0?'insufficient_evidence':'cure_recorded');await group.getByLabel('Separate review reason').fill('Separate review '+i);await group.getByLabel('I independently reviewed all evidence for this exact issue.').check();}
+ await form.getByLabel('Each separate internal review is verified.').check();await form.getByRole('button',{name:'Record separate independent reviews'}).click();await page.getByRole('button',{name:'Check saved independent review round'}).click();
+ await expect(page.getByText('Separate internal review outcomes recorded. No notice, enforcement or financial action was created.')).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

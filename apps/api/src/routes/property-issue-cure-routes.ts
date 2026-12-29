@@ -126,6 +126,15 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return await service.resolveAppeal(actor(request),issuePath.parse(request.params).issueId,input);
     }catch(error){return sendError(reply,request,error);}
   });
+  const reviewRound=z.object({entries:z.array(z.object({issueId:uuid,unitId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),reason:z.string().trim().min(5).max(600)}).strict()).min(2).max(8),eachIndependentlyReviewed:z.literal(true)}).strict();
+  app.put(base+'/independent-review-round',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=reviewRound.parse(request.body);const result=await service.reviewRound(actor(request),p.entries);return reply.code(result.created?201:200).send({receipts:result.receipts});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/independent-review-round/recover',{...read,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=reviewRound.parse(request.body);return {receipts:(await service.reviewRound(actor(request),p.entries,true)).receipts};}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/resolve',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=resolution.parse(request.body);
