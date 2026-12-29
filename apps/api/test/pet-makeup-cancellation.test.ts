@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {and,eq,inArray} from 'drizzle-orm';
 import {db} from '../src/db.js';
 import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers} from '../src/schema.js';
@@ -54,6 +55,18 @@ test('signed manager releases one verified unused makeup while retaining origina
       const seat=(await all()).find((row:any)=>row.id===approved.data.enrollmentId);
       return {missed,complete,target,approved,seat};
     };
+    const cohortPetA=await mkPet(await mkHouse()),cohortPetB=await mkPet(await mkHouse()),cohortOther=await mkPet(await mkHouse());
+    const cohortSource=await cls('Synthetic makeup cohort',start,'08:30',2),cohortTarget=await cls('Synthetic makeup cohort',next,'08:30',2);
+    const a=check(await post('class_enrollment',{classId:cohortSource.id,petId:cohortPetA}),201),b=check(await post('class_enrollment',{classId:cohortSource.id,petId:cohortPetB}),201);
+    const missedA=check(await patch(a,'no_show'),200),missedB=check(await patch(b,'no_show'),200),cohortComplete=check(await patch(cohortSource,'completed'),200);
+    const draftA=check(await post('class_makeup',{sourceEnrollmentId:a.id,targetClassId:cohortTarget.id,reason:'service_recovery'}),201),draftB=check(await post('class_makeup',{sourceEnrollmentId:b.id,targetClassId:cohortTarget.id,reason:'service_recovery'}),201);
+    const cohortPath=path+'/makeup-cohort',cohortCmd={targetClassId:cohortTarget.id,targetClassVersion:cohortTarget.version,commandId:randomUUID(),confirmed:true,selected:[{makeupId:draftA.id,makeupVersion:draftA.version,sourceSeatId:a.id,sourceSeatVersion:missedA.version,sourceClassId:cohortSource.id,sourceClassVersion:cohortComplete.version},{makeupId:draftB.id,makeupVersion:draftB.version,sourceSeatId:b.id,sourceSeatVersion:missedB.version,sourceClassId:cohortSource.id,sourceClassVersion:cohortComplete.version}]};
+    check(await req('POST',cohortPath,member,cohortCmd),404);
+    const occupied=check(await post('class_enrollment',{classId:cohortTarget.id,petId:cohortOther}),201);
+    check(await req('POST',cohortPath,manager,cohortCmd),409);const unchanged=await all();assert.equal(unchanged.find((r:any)=>r.id===draftA.id).status,'draft');assert.equal(unchanged.find((r:any)=>r.id===draftB.id).status,'draft');assert.equal(unchanged.filter((r:any)=>r.kind==='class_enrollment'&&r.data.classId===cohortTarget.id).length,1);
+    check(await patch(occupied,'cancelled'),200);
+    const cohortReceipt=check(await req('POST',cohortPath,manager,cohortCmd),200).receipt;assert.equal(cohortReceipt.entries.length,2);assert.deepEqual(check(await req('POST',cohortPath,manager,cohortCmd),200).receipt,cohortReceipt);assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohortCmd.commandId),200).receipt,cohortReceipt);
+    const cohortRows=await all();for(const x of cohortReceipt.entries){assert.equal(cohortRows.find((r:any)=>r.id===x.makeupId).status,'approved');assert.equal(cohortRows.find((r:any)=>r.id===x.reservationId).status,'reserved');assert.equal(cohortRows.find((r:any)=>r.id===x.sourceSeatId).status,'no_show');}
     const first=await issue(pet,'Synthetic course',next,'10:00');
     const used=await issue(usedPet,'Used course',next,'11:00');
     const nearSource=await cls('Near-term legacy course',start,'12:00');

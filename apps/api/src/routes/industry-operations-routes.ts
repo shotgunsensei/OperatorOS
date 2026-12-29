@@ -1,3 +1,4 @@
+import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
 import {registerPetFindVisitSlot} from './pet-find-visit-slot-routes.js';
 import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
 import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
@@ -698,6 +699,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetMakeupCohort(app,path+'/makeup-cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.class_makeup;if(current.status!=='draft'||next.status!=='approved'||!contract.transitions[current.status]?.includes(next.status))throw badState('Choose current draft makeup reviews.');await enforce(tx,tenantId,slug,'class_makeup',contract,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetClassCloseout(app,path+'/class-closeout',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
