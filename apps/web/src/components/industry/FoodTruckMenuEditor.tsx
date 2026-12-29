@@ -10,7 +10,7 @@ import FoodTruckComboBuilder from './FoodTruckComboBuilder';
 import FoodTruckQuickPickLayout from './FoodTruckQuickPickLayout';
 import FoodTruckMenuBatch,{applyFoodMenuBatch} from './FoodTruckMenuBatch';
 import FoodTruckStationMenuImport,{destinationMenuImportBasis} from './FoodTruckStationMenuImport';
-import {applyFoodQuickPick} from './food-quick-pick-layout';
+import {applyFoodQuickPick,applyFoodQuickPickBatch} from './food-quick-pick-layout';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
 const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
@@ -211,6 +211,10 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
       {quickPickWrites&&<FoodTruckQuickPickLayout items={items} apply={(item,expected,badge,owner)=>{
         if(locked.current||loading||busy||pending||inspected)return;
         setItems(current=>applyFoodQuickPick(current,item,expected,badge,owner));
+        setError('');
+      }} applyBatch={batch=>{
+        if(locked.current||loading||busy||pending||inspected)return;
+        setItems(current=>applyFoodQuickPickBatch(current,batch));
         setError('');
       }}/>}
       <FoodTruckStationMenuImport key={'station-menu-import:'+nonce} tenant={tenant} station={station} items={items} disabled={loading||busy||!!pending||!!inspected} apply={(source,basis)=>{
