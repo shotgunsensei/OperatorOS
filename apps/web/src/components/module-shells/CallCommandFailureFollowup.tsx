@@ -105,3 +105,40 @@ export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRec
   </>}{note&&<p role="status">{note}</p>}
  </section>;
 }
+
+
+type CallerReviewTask={id:string;status:string;assignedToMe:boolean;unassigned:boolean;updatedAt:string;outcome:'no-further-action'|'operator-reported-handled'|null};
+export function CallCommandCallerRequests({callId,disabled,onRecorded}:{callId:string;disabled:boolean;onRecorded?:()=>void}){
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),[tasks,setTasks]=useState<CallerReviewTask[]|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),
+  [review,setReview]=useState<CallerReviewTask|null>(null),[outcome,setOutcome]=useState<CallerReviewTask['outcome']>(null),[confirmed,setConfirmed]=useState(false);
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setTasks(null);setReview(null);setOutcome(null);setConfirmed(false);setBusy(false);setNotice('');};
+  const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant,callId]);
+ async function act(action?:'claim'|'release'|'complete',task?:CallerReviewTask){
+  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||action&&!task||action==='complete'&&(!confirmed||!outcome))return;
+  const c=new AbortController();controller.current=c;setBusy(true);setNotice('');
+  try{const body=action&&task?{action,taskId:task.id,expectedUpdatedAt:task.updatedAt,confirmed:true,...(action==='complete'?{outcome}:{})}:undefined;
+   const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests',{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||!Array.isArray(v.tasks)||v.tasks.length>10||v.tasks.some((x:CallerReviewTask)=>!x||!/^[a-f0-9-]{36}$/i.test(x.id)||!['open','in_progress','completed','canceled'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.unassigned!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))))throw Error('Exact caller request could not be verified.');
+   const saved=task&&v.tasks.find((x:CallerReviewTask)=>x.id===task.id);
+   if(action&&(!saved||action==='claim'&&(!saved.assignedToMe||saved.status!=='in_progress')||action==='release'&&(!saved.unassigned||saved.status!=='open')||action==='complete'&&(saved.status!=='completed'||saved.outcome!==outcome)))throw Error('Exact caller request result unconfirmed. Reload.');
+   setTasks(v.tasks);setReview(null);setOutcome(null);setConfirmed(false);
+   if(action){setNotice(action==='claim'?'Assigned to you for review.':action==='release'?'Returned to the internal queue.':'Operator review outcome recorded. No contact or delivery receipt was generated.');onRecorded?.();}
+  }catch(e){if(!c.signal.aborted){setTasks(null);setReview(null);setOutcome(null);setConfirmed(false);setNotice(e instanceof Error?e.message:'Exact caller request unavailable. Reload before acting.');}}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <details><summary>Caller-requested human follow-up</summary><section aria-label="Caller-requested human follow-up" style={{...cardStyle,display:'grid',gap:8,minWidth:0}}>
+  <p>Review only explicit recorded caller requests after an unsuccessful transfer. This is separate from diagnosing the phone system. None of these actions places a call or sends a message.</p>
+  <button style={button} type="button" disabled={disabled||busy} onClick={()=>void act()}>Load actual caller requests</button>
+  {tasks?.length===0&&<p>No explicit caller follow-up request is recorded for this call.</p>}
+  {tasks?.map(task=><article key={task.id} style={{borderTop:'1px solid currentColor',paddingBlock:8}}><strong>{task.status==='open'?'Waiting for a reviewer':task.status==='in_progress'?'Review in progress':task.status==='completed'?'Review completed':task.status}</strong>
+   <p>{task.unassigned?'Unassigned':task.assignedToMe?'Assigned to you':'Assigned to another operator'}{task.outcome==='operator-reported-handled'?' - operator reported handled; contact is not verified.':task.outcome==='no-further-action'?' - no further action recorded.':''}</p>
+   {task.status==='open'&&task.unassigned&&<button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('claim',task)}>Take caller request for review</button>}
+   {task.status==='in_progress'&&task.assignedToMe&&<><button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('release',task)}>Return caller request to queue</button><button style={button} type="button" disabled={disabled||busy} onClick={()=>{setReview(task);setOutcome(null);setConfirmed(false);}}>Review closing caller request</button></>}
+   {review?.id===task.id&&<div><label>Recorded review outcome <select value={outcome??''} onChange={e=>{setOutcome(e.target.value as CallerReviewTask['outcome']);setConfirmed(false);}}><option value="">Choose outcome</option><option value="no-further-action">No further action needed</option><option value="operator-reported-handled">Handled by operator (manual attestation)</option></select></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request. Do not claim that OperatorOS contacted the caller.</label><button style={button} type="button" disabled={disabled||busy||!outcome||!confirmed} onClick={()=>void act('complete',task)}>Record reviewed caller request outcome</button></div>}
+  </article>)}
+  {notice&&<p role="status">{notice}</p>}
+ </section></details>;
+}

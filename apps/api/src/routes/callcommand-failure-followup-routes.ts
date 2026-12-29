@@ -90,6 +90,48 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>({...await recorded(tx,a,callId),task:await priorTask(tx,a,callId)}));
  }catch(e){return fail(reply,e);}});
+ // Caller-requested human follow-up is distinct from a technical failure
+ // investigation. The operator may take and disposition the actual native task;
+ // this does not dial, deliver, or establish that a person received a response.
+ const callerOutcome=z.enum(['no-further-action','operator-reported-handled']);
+ const callerAction=z.discriminatedUnion('action',[
+  z.object({action:z.literal('claim'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
+  z.object({action:z.literal('release'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
+  z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome:callerOutcome,confirmed:z.literal(true)}).strict()
+ ]);
+ async function callerTasks(tx:Tx,a:Actor,callId:string){
+  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome
+    FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+    WHERE task.tenant_id=${a.tenantId} AND task.call_id=${callId} AND run.provider='operatoros' AND run.action_type='task'
+    AND run.status='completed' AND run.reservation_status='completed' AND run.safe_result->>'callerRequestedFollowup'='true'
+    AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1'
+    ORDER BY task.created_at,task.id LIMIT 11 FOR UPDATE OF task,run`)).rows;
+  if(rows.length>10)throw stale();
+  return rows;
+ }
+ const callerTaskView=(a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null});
+ app.get(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
+  return await transaction(a,callId,async tx=>{await recorded(tx,a,callId);return {callId,tasks:(await callerTasks(tx,a,callId)).map(row=>callerTaskView(a,row))};});
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=callerAction.parse(req.body);
+  return await transaction(a,callId,async tx=>{
+   await recorded(tx,a,callId);const row=(await callerTasks(tx,a,callId)).find(r=>r.id===input.taskId);
+   if(!row)throw missing();
+   if(input.action==='claim'?row.assigned_user_id!==null:row.assigned_user_id!==a.userId)throw missing();
+   const expected=input.action==='claim'?'open':'in_progress',next=input.action==='claim'?'in_progress':input.action==='release'?'open':'completed';
+   if(row.status!==expected||iso(row.updated_at)!==input.expectedUpdatedAt)throw stale();
+   const saved=(await tx.execute(sql`UPDATE callcommand_tasks SET status=${next},assigned_user_id=${input.action==='release'?null:a.userId},updated_at=NOW()
+      WHERE tenant_id=${a.tenantId} AND id=${input.taskId} AND status=${expected} RETURNING id`)).rows[0];
+   if(!saved)throw stale();
+   if(input.action==='complete')await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=safe_result||${JSON.stringify({callerReviewOutcome:input.outcome})}::jsonb,updated_at=NOW()
+     WHERE tenant_id=${a.tenantId} AND id=${String(row.run_id)}`);
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.'+input.action,entityType:'task',entityId:input.taskId,
+     metadata:{moduleSlug:slug,...(input.action==='complete'?{outcome:input.outcome}:{})}});
+   return {callId,tasks:(await callerTasks(tx,a,callId)).map(r=>callerTaskView(a,r))};
+  });
+ }catch(e){return fail(reply,e);}});
  // Admin may explicitly take over an existing unfinished investigation; never
  // create a second task, restart a completed task, or imply a provider repair.
  const takeover=z.object({taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,expectedStatus:z.enum(['open','in_progress']),reason:z.enum(['operator-unavailable','manager-escalation','responsibility-changed']),confirmed:z.literal(true)}).strict();
