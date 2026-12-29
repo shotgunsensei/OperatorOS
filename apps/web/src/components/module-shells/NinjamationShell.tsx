@@ -50,6 +50,7 @@ import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import { buildScriptOpsWorkflowFocus } from '@/lib/companion-workflow';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
+import workflow from './ScriptOpsWorkflow.module.css';
 
 type Row = Record<string, any>;
 type Section = 'dashboard' | 'library' | 'generate' | 'sync' | 'account' | 'admin';
@@ -754,6 +755,18 @@ export default function NinjamationShell({
                 data-testid="section-ninjamation-dashboard"
                 style={{ display: 'grid', gap: 16 }}
               >
+                <header className={workflow.hero}>
+                  <div className={workflow.heroCopy}><span className={workflow.kicker}>SCRIPT OPS / AUTOMATION LIBRARY</span><h2>Find the right automation. Deliver the reviewed edition.</h2><p>Discover ready-to-use AutomationPacks, check the actual revision, and hand off a verified script or TechDeck draft. Script Ops never executes it.</p><button type="button" style={button} disabled={Boolean(busy)} onClick={()=>navigateSection('library')}><FileCode2 size={17} aria-hidden="true"/>Open script library</button></div>
+                  <span aria-hidden="true" className={workflow.heroArt} style={{'--scriptops-art':'url(/app-brand/scriptops-workbench.svg)'} as React.CSSProperties}/>
+                </header>
+                <div className={workflow.kpiGrid} aria-label="Current script workload">
+                  {[
+                    ['Approved scripts',metrics.approved,ShieldCheck],
+                    ['Awaiting review',metrics.inReview,FileClock],
+                    ['Favorites',metrics.favorites,Heart],
+                    ['Downloads',metrics.downloads,Download],
+                  ].map(([label,value,Icon]:any)=><article key={label} className={workflow.kpi}><Icon size={17} aria-hidden="true"/><strong>{typeof value==='number'?value:'—'}</strong><span>{label}</span></article>)}
+                </div>
                 {workspace && (
                   <CoreSuiteWorkdayBrief
                     moduleId="ninjamation"
@@ -874,15 +887,17 @@ export default function NinjamationShell({
               <section id="ninjamation-scripts" style={{ display: 'grid', gap: 14 }}>
                 <span id="ninjamation-library" tabIndex={-1} />
                 <span id="ninjamation-downloads" tabIndex={-1} />
-                <section style={{ ...card, borderColor: '#2997ff66', background: 'linear-gradient(115deg,#10223d,#081020 70%)' }} aria-label="Choose a script library">
-                  <h2 style={{ margin: '0 0 6px' }}>Find a script before writing one</h2>
-                  <p style={{ color: colors.muted, marginTop: 0 }}>
-                    Start with the reviewed AutomationPacks already available to this organization. New and changed scripts still require review.
-                  </p>
-                  <button type="button" disabled={busy==='search'} style={{...button,minHeight:44,marginBottom:10}}
-                    onClick={chooseReadyAutomationPacks}>
-                    <ShieldCheck size={16} aria-hidden="true"/>Browse ready AutomationPacks
-                  </button>
+                <section className={workflow.libraryHeader} aria-label="Choose a script library">
+                  <div className={workflow.libraryTitle}>
+                    <span className={workflow.titleMark}><FileCode2 size={23} aria-hidden="true"/></span>
+                    <div><span className={workflow.kicker}>READY LIBRARY / ORGANIZATION WORKSPACE</span><h2>Find a script before writing one</h2><p>Start with approved AutomationPacks already available to your organization. New or changed editions still require independent review.</p></div>
+                  </div>
+                  <div className={workflow.primaryActions}>
+                    <button type="button" disabled={busy==='search'} style={{...button,minHeight:44}} onClick={chooseReadyAutomationPacks}>
+                      <ShieldCheck size={16} aria-hidden="true"/>Browse ready AutomationPacks
+                    </button>
+                    {canManage&&canWrite&&<a href="#scriptops-independent-review" className={workflow.secondaryLink}><Clipboard size={15} aria-hidden="true"/>Independent draft review desk</a>}
+                  </div>
                   <div role="group" aria-label="Library source" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {[['', 'All scripts'], ['automationpacks', 'AutomationPacks']].map(([source, label]) => (
                       <button key={label} type="button" aria-pressed={query.source === source} disabled={busy === 'search'}
@@ -896,7 +911,6 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
-                {canManage&&canWrite&&<ScriptOpsIndependentBatch disabled={Boolean(busy)} onRecorded={()=>void loadLibrary().catch(caught=>setError(errorMessage(caught,'Review queue changed; refresh the library')))}/> }
                 {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks} onOpen={id=>void openNewDraft(id).catch(caught=>setError(errorMessage(caught,'Could not open the reviewed script')))}/>}
                 <form
                   onSubmit={search}
@@ -1166,6 +1180,27 @@ export default function NinjamationShell({
                             </div>
                           ))}
                         </div>
+                        {reviewedScriptIdentity(detail.script)&&<section aria-label="Approved source delivery" className={workflow.approvedDelivery}>
+                          <div><span className={workflow.approvedBadge}><ShieldCheck size={15} aria-hidden="true"/>Reviewed edition</span><h3>Ready to hand off</h3><p>Download the exact checked source or offline package. TechDeck can create a separate draft runbook with its own review.</p></div>
+                          <div className={workflow.primaryActions}>
+                          {reviewedScriptIdentity(detail.script) && (
+                            <button
+                              data-testid="button-ninjamation-download"
+                              style={{
+                                ...button,
+                                background: 'linear-gradient(135deg,#15803d,#166534)',
+                              }}
+                              onClick={() => void downloadSource()}
+                              disabled={Boolean(busy)}
+                            >
+                              <Download size={14} />
+                              {busy === 'download' ? 'Preparing…' : 'Download verified version'}
+                            </button>
+                          )}
+                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
+                          </div>
+                        </section>}
+                        {reviewedScriptIdentity(detail.script)&&<div className={workflow.handoffNav}><a href="#scriptops-approved-handoff">TechDeck runbook, receipt &amp; local file verification</a></div>}
                         <div style={{ position: 'relative' }}>
                           <div
                             style={{
@@ -1202,12 +1237,40 @@ export default function NinjamationShell({
                             <code>{detail.script.content}</code>
                           </pre>
                         </div>
+                        <div id="scriptops-approved-handoff" tabIndex={-1}>
+                        {reviewedScriptIdentity(detail.script) && (
+                          <div style={{ marginTop: 16 }}>
+                            <ScriptOpsLocalFileCheck key={'file-check:'+detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
+                            <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
+                            <OutcomeWorkflowAction
+                              workflowKey="ninjamation.script_to_techdeck"
+                              aggregateId={detail.script.id}
+                              sourceVersion={detail.script.currentVersionNumber ?? detail.script.version}
+                              sourceDeepLink={`/modules/ninjamation/scripts/${detail.script.id}`}
+                              title="Turn this approved script into a TechDeck runbook package"
+                              description={`Give technicians a controlled, documented way to use “${detail.script.displayName ?? detail.script.name ?? 'this approved script'}” without executing it from Script Ops.`}
+                              destinationLabel="TechDeck"
+                              actionLabel="Review TechDeck package"
+                              previewItems={[
+                                { label: 'One draft TechDeck runbook', detail: 'Purpose, platform, safety notes, and the approved script in a technician-reviewable procedure.' },
+                                { label: 'One saved revision', detail: 'Keeps the exact approved script in the runbook history for later comparison.' },
+                                { label: 'One checksum evidence record', detail: 'Records the approved version and SHA-256 checksum with the runbook.' },
+                              ]}
+                              confirmationText="Create a draft runbook, its first revision, and a checksum evidence record. This does not execute the script, change an endpoint, or approve the runbook."
+                              disabled={!canWrite}
+                              disabledReason={!canWrite ? 'You need script edit access to create a TechDeck package.' : undefined}
+                              testId="scriptops-techdeck-handoff"
+                            />
+                          </div>
+                        )}
+                        </div>
                         <ScriptOpsAdaptationLineage script={detail.script}/>
                         {canWrite&&<ScriptOpsDraftEditor key={'draft-edit:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='source-edit')} onBusy={v=>setBusy(old=>v?'source-edit':old==='source-edit'?null:old)} onRefresh={()=>void loadDetail(detail.script.id).catch(e=>setError(errorMessage(e,'Could not reload saved draft')))}/>}
                         {canWrite&&reviewedScriptIdentity(detail.script)&&<ScriptOpsAdaptation key={'adapt:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='adaptation')} onBusy={v=>setBusy(old=>v?'adaptation':old==='adaptation'?null:old)} onOpen={id=>void openNewDraft(id).catch(e=>setError(errorMessage(e,'Could not open the adaptation draft')))}/>}
                         {canManage&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&typeof detail.script.content==='string'&&<ScriptOpsRevisionComparison key={'comparison:'+detail.script.id+':'+detail.script.currentVersionNumber} scriptId={detail.script.id} currentVersion={detail.script.currentVersionNumber} currentSha256={detail.script.contentSha256} content={detail.script.content} versions={detail.versions.map(v=>({versionNumber:Number(v.versionNumber),contentSha256:String(v.contentSha256??'')}))}/> }
                         <div
                           id="ninjamation-review"
+                          className={workflow.lifecycle}
                           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}
                         >
                           {(detail.script.status === 'draft' || detail.script.status === 'review') && (
@@ -1253,21 +1316,6 @@ export default function NinjamationShell({
                               </button>
                             </>
                           )}
-                          {reviewedScriptIdentity(detail.script) && (
-                            <button
-                              data-testid="button-ninjamation-download"
-                              style={{
-                                ...button,
-                                background: 'linear-gradient(135deg,#15803d,#166534)',
-                              }}
-                              onClick={() => void downloadSource()}
-                              disabled={Boolean(busy)}
-                            >
-                              <Download size={14} />
-                              {busy === 'download' ? 'Preparing…' : 'Download verified version'}
-                            </button>
-                          )}
-                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
                           {canManage && detail.script.status !== 'retired' && (
                             <button
                               data-testid="button-ninjamation-retire"
@@ -1282,31 +1330,6 @@ export default function NinjamationShell({
                         </div>
                         {canManage&&detail.script.status==='review'&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&<ScriptOpsReviewWorksheet key={detail.script.id+':'+detail.script.version+':'+detail.script.contentSha256} sourceVersion={detail.script.currentVersionNumber} sha256={detail.script.contentSha256} findings={selectedFindings.length} busy={Boolean(busy)} onDecision={(decision,note)=>void lifecycle(decision,note)}/>}
                         {detail.reviews.length>0&&<section aria-label="Recorded review history" style={{marginTop:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}><h3>Recorded review history</h3><p style={{color:colors.muted,margin:0}}>Existing decisions and notes are retained with the source edition they reviewed. A previous approval does not approve a new draft.</p>{detail.reviews.slice(0,100).map(r=><article key={r.id} style={{borderTop:'1px solid #334155',paddingTop:8}}><strong>{String(r.decision).replaceAll('_',' ')} — {detail.versions.find(v=>v.id===r.scriptVersionId)?'Source version '+detail.versions.find(v=>v.id===r.scriptVersionId)?.versionNumber:'Historical source edition'}{r.scriptVersionId===detail.script.scriptVersionId?' (current edition)':''}</strong><p style={{color:colors.muted,margin:'4px 0'}}>{date(r.createdAt)}</p><p style={{whiteSpace:'pre-wrap',margin:'4px 0'}}>{r.note||'No note recorded.'}</p></article>)}</section>}
-                        {reviewedScriptIdentity(detail.script) && (
-                          <div style={{ marginTop: 16 }}>
-                            <ScriptOpsLocalFileCheck key={'file-check:'+detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
-                            <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
-                            <OutcomeWorkflowAction
-                              workflowKey="ninjamation.script_to_techdeck"
-                              aggregateId={detail.script.id}
-                              sourceVersion={detail.script.currentVersionNumber ?? detail.script.version}
-                              sourceDeepLink={`/modules/ninjamation/scripts/${detail.script.id}`}
-                              title="Turn this approved script into a TechDeck runbook package"
-                              description={`Give technicians a controlled, documented way to use “${detail.script.displayName ?? detail.script.name ?? 'this approved script'}” without executing it from Script Ops.`}
-                              destinationLabel="TechDeck"
-                              actionLabel="Review TechDeck package"
-                              previewItems={[
-                                { label: 'One draft TechDeck runbook', detail: 'Purpose, platform, safety notes, and the approved script in a technician-reviewable procedure.' },
-                                { label: 'One saved revision', detail: 'Keeps the exact approved script in the runbook history for later comparison.' },
-                                { label: 'One checksum evidence record', detail: 'Records the approved version and SHA-256 checksum with the runbook.' },
-                              ]}
-                              confirmationText="Create a draft runbook, its first revision, and a checksum evidence record. This does not execute the script, change an endpoint, or approve the runbook."
-                              disabled={!canWrite}
-                              disabledReason={!canWrite ? 'You need script edit access to create a TechDeck package.' : undefined}
-                              testId="scriptops-techdeck-handoff"
-                            />
-                          </div>
-                        )}
                         <div
                           style={{
                             marginTop: 18,
@@ -1394,6 +1417,7 @@ export default function NinjamationShell({
                     )}
                   </article>
                 </div>
+                {canManage&&canWrite&&<div id="scriptops-independent-review" tabIndex={-1}><ScriptOpsIndependentBatch disabled={Boolean(busy)} onRecorded={()=>void loadLibrary().catch(caught=>setError(errorMessage(caught,'Review queue changed; refresh the library')))}/></div>}
               </section>
             )}
 
