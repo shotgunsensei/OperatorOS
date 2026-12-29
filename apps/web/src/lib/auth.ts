@@ -3367,6 +3367,9 @@ export const industryOperationsApi = {
 };
 
 export interface FoodRegisterDrawer { id: string; floatCents: number; closedAt: string | null; stationId?:string; cashierId?:string; openedAt?:string }
+export type FoodCashInputPresetReview={stationId:string;currentActorId:string;revision:number;amounts:number[];configured:boolean;canManage:boolean};
+export type FoodCashInputPresetInput={expectedActorId:string;expectedRevision:number;amounts:number[];reviewed:true};
+export type FoodCashInputPresetReceipt={stationId:string;actorId:string;commandId:string;revision:number;input:FoodCashInputPresetInput;recordedAt:string};
 export type FoodRegisterStationLabelReview={stationId:string;label:string;actorId:string;revision:number;canRename:boolean};
 export type FoodRegisterStationLabelInput={expectedActorId:string;expectedLabel:string;expectedRevision:number;label:string;reviewed:true};
 export type FoodRegisterStationLabelReceipt={stationId:string;actorId:string;commandId:string;revision:number;input:FoodRegisterStationLabelInput;recordedAt:string};
@@ -4015,6 +4018,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{cashiers:{id:string;name:string}[];nextCursor:string|null}>(tenant,'/stations/cashiers'+registerParams(after),'GET',undefined,signal),
+  cashInputPresets:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<FoodCashInputPresetReview>(tenant,'/stations/'+encodeURIComponent(station)+'/cash-input-presets','GET',undefined,signal),
+  saveCashInputPresets:(tenant:string,station:string,command:string,input:FoodCashInputPresetInput)=>foodRegisterFetch<FoodCashInputPresetReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/cash-input-presets/'+encodeURIComponent(command),'PUT',input),
   stationLabelReview:(tenant:string,station:string)=>foodRegisterFetch<FoodRegisterStationLabelReview>(tenant,'/stations/'+encodeURIComponent(station)+'/label-review'),
   renameStationLabel:(tenant:string,station:string,command:string,input:FoodRegisterStationLabelInput)=>foodRegisterFetch<FoodRegisterStationLabelReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/label-review/'+encodeURIComponent(command),'PUT',input),
   cashierAssignmentReview:(tenant:string,station:string)=>foodRegisterFetch<FoodRegisterCashierReview>(tenant,'/stations/'+encodeURIComponent(station)+'/cashier-assignment'),

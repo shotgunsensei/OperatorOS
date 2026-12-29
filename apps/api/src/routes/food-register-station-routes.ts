@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,reviewStationLabel,renameRegisterStation,stationLabelInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
+  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,reviewStationLabel,renameRegisterStation,stationLabelInput,reviewCashInputPresets,saveCashInputPresets,cashInputPresetInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
@@ -318,6 +318,19 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await createRegisterStation(tenantContext.tenantId, path.data.stationId, data.data);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.get(root+'/:stationId/cash-input-presets',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'REGISTER_STATION_NOT_FOUND',error:'This register station is not available.'});
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await reviewCashInputPresets(tenantContext.tenantId,user.id,p.data.stationId,manager(request));}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/cash-input-presets/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=cashInputPresetInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await saveCashInputPresets(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/label-review',write,async(request,reply)=>{
     if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);

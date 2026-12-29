@@ -2,7 +2,8 @@
 
 import {quickPickPreview} from './food-quick-pick-preview';
 import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
-import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
+import FoodTruckCashInputPresets from './FoodTruckCashInputPresets';
+import {quickCashTenders,cashTenderEstimate,validCashPresets} from './food-quick-cash-tender';
 import FoodTruckCashSplitPlan from './FoodTruckCashSplitPlan';
 import {advanceCashSplitPlan,cashSplitMatches,type CashSplitPlan} from './food-cash-split-plan';
 import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
@@ -207,6 +208,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
         {!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={stationCreated}/>}
       {!controlsBlocked&&<FoodTruckStationIdentity key={'identity:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
+      {!controlsBlocked&&<FoodTruckCashInputPresets key={'cash-presets:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
@@ -801,6 +803,20 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [cashValue,setCashValue]=useState('');
   const cashFullOnly=(ticket?.quote.discountCents??0)>0;
   const cashEstimate=ticket?cashTenderEstimate(ticket.remainingCents,cents(cashValue),cashFullOnly):null;
+  const [cashPresets,setCashPresets]=useState<{ticketId:string;version:number;revision:number;amounts:number[]}|null>(null);
+  const [cashPresetRefresh,setCashPresetRefresh]=useState(0);
+  const presetTicketId=ticket?.id,presetTicketVersion=ticket?.version;
+  useEffect(()=>{
+    setCashPresets(null);
+    if(!presetTicketId||presetTicketVersion===undefined)return;
+    const controller=new AbortController(),ticketId=presetTicketId,version=presetTicketVersion;
+    void api.cashInputPresets(tenant,stationId,controller.signal).then(r=>{
+      if(!controller.signal.aborted&&getActiveTenantId()===tenant&&r.stationId===stationId&&r.configured&&Number.isSafeInteger(r.revision)&&r.revision>0&&validCashPresets(r.amounts))
+        setCashPresets({ticketId,version,revision:r.revision,amounts:r.amounts});
+    }).catch(()=>{/* Keep the standard safe input shortcuts if the optional configuration is unavailable. */});
+    return()=>controller.abort();
+  },[tenant,stationId,presetTicketId,presetTicketVersion,cashPresetRefresh]);
+  const activeCashPresets=ticket&&cashPresets?.ticketId===ticket.id&&cashPresets.version===ticket.version?cashPresets:null;
   const [change,setChange]=useState<number|null>(null);
   const [fault,setFault]=useState('');
   const [notice,setNotice]=useState('');
@@ -1592,12 +1608,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} disabled={busy} onChange={e=>setCashValue(e.target.value)} required/></label>
         <div role="group" aria-label="Quick cash tender" style={{...tiles,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,92px),1fr))'}}>
-          {quickCashTenders(ticket.remainingCents,cashFullOnly).map(pick=><button key={pick.cents} type="button"
+          {quickCashTenders(ticket.remainingCents,cashFullOnly,activeCashPresets?.amounts).map(pick=><button key={pick.cents} type="button"
             aria-pressed={cents(cashValue)===pick.cents} style={cents(cashValue)===pick.cents?primary:button} disabled={busy}
             onClick={()=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue((pick.cents/100).toFixed(2));}}>
             {pick.kind==='exact'?'Exact cash '+usd(pick.cents):usd(pick.cents)}
           </button>)}
         </div>
+        {activeCashPresets&&<small>Station-programmed cash shortcuts · revision {activeCashPresets.revision}. Actual cash must still be counted.</small>}
+        <button type="button" style={button} disabled={busy} onClick={()=>setCashPresetRefresh(n=>n+1)}>Refresh station cash shortcuts</button>
         {!cashFullOnly&&<FoodTruckCashSplitPlan key={'split:'+ticket.id} ticket={ticket} plan={cashSplitPlan} disabled={busy} onPlan={plan=>{if(!operation.current&&getActiveTenantId()===tenant&&(!plan||cashSplitMatches(plan,ticket)))setCashSplitPlan(plan);}} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant&&cashSplitPlan&&cashSplitMatches(cashSplitPlan,ticket))setCashValue(value);}}/>}
         <FoodTruckTenderCountPad key={'tender:'+ticket.id+':'+ticket.version} balance={ticket.remainingCents} fullOnly={cashFullOnly} disabled={busy} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue(value);}}/>
         {cashEstimate&&<p aria-live="polite" style={{margin:0}}>{cashEstimate.kind==='remaining'?'Estimated remaining balance '+usd(cashEstimate.cents):
