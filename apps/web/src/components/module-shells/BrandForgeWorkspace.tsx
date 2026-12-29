@@ -16,6 +16,7 @@ import BrandSvgConceptExporter from './BrandSvgConceptExporter';
 import BrandForgeCreativeHandoff from './BrandForgeCreativeHandoff';
 import BrandForgeTaskWorkday from './BrandForgeTaskWorkday';
 import BrandForgeLandingDraftDesk from './BrandForgeLandingDraftDesk';
+import BrandForgeCalendarWorkbench from './BrandForgeCalendarWorkbench';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
 import { ErrorState } from '@/components/ExperiencePrimitives';
@@ -360,7 +361,7 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
           {tab === 'campaigns' && <CampaignsPanel tenantId={tenantKey} campaigns={campaigns} brands={brands} personas={personas} requestedCampaignId={requestedCampaign.id} exactRoute={requestedCampaign.requested} onOpenCampaign={openCampaign} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'copy-studio' && tenantKey && <BrandForgeCreativeHandoff key={tenantKey} tenantId={tenantKey} assets={copyAssets} campaigns={campaigns} canWrite={canWrite} disabled={saving} onSaved={asset=>setCopyAssets(current=>current.map(item=>item.id===asset.id?asset:item))}/>}
           {tab === 'copy-studio' && <CopyPanel assets={copyAssets} brands={brands} campaigns={campaigns} generations={generations} saving={saving} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'calendar' && <CalendarPanel items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'calendar' && <CalendarPanel key={tenantKey} tenantId={tenantKey} onChanged={row=>setCalendar(current=>current.map(item=>item.id===row.id?row:item))} items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'analytics' && <AnalyticsPanel dashboard={dashboard} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'ai-workflows' && <GenerationPanel generations={generations} brands={brands} campaigns={campaigns} provider={provider} contract={completeData.contract} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'settings' && <SettingsPanel workspace={workspace} saving={saving} mutate={mutate} canWrite={canWrite} />}
@@ -1162,7 +1163,7 @@ function calendarMonthInLocalTime(date: Date) {
   return String(date.getFullYear()).padStart(4, '0') + '-' + String(date.getMonth() + 1).padStart(2, '0');
 }
 
-function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, saving, mutate, canWrite }: { items: BrandForgeCalendarItem[]; brands: BrandForgeBrand[]; campaigns: BrandForgeCampaign[]; assets: BrandForgeCopyAsset[]; month: string; setMonth: (value: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function CalendarPanel({ tenantId, onChanged, items, brands, campaigns, assets, month, setMonth, saving, mutate, canWrite }: { tenantId?: string; onChanged: (row:BrandForgeCalendarItem)=>void; items: BrandForgeCalendarItem[]; brands: BrandForgeBrand[]; campaigns: BrandForgeCampaign[]; assets: BrandForgeCopyAsset[]; month: string; setMonth: (value: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
   const [campaignId, setCampaignId] = useState('');
@@ -1204,6 +1205,11 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
   const monthItems = filtered.filter((item) => calendarMonthInLocalTime(new Date(item.scheduledAt)) === month);
   return (
     <Panel id="brandforgeos-calendar" title="Content calendar" description="Plan in month or list view, filter the schedule, and surface overdue campaign work from the dates your team saved.">
+      {tenantId && <BrandForgeCalendarWorkbench tenantId={tenantId} rows={items} campaigns={campaigns} assets={assets} canWrite={canWrite} disabled={saving} onChanged={row=>{
+        onChanged(row);
+        setMonth(calendarMonthInLocalTime(new Date(row.scheduledAt)));
+        setPublicationDrafts(current=>{const next={...current};delete next[row.id];return next;});
+      }} />}
       <CreateGrid onSubmit={submit} canWrite={canWrite}>
         <Field label="Deliverable title" value={title} onChange={setTitle} required />
         <label style={{ color: semantic.textMuted, fontSize: 12 }}>
@@ -1344,7 +1350,7 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
                     {isOverdue(item) ? ' · Overdue' : ''}
                   </div>
                 </div>
-                <div style={{ display: 'grid', gap: 8, minWidth: 260 }}>
+                <div style={{ display: 'grid', gap: 8, minWidth: 0, width: 'min(100%, 320px)' }}>
                   {item.status === 'scheduled' && (
                     <div style={{ display: 'grid', gap: 7 }}>
                       <input

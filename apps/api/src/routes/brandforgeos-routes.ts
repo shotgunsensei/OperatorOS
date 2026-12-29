@@ -883,6 +883,17 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
     return { calendarItems: rows.map(calendarView) };
   });
 
+  app.get(`${base}/calendar-items/:id`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const ctx = (request as any).tenantContext as Context;
+    const id = String((request.params as any).id ?? '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return notFound(reply, 'calendar item');
+    const [row] = await db.select().from(brandforgeCalendarItems).where(and(
+      eq(brandforgeCalendarItems.tenantId, ctx.tenantId), eq(brandforgeCalendarItems.id, id), isNull(brandforgeCalendarItems.deletedAt),
+    )).limit(1);
+    return row ? calendarView(row) : notFound(reply, 'calendar item');
+  });
+
   app.post(`${base}/calendar-items`, { preHandler: writeGuards }, async (request, reply) => {
     let input;
     try { input = parseCalendarInput(request.body, 'create'); } catch (error) { if (validation(reply, error)) return; throw error; }
@@ -902,6 +913,7 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
   });
 
   app.patch(`${base}/calendar-items/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     let input;
     try { input = parseCalendarInput(request.body, 'patch'); } catch (error) { if (validation(reply, error)) return; throw error; }
     const ctx = (request as any).tenantContext as Context;
@@ -916,6 +928,7 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
         code: 'BRANDFORGE_PUBLICATION_CONFIRMATION_REQUIRED',
       });
     }
+    if (current.status === 'published') return reply.code(409).send({ error: 'Recorded publication details cannot be overwritten by planning edits.', code: 'BRANDFORGE_PUBLICATION_IMMUTABLE' });
     if (!transitionAllowed(current.status, input.status, calendarTransitions)) return reply.code(409).send({ error: 'Calendar status transition is not allowed', code: 'BRANDFORGE_STATUS_TRANSITION_INVALID' });
     const invalid = await validateReferences(reply, ctx.tenantId, input);
     if (invalid) return invalid;
