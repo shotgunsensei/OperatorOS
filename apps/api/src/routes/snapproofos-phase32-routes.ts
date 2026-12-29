@@ -1694,6 +1694,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
   });
 
   app.get(`${base}/reports/:id/share-links`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     try {
       const reportId = identifier(request);
       const result = await db.execute(
@@ -1743,6 +1744,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     },
   );
   app.delete(`${base}/share-links/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     try {
       const linkId = identifier(request);
       const result = await db.execute(
