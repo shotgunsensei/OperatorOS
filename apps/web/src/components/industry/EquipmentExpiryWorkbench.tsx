@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionEquipmentExpiryGroup} from './ConstructionEquipmentExpiryGroup';
 import {EquipmentExpiryFollowup} from './EquipmentExpiryFollowup';
 type Row={editionId:string;projectId:string;jobTitle:string;assetTag:string;equipment:string;editionSha256:string;sourceSha256:string;endsOn:string;due:string;state:'planned'|'unplanned'};
 type Cursor={due:string;id:string};
@@ -11,7 +12,7 @@ const same=(row:Row,other:Row)=>row.editionId===other.editionId&&row.projectId==
 /** The native per-edition follow-up owns all writes and exact authorization checks. */
 export function EquipmentExpiryWorkbench({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
   const [page,setPage]=useState<Page>(),[selected,setSelected]=useState<Row>(),[message,setMessage]=useState(''),[notice,setNotice]=useState('');
-  const [busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
+  const [busy,setBusy]=useState(false),[revision,setRevision]=useState(0),[groupPending,setGroupPending]=useState(false);
   const active=useRef<AbortController>();
   async function load(ctrl:AbortController,after?:Cursor){
     const check=()=>{if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the equipment workbench.');};
@@ -47,22 +48,23 @@ export function EquipmentExpiryWorkbench({tenantId,canWrite}:{tenantId:string;ca
   return <section aria-label="Equipment warranty date workbench" style={stack}>
     <h3>Equipment date checks across jobs</h3>
     <p>Take responsibility for current equipment ending in 30 UTC days, or finish your existing date checks. Other managers cannot take over an existing plan. No coverage decision, reminder or notice is made.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setNotice('');setRevision(v=>v+1);}}>Refresh date checks</button>
+    <button type="button" style={buttonStyles.secondary} disabled={busy||groupPending} onClick={()=>{setNotice('');setRevision(v=>v+1);}}>Refresh date checks</button>
     {busy&&<p role="status">Checking current asset editions and turnover evidence…</p>}
     {message&&<p role="alert">{message}</p>}{notice&&<p role="status">{notice}</p>}
     {page&&<div>
+      {canWrite&&!selected&&<ConstructionEquipmentExpiryGroup key={tenantId} tenantId={tenantId} rows={page.rows} onPending={setGroupPending} onSaved={()=>{setNotice('Native date actions saved. Refreshing the workbench.');setRevision(v=>v+1);}}/>}
       {page.rows.length===0&&<p>{page.next?'No current actionable checks on this page. Load more candidates.':'No additional actionable checks in the loaded current scope.'}</p>}
       {page.withheld>0&&<p>{page.withheld} candidate(s) could not be verified as current. Reopen the native job register before relying on them.</p>}
       {page.rows.map(row=><article key={row.editionId} style={stack}>
         <h4>{row.jobTitle} · {row.assetTag}</h4><p>{row.equipment} · Stated end {row.endsOn} UTC</p>
         <p>{row.state==='planned'?'My check due '+row.due:'Unplanned · stated end '+row.due} UTC</p>
-        <button type="button" style={buttonStyles.secondary} disabled={busy} aria-expanded={!!selected&&same(row,selected)}
+        <button type="button" style={buttonStyles.secondary} disabled={busy||groupPending} aria-expanded={!!selected&&same(row,selected)}
           onClick={()=>setSelected(previous=>previous&&same(row,previous)?undefined:row)}>{selected&&same(row,selected)?'Close date check':'Open date check for '+row.assetTag}</button>
         {selected&&same(row,selected)&&<EquipmentExpiryFollowup key={row.editionId+':'+row.editionSha256} tenantId={tenantId}
           projectId={row.projectId} editionId={row.editionId} editionSha256={row.editionSha256} sourceSha256={row.sourceSha256} endsOn={row.endsOn}
           canWrite={canWrite} onConfirmed={confirmed}/>}
       </article>)}
-      {page.next&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void more()}>Load more date-check candidates</button>}
+      {page.next&&<button type="button" style={buttonStyles.secondary} disabled={busy||groupPending} onClick={()=>void more()}>Load more date-check candidates</button>}
     </div>}
   </section>;
 }
