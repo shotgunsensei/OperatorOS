@@ -21,6 +21,7 @@ import TradeFlowKitNewJob from './TradeFlowKitNewJob';
 import TradeFlowKitDispatchDay from './TradeFlowKitDispatchDay';
 import TradeFlowKitDispatchDesk from './TradeFlowKitDispatchDesk';
 import TradeFlowKitCloseoutDesk from './TradeFlowKitCloseoutDesk';
+import TradeFlowKitFieldStart from './TradeFlowKitFieldStart';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
@@ -567,6 +568,7 @@ export default function TradeFlowKitOperations({
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
                 {exactDetail&&<TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<TradeFlowKitJobRevenueDesk key={JSON.stringify(['TradeFlowKitJobRevenueDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>}
+                {exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
                   <h4>Workflow stage</h4>
