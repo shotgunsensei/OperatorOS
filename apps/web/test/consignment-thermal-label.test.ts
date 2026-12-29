@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {consignmentLabelBatchDocument,consignmentLabelDocument,canPrintThermalStockTag,stockTagBarcode} from '../src/components/industry/consignment-label.ts';
+import {consignmentLabelBatchDocument,consignmentLetterCalibrationDocument,consignmentLabelDocument,canPrintThermalStockTag,stockTagBarcode} from '../src/components/industry/consignment-label.ts';
 
 test('thermal format keeps full Code 39 geometry and sizes the actual print sheet',()=>{
   const raw='LOCAL-ABC-001';
@@ -41,4 +41,22 @@ test('two reviewed 4×2 labels render as one ordered offline document and a bad 
   assert.doesNotMatch(doc,/<script|<iframe|<img|<form/i);
   assert.equal(consignmentLabelBatchDocument([first,{...second,sku:'A'.repeat(21)}]),null);
   assert.equal(consignmentLabelBatchDocument([first,{...second,sku:'lamp-01'}]),null);
+});
+
+test('generic Letter cut-sheet reserves used cells, preserves original barcode dimensions, and paginates twelve verified tags',()=>{
+ const rows=Array.from({length:12},(_,i)=>({title:'Actual item '+i,sku:'TAG-'+i,price:'$17.25'}));
+ const doc=consignmentLabelBatchDocument(rows,'letter',9)!;
+ assert.match(doc,/@page\{size:letter;margin:12\.7mm 6\.35mm\}/);
+ assert.equal((doc.match(/class="sheet"/g)||[]).length,2);
+ assert.equal((doc.match(/class="empty"/g)||[]).length,8);
+ assert.equal((doc.match(/aria-label="Code 39 barcode"/g)||[]).length,12);
+ assert.ok(doc.indexOf('SKU TAG-0')<doc.indexOf('SKU TAG-11'));
+ assert.match(doc,new RegExp('width="'+stockTagBarcode('TAG-0')!.width/4+'mm"'));
+ assert.equal(consignmentLabelBatchDocument(rows,'thermal'),null);
+ assert.equal(consignmentLabelBatchDocument(rows,'letter',11),null);
+ assert.equal(consignmentLabelBatchDocument([...rows.slice(0,11),{...rows[11],sku:'A'.repeat(21)}],'letter'),null);
+ const blank=consignmentLetterCalibrationDocument();
+ assert.equal((blank.match(/class="calibration"/g)||[]).length,10);
+ assert.match(blank,/25\.4 mm \/ one inch/);
+ assert.doesNotMatch(blank,/Code 39 barcode|SKU TAG|<script|<iframe/i);
 });

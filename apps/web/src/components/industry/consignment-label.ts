@@ -55,8 +55,24 @@ export function consignmentLabelDocument(name:string,sku:string,price:string,for
   if(format==='thermal'&&!canPrintThermalStockTag(sku))return null;
   return labelEnvelope(labelArticle(name,sku,price),format,false);
 }
-export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>,format:'standard'|'thermal'='thermal'):string|null {
-  if(lines.length<2||lines.length>8||(format==='thermal'&&lines.some(line=>!canPrintThermalStockTag(line.sku)))||
+export type BatchLabelFormat='standard'|'thermal'|'letter';
+const letterCss='@page{size:letter;margin:12.7mm 6.35mm}html{color:#000;background:#fff;font:12px system-ui}body{margin:0}p{margin:3mm}section.sheet{display:grid;grid-template-columns:repeat(2,101.6mm);grid-auto-rows:50.8mm;justify-content:center;gap:0;margin:0 auto;width:203.2mm}article,.empty,.calibration{box-sizing:border-box;width:101.6mm;height:50.8mm;padding:3mm;display:grid;gap:1.5mm;align-content:center;justify-items:start;break-inside:avoid;overflow:hidden}article{outline:1px dotted #999;outline-offset:-1px}strong,span{overflow-wrap:anywhere}strong:first-child{line-height:4mm;max-height:8mm;overflow:hidden}span{font:11px monospace}svg{display:block}.calibration{border:1px dashed #555;align-content:start}section.sheet:not(:last-child){break-after:page}@media print{p.screen{display:none}}';
+function letterEnvelope(sheets:string,calibration=false){
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>Consignment '+(calibration?'label calibration':'Letter cut-sheet')+'</title><style>'+letterCss+'</style></head><body><p class="screen">US Letter, portrait, at 100% actual size. Disable browser headers and footers; use the document margins. This is a generic 2-column cut-sheet, not a guaranteed pre-cut label product. Print and measure a blank calibration sheet first. Only use matching stock after checking its physical alignment.</p>'+sheets+'</body></html>';
+}
+/** Local ruler/outline only: no stock identifier or barcode can be mistaken for an item. */
+export function consignmentLetterCalibrationDocument(){
+ const cells=Array.from({length:10},(_,i)=>'<div class="calibration"><strong>Calibration cell '+(i+1)+'</strong><small>4 × 2 in · not a stock tag</small><svg width="80mm" height="18mm" viewBox="0 0 80 18" xmlns="http://www.w3.org/2000/svg" aria-label="One inch ruler"><path d="M3 5H28.4M3 2V8M28.4 2V8" stroke="#000" stroke-width=".25" fill="none"/><text x="3" y="13" font-size="3.2">25.4 mm / one inch</text></svg></div>').join('');
+ return letterEnvelope('<section class="sheet">'+cells+'</section>',true);
+}
+export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;sku:string;price:string}>,format:BatchLabelFormat='thermal',firstCell=1):string|null {
+  if(lines.length<2||lines.length>(format==='letter'?12:8)||(format!=='standard'&&lines.some(line=>!canPrintThermalStockTag(line.sku)))||
     new Set(lines.map(line=>normalize(line.sku))).size!==lines.length)return null;
+  if(format==='letter'){
+    if(!Number.isInteger(firstCell)||firstCell<1||firstCell>10)return null;
+    const cells=[...Array.from({length:firstCell-1},()=>'<div class="empty" aria-hidden="true"></div>'),...lines.map(line=>labelArticle(line.title,line.sku,line.price))];
+    const sheets=[];for(let i=0;i<cells.length;i+=10)sheets.push('<section class="sheet">'+cells.slice(i,i+10).join('')+'</section>');
+    return letterEnvelope(sheets.join(''));
+  }
   return labelEnvelope(lines.map(line=>labelArticle(line.title,line.sku,line.price)).join(''),format,true);
 }
