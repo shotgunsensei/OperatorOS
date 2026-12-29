@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Bot,GitBranch,PhoneCall,ShieldCheck,CheckCircle2,FileText} from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
-import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './CallCommandRoutingControls';
+import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel,lineRoutingSummary} from './CallCommandRoutingControls';
 import {TicketRouteEditor} from './CallCommandTicketRouting';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import TransferTargetAvailability from './CallCommandTransferTargetAvailability';
@@ -35,6 +35,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
   const number=line&&numbers.find(n=>n.id===line.id&&n.profileId===line.profileId&&n.activeFlowId===line.activeFlowId);
   const savedReady=!!number&&isSavedReady(number),current=!!tenant&&!disabled&&getActiveTenantId()===tenant;
+  const savedRouting=lineRoutingSummary(line,flow);
   const sharedProfileLines=profile?eligible.filter(l=>l.profileId===profile.id):[];
   const sharedWorkflowLines=flow?eligible.filter(l=>l.activeFlowId===flow.id):[];
   const canEdit=current&&canAdmin;
@@ -71,6 +72,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
           disabled={!current||!canAdmin||item.id!=='assignment'&&!item.ready} onClick={()=>setStage(item.id)}><item.icon aria-hidden="true" size={19} style={{flexShrink:0}}/><span>{item.label}</span></button>)}
       </div>
       {!canAdmin&&<p>An organization administrator must change these assignments and review exact line evidence.</p>}
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}><div><small>Preferred ticket destination</small><div><strong>{savedRouting.destination}</strong></div></div><div><small>Caller identity matching</small><div><strong>{savedRouting.callerStatus}</strong></div></div></div>
       {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId} style={{display:'grid',gap:8}}>
         <p style={{margin:0}}>Changing the assigned workflow can require reviewing its existing Security Confirmation policy again before callers can reach the receptionist. After saving, review caller identity codes for this exact number; a prior enabled policy is never silently skipped.</p>
         <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin} busy={disabled} onSave={onSave} onRefresh={onRefresh}/>

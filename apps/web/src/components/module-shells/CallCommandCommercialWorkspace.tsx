@@ -1,7 +1,7 @@
 'use client';
 
 import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,NativeTicketResolutionWorkday,type TicketDestination} from './CallCommandTicketRouting';
-import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine} from './CallCommandRoutingControls';
+import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine,lineRoutingSummary} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
@@ -815,7 +815,8 @@ function LineOperationsOverview({lines,profiles,flows,numbers,calls,verified,can
  const latest=line&&calls.filter(c=>c.channelId===line.id&&c.direction==='inbound').sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??'')))[0];
  const path=(stage:'assignment'|'receptionist'|'answering'|'destination'|'security'|'evidence')=>hrefFor('/setup')+'?'+new URLSearchParams({line:String(line?.id??''),stage}).toString();
  const actionStyle={...quiet,minHeight:44,textDecoration:'none',whiteSpace:'normal' as const};
- const nextStage=!profile||!flow?'assignment':!savedReady||!runtimeConfigured?'evidence':'answering';
+ const savedRouting=lineRoutingSummary(verified?line:undefined,flow);
+ const nextStage=!profile||!flow?'assignment':savedRouting.callerNeedsReview?'security':!savedReady||!runtimeConfigured?'evidence':savedRouting.destinationNeedsReview?'destination':'answering';
  const facts=[
   {icon:Bot,label:'Default receptionist',value:profile?.name??'No available assignment',ready:!!profile,stage:'receptionist' as const},
   {icon:GitBranch,label:'Default workflow',value:flow?flow.name+' - revision '+flow.activeVersion:'No published assignment',ready:!!flow,stage:'assignment' as const},
@@ -846,8 +847,9 @@ function LineOperationsOverview({lines,profiles,flows,numbers,calls,verified,can
       </article>)}</div>
       <div style={{padding:12,border:'1px solid #2a4a50',borderRadius:10,background:'#071b23',display:'grid',gap:8}}>
        <strong>From first answer to completed work</strong>
+       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,155px),1fr))',gap:8}}><div><small>Preferred ticket destination</small><div><strong>{savedRouting.destination}</strong></div></div><div><small>Caller identity matching</small><div><strong>{savedRouting.callerStatus}</strong></div></div></div>
        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,155px),1fr))',gap:8}}>
-        {canAdmin&&verified&&<a style={{...primary,minHeight:44,textDecoration:'none'}} href={path(nextStage)}>{nextStage==='assignment'?'1. Finish answering defaults':nextStage==='evidence'?'Review blocked saved checks':'1. Review answering behavior'}</a>}
+        {canAdmin&&verified&&<a style={{...primary,minHeight:44,textDecoration:'none'}} href={path(nextStage)}>{nextStage==='assignment'?'1. Finish answering defaults':nextStage==='evidence'?'Review blocked saved checks':nextStage==='security'?'Review caller matching before reception':nextStage==='destination'?'Choose current ticket destination':'1. Review answering behavior'}</a>}
         {canAdmin&&verified&&flow&&<a style={actionStyle} href={path('destination')}>2. Choose ticket destination</a>}
         {canAdmin&&verified&&flow&&<a style={actionStyle} href={path('security')}>Caller identity settings</a>}
         <a style={actionStyle} href={hrefFor('/actions')}>3. Review caller requests</a>
