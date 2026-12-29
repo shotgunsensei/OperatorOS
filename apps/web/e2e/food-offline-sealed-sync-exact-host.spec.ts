@@ -242,7 +242,17 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       // the tab before confirmation must never offer fresh collection on
       // restart, post cash automatically or admit a third sale.
       await launcher.getByRole('combobox',{name:'Menu item'}).selectOption('tea');
-      await launcher.getByLabel('Quantity',{exact:true}).fill('2');
+      await launcher.getByRole('button',{name:'Add configured item to test cart'}).click();
+      await expect(launcher.getByRole('region',{name:'Unsent test cart'})).toContainText('1 saved test lines. No cash recorded.');
+      await launcher.getByRole('combobox',{name:'Menu item'}).selectOption('tea');
+      await launcher.getByRole('button',{name:'Add configured item to test cart'}).click();
+      await expect(launcher.getByRole('region',{name:'Unsent test cart'})).toContainText('2 saved test lines. No cash recorded.');
+      await expect(launcher.getByRole('button',{name:'Sync test cash now'})).toBeDisabled();
+      await expect(launcher.evaluate(({scope,orderId})=>{const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};return foodPilot.syncOfflineRegister(scope,[orderId]);},{scope,orderId})).rejects.toThrow('UNSENT_DRAFT_PRESENT');
+      await launcher.close();launcher=await context.newPage();await launcher.setViewportSize({width:390,height:844});await launcher.goto(appOrigin+launcherPath);
+      await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
+      await expect(launcher.getByRole('region',{name:'Unsent test cart'})).toContainText('2 saved test lines. No cash recorded.');
+      expect(await launcher.evaluate(()=>navigator.onLine)).toBe(false);
       await launcher.getByRole('button',{name:'Quote test sale'}).click();
       await expect(launcher.getByText('Total $5.00',{exact:true})).toBeVisible();
       await launcher.getByLabel('Test cash tendered (USD)',{exact:true}).fill('10.00');
@@ -255,7 +265,7 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       expect(pending).toEqual({state:'handoff_pending',orderIds:[orderId],pendingOrderId:expect.any(String)});
       const secondId=pending.pendingOrderId!;
       const secondSale={...sale,orderId:secondId,expectedTotalCents:500,receivedCents:1000,
-        lines:[{...sale.lines[0],quantity:2}]};
+        lines:[{...sale.lines[0],quantity:1},{...sale.lines[0],quantity:1}]};
       expect(secondId).not.toBe(orderId);
       await launcher.close();
       launcher=await context.newPage();
@@ -279,6 +289,8 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       // The attended confirmation records the original marker exactly once.
       await launcher.getByRole('button',{name:'Confirm original test cash was received'}).click();
       await expect(launcher.getByText('Saved on this device: 2 · Not sent to kitchen.')).toBeVisible();
+      await expect(launcher.getByRole('region',{name:'Unsent test cart'})).toContainText('Add configured lines to keep a multi-item test cart on this device.');
+      await expect(launcher.getByRole('button',{name:'Remove saved test line 1'})).toHaveCount(0);
       expect(await launcher.evaluate(({scope,secondSale})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.recordReceivedOfflineCash(scope,secondSale);
