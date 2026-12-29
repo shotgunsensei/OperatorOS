@@ -33,7 +33,7 @@ export function TicketRoutingSettings({flows,lines,canAdmin}:{flows:Flow[];lines
   </>}
  </section>;
 }
-export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flowId:string;flowVersion:number}){
+export function TicketRouteEditor({tenant,flowId,flowVersion,onContinue}:{tenant:string;flowId:string;flowVersion:number;onContinue?:()=>void}){
  const [config,setConfig]=useState<Config|null>(null),[saved,setSaved]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const [prior,setPrior]=useState<{flowVersion:number;configuration:Config}|null>(null);
  const ctl=useRef<AbortController|null>(null),path='/flows/'+encodeURIComponent(flowId)+'/'+flowVersion;
@@ -49,7 +49,11 @@ export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flo
  useEffect(()=>{void load();return()=>{ctl.current?.abort();ctl.current=null;};},[load]);
  async function save(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
   try{const data=await request(tenant,path,'PUT',{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null},c.signal);
-   if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||data.configuration.destination!==config.destination)throw new Error('Could not verify this saved ticket destination.');
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||data.configuration.destination!==config.destination||
+      data.configuration.revision!==config.revision+1||
+      data.configuration.email!==(config.destination==='email'?config.email:null)||
+      data.configuration.endpointId!==(config.destination==='webhook'?config.endpointId:null)||
+      data.configuration.endpointVersion!==(config.destination==='webhook'?config.endpointVersion:null))throw new Error('Could not verify this saved ticket destination. Reload before changing or continuing.');
    setConfig(data.configuration);setSaved(data.configuration);setPrior(null);setNote('Preferred destination saved. No ticket or message was created.');
   }catch(e){if(!c.signal.aborted){setConfig(null);setSaved(null);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
  async function refreshEndpoints(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');try{const data=await request(tenant,path,'GET',undefined,c.signal);if(c.signal.aborted||getActiveTenantId()!==tenant)return;
@@ -79,6 +83,7 @@ export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flo
    {config.destination==='email'&&<label>External ticket intake email<input type="email" style={field} disabled={busy} value={config.email??''} onChange={e=>setConfig({...config,email:e.target.value})}/></label>}
    {config.destination==='webhook'&&<><label>Approved signed API endpoint<select style={field} disabled={busy} value={endpoints.some(e=>e.id===config.endpointId&&e.version===config.endpointVersion)?config.endpointId??'':''} onChange={e=>{const ep=endpoints.find(x=>x.id===e.target.value);setConfig({...config,endpointId:ep?.id??null,endpointVersion:ep?.version??null});}}><option value="">Choose endpoint</option>{endpoints.map(e=><option key={e.id} value={e.id}>{e.label} ({e.host})</option>)}</select></label><small>Configure a tenant CallCommand signed HTTPS endpoint for event <code>callcommand.ticket.requested.v1</code> in the shared integration settings first. No arbitrary URL, API key or credentials here.</small><a href="/app?page=tenant-shared-services&setup=callcommand-ticket#webhook-management" target="_blank" rel="noopener noreferrer" style={{...button,display:'block',textAlign:'center'}}>Open signed API connection setup</a><button type="button" style={button} disabled={busy} onClick={()=>void refreshEndpoints()}>Refresh configured API endpoints</button></>}
    <button type="button" style={primary} disabled={busy||!changed||(config.destination==='email'&&!config.email?.includes('@'))||(config.destination==='webhook'&&!endpoints.some(ep=>ep.id===config.endpointId&&ep.version===config.endpointVersion))} onClick={()=>void save()}>Save preferred ticket destination</button></>}
+  {onContinue&&saved&&!changed&&!busy&&(saved.destination!=='webhook'||endpoints.some(ep=>ep.id===saved.endpointId&&ep.version===saved.endpointVersion))&&<button type="button" style={button} onClick={onContinue}>Continue with this saved destination to actual call readiness</button>}
   {note&&<p role="status">{note}</p>}
  </div>;
 }

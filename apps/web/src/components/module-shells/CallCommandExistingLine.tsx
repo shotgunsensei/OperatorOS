@@ -25,6 +25,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
   const number=line&&numbers.find(n=>n.id===line.id&&n.profileId===line.profileId&&n.activeFlowId===line.activeFlowId);
   const savedReady=!!number&&isSavedReady(number),current=!!tenant&&!disabled&&getActiveTenantId()===tenant;
+  const sharedProfileLines=profile?eligible.filter(l=>l.profileId===profile.id):[];
+  const sharedWorkflowLines=flow?eligible.filter(l=>l.activeFlowId===flow.id):[];
+  const canEdit=current&&canAdmin;
   if(!eligible.length)return null;
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2>
@@ -37,7 +40,17 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Saved connection checks</strong><div>{!current?'Refresh required':savedReady?'Saved number, routing and billing checks passed':'Saved number, routing or billing checks need attention'}</div><small>{runtimeConfigured?'Realtime configuration present':'Realtime configuration not confirmed'}. Not a live call result.</small></div>
       </div>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
+      <div style={{border:'1px solid #39716d',borderRadius:10,padding:12,display:'grid',gap:8}}>
+        <strong>Next step for {lineLabel(line)}</strong>
+        {!profile||!flow?<><span>Assign the receptionist and published workflow before choosing how calls are handled.</span><button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('assignment')}>Start with missing answering defaults</button></>:<>
+          <span>Both answering defaults are assigned. Review how this number answers, then choose where reviewed requests go.</span>
+          <button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('answering')}>Review this number's answering policy</button>
+          {sharedProfileLines.length>1&&<small>The receptionist is shared with {sharedProfileLines.length-1} other saved business {sharedProfileLines.length===2?'number':'numbers'}. Review affected numbers before editing.</small>}
+          {sharedWorkflowLines.length>1&&<small>The ticket preference is shared with {sharedWorkflowLines.length-1} other saved business {sharedWorkflowLines.length===2?'number':'numbers'} using the same workflow.</small>}
+        </>}
+        <small>Saved routing is not proof of a successful call, live activation, or external ticket delivery.</small>
+      </div>
+      <div role="group" aria-label="Saved number setup sections" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
         {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
           {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
           {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow},
@@ -63,8 +76,14 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
       {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
-        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}/>
+        {sharedWorkflowLines.length>1&&<div style={{...cardStyle,padding:10}}>
+          <strong>Review all affected saved business numbers</strong>
+          <ul aria-label="Numbers sharing this workflow" style={{marginBlock:6,paddingInlineStart:20}}>{sharedWorkflowLines.map(l=><li key={l.id}>{lineLabel(l)}{l.id===line.id?' (selected number)':''}</li>)}</ul>
+        </div>}
+        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+          onContinue={()=>setStage('evidence')}/>
       </div>}
+      {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}
       {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
         <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
