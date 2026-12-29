@@ -952,6 +952,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const [result, replay] = await Promise.all([call('POST',orderPath+'/cash',cashier,finish),call('POST',orderPath+'/cash',cashier,finish)]);
     const final = check(result,200);
     assert.deepEqual(check(replay,200),final);
+    const repeatPath=receipts+'/'+final.receiptId+'/repeat-selections';
+    assert.deepEqual(check(await call('GET',repeatPath,cashier),200),{orderId,drawerId:d,stationId:s,receiptId:final.receiptId,sourceMenuId:v1,lines:orderInput.lines});
+    check(await call('GET',repeatPath,coworker),404);check(await call('GET',repeatPath,manager),404);
+    check(await call('GET',repeatPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',receipts+'/'+randomUUID()+'/repeat-selections',cashier),404);
+
     const manualBalances=check(await call('GET',stock+'/ingredients',manager),200).ingredients;
     assert.equal(manualBalances.find((i:{id:string})=>i.id===beansId).onHand,1150,'unsupported modifier orders never deduct stock');
     const modifierGap=check(await call('GET',stock+'/sale-usage',manager),200).entries.find((e:{receiptId:string})=>e.receiptId===final.receiptId);
@@ -1444,6 +1450,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
       assert.deepEqual(check(await call('PUT',reviewPath,manager,command),200),firstAudit);
     })();
+    check(await call('GET',repeatPath,cashier),404);
     const historyResult = { shifts:[{ ...closed, openedAt:session.openedAt }], nextCursor:null };
     for(const authorized of [cashier,manager]){
       const matched=check(await call('GET',receipts+'?orderId='+orderId,authorized),200).receipts;

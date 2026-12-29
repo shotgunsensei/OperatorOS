@@ -731,6 +731,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const correctionBlocked=!!correctionRecovery.marker||correctionRecovery.blocked;
   const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable||correctionBlocked;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
+  const [repeatDraft,setRepeatDraft]=useState<{receiptId:string;menuId:string;entries:FoodDraftEntry[];totalCents:number}|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
   const cashFullOnly=(ticket?.quote.discountCents??0)>0;
@@ -1329,6 +1330,26 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setQuickPickStatus(lastDraftLine.label+' removed from the ticket draft.');
     searchBox.current?.focus();
   }
+  const canRepeat=!!receipt&&!!menu&&composing&&!busy&&!cart.length&&!choice&&!saveAttempt&&!stopMenuMismatch&&pendingLoaded;
+  async function reviewRepeatReceipt(){
+    if(!canRepeat||!receipt||!menu||operation.current)return;
+    const source=receipt,active=menu;setRepeatDraft(null);
+    await run(async()=>{
+      const r=await api.repeatReceiptSelections(tenant,drawer.id,source.id);
+      if(getActiveTenantId()!==tenant||r.receiptId!==source.id||r.orderId!==source.orderId||r.drawerId!==drawer.id||r.stationId!==stationId||
+        !Array.isArray(r.lines)||!r.lines.length||r.lines.length>50)throw Error('Original paid receipt selections could not be verified.');
+      const entries=r.lines.map(line=>{const item=active.definition.items.find(x=>x.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
+      if(entries.some(x=>!x))throw Error('An original selection is unavailable on the current menu. Ring a fresh ticket instead.');
+      const quote=quoteRegisterMenuSelection(active.definition,{expectedMenuId:active.id,channel:'walk-up',note:'',tipCents:0,lines:r.lines});
+      setRepeatDraft({receiptId:source.id,menuId:active.id,entries:entries as FoodDraftEntry[],totalCents:quote.totalCents});
+    });
+  }
+  function applyRepeatReceipt(){
+    if(!canRepeat||!repeatDraft||!menu||receipt?.id!==repeatDraft.receiptId||menu.id!==repeatDraft.menuId||!repeatDraft.entries.every(e=>!soldOut.has(e.line.itemId)))return;
+    // This is a new unsent draft, never a new receipt, charge or copied discount.
+    setCart(repeatDraft.entries);setDraftMenuId(menu.id);setChannel('walk-up');setNote('');setCashTip('');setPickupChoices(null);setPickupSlot('');
+    setRepeatDraft(null);setNotice('New ticket draft prepared at current menu prices. No stock or cash recorded.');requestAnimationFrame(()=>draftHeading.current?.focus());
+  }
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   const touchPicks=orderedFoodQuickPicks(menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[]);
   const visibleTouchPicks=availableOnly?touchPicks.filter(({item})=>!soldOut.has(item.id)):touchPicks;
@@ -1403,7 +1424,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {(receipt.quote.discountCents??0)>0&&<p>{receipt.quote.compLineIndex===undefined?'Approved discount':'Comped item: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item')} {usd(receipt.quote.discountCents??0)}</p>}
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
-      <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
+      <button style={button} onClick={()=>{setReceipt(null);setRepeatDraft(null);}}>Hide receipt</button>
+      {composing&&!cart.length&&!choice&&!saveAttempt&&<section aria-label="Repeat original receipt selections" style={section}>
+        <h4 style={{margin:0}}>Ring another order like this</h4><p>Review current menu choices and prices. The original receipt stays unchanged; no previous tip, discount, notes or pickup window is copied.</p>
+        <button type="button" style={button} disabled={!canRepeat} onClick={()=>void reviewRepeatReceipt()}>Review selections for a new order</button>
+        {repeatDraft&&repeatDraft.receiptId===receipt.id&&<><ul>{repeatDraft.entries.map((e,i)=><li key={i}>{e.line.quantity} x {e.label}{e.choiceLabel?' - '+e.choiceLabel:''}</li>)}</ul>
+        <p>Estimated current total {usd(repeatDraft.totalCents)} with no tip or discount.</p>
+        <button type="button" style={primary} disabled={!canRepeat||menu?.id!==repeatDraft.menuId||repeatDraft.entries.some(e=>soldOut.has(e.line.itemId))} onClick={applyRepeatReceipt}>Start new ticket with these choices</button>
+        <button type="button" style={button} onClick={()=>setRepeatDraft(null)}>Cancel repeat order</button></>}
+      </section>}
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
       {canManage&&<FoodTruckPaidWaste key={'waste-'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id}/>}
       {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}

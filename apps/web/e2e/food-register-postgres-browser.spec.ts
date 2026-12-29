@@ -259,6 +259,18 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(original.getByText('Receipt '+receiptId,{exact:true})).toBeVisible();
   await expect(original.getByText(/Applied/)).toHaveCount(2);
   expect(cashAttempts).toBe(2);
+  await original.getByRole('button',{name:'Review selections for a new order'}).click();
+  const repeatOrder=original.getByRole('region',{name:'Repeat original receipt selections'});
+  await expect(repeatOrder.getByText('Estimated current total $6.75 with no tip or discount.')).toBeVisible();
+  await repeatOrder.getByRole('button',{name:'Start new ticket with these choices'}).click();
+  const repeatDraft=page.getByRole('region',{name:'Ticket draft'});
+  await expect(repeatDraft.getByText('Taco combo',{exact:true})).toBeVisible();
+  await expect(repeatDraft.getByText(/Beans/)).toBeVisible();
+  await expect(repeatDraft.getByLabel('Optional cash tip (dollars)')).toBeEmpty();
+  await expect(repeatDraft.getByLabel('Ticket note')).toBeEmpty();
+  await expect(repeatDraft.getByLabel('Order type')).toHaveValue('walk-up');
+  await repeatDraft.getByRole('button',{name:'Remove Taco combo 1'}).click();
+  expect(cashAttempts).toBe(2);
   await page.getByText('Cash movements',{exact:true}).click();
   await page.getByLabel('Movement type').selectOption('drop');
   await page.getByLabel('Movement amount').fill('20.00');
