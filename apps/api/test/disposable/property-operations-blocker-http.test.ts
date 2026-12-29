@@ -119,11 +119,15 @@ test('signed native same-unit blocker can only clear under an independent exact-
     const second=await api.inject({method:'POST',url:native,headers:signed(manager),payload:{kind:'maintenance',title:'Second synthetic inspection',
       data:{unitId:other.id,category:'other',priority:'planned',description:'Synthetic only',dueDate:'2025-08-03',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}}});
     assert.equal(second.statusCode,201,second.body);const secondWork=second.json(),secondScope='/'+other.id+'/orders/'+secondWork.id;
-    const secondDesk=(await call('GET',secondScope,manager)).json(),firstId=randomUUID(),secondId=randomUUID();
-    const firstWrite=await call('PUT',scope+'/events/'+firstId,manager,{expectedVersion:later.json().workVersion,sourceDigest:later.json().sourceDigest,kind:'schedule-confirmation',exactWorkBlockerConfirmed:true});
-    const secondWrite=await call('PUT',secondScope+'/events/'+secondId,manager,{expectedVersion:secondDesk.workVersion,sourceDigest:secondDesk.sourceDigest,kind:'work-evidence',exactWorkBlockerConfirmed:true});
-    assert.equal(firstWrite.statusCode,201,firstWrite.body);assert.equal(secondWrite.statusCode,201,secondWrite.body);
+    const secondDesk=(await call('GET',secondScope,manager)).json();
     const selected=[{unitId:unit.id,workId:work.id,workVersion:later.json().workVersion},{unitId:other.id,workId:secondWork.id,workVersion:secondDesk.workVersion}];
+    assert.equal((await call('POST','/filing-cohort/preview',vendor,{items:selected})).statusCode,403);
+    const filingReview=await call('POST','/filing-cohort/preview',manager,{items:selected});assert.equal(filingReview.statusCode,200,filingReview.body);
+    const filingPath='/filing-cohort/'+randomUUID(),filingInput={items:filingReview.json().items.map((r:any)=>({unitId:r.unitId,workId:r.workId,workVersion:r.workVersion,sourceDigest:r.sourceDigest,eventId:randomUUID(),kind:r.workId===work.id?'schedule-confirmation':'work-evidence',exactWorkBlockerConfirmed:true}))};
+    assert.equal((await call('PUT',filingPath,manager,{items:[filingInput.items[0],{...filingInput.items[1],sourceDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET',scope,reviewer)).json().current,null);assert.equal((await call('GET',secondScope,reviewer)).json().current,null);
+    const filingProof=await call('PUT',filingPath,manager,filingInput);assert.equal(filingProof.statusCode,201,filingProof.body);
+    assert.deepEqual((await call('POST',filingPath+'/recover',manager,filingInput)).json(),filingProof.json());
     assert.equal((await call('POST','/clearance-cohort/preview',manager,{items:selected})).statusCode,403);
     assert.equal((await call('POST','/clearance-cohort/preview',vendor,{items:selected})).statusCode,403);
     const cohort=await call('POST','/clearance-cohort/preview',reviewer,{items:selected});assert.equal(cohort.statusCode,200,cohort.body);assert.equal(cohort.json().items.length,2);
@@ -136,6 +140,7 @@ test('signed native same-unit blocker can only clear under an independent exact-
     assert.ok(pair.every(r=>r.statusCode===200));assert.deepEqual(pair.map(r=>r.json().written).sort(),[false,true]);assert.deepEqual(pair[0].json().items,pair[1].json().items);
     assert.equal((await call('POST','/clearance-cohort/recover',reviewer,{items:pins})).json().written,false);
     assert.equal((await call('POST','/clearance-cohort/recover',manager,{items:pins})).statusCode,403);
+    assert.deepEqual((await call('POST',filingPath+'/recover',manager,filingInput)).json(),filingProof.json());
     const unchangedNative=await databasePool.query<{id:string;status:string;version:number}>(`SELECT id,status,version FROM module_workflow_items WHERE id=ANY($1) ORDER BY id`,[[work.id,secondWork.id]]);
     assert.deepEqual(unchangedNative.rows,[{id:work.id,status:'reported',version:later.json().workVersion},{id:secondWork.id,status:'reported',version:secondDesk.workVersion}].sort((a,b)=>a.id.localeCompare(b.id)));
 
