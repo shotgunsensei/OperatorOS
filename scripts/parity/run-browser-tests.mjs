@@ -276,6 +276,8 @@ try {
       'e2e/tradeflowkit-followup-outcome.spec.ts',
       'e2e/outcall-readiness-component.spec.ts',
       'e2e/tradeflowkit-job-revenue-desk.spec.ts',
+      'e2e/tradeflow-revenue-records.spec.ts',
+      'e2e/faultline-mission-desk-component.spec.ts',
       'e2e/studyforge-learning-desk-component.spec.ts',
       'e2e/phase50-outcall-routes.spec.ts',
       'e2e/pet-migration-review-component.spec.ts',
