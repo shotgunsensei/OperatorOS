@@ -7,6 +7,7 @@ import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
 import StudyForgePlanWorkday from './StudyForgePlanWorkday';
 import StudyForgeRecallDesk from './StudyForgeRecallDesk';
+import StudyForgeFolderWorkbench from './StudyForgeFolderWorkbench';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -80,6 +81,7 @@ export default function StudyForgeCompleteWorkspace(props: StudyForgeCompleteWor
 }
 
 function StudyForgeCompleteWorkspaceContent({ routePath = '', view = 'overview', hrefFor = path => path, canWrite = true }: StudyForgeCompleteWorkspaceProps) {
+  const { user }=useAuth();const { activeTenant }=useTenant();const studyTenant=activeTenant?.id??user?.currentTenantId;
   const [workspace, setWorkspace] = useState<CompleteWorkspace | null>(null);
   const [selected, setSelected] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
@@ -170,6 +172,8 @@ function StudyForgeCompleteWorkspaceContent({ routePath = '', view = 'overview',
     {!workspace ? error ? <ErrorState title="Study workspace unavailable" description={error} action={<button type="button" style={quiet} disabled={loading} onClick={() => void load()}>Try again</button>} /> : <LoadingState label="Loading complete StudyForge learning records." /> : <>
       {view === 'settings' && !workspace.preferences.onboardingComplete && <Onboarding busy={busy || opening} act={act} canWrite={canWrite} />}
       {view === 'overview' && <CompleteDashboard workspace={workspace} hrefFor={hrefFor} canWrite={canWrite} />}
+      {view === 'sets' && studyTenant && <StudyForgeFolderWorkbench key={studyTenant} tenantId={studyTenant} sets={workspace.sets as any} folders={workspace.folders as any} canWrite={canWrite} disabled={busy||opening||loading}
+        onRefresh={()=>void load()} onChanged={rows=>{const apply=(s:Item)=>{const r=rows.find(item=>item.setId===s.id);return r&&s.version===r.version-1?{...s,folderId:r.folderId,version:r.version}:s;};setWorkspace(current=>current?{...current,sets:current.sets.map(apply)}:current);setSelected(current=>{if(!current)return current;const r=rows.find(item=>item.setId===current.id);return r&&current.version!==r.version-1?null:apply(current);});}}/>}
       {view === 'sets' && <Organizer workspace={workspace} busy={busy || opening} act={act} open={open} canWrite={canWrite} />}
       {view === 'sets' && <SetCreator workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} />}
       {view === 'sets' && selected && <SetWorkspace key={selected.id} set={selected} plan={workspace.plan} busy={busy || opening} act={act} close={closeSelected} canWrite={canWrite} />}
@@ -235,7 +239,7 @@ function Organizer({ workspace, busy, act, open, canWrite }: { workspace: Comple
     <div style={grid}>{workspace.sets.length ? workspace.sets.map((set) => <button key={set.id} onClick={() => void open(set.id)} disabled={busy} style={{ ...shellCard, textAlign: 'left', color: semantic.text, cursor: 'pointer' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}><strong>{set.title}</strong><span style={{ color: set.status === 'active' ? '#86efac' : '#fbbf24', fontSize: 12 }}>{set.status}</span></div>
       <p style={{ color: semantic.textMuted, minHeight: 38 }}>{set.summary}</p>
-      <div style={{ display: 'flex', gap: 10, color: '#c4b5fd', fontSize: 12 }}><span>{set.course || 'General'}</span><span>{set.difficulty}</span><span>Quality {set.qualityScore}</span></div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', overflowWrap: 'anywhere', color: '#c4b5fd', fontSize: 12 }}><span>{workspace.folders.find(folder=>folder.id===set.folderId)?.name??'Unfiled'}</span><span>{set.course || 'General'}</span><span>{set.difficulty}</span><span>Quality {set.qualityScore}</span></div>
     </button>) : <div style={shellCard}>Create your first complete study set from the notes below.</div>}</div>
   </Panel>;
 }
