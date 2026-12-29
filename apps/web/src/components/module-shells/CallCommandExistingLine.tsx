@@ -7,6 +7,7 @@ import {cardStyle,semantic} from '@/lib/design-tokens';
 import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './CallCommandRoutingControls';
 import {TicketRouteEditor} from './CallCommandTicketRouting';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
+import TransferTargetAvailability from './CallCommandTransferTargetAvailability';
 type Row=Record<string,any>;
 type Stage='assignment'|'receptionist'|'destination'|'security'|'answering'|'evidence';
 const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,borderRadius:8,padding:10,textAlign:'left' as const,whiteSpace:'normal' as const,cursor:'pointer'};
@@ -320,7 +321,7 @@ type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:s
 const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
 type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
  liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
- schedule?:WeeklySchedule|null;recordingEnabled:boolean;recordingConsentRequired:boolean;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string}[]};
+ schedule?:WeeklySchedule|null;recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
 function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
@@ -386,7 +387,13 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
     {afterChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
    </select></label>
    <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations. Scheduled availability is checked when an AI transfer is offered and attempted. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
-   {view.verifiedTargets.length>0&&<ul aria-label="Saved verified tenant transfer destinations" style={{margin:0,paddingInlineStart:20}}>{view.verifiedTargets.map(target=><li key={target.id}>{target.label}</li>)}</ul>}
+   {view.verifiedTargets.length>0&&<section aria-label="Saved verified tenant transfer destinations" style={{display:'grid',gap:6,minWidth:0}}>
+    {view.checkedAt&&Number.isFinite(Date.parse(view.checkedAt))&&<p style={{margin:0}}>Hours checked {new Date(view.checkedAt).toLocaleString()} (line timezone {view.timezone}). A scheduled-open destination is not confirmation a person will answer.</p>}
+    {view.verifiedTargets.every(t=>t.scheduleOpen===false)&&<p role="status">Every listed verified destination is outside its scheduled hours. Review available hours or the receptionist's fallback before relying on transfer.</p>}
+    {view.verifiedTargets.map(target=><div key={target.id} style={{...cardStyle,padding:8,minWidth:0}}><strong>{target.label}</strong> <span>{target.scheduleOpen===true?'Scheduled open':target.scheduleOpen===false?'Outside scheduled hours':'Current scheduled status unconfirmed'}</span>
+      <TransferTargetAvailability target={target} disabled={busy||disabled} onRefresh={async()=>{await act();await onRefresh?.();}}/>
+    </div>)}</section>}
+
    <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
    <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>
    <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>

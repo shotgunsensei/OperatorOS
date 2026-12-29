@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch,reviewPunchDailyHandoff,applyPunchDailyHandoff,readPunchDailyHandoff} from '../lib/industry/construction-punch-list.js';
+import {readPunchSchedule,writePunchSchedule,changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch,reviewPunchDailyHandoff,applyPunchDailyHandoff,readPunchDailyHandoff} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -138,6 +138,13 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
     try{const result=await createPunch(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
   });
+  const planBase=z.object({requestId:uuid,expectedVersion:revision,expectedPlanId:uuid.nullable(),note:z.string().trim().min(4).max(400),confirmedInternal:z.literal(true)});
+  const planCommand=z.discriminatedUnion('action',[planBase.extend({action:z.literal('plan'),dueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),priority:z.enum(['routine','urgent'])}).strict(),planBase.extend({action:z.literal('respond'),decision:z.enum(['can_meet','needs_coordination'])}).strict()]);
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/work-schedule',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned punch schedule unavailable.'});
+   const p=item.safeParse(r.params),c=method==='POST'?planCommand.safeParse(r.body):undefined;if(!p.success||!queries.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   try{return c?.success?await writePunchSchedule(scope(r,p.data.projectId),p.data.id,c.data):await readPunchSchedule(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
   app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=item.safeParse(r.params),c=change.safeParse(r.body);
     if(!p.success||!c.success||!queries.safeParse(r.query).success)return invalid(reply);

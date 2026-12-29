@@ -255,6 +255,11 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('PATCH',availability,409,availabilityEdit);
   const scheduledTarget=(await db.execute(sql`SELECT business_hours,verified_at,status FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${target}`)).rows[0];assert.deepEqual(scheduledTarget.business_hours,availabilityEdit.schedule);assert.equal(scheduledTarget.status,'active');assert.ok(scheduledTarget.verified_at);
   const {isWithinBusinessHours}=await import('../src/lib/callcommand-phase35.js');assert.equal(isWithinBusinessHours(scheduledTarget.business_hours,new Date(),'UTC'),false);
+  const closedTargetPolicy=await call('GET',policy,200);
+  assert.ok(Number.isFinite(Date.parse(closedTargetPolicy.checkedAt)));
+  assert.equal(closedTargetPolicy.verifiedTargets.find((r:any)=>r.id===target).scheduleOpen,false);
+  assert.doesNotMatch(JSON.stringify(closedTargetPolicy),/15550007789/);
+
   const retirement=route+'/transfer-targets/'+target+'/retirement';
   await call('GET',retirement,403,undefined,staff);await call('GET',retirement,404,undefined,foreign,foreign.currentTenantId);
   const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));

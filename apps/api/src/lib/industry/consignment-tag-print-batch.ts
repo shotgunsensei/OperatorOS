@@ -3,6 +3,7 @@ import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+import {parseConsignmentMarkdownBatchApply} from './consignment-markdowns.js';
 import {parseStockTagSnapshot,validateStockTagSnapshot} from './consignment-tag-reprint.js';
 
 const slug='consignment',type='industry_v1:stock_item';
@@ -44,6 +45,40 @@ export function floorPrintBatch(selection:Choice[],rows:ReadonlyArray<Stock>){
   return lines;
 }
 export function registerConsignmentTagPrintBatch(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+  // Applied price campaigns create the actual replacement floor labels from their
+  // exact immutable application chain, not a generic current-price selection.
+  app.post('/v1/modules/consignment/industry-operations/markdown-replacement-labels',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'Manager access required.'});
+    const input=request.body as Record<string,unknown>|null,uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==5||!uuid(input.batchId)||!uuid(input.applicationId)||input.applicationVersion!==1||input.reviewed!==true||!['thermal','standard','letter'].includes(String(input.format)))return reply.code(400).send({error:'Choose the original applied markdown campaign and label format.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext,scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
+    try{
+      const result=await db.transaction(async tx=>{
+        const appliedRows=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:markdown_batch_application'),sql`${items.data}->>'batchId'=${String(input.batchId)}`)).limit(2),applied=appliedRows[0];
+        const [batch]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:markdown_batch_plan'),eq(items.id,String(input.batchId)),eq(items.status,'scheduled'))).limit(1);
+        if(appliedRows.length!==1||!applied||applied.id!==input.applicationId||applied.status!=='applied'||!batch||applied.version!==1||batch.version!==1||applied.data.batchId!==batch.id||applied.data.expectedBatchVersion!==batch.version||applied.data.expectedLines!==batch.data.lines||applied.data.expectedPlanIds!==batch.data.planIds||applied.data.reference!==batch.data.reference||applied.data.effectiveOn!==batch.data.effectiveOn||typeof applied.data.appliedOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(applied.data.appliedOn)||!Number.isFinite(Date.parse(applied.data.appliedOn+'T00:00:00Z'))||new Date(applied.data.appliedOn+'T00:00:00Z').toISOString().slice(0,10)!==applied.data.appliedOn||applied.data.appliedOn<String(batch.data.effectiveOn))return null;
+        const command=parseConsignmentMarkdownBatchApply({batchId:batch.id,expectedBatchVersion:batch.version,requestId:applied.data.requestId,effectiveOn:batch.data.effectiveOn,reference:batch.data.reference,expectedLines:batch.data.lines,expectedPlanIds:batch.data.planIds,reviewed:true});
+        const plans=JSON.parse(String(command.expectedPlanIds)) as string[],expected=JSON.parse(String(command.expectedLines)) as Array<Record<string,unknown>>,events=JSON.parse(String(applied.data.applicationIds)) as unknown[];
+        if(!Array.isArray(events)||events.length!==plans.length||!events.every(uuid)||new Set(events).size!==events.length)return null;const lines=[];
+        for(const [i,planId] of plans.entries()){
+          const l=expected[i],[plan]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:markdown_plan'),eq(items.id,planId))).limit(1);
+          const terminal=await tx.select().from(items).where(and(...scope,inArray(items.itemType,['industry_v1:markdown_application','industry_v1:markdown_withdrawal']),sql`${items.data}->>'planId'=${planId}`)).limit(2),event=terminal[0];
+          if(!plan||plan.version!==1||plan.status!=='scheduled'||plan.createdByUserId!==batch.createdByUserId||!Object.entries(l).every(([k,v])=>plan.data[k]===v)||plan.data.reference!==String(batch.data.reference)+'/'+(i+1)||plan.data.effectiveOn!==batch.data.effectiveOn||plan.data.reason!==batch.data.reason||terminal.length!==1||!event||event.id!==events[i]||event.itemType!=='industry_v1:markdown_application'||event.status!=='applied'||event.version!==1||event.createdByUserId!==applied.createdByUserId||event.data.stockId!==l.stockId||event.data.oldCents!==l.oldCents||event.data.newCents!==l.newCents||event.data.priorVersion!==l.expectedVersion||event.data.newVersion!==Number(l.expectedVersion)+1||event.data.reference!==plan.data.reference||event.data.appliedOn!==applied.data.appliedOn||typeof plan.data.sku!=='string')return null;
+          const sku=plan.data.sku;if(!(input.format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(normalized(sku)))return null;
+          const rows=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[type,'industry_v1:owned_stock_item']),sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))=${normalized(sku)}`)).limit(2);
+          if(rows.length!==1||rows[0].itemType!==type)return null;
+          const tag=validateStockTagSnapshot({id:String(l.stockId),version:Number(l.expectedVersion)+1,sku,markdownApplicationId:event.id},rows,event.data);
+          if(!tag||tag.askingCents!==l.newCents)return null;lines.push({...tag,applicationId:event.id});
+        }
+        if(new Set(lines.map(l=>normalized(l.sku))).size!==lines.length)return null;
+        return {batchId:batch.id,applicationId:applied.id,applicationVersion:applied.version,format:input.format,lines};
+      },{isolationLevel:'repeatable read',accessMode:'read only'});
+      return result??reply.code(409).send({error:'Original campaign evidence or at least one current floor tag/price changed. No campaign labels were prepared.'});
+    }catch{return reply.code(409).send({error:'Exact current replacement label evidence could not be verified.'});}
+  });
   app.post('/v1/modules/consignment/industry-operations/tag-print-batch',{
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096,
   },async(request,reply)=>{

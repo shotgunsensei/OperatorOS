@@ -4,6 +4,7 @@ import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {exactPunchChange} from './permit-punch-mutation-receipt';
+import {ConstructionPunchSchedule} from './ConstructionPunchSchedule';
 import {ConstructionPunchWalkthrough} from './ConstructionPunchWalkthrough';
 import {ConstructionPunchBatch} from './ConstructionPunchBatch';
 import {punchRoomOptions,punchRoomMatches,nextPunchRoom} from './permit-punch-room-worklist';
@@ -285,6 +286,8 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
         <h4 id={'construction-record-'+row.id} tabIndex={-1}>{row.title} · {stages[row.status]}</h4>
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+workerLabel(m):''}</p>
         <p>{String(row.data.instructions)}</p>
+        {row.data.workDueOn&&<p><strong>Internal due {String(row.data.workDueOn)} · {String(row.data.workPriority)}</strong>{row.data.workPlanResponse==='needs_coordination'?' · Worker needs coordination':row.data.workPlanResponse==='can_meet'?' · Worker can meet date':''}</p>}
+        {['open','rework'].includes(row.status)&&<ConstructionPunchSchedule tenantId={tenantId} projectId={projectId} punchId={row.id} canWrite={canWrite} disabled={working||intakePending||changePending||batchWorking||walkWorking} onSaved={()=>{const ctrl=request.current;if(ctrl)void readCurrent(ctrl.signal).then(next=>{if(request.current===ctrl&&!ctrl.signal.aborted&&getActiveTenantId()===tenantId)setRecords(next);}).catch(()=>{if(request.current===ctrl&&!ctrl.signal.aborted)setError('Schedule saved; refresh the punch list before another change.');});}}/>}
         <small>Before-work reference: {String(row.data.beforeReference)} · {String(row.data.beforeObserved)}</small>
         {row.data.afterReference&&<small>After-work reference: {String(row.data.afterReference)} · {String(row.data.afterObserved)}</small>}
         {row.status==='rework'&&<p>Rework requested: {String(row.data.reviewNote)}</p>}
