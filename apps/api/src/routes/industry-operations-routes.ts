@@ -77,6 +77,7 @@ import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-rou
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
 import {registerChurchBlockerBatchRoutes} from './church-readiness-create-batch-routes.js';
 import {registerChurchCueBatchRoutes} from './church-cue-batch-routes.js';
+import {registerChurchAdultAttendanceBatch,ChurchAttendanceBatchRefusal} from './church-adult-attendance-batch-routes.js';
 import { registerChurchProducerRoutes } from './church-producer-routes.js';
 import { enforceChurchNoShow } from '../lib/industry/church-no-show.js';
 import { enforceChurchQualificationWrite } from '../lib/industry/church-volunteer-qualification.js';
@@ -456,6 +457,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   registerChurchCueBatchRoutes(app,hasManagerAccess);
+  registerChurchAdultAttendanceBatch(app,hasManagerAccess,async(tx,tenantId,actorId,title,data)=>{
+    const kind='volunteer_attendance',slug='church-ops',contract=churchContract.volunteer_attendance,next={status:contract.initial,data};
+    try{await enforce(tx,tenantId,slug,kind,contract,next,actorId,undefined,true);
+      await enforceChurchAdultAttendance({tx,tenantId,slug,kind,title,next,badState,notFound});
+    }catch(e){if(e instanceof IndustryError)throw new ChurchAttendanceBatchRefusal(e.status,e.message);throw e;}
+  });
   registerChurchBlockerBatchRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];

@@ -42,6 +42,7 @@ import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
+import ChurchAdultAttendanceBatch from './ChurchAdultAttendanceBatch';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchFreeEvents';
 import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
@@ -565,6 +566,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           <div id={serviceDayTarget(selected.id,'arrival')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchAdultAttendanceBatch key={tenantId+':adult-arrivals:'+selected.id} service={selected} records={records} disabled={disabled||!!error} onSaved={reload}/>}
           {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
             disabled={disabled||!!error}/>}</div>
           <div id={serviceDayTarget(selected.id,'after-action')} tabIndex={-1} style={{scrollMarginTop:16}}>
