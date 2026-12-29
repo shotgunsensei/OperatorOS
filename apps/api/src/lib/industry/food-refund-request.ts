@@ -7,8 +7,8 @@ import {recordRegisterCashRefundInTx,refundRequestKind,registerCashRefundInput,R
 type Scope={tenant:string;drawer:string;actor:string;manager:boolean};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),cents=z.number().int().min(0).max(999999999),reason=registerCashRefundInput.shape.reason;
-export const cashRefundRequestInput=registerCashRefundInput.extend({basis:digest}).strict();
-export const cashRefundDecisionInput=z.object({basis:digest,outcome:z.enum(['record-returned-cash','decline']),reason,physicallyReturned:z.boolean()}).strict()
+export const cashRefundRequestInput=registerCashRefundInput.extend({basis:digest,expectedActorId:id.optional()}).strict();
+export const cashRefundDecisionInput=z.object({basis:digest,outcome:z.enum(['record-returned-cash','decline']),reason,physicallyReturned:z.boolean(),expectedActorId:id.optional()}).strict()
   .refine(v=>v.physicallyReturned===(v.outcome==='record-returned-cash'));
 type Input=z.infer<typeof cashRefundRequestInput>;type Decision=z.infer<typeof cashRefundDecisionInput>;
 const receiptShape=registerCashRefundInput.extend({id,receiptId:id,recordedBy:id,recordedAt:z.string().datetime()}).strict();
@@ -22,7 +22,7 @@ const missing=()=>fail('REGISTER_REFUND_NOT_FOUND');
 const scope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${refundRequestKind} AND deleted_at IS NULL AND data->>'drawerId'=${s.drawer}`;
 function parse(row:Row){
   const p=document.safeParse(row.data);
-  if(!p.success||!id.safeParse(row.actorId).success||!['pending','recorded','declined'].includes(row.status)||
+  if(!p.success||!id.safeParse(row.actorId).success||p.data.expectedActorId!==undefined&&p.data.expectedActorId!==row.actorId||!['pending','recorded','declined'].includes(row.status)||
     p.data.amountCents+p.data.refundedCents>p.data.totalCents||
     (row.status==='pending'?(row.version!==1||!!p.data.managerId||!!p.data.refund):
       (row.version!==2||!p.data.managerId||p.data.managerId===row.actorId||!p.data.decisionReason||!p.data.decidedAt||
@@ -61,10 +61,28 @@ const view=(r:Saved,s:Scope,current:Awaited<ReturnType<typeof original>>)=>({id:
 export async function readCashRefundRequest(s:Scope,receipt:string){return db.transaction(async tx=>{
   const d=await auth(tx,s,false),current=await original(tx,s,d,receipt),r=await latest(tx,s,receipt);
   if(r&&(r.data.stationId!==d.stationId||(!s.manager&&r.actorId!==s.actor)))throw missing();
-  return {...current,canRequest:d.cashierId===s.actor&&current.open&&current.totalCents>current.refundedCents&&r?.status!=='pending',request:r?view(r,s,current):null};
+  return {...current,currentActorId:s.actor,canRequest:d.cashierId===s.actor&&current.open&&current.totalCents>current.refundedCents&&r?.status!=='pending',request:r?view(r,s,current):null};
 });}
+/** Read original request/decision by exact immutable ID; never replay a cash command to learn whether it committed. */
+export async function readExactCashRefundRequest(s:Scope,receipt:string,command:string,kind:'request'|'decision',expectedActorId?:string){
+ return db.transaction(async tx=>{
+  if(expectedActorId!==undefined&&expectedActorId!==s.actor)throw missing();
+  const d=await auth(tx,s,false),current=await original(tx,s,d,receipt);
+  const row=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope(s)} AND id=${command} AND data->>'receiptId'=${receipt}`)).rows[0];
+  if(!row)throw missing();const r=parse(row);
+  if(r.data.stationId!==d.stationId||kind==='request'&&r.actorId!==s.actor||
+    kind==='decision'&&(!s.manager||r.actorId===s.actor||d.cashierId===s.actor||r.status!=='pending'&&r.data.managerId!==s.actor))throw missing();
+  const native=(await tx.execute<{id:string;receiptId:string;recordedBy:string;recordedAt:Date|string;amountCents:number;reason:string}>(sql`
+    SELECT operation_id AS id,receipt_id AS "receiptId",actor_id AS "recordedBy",recorded_at AS "recordedAt",amount_cents AS "amountCents",reason
+    FROM food_register_cash_refunds WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND operation_id=${command}::uuid`)).rows[0];
+  if(r.status==='recorded'){
+   if(!native||JSON.stringify(receiptShape.parse({...native,recordedAt:new Date(native.recordedAt).toISOString()}))!==JSON.stringify(receiptShape.parse(r.data.refund)))throw conflict();
+  }else if(native)throw conflict();
+  return {actorId:s.actor,request:view(r,s,current)};
+ });
+}
 export async function createCashRefundRequest(s:Scope,receipt:string,command:string,input:Input){return db.transaction(async tx=>{
-  const d=await auth(tx,s,true);if(d.cashierId!==s.actor)throw missing();
+  const d=await auth(tx,s,true);if(d.cashierId!==s.actor||input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw missing();
   const current=await original(tx,s,d,receipt);
   const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope(s)} AND id=${command}`)).rows[0];
   if(prior){const r=parse(prior);if(r.actorId!==s.actor||r.data.receiptId!==receipt||r.data.basis!==input.basis||r.data.amountCents!==input.amountCents||r.data.reason!==input.reason)throw conflict();return {created:false,value:view(r,s,current)};}
@@ -76,6 +94,7 @@ export async function createCashRefundRequest(s:Scope,receipt:string,command:str
 });}
 export async function decideCashRefundRequest(s:Scope,receipt:string,command:string,input:Decision){return db.transaction(async tx=>{
   if(!s.manager)throw fail('REGISTER_REFUND_MANAGER_REQUIRED');
+  if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw missing();
   const d=await auth(tx,s,true),current=await original(tx,s,d,receipt);
   const row=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope(s)} AND id=${command} AND data->>'receiptId'=${receipt}`)).rows[0];
   if(!row)throw missing();const r=parse(row);

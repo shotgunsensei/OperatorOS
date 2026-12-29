@@ -174,6 +174,56 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  }
 
+ // Rename recognizable saved routing labels without republishing a graph
+ // or changing any assigned number, security policy or provider configuration.
+ async function configurationLabel(tx:Tx,tenant:string,kind:'line'|'workflow',id:string,write=false){
+   if(kind==='line'){
+     const row=(await tx.execute(sql`SELECT id,name,version,updated_at::text AS stamp,profile_id,active_flow_id,status,lifecycle_state FROM callcommand_channels
+       WHERE tenant_id=${tenant} AND id=${id} AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived'
+       AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+     if(!row||!version(row.version))return null;
+     const facts={kind,id,name:String(row.name),version:Number(row.version),activeVersion:null,affectedLines:[{id,name:String(row.name),version:Number(row.version)}]};
+     return {...facts,digest:digest([tenant,facts,row.stamp,row.profile_id,row.active_flow_id,row.status,row.lifecycle_state])};
+   }
+   const row=(await tx.execute(sql`SELECT id,name,version,active_version,updated_at::text AS stamp FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${id}
+     AND product_mode='general' AND status='active' AND deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+   if(!row||!version(row.version)||!version(row.active_version)||!await flow(tx,tenant,id,row.active_version))return null;
+   const linked=await routeLineReview(tx,tenant,id,row.active_version);if(!linked||linked.affectedLines.some(l=>l.lifecycleState==='RELEASE_PENDING'))return null;
+   const facts={kind,id,name:String(row.name),version:Number(row.version),activeVersion:Number(row.active_version),affectedLines:linked.affectedLines.map(l=>({id:l.id,name:l.name,version:l.version}))};
+   return {...facts,digest:digest([tenant,facts,row.stamp,linked.reviewDigest])};
+ }
+ app.get(root+'/configuration-label/:kind/:id',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),kind=params.kind;
+   if(!uuid(params.id)||(kind!=='line'&&kind!=='workflow'))return reply.code(404).send({error:'Exact saved configuration unavailable.'});
+   try{const v=await withCallCommandRoutingLock(tenant,tx=>configurationLabel(tx,tenant,kind,params.id));return v??reply.code(404).send({error:'Exact saved configuration unavailable.'});}
+   catch{return reply.code(409).send({error:'Configuration changed. Refresh the current saved settings.'});}
+ });
+ app.patch(root+'/configuration-label/:kind/:id',{preHandler:admin,bodyLimit:1024},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),kind=params.kind,raw=req.body;
+   if(!uuid(params.id)||(kind!=='line'&&kind!=='workflow')||!exact(raw,['digest','name','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+      typeof raw.name!=='string'||raw.name!==raw.name.trim()||!raw.name.length||raw.name.length>(kind==='line'?120:160)||/[\x00-\x1f\x7f]/.test(raw.name))
+     return reply.code(400).send({error:'Review this exact saved label and enter a recognizable name.'});
+   const name=raw.name;
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
+     const before=await configurationLabel(tx,tenant,kind,params.id,true);if(!before||before.digest!==raw.digest||before.name===name)return null;
+     const active=await tx.execute(sql`SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.provider='twilio'
+       AND ${kind==='line'?sql`c.channel_id=${params.id}`:sql`(c.flow_id=${params.id} OR c.channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${params.id} AND deleted_at IS NULL))`}
+       AND (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')) LIMIT 1`);
+     if(active.rows.length)return null;
+     const table=kind==='line'?'callcommand_channels':'callcommand_flows';
+     const duplicate=await tx.execute(sql`SELECT id FROM ${sql.identifier(table)} WHERE tenant_id=${tenant} AND id<>${params.id} AND product_mode='general'
+       AND deleted_at IS NULL AND status<>'archived' AND lower(name)=lower(${name}) LIMIT 1`);
+     if(duplicate.rows.length)return null;
+     const updated=await tx.execute(sql`UPDATE ${sql.identifier(table)} SET name=${name},updated_at=NOW()${kind==='line'?sql`,version=version+1`:sql``}
+       WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.version} RETURNING id`);
+     if(!updated.rows[0])throw Error('Exact label changed.');
+     const after=await configurationLabel(tx,tenant,kind,params.id);if(!after||after.name!==name||after.activeVersion!==before.activeVersion||after.version!==before.version+(kind==='line'?1:0))throw Error('Exact label readback unavailable.');
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.configuration_label.updated',entityType:kind==='line'?'channel':'call_flow',entityId:params.id,metadata:{version:after.version,activeVersion:after.activeVersion,assignmentsUnchanged:true}});
+     return after;
+   });return saved??reply.code(409).send({error:'The saved configuration changed, a name is in use, or a call is still active. Review again.'});}
+   catch{return reply.code(409).send({error:'Saved label unconfirmed. Refresh before retrying.'});}
+ });
  // Create a published but unassigned native workflow as one exact operation.
  // A later explicit line assignment reviews its current caller security policy;
  // never silently replace the number's prior workflow or external destination.

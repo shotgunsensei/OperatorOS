@@ -520,6 +520,19 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal((await call('PUT','/'+boundBatch.assets[0].planId+'/completions/'+boundBatch.firstDue,manager,{observation:'Actual synthetic inspection of first batch asset was performed.'})).statusCode,201);
     assert.deepEqual((await setupCall('POST',boundBatchPath+'/recover',manager,{...boundBatch,assets:[...boundBatch.assets].reverse()})).json(),boundBatchProof);
     assert.equal((await setupCall('POST',boundBatchPath+'/recover',reviewer,boundBatch)).statusCode,409);
+    const [multiPlanUnit]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic second plan location',status:'active',data:{propertyName:'Synthetic property',unitCode:'TEST-2'}}).returning();
+    const multiPlanAssets=await db.insert(moduleWorkflowItems).values([unit,multiPlanUnit].map((u,i)=>({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic multi-plan equipment '+i,status:'active',data:{unitId:u.id,assetTag:'MULTI-PLAN-'+i,locationKind:'unit',locationDetail:'Fictional equipment',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}))).returning();
+    const multiPlanPath='/multi-location-bound-batches/'+randomUUID(),multiPlanCommand={checkScope:'Inspect actual fictional equipment at two locations.',intervalDays:30,firstDue:days(0),confirmed:true,assets:multiPlanAssets.map((a,i)=>({planId:randomUUID(),assetId:a.id,assetVersion:a.version,assetLabel:a.title,unitId:[unit,multiPlanUnit][i].id,unitVersion:[unit,multiPlanUnit][i].version}))};
+    assert.equal((await setupCall('GET','/multi-location-bound-options',vendor)).statusCode,403);
+    const multiPlanOptions=await setupCall('GET','/multi-location-bound-options',manager);assert.equal(multiPlanOptions.statusCode,200,multiPlanOptions.body);
+    assert.ok(multiPlanCommand.assets.every(a=>multiPlanOptions.json().assets.some((r:any)=>r.id===a.assetId&&r.unitId===a.unitId&&r.unitVersion===a.unitVersion)));
+    assert.equal((await setupCall('PUT',multiPlanPath,manager,{...multiPlanCommand,assets:[multiPlanCommand.assets[0],{...multiPlanCommand.assets[1],unitVersion:99}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,multiPlanCommand.assets.map(a=>a.planId)])).rowCount,0);
+    const multiPlanProof=await setupCall('PUT',multiPlanPath,manager,multiPlanCommand);assert.equal(multiPlanProof.statusCode,201,multiPlanProof.body);
+    for(const e of multiPlanCommand.assets){const r=multiPlanProof.json().receipts.find((x:any)=>x.planId===e.planId);assert.equal(r.unitId,e.unitId);assert.equal(r.unitVersion,e.unitVersion);assert.equal(r.assetId,e.assetId);}
+    assert.deepEqual((await setupCall('POST',multiPlanPath+'/recover',manager,multiPlanCommand)).json(),multiPlanProof.json());
+    assert.equal((await setupCall('POST',multiPlanPath+'/recover',reviewer,multiPlanCommand)).statusCode,409);
+
 
 
     }

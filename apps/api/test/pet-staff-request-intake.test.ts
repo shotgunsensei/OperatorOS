@@ -163,6 +163,16 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     const liveRevision=check(await req('POST',newPath,manager,{...book,requestId:amendedIntake.id,requestVersion:amendedIntake.version,commandId:randomUUID(),title:'Synthetic revised service'}),200).request;
     assert.equal(liveRevision.status,'booked');assert.equal(liveRevision.booking.startTime,'13:00');
     assert.equal(check(await req('GET',newPath+'?requestId='+toRevise.id),200).requests[0].replacement.status,'booked');
+    const additionalPet=await post('pet_profile','Synthetic second pet',{householdId:household.id,species:'Dog',handling:''});
+    const cohortPath=newPath+'/household',cohort={householdId:household.id,householdVersion:household.version,commandId:randomUUID(),pets:[{petId:pet.id,petVersion:pet.version,intakeCommandId:randomUUID()},{petId:additionalPet.id,petVersion:additionalPet.version,intakeCommandId:randomUUID()}],serviceType:'walking',preferredDate:when,preferredTime:'15:00',source:'phone',confirmed:true};
+    check(await req('POST',cohortPath,manager,{...cohort,pets:[cohort.pets[0],{...cohort.pets[1],petVersion:cohort.pets[1].petVersion+1}]}),409);
+    assert.equal(check(await req('GET',newPath+'?commandId='+cohort.pets[0].intakeCommandId),200).requests.length,0);
+    assert.ok([403,404].includes((await req('POST',cohortPath,viewer,cohort)).statusCode));
+    const recordedCohort=check(await req('POST',cohortPath,manager,cohort),200).receipt;assert.equal(recordedCohort.entries.length,2);
+    assert.deepEqual(check(await req('POST',cohortPath,manager,cohort),200).receipt,recordedCohort);
+    assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId,manager),200).receipt,recordedCohort);
+    check(await req('POST',cohortPath,manager,{...cohort,preferredTime:'16:00'}),409);
+    for(const e of recordedCohort.entries){const current=check(await req('GET',newPath+'?requestId='+e.requestId,manager),200).requests[0];assert.equal(current.status,'pending');assert.equal(current.petId,e.petId);assert.equal(current.booking,null);}
     const publicRows=check(await req('GET',ops),200).records;assert.equal(publicRows.some((r:any)=>r.kind==='private_staff_new_visit_intake'),false);assert.equal(publicRows.filter((r:any)=>r.kind==='service_booking'&&r.title==='Synthetic requested visit').length,1);
 
 

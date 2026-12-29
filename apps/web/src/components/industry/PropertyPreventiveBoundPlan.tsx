@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveBoundPlanBatch from './PropertyPreventiveBoundPlanBatch';
+import PropertyPreventiveMultiLocationPlans from './PropertyPreventiveMultiLocationPlans';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Asset={id:string;version:number;title:string;assetTag:string};
 type Unit={id:string;name:string};
@@ -93,6 +94,7 @@ export default function PropertyPreventiveBoundPlan({tenantId,units,disabled,onC
    <label><input key={unit+':'+assetId+':'+(asset?.version??0)} name="confirmed" type="checkbox" required disabled={locked||!asset}/> I reviewed the actual asset and this inspection scope and cadence.</label>
    <button disabled={locked||!asset||!eligible} style={buttonStyles.primary}>Save schedule and bind equipment</button>
   </form>
+  <PropertyPreventiveMultiLocationPlans tenantId={tenantId} disabled={locked} onChanged={onChanged}/>
   {eligible&&assets.length>=2&&<PropertyPreventiveBoundPlanBatch key={unit} tenantId={tenantId} unitId={unit} assets={assets} disabled={disabled||busy||!!retry} onChanged={onChanged} onPendingChange={setBatchLocked}/>}
  </section>;
 }

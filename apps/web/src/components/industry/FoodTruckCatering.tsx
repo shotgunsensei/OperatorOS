@@ -7,6 +7,7 @@ import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
+import FoodTruckCateringWorkboard from './FoodTruckCateringWorkboard';
 import FoodTruckCateringQuoteDocument from './FoodTruckCateringQuoteDocument';
 import FoodTruckCateringMenuDraft from './FoodTruckCateringMenuDraft';
 import FoodTruckCateringTimeField from './FoodTruckCateringTimeField';
@@ -103,6 +104,8 @@ const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'
 export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [page,setPage]=useState<Awaited<ReturnType<typeof api.cateringInquiries>>|null>(null);
   const [selected,setSelected]=useState<FoodCateringCase|null>(null);
+  const [prepFocus,setPrepFocus]=useState<string|null>(null),prepHeading=useRef<HTMLElement|null>(null);
+  useEffect(()=>{if(prepFocus&&selected?.inquiry.id===prepFocus){prepHeading.current?.focus();prepHeading.current?.scrollIntoView({block:'start'});setPrepFocus(null);}},[prepFocus,selected]);
   const [rows,setRows]=useState<QuoteDraft[]>([blankQuote()]),[approved,setApproved]=useState(false);
   const rowCount=rows.length;
   const [sourceId,setSourceId]=useState(''),[sourceQuote,setSourceQuote]=useState<FoodCateringCase|null>(null),[sourceReviewed,setSourceReviewed]=useState(false);
@@ -281,6 +284,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     </form>
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload())}>{page?'Refresh inquiries':'Load inquiries'}</button>
     {page?.entries.length===0&&<p>No private catering inquiries yet.</p>}
+    {page&&<FoodTruckCateringWorkboard tenant={tenant} entries={page.entries} more={!!page.nextCursor} disabled={disabled||!!selected&&!selected.quote&&!emptyDraft} onOpen={id=>void run(async()=>{await open(id);setPrepFocus(id);})}/>}
     {page?.entries.map(entry=><button key={entry.id} type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(entry.id))}>
       {entry.reference} · {entry.closed?'Closed inquiry':entry.withdrawn?'Withdrawn quote':entry.approved?'Approved quote':'Inquiry'}
     </button>)}
@@ -369,7 +373,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         {selected.witnessedAcceptanceAvailable&&<FoodTruckCateringInvoiceDraft key={JSON.stringify([tenant,selected.inquiry,selected.quote])}
           tenant={tenant} source={selected} disabled={disabled}/>}
       </section>}
-      {selected.prepBrief&&<section aria-label="Catering prep brief">
+      {selected.prepBrief&&<section aria-label="Catering prep brief" ref={prepHeading} tabIndex={-1}>
         <h4>Catering prep brief</h4>
         <p>Prep due {time(selected.prepBrief.dueAt)}</p>
         <ul>{selected.prepBrief.lines.map((line,i)=><li key={i}>{laneName[line.lane]}: {line.quantity} × {line.item}</li>)}</ul>

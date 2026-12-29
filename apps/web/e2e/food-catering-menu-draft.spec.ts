@@ -91,6 +91,24 @@ test('390px manager uses actual menu choices in a reviewed catering quote and fr
     await expect(prep).toContainText('Hot prep: 14 × Taco combo / Regular / Choose a side: Beans');
     await expect(prep).toContainText('Cold prep: 8 × Synthetic tea / Regular');
     expect(writes).toHaveLength(4);
+    await page.getByText('Upcoming catering kitchen workboard',{exact:true}).click();
+    const board=page.getByRole('region',{name:'Upcoming catering kitchen workboard'});
+    await board.getByLabel(/SYN-MENU-QUOTE/).check();await board.getByLabel(/SYN-REPEAT-QUOTE/).check();
+    await board.getByRole('button',{name:'Review selected catering prep jobs'}).click();
+    const firstJob=board.getByRole('article',{name:'Catering work SYN-MENU-QUOTE'}),secondJob=board.getByRole('article',{name:'Catering work SYN-REPEAT-QUOTE'});
+    await expect(firstJob).toContainText('12 × Taco combo / Regular / Choose a side: Beans');
+    await expect(secondJob).toContainText('14 × Taco combo / Regular / Choose a side: Beans');
+    await expect(firstJob).toContainText('2 lines need count');await expect(secondJob).toContainText('2 lines need count');
+    await board.getByLabel('Workboard prep lane').selectOption('cold');
+    await expect(firstJob).toContainText('12 × Synthetic tea / Regular');await expect(secondJob).toContainText('8 × Synthetic tea / Regular');
+    await expect(firstJob).not.toContainText('Taco combo');expect(writes).toHaveLength(4);
+    await firstJob.getByRole('button',{name:'Open original catering prep SYN-MENU-QUOTE'}).click();
+    await expect(prep).toBeFocused();await expect(prep).toContainText('Hot prep: 12 × Taco combo');
+    await prep.getByRole('button',{name:'Load prep readiness'}).click();
+    const originalLine=prep.getByRole('article',{name:'Taco combo / Regular / Choose a side: Beans prep readiness'});
+    await originalLine.getByText('Record counted portions',{exact:true}).click();
+    await originalLine.getByLabel('Counted ready portions').fill('11');await originalLine.getByRole('button',{name:'Save counted portions'}).click();
+    await expect(originalLine).toContainText('Shortage: 1 missing');expect(writes).toHaveLength(5);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}}
 });

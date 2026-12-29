@@ -220,9 +220,11 @@ test('cashier requests, separate manager declines then approves exact discount, 
     await managerQueue.getByText('Cashier refund request and manager decision',{exact:true}).click();
     await expect(reviewer.getByRole('button',{name:'Retry original refund request or decision'})).toBeVisible();
     await expect(reviewer.getByRole('button',{name:'Record verified requested cash refund'})).toHaveCount(0);
-    const refundReplay=mgr.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/decision'));
-    await reviewer.getByRole('button',{name:'Retry original refund request or decision'}).click();
-    const replayed=await refundReplay;expect(replayed.status()).toBe(200);expect(await replayed.json()).toEqual(requestReceipt);
+    let recoveryWrites=0;
+    await mgr.route('**/cash-refund-request/*/decision',async route=>{recoveryWrites++;await route.continue();});
+    const refundRead=mgr.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/cash-refund-request/')&&r.url().includes('kind=decision'));
+    await reviewer.getByRole('button',{name:'Check original refund request or decision'}).click();
+    const refundReadback=await refundRead;expect(refundReadback.status()).toBe(200);expect((await refundReadback.json()).request).toEqual(requestReceipt);expect(recoveryWrites).toBe(0);await mgr.unroute('**/cash-refund-request/*/decision');
     await expect(managerQueue).toContainText('No pending refund requests for this truck.');
     await requester.getByRole('button',{name:'Review cash refund request'}).click();
     await expect(requester).toContainText('Native refund recorded $0.50');

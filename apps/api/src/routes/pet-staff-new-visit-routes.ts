@@ -12,6 +12,9 @@ const slug='pet-service-manager',kind='industry_v1:private_staff_new_visit_intak
 const id=z.string().uuid(),ver=z.number().int().positive().max(2147483646),ts=z.string().datetime(),hex=z.string().regex(/^[a-f0-9]{64}$/),day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s),time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const source=z.object({householdId:id,householdVersion:ver,petId:id,petVersion:ver,serviceType:z.enum(['training','walking','in_home']),preferredDate:day,preferredTime:time,source:z.enum(['phone','in_person','staff_recorded'])}).strict();
 const intake=source.extend({action:z.literal('record'),commandId:id,confirmed:z.literal(true)}).strict();
+const cohortCommand=source.omit({petId:true,petVersion:true}).extend({commandId:id,pets:z.array(z.object({petId:id,petVersion:ver,intakeCommandId:id}).strict()).min(2).max(6),confirmed:z.literal(true)}).strict().refine(p=>new Set(p.pets.map(x=>x.petId)).size===p.pets.length&&new Set(p.pets.map(x=>x.intakeCommandId)).size===p.pets.length&&p.pets.every(x=>x.intakeCommandId!==p.commandId));
+const cohortEntry=z.object({petId:id,petVersion:ver,intakeCommandId:id,requestId:id}).strict();
+const cohortStored=source.omit({petId:true,petVersion:true}).extend({commandId:id,entriesJson:z.string().max(2000),recordedAt:ts}).strict(),cohortKind='industry_v1:private_staff_household_new_visit_intake';
 const pin=z.object({requestId:id,requestVersion:ver,commandId:id,confirmed:z.literal(true)}).strict();
 const decline=pin.extend({action:z.literal('decline'),reason:z.enum(['schedule_unavailable','not_proceeding','source_changed'])}).strict();
 const bookingTerms=z.object({title:z.string().trim().min(2).max(160),duration:z.number().int().min(5).max(480),qualificationId:id,qualificationVersion:ver,roomId:id.nullable(),roomVersion:ver.nullable(),location:z.string().trim().min(1).max(140),instruction:z.string().trim().max(600)}).strict();
@@ -52,16 +55,32 @@ export function registerPetStaffNewVisit(app:FastifyInstance,path:string,guards:
   for(const q of p.workers){try{const v=await petFoundVisitOption(tx,a,src,{...q,startTime:d.preferredTime},ctx,Date.parse(at),guard);options.push({...q,workerLabel:v.view.workerLabel,startTime:v.view.startTime,reviewDigest:hash(['staff-intake-worker-hours-v1',row.id,row.version,v.view.reviewDigest])});}catch(e){if(!(e instanceof Refusal))throw e;}}
   return {tenantId:a.tenantId,requestId:row.id,requestVersion:row.version,petId:d.petId,preferredDate:d.preferredDate,preferredTime:d.preferredTime,duration:p.duration,roomId:p.roomId,timeZone:p.timeZone,options};
  });}catch(e){return fail(reply,e);}});
- app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);return await db.transaction(async tx=>{
-  const at=await authorize(tx,a),today=at.slice(0,10);
-  if(p.action==='record'){
-   const prior=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'intakeCommandId'=${p.commandId}`)).limit(2);
-   if(prior.length){if(prior.length!==1||checked(prior[0]).supersedesRequestId||!matches(checked(prior[0]),p))throw changed();return {tenantId:a.tenantId,request:await view(tx,a,prior[0])};}
+ async function intakeOne(tx:Tx,a:Actor,p:z.infer<typeof intake>,at:string,allowReplay=true){
+   const today=at.slice(0,10),prior=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'intakeCommandId'=${p.commandId}`)).limit(2);
+   if(prior.length){if(!allowReplay||prior.length!==1||checked(prior[0]).supersedesRequestId||!matches(checked(prior[0]),p))throw changed();return prior[0];}
    if(!(await context(tx,a.tenantId,p)).current||p.preferredDate<today||Date.parse(p.preferredDate)-Date.parse(today)>90*86400000)throw changed('Choose the exact active pet and household and a requested date within ninety days.');
    const dupe=await tx.select({id:items.id}).from(items).where(and(scope(a.tenantId,kind),eq(items.status,'pending'),sql`${items.data}->>'petId'=${p.petId} and ${items.data}->>'preferredDate'=${p.preferredDate} and ${items.data}->>'preferredTime'=${p.preferredTime} and ${items.data}->>'serviceType'=${p.serviceType}`)).limit(1);if(dupe.length)throw changed('An exact matching pending staff request already exists. Review that request instead.');
    const {action:_,commandId,confirmed:_ok,...s}=p;const d=stored.parse({...s,intakeCommandId:commandId,recordedAt:at,resolvedBy:null,resolutionCommandId:null,resolvedAt:null,resolutionDigest:null,reason:null,bookingId:null});
-   const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:kind,status:'pending',title:'Private staff new visit intake',createdByUserId:a.userId,data:d}).returning();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_staff_new_visit_requested',entityType:kind,entityId:row.id,metadata:{moduleSlug:slug,status:'pending'}});return {tenantId:a.tenantId,request:await view(tx,a,row)};
-  }
+   const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:kind,status:'pending',title:'Private staff new visit intake',createdByUserId:a.userId,data:d}).returning();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_staff_new_visit_requested',entityType:kind,entityId:row.id,metadata:{moduleSlug:slug,status:'pending'}});return row;
+ }
+ async function cohortReceipt(tx:Tx,a:Actor,commandId:string,expected?:z.infer<typeof cohortCommand>){
+  const rows=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,cohortKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2).for('share');
+  if(!rows.length)return null;const r=rows[0],d=cohortStored.safeParse(r.data);if(rows.length!==1||r.deletedAt||r.version!==1||r.status!=='recorded'||r.createdByUserId!==a.userId||!d.success)throw changed();
+  const entries=z.array(cohortEntry).min(2).max(6).parse(JSON.parse(d.data.entriesJson));if(new Set(entries.map(e=>e.petId)).size!==entries.length||new Set(entries.map(e=>e.requestId)).size!==entries.length||new Set(entries.map(e=>e.intakeCommandId)).size!==entries.length||expected&&(['householdId','householdVersion','serviceType','preferredDate','preferredTime','source'] as const).some(k=>expected[k]!==d.data[k])||expected&&(expected.pets.length!==entries.length||expected.pets.some((e,i)=>e.petId!==entries[i].petId||e.petVersion!==entries[i].petVersion||e.intakeCommandId!==entries[i].intakeCommandId)))throw changed();
+  for(const e of entries){const [request]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,e.requestId))).limit(1).for('share');if(!request||request.createdByUserId!==a.userId)throw changed();const actual=checked(request);if(actual.intakeCommandId!==e.intakeCommandId||actual.recordedAt!==d.data.recordedAt||!matches(actual,{...d.data,petId:e.petId,petVersion:e.petVersion}))throw changed();}
+  const {entriesJson:_,...rest}=d.data;return {id:r.id,...rest,entries};
+ }
+ app.get(path+'/household/receipt',opts,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);return {tenantId:a.tenantId,receipt:await cohortReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/household',opts,async(req,reply)=>{try{const a=actor(req),p=cohortCommand.parse(req.body);return await db.transaction(async tx=>{
+  const at=await authorize(tx,a),old=await cohortReceipt(tx,a,p.commandId,p);if(old)return {tenantId:a.tenantId,receipt:old};
+  const entries:z.infer<typeof cohortEntry>[]=[];
+  for(const pet of p.pets){const row=await intakeOne(tx,a,{action:'record',commandId:pet.intakeCommandId,confirmed:true,householdId:p.householdId,householdVersion:p.householdVersion,petId:pet.petId,petVersion:pet.petVersion,serviceType:p.serviceType,preferredDate:p.preferredDate,preferredTime:p.preferredTime,source:p.source},at,false);entries.push({...pet,requestId:row.id});}
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:cohortKind,status:'recorded',title:'Private household new visit request cohort',createdByUserId:a.userId,data:cohortStored.parse({householdId:p.householdId,householdVersion:p.householdVersion,serviceType:p.serviceType,preferredDate:p.preferredDate,preferredTime:p.preferredTime,source:p.source,commandId:p.commandId,recordedAt:at,entriesJson:JSON.stringify(entries)})});
+  return {tenantId:a.tenantId,receipt:await cohortReceipt(tx,a,p.commandId,p)};
+ });}catch(e){return fail(reply,e);}});
+ app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);return await db.transaction(async tx=>{
+  const at=await authorize(tx,a),today=at.slice(0,10);
+  if(p.action==='record'){const row=await intakeOne(tx,a,p,at);return {tenantId:a.tenantId,request:await view(tx,a,row)};}
   const [row]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,p.requestId))).limit(1).for('update');if(!row)throw missing();const d=checked(row),resolutionDigest=hash(p);await linkedRequest(tx,a,row,d);
   if(row.status!=='pending'){if(row.version!==p.requestVersion+1||d.resolvedBy!==a.userId||d.resolutionCommandId!==p.commandId||d.resolutionDigest!==resolutionDigest)throw changed();return {tenantId:a.tenantId,request:await view(tx,a,row)};}
   if(row.version!==p.requestVersion)throw changed();const reuse=await tx.select({id:items.id}).from(items).where(and(scope(a.tenantId,kind),sql`((${items.data}->>'resolvedBy'=${a.userId} and ${items.data}->>'resolutionCommandId'=${p.commandId}) or (${items.createdByUserId}=${a.userId} and ${items.data}->>'intakeCommandId'=${p.commandId}))`)).limit(1);if(reuse.length)throw changed();const c=await context(tx,a.tenantId,d);

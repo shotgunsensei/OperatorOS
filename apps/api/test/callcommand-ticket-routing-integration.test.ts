@@ -760,6 +760,23 @@ test('signed preferred published workflow route and reviewed external ticket que
   const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
   await assert.rejects(()=>db.transaction(executor=>deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:tenant,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:cc.id,destinationModuleId:td.id,aggregateId:manualCall,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:new Date(String(later.updated_at)).toISOString()},executor})),/original reviewed call intake already created native work/i);
   assert.equal((await call('GET',manualPath,200)).receipt.recordId,manualSaved.receipt.recordId);
+  // A separate signed completed carrier call can be reviewed without a ticket,
+  // and future actual analysis remains eligible for independent review.
+  const noActionSid='CA'+'b'.repeat(32),noActionCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'b'.repeat(64)},'***0082','+15550000082','inbound','support','twilio',${noActionSid},'completed',${'manual-no-action:'+noActionSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${noActionSid+':incoming'},${'b'.repeat(64)},${noActionCall},'processed',NOW())`);
+  const noActionPath='/failure-followup/'+noActionCall+'/manual-native-intake',noActionView=await call('GET',noActionPath,200);
+  assert.equal(noActionView.eligible,true);
+  const noActionInput={sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,reason:'information-only',confirmed:true};
+  await call('POST',noActionPath+'/no-action',409,{...noActionInput,routeDigest:'0'.repeat(64)});
+  const noActionSaved=await call('POST',noActionPath+'/no-action',200,noActionInput);assert.equal(noActionSaved.noAction.noNativeWork,true);assert.equal(noActionSaved.eligible,false);
+  assert.deepEqual(await call('POST',noActionPath+'/no-action',200,noActionInput),noActionSaved);
+  await call('POST',noActionPath,409,{sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,note:'Contradictory follow-up',priority:'medium',confirmed:true,operationsOnlyApproved:false});
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===noActionCall));
+  await db.execute(sql`UPDATE callcommand_calls SET analyzed_at=NOW(),updated_at=NOW(),summary='New actual analysis fixture' WHERE tenant_id=${tenant} AND id=${noActionCall}`);
+  assert.equal((await call('GET',route+'/calls/'+noActionCall+'/no-ticket-review',200)).recorded,null);
+  assert.equal(await count(),externalBeforeManual);
+
   // Original human-created native work enters the existing resolution workday.
   // No synthetic AI fabric edge, current preference or provider call is needed.
   await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);
@@ -774,11 +791,24 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.ok(!(await call('GET',route+'/native-resolution-workday',200)).items.some((x:any)=>x.callId===manualCall));
   assert.equal((await db.execute(sql`SELECT status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${reviewManual.recordId}`)).rows[0].status,'resolved');
   assert.equal(await count(),externalBeforeManual);
-
-
-
-
-
+  // Rename actual display labels only, retaining the exact published revision,
+  // assigned receptionist and local number/provider/recording state.
+  const labelChannel=(await call('POST','/channels',201,{name:'Synthetic label number',phone:'+15550007769',profileId:createdFirst.profile.id,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
+  const labelAssigned=(await call('PATCH','/channels/'+labelChannel.id,200,{activeFlowId:nativeWorkflowCreated.flowId,expectedVersion:labelChannel.version})).channel;
+  const labelLinePath=route+'/configuration-label/line/'+labelChannel.id, labelWorkflowPath=route+'/configuration-label/workflow/'+nativeWorkflowCreated.flowId;
+  await call('GET',labelLinePath,403,undefined,staff);await call('GET',labelWorkflowPath,404,undefined,foreign,foreign.currentTenantId);
+  const lineLabelReview=await call('GET',labelLinePath,200);
+  const beforeLineLabel=(await db.execute(sql`SELECT profile_id,active_flow_id,provider_number_sid,recording_enabled FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id}`)).rows[0];
+  await call('PATCH',labelLinePath,409,{digest:'0'.repeat(64),name:'Main reviewed number',confirmed:true});
+  const labelLineSaved=await call('PATCH',labelLinePath,200,{digest:lineLabelReview.digest,name:'Main reviewed number',confirmed:true});assert.equal(labelLineSaved.version,labelAssigned.version+1);
+  assert.deepEqual((await db.execute(sql`SELECT profile_id,active_flow_id,provider_number_sid,recording_enabled FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id}`)).rows[0],beforeLineLabel);
+  const workflowLabelReview=await call('GET',labelWorkflowPath,200);assert.equal(workflowLabelReview.affectedLines[0].id,labelChannel.id);
+  const labelFlowSaved=await call('PATCH',labelWorkflowPath,200,{digest:workflowLabelReview.digest,name:'Clearly named support workflow',confirmed:true});
+  assert.equal(labelFlowSaved.activeVersion,workflowLabelReview.activeVersion);assert.equal(labelFlowSaved.version,workflowLabelReview.version);
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
+  await call('PATCH',labelWorkflowPath,409,{digest:workflowLabelReview.digest,name:'Stale change',confirmed:true});
+  assert.deepEqual((await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${nativeWorkflowCreated.flowId} AND version=1`)).rows[0].graph_json,savedNewGraph);
+  assert.equal(await count(),externalBeforeManual);
 
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_ingestion_events','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });

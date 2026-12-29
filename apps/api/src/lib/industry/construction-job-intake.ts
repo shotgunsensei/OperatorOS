@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -248,8 +248,19 @@ export async function disposeIntake(s:Scope,id:string,c:IntakeDisposition){
 }
 
 
+const leadFollowupUuid=z.string().uuid().transform(s=>s.toLowerCase());
+const leadFollowupDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;});
+export const leadContactAttemptCommand=z.object({requestId:leadFollowupUuid,expectedVersion:z.number().int().positive().max(2147483646),expectedEventId:leadFollowupUuid.nullable(),note:z.string().trim().min(4).max(750),action:z.literal('contact_attempt'),method:z.enum(['phone','email','in_person','other']),observedOn:leadFollowupDate,outcome:z.enum(['reached','no_answer','awaiting_information','wrong_contact']),reference:z.string().trim().min(3).max(160),nextDue:leadFollowupDate.nullable(),confirmedActualContact:z.literal(true)}).strict();
+type LeadContactAttempt=z.infer<typeof leadContactAttemptCommand>;
 export type LeadFollowup={requestId:string;expectedVersion:number;expectedEventId:string|null;note:string}&
- ({action:'plan';due:string}|{action:'complete'});
+ ({action:'plan';due:string}|{action:'complete'}|LeadContactAttempt);
+const followupState=(c:LeadFollowup)=>c.action==='plan'||c.action==='contact_attempt'&&c.nextDue!==null?'planned':'completed';
+const leadContactAttemptView=(c:LeadContactAttempt)=>({method:c.method,observedOn:c.observedOn,outcome:c.outcome,reference:c.reference,nextDue:c.nextDue});
+function exactContactAttempt(row:Lead,leadId:string){let raw;try{raw=JSON.parse(String(row.data.contactPayload));}catch{throw conflict('Stored actual contact attempt invalid.');}const c=leadContactAttemptCommand.safeParse(raw);if(!c.success||row.version!==1||row.data.leadId!==leadId||row.data.contactSha256!==digest(raw)||row.data.contactKey!==c.data.reference.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')||row.data.requestDigest!==digest({id:leadId,...c.data})||row.data.requestId!==c.data.requestId||row.data.previousVersion!==c.data.expectedVersion||row.data.previousEventId!==c.data.expectedEventId||row.data.note!==c.data.note||row.status!==followupState(c.data)||c.data.nextDue!==null&&row.data.due!==c.data.nextDue)throw conflict('Stored actual contact attempt invalid.');return c.data;}
+export async function readIntakeContactAttempts(s:Scope,id:string){return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);await findLead(tx,s,id);
+ const limit=40,rows=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,followupType),sql`${items.data}->>'leadId'=${id}`,sql`${items.data}->>'contactPayload' IS NOT NULL`)).orderBy(desc(items.createdAt),items.id).limit(limit+1);
+ return {leadId:id,attempts:rows.slice(0,limit).map(r=>{const c=exactContactAttempt(r,id);return {id:r.id,recordedAt:r.createdAt.toISOString(),own:r.createdByUserId===s.userId,note:c.note,...leadContactAttemptView(c)};}),truncated:rows.length>limit};
+});}
 export async function recordIntakeFollowup(s:Scope,id:string,c:LeadFollowup){
  const requestDigest=digest({id,...c});
  return db.transaction(async tx=>{
@@ -260,27 +271,30 @@ export async function recordIntakeFollowup(s:Scope,id:string,c:LeadFollowup){
    const d=event.data;
    if(event.createdByUserId!==s.userId||d.leadId!==id||d.requestId!==c.requestId||d.requestDigest!==requestDigest||
      d.previousVersion!==c.expectedVersion||d.previousEventId!==c.expectedEventId||d.note!==c.note||
-     event.status!==(c.action==='plan'?'planned':'completed')||(c.action==='plan'&&d.due!==c.due))
+     event.status!==followupState(c)||(c.action==='plan'&&d.due!==c.due)||(c.action==='contact_attempt'&&digest(exactContactAttempt(event,id))!==digest(c)))
     throw conflict('This follow-up request already belongs to another action.');
    return {id:event.id,leadId:id,requestId:c.requestId,action:c.action,actorId:s.userId,previousVersion:c.expectedVersion,
-    nextVersion:c.expectedVersion+1,state:event.status,due:d.due,note:d.note,recordedAt:event.createdAt.toISOString()};
+    nextVersion:c.expectedVersion+1,state:event.status,due:d.due,note:d.note,recordedAt:event.createdAt.toISOString(),...(c.action==='contact_attempt'?{contactAttempt:leadContactAttemptView(c)}:{})};
   };
   if(prior)return {receipt:receipt(prior),lead:represent(lead),replayed:true};
   if(lead.status!=='pending'||lead.version!==c.expectedVersion||(lead.data.followupEventId??null)!==c.expectedEventId)
    throw conflict('This pending lead or current follow-up changed. Reopen its review.');
   const active=lead.data.followupState==='planned';
   if(active&&lead.data.followupOwnerId!==s.userId)throw conflict('This follow-up is already owned by another manager.');
-  if(c.action==='complete'&&!active)throw conflict('Only the current planned internal follow-up can be completed.');
+  if((c.action==='complete'||c.action==='contact_attempt')&&!active||c.action==='contact_attempt'&&!c.expectedEventId)throw conflict('Only the current planned internal follow-up can be completed.');
   if(c.expectedEventId){
    const [source]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,followupType),eq(items.id,c.expectedEventId),
     sql`${items.data}->>'leadId'=${id}`)).limit(1);
    if(!source||source.status!==lead.data.followupState||source.data.due!==lead.data.followupDue||source.data.note!==lead.data.followupNote||
     source.createdByUserId!==lead.data.followupOwnerId)throw conflict('The original follow-up evidence is unavailable.');
+   if(c.action==='contact_attempt'){const today=new Date().toISOString().slice(0,10);if(c.observedOn<source.createdAt.toISOString().slice(0,10)||c.observedOn>today||c.outcome!=='reached'&&c.nextDue===null||c.nextDue!==null&&(c.nextDue<today||c.nextDue<c.observedOn))throw conflict('Record an actual contact attempt after its current plan and a current future/internal follow-up date when still unresolved.');}
+
   }
-  const state=c.action==='plan'?'planned':'completed',due=c.action==='plan'?c.due:String(lead.data.followupDue);
+  if(c.action==='contact_attempt'){const contactKey=c.reference.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');const [same]=await tx.select({id:items.id}).from(items).where(and(scoped(s),eq(items.itemType,followupType),sql`${items.data}->>'leadId'=${id}`,sql`${items.data}->>'contactKey'=${contactKey}`)).limit(1);if(same)throw conflict('That actual contact reference was already recorded for this lead. Use a distinct current attempt reference.');}
+  const state=followupState(c),due=c.action==='plan'?c.due:c.action==='contact_attempt'&&c.nextDue!==null?c.nextDue:String(lead.data.followupDue);
   const [event]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:followupType,createdByUserId:s.userId,
-   title:c.action==='plan'?'Internal lead follow-up planned':'Internal lead follow-up completed',status:state,
-   data:{leadId:id,requestId:c.requestId,requestDigest,previousVersion:lead.version,previousEventId:c.expectedEventId,due,note:c.note}}).returning();
+   title:c.action==='contact_attempt'?'Actual lead contact attempt':c.action==='plan'?'Internal lead follow-up planned':'Internal lead follow-up completed',status:state,
+   data:{leadId:id,requestId:c.requestId,requestDigest,previousVersion:lead.version,previousEventId:c.expectedEventId,due,note:c.note,...(c.action==='contact_attempt'?{contactPayload:JSON.stringify(c),contactSha256:digest(c),contactKey:c.reference.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')}:{})}}).returning();
   const [saved]=await tx.update(items).set({version:lead.version+1,updatedAt:new Date(),data:{...lead.data,followupEventId:event.id,
     followupState:state,followupOwnerId:s.userId,followupDue:due,followupNote:c.note,followupRecordedAt:event.createdAt.toISOString()}})
    .where(and(privateLeads(s),eq(items.id,id),eq(items.version,lead.version),eq(items.status,'pending'))).returning();
@@ -416,4 +430,37 @@ export function writeSiteContact(s:Scope,projectId:string,c:SiteContactCommand){
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:siteContactEvent,title:'Private site contact operation',status:c.action,createdByUserId:s.userId,data:{projectId,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:siteContactEvent,entityId:saved.id,action:'permit_site_contact_'+c.action,metadata:{projectId,contactId:after.id}});
  return siteView(s,await siteContext(tx,s,projectId));
+});}
+
+// Actual site observation for an existing pending lead. This is neither an
+// inspection result nor an approval/estimate; the source lead remains unchanged.
+const leadAssessmentKind='construction_lead_site_assessment_v1';
+const leadAssessmentBase=z.object({requestId:leadFollowupUuid,expectedVersion:z.number().int().positive().max(2147483646),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),previousId:leadFollowupUuid.nullable()});
+export const leadSiteAssessmentCommand=z.discriminatedUnion('action',[
+ leadAssessmentBase.extend({action:z.literal('record'),observedOn:leadFollowupDate,condition:z.enum(['observed','limited','not_accessible']),reference:z.string().trim().min(3).max(160),actualScope:z.string().trim().min(4).max(500),constraints:z.string().trim().min(4).max(400),nextStep:z.enum(['prepare_estimate','clarify_scope','revisit_internal','manager_decision']),confirmedActual:z.literal(true)}).strict(),
+ leadAssessmentBase.extend({action:z.literal('review'),decision:z.enum(['reviewed','return']),note:z.string().trim().min(4).max(350)}).strict()
+]);
+type LeadAssessment=z.infer<typeof leadSiteAssessmentCommand>;
+const leadAssessmentFact=z.object({leadId:leadFollowupUuid,actorId:leadFollowupUuid,command:leadSiteAssessmentCommand}).strict();
+const assessmentScope=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,leadAssessmentKind),sql`${items.data}->>'leadId'=${id}`);
+async function assessmentContext(tx:Tx,s:Scope,id:string){
+ await verifyDispositionManager(tx,s);const lead=await findLead(tx,s,id),sourceSha256=digest({leadId:id,version:lead.version,title:lead.title,site:lead.data.site,contact:lead.data.contact,targetDate:lead.data.targetDate,scopeNote:lead.data.scopeNote});
+ const rows=await tx.select().from(items).where(assessmentScope(s,id)).limit(41);if(rows.length>40)throw conflict('Lead site assessment history limit reached.');
+ const all=rows.map(r=>{let raw;try{raw=JSON.parse(String(r.data.payload));}catch{throw conflict('Stored actual site observation invalid.');}const f=leadAssessmentFact.safeParse(raw);if(!f.success||r.version!==1||r.createdByUserId!==f.data.actorId||r.data.requestId!==f.data.command.requestId||f.data.leadId!==id||r.status!==f.data.command.action||digest(raw)!==r.data.sha256)throw conflict('Stored actual site observation invalid.');return {id:r.id,at:r.createdAt.toISOString(),f:f.data};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw conflict('Stored lead site assessment sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw conflict('Stored lead site assessment sequence invalid.');
+ const refs=new Set<string>();for(const [i,e] of chain.entries()){const c=e.f.command,p=chain[i-1]?.f.command;if(c.action==='record'){const ref=c.reference.normalize('NFKC').trim().toLowerCase();if(refs.has(ref)||c.observedOn>e.at.slice(0,10)||p&&p.action==='record'&&p.sourceSha256===c.sourceSha256)throw conflict('Stored actual lead site observation invalid.');refs.add(ref);}else if(p?.action!=='record'||p.sourceSha256!==c.sourceSha256||p.expectedVersion!==c.expectedVersion||chain[i-1].f.actorId===e.f.actorId)throw conflict('Stored independent lead assessment review invalid.');}
+ const tail=chain.at(-1),current=!!tail&&tail.f.command.sourceSha256===sourceSha256&&tail.f.command.expectedVersion===lead.version,canRecord=lead.status==='pending'&&(!current||tail?.f.command.action==='review'),canReview=lead.status==='pending'&&current&&tail?.f.command.action==='record'&&tail.f.actorId!==s.userId;
+ return {lead,sourceSha256,chain,tail,refs,canRecord,canReview};
+}
+function assessmentView(s:Scope,b:Awaited<ReturnType<typeof assessmentContext>>){return {leadId:b.lead.id,leadVersion:b.lead.version,sourceSha256:b.sourceSha256,canRecord:b.canRecord,canReview:!!b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.userId,command:{...e.f.command,requestId:e.f.actorId===s.userId?e.f.command.requestId:null}}))};}
+export function readLeadSiteAssessment(s:Scope,id:string){return db.transaction(async tx=>{await locked(tx,s);return assessmentView(s,await assessmentContext(tx,s,id));});}
+export function writeLeadSiteAssessment(s:Scope,id:string,c:LeadAssessment){return db.transaction(async tx=>{
+ await locked(tx,s);const b=await assessmentContext(tx,s,id),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.userId||digest(prior.f.command)!==digest(c))throw conflict('Original site assessment action changed.');return assessmentView(s,b);}
+ if(c.expectedVersion!==b.lead.version||c.sourceSha256!==b.sourceSha256||c.previousId!==(b.tail?.id??null)||b.chain.length>=40||!(c.action==='record'?b.canRecord:b.canReview))throw conflict('Exact current lead or site assessment changed.');
+ if(c.action==='record'){if(c.observedOn<b.lead.createdAt.toISOString().slice(0,10)||c.observedOn>new Date().toISOString().slice(0,10)||b.refs.has(c.reference.normalize('NFKC').trim().toLowerCase()))throw conflict('Use an actual distinct site observation reference and a valid date within this lead history.');}
+ else{if(!b.tail)throw conflict('Exact actual site observation required.');await verifyDispositionManager(tx,{tenantId:s.tenantId,userId:b.tail.f.actorId});}
+ const fact={leadId:id,actorId:s.userId,command:c},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:leadAssessmentKind,status:c.action,title:'Actual lead site assessment',createdByUserId:s.userId,data:{leadId:id,requestId:c.requestId,payload:JSON.stringify(fact),sha256:digest(fact)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadAssessmentKind,entityId:row.id,action:'permit_lead_site_assessment_'+c.action,metadata:{leadId:id}});return assessmentView(s,await assessmentContext(tx,s,id));
 });}

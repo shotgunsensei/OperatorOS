@@ -136,6 +136,51 @@ export function registerPropertyAssetIntake(app:FastifyInstance,base:string,guar
   }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check the observed asset and work fields.'});return reply.code(503).send({error:'The exact inspection could not be confirmed.'});}
  });
 
+ const multiInspectionKind='private_hoa_asset_multi_location_inspection_v1';
+ const multiInspectionInput=z.object({requestId:id,observationsConfirmed:z.literal(true),rows:z.array(inspectionInput.shape.rows.element.omit({work:true}).extend({unitId:id,unitVersion:z.number().int().positive(),work:z.object({priority:z.enum(['urgent','standard','planned']),dueDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}).strict().nullable()}).strict()).min(2).max(20)}).strict();
+ const multiObservations=z.array(observation.extend({unitId:id,unitVersion:z.number().int().positive()}).strict()).min(2).max(20);
+ for(const recover of [false,true])app.post(base+'/inspection-multi-location'+(recover?'/recover':''),{preHandler:guards,bodyLimit:98304},async(request,reply)=>{
+  reply.header('Cache-Control','no-store');
+  try{
+   const r=request as unknown as {tenantContext?:{tenantId:string;viaPlatformRole:boolean;status:string};user?:{id:string};hoaPortalOnly?:boolean};
+   if(!r.tenantContext||!r.user||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||r.hoaPortalOnly||!canManage(request))throw new Rejected(403,'Current manager access is required.');
+   const tenant=r.tenantContext.tenantId,actor=r.user.id,p=multiInspectionInput.parse(request.body),commandDigest=hash(p.rows);
+   if(new Set(p.rows.map(row=>row.assetId)).size!==p.rows.length||new Set(p.rows.map(row=>row.unitId)).size<2||p.rows.some(row=>row.work&&!['attention','out_of_service'].includes(row.condition)))throw new Rejected(409,'Review distinct observed assets at multiple locations and create work only for an actual issue.');
+   const result=await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenant+':'+slug},0))`);
+    const [membership]=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenant),eq(users.id,actor),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    if(!membership)throw new Rejected(403,'Current manager access is required.');
+    const limited=await tx.execute(sql`select 1 from hoa_case_portal_principals where tenant_id=${tenant} and user_id=${actor} limit 1`),access=await resolveTenantModuleAccess(actor,tenant,slug,{requireTenantGrants:true});
+    if(limited.rows.length||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(membership.role)))throw new Rejected(403,'Current manager access is required.');
+    const h=hash([multiInspectionKind,tenant,actor,membership.id,p.requestId]),receiptId=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const [prior]=await tx.select().from(items).where(and(...scope(tenant,multiInspectionKind),eq(items.id,receiptId))).limit(1);
+    if(prior){const saved=multiObservations.safeParse(typeof prior.data.observations==='string'?JSON.parse(prior.data.observations):null);if(prior.createdByUserId!==actor||prior.status!=='recorded'||prior.data.commandDigest!==commandDigest||!saved.success||hash(saved.data)!==prior.data.receiptDigest)throw new Rejected(409,'This reference does not match the retained observations.');return {created:false,observations:saved.data};}
+    if(recover)throw new Rejected(404,'Original observation batch not found.');
+    const observed=[];
+    for(const entry of p.rows){
+     const [unit]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:unit'),eq(items.id,entry.unitId),eq(items.version,entry.unitVersion),eq(items.status,'active'))).limit(1);
+     const [asset]=await tx.select().from(items).where(and(...scope(tenant,assetKind),eq(items.id,entry.assetId),eq(items.version,entry.assetVersion),eq(items.status,'active'),sql`${items.data}->>'unitId'=${entry.unitId}`)).limit(1);
+     if(!unit||!asset)throw new Rejected(409,'A location or asset changed. No observations were saved.');
+     const data=propertyContract.property_asset.parse({...asset.data,condition:entry.condition,conditionNote:entry.note});propertyContract.property_asset.validateState({status:'active',data},{status:asset.status,data:asset.data});
+     const [saved]=await tx.update(items).set({data,version:asset.version+1,updatedAt:new Date()}).where(and(...scope(tenant,assetKind),eq(items.id,asset.id),eq(items.version,asset.version))).returning();if(!saved)throw new Rejected(409,'Asset changed during review.');
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:slug+'_industry_updated',entityType:assetKind,entityId:asset.id,metadata:{moduleSlug:slug,from:asset.status,status:saved.status,version:saved.version}});
+     let workId:string|null=null;
+     if(entry.work){
+      const workData=propertyContract.maintenance.parse({...entry.work,description:entry.note,unitId:entry.unitId,assetId:asset.id,assetVersion:saved.version,assetReviewConfirmed:true,category:asset.data.category,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});propertyContract.maintenance.validateState({status:'reported',data:workData});
+      const [matching]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,'industry_v1:maintenance'),sql`${items.status}<>'accepted'`,sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.data}->>'dueDate'=${String(workData.dueDate)}`,sql`${items.data}->>'category'=${String(workData.category)}`,sql`${items.data}->>'description'=${String(workData.description)}`)).limit(1);
+      if(matching)throw new Rejected(409,'Matching open asset work already exists. No observations saved.');
+      const [work]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:'industry_v1:maintenance',title:('Follow up: '+asset.title).slice(0,160),status:'reported',data:workData}).returning();workId=work.id;
+      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:slug+'_industry_created',entityType:work.itemType,entityId:work.id,metadata:{moduleSlug:slug,status:work.status}});
+     }
+     observed.push({assetId:asset.id,assetTag:String(asset.data.assetTag),unitId:entry.unitId,unitVersion:entry.unitVersion,beforeVersion:asset.version,afterVersion:saved.version,beforeCondition:String(asset.data.condition),beforeNote:typeof asset.data.conditionNote==='string'?asset.data.conditionNote:null,condition:entry.condition,note:entry.note,workId});
+    }
+    const saved=multiObservations.parse(observed);
+    await tx.insert(items).values({id:receiptId,tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:multiInspectionKind,title:'Reviewed multi-location asset observations',status:'recorded',data:{commandDigest,receiptDigest:hash(saved),observations:JSON.stringify(saved)}});
+    return {created:true,observations:saved};
+   });
+   return reply.code(result.created?201:200).send({requestId:p.requestId,observations:result.observations});
+  }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check observed asset and follow-up fields.'});return reply.code(503).send({error:'Exact multi-location observation could not be confirmed.'});}
+ });
  const closeoutKind='private_hoa_asset_work_observation_v1';
  const closeoutInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),assetId:id,assetVersion:z.number().int().positive(),
    workId:id,workVersion:z.number().int().positive(),condition:z.enum(['good','attention','out_of_service','unknown']),observation:z.string().trim().min(8).max(1000),
