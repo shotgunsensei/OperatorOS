@@ -15,7 +15,8 @@ const tenths=(s:string)=>{if(!/^\d{1,6}(\.\d)?$/.test(s))return null;const [whol
 type Mileage={tenantId:string;visitId:string;visitVersion:number;date:string;sourceDigest:string;state:'none'|'pending'|'approved'|'declined';canClaim:boolean;canCorrect?:boolean;canApprove:boolean;canDecline:boolean;
  claim:{id:string;digest:string;revision:number;mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null;milesTenths:number;recordedAt:string}|null;decision:{id:string;recordedAt:string}|null;correction?:{previousClaimId:string;previousMilesTenths:number;reason:string}};
 type Pin={workerId:string;from:string;through:string};
-type Row={visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;state?:string};
+type PendingReview={id:string;digest:string;mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null;milesTenths:number;canApprove:boolean};
+type Row={visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;pendingReview?:PendingReview;state?:string};
 type Preview=Pin&{tenantId:string;rows:Row[];unplaced:number;oversized:boolean;verifiedTime:number;verifiedMileage:number;canSeal:boolean;reviewDigest:string};
 type Receipt=Pin&{commandId:string;reviewDigest:string;receiptId:string;recordedAt:string;rows:Row[];totalMilliseconds:number;totalMileageTenths:number};
 function useExact<T>(tenantId:string,key:string,onClear?:()=>void){
@@ -80,14 +81,17 @@ export function PetVisitMileage({tenantId,visitId,visitVersion,ready}:{tenantId:
   {state.message&&<p role="status">{state.message}</p>}
  </details>;
 }
+function validPending(r:Row){const p=r.pendingReview;if(!p)return true;return r.state==='mileage_pending'&&r.mileageClaimId===p.id&&uuid(p.id)&&hex(p.digest)&&typeof p.canApprove==='boolean'&&integer(p.milesTenths,5000)&&
+ (p.mode==='no_travel'?p.meterRef===null&&p.startTenths===null&&p.endTenths===null&&p.milesTenths===0:p.mode==='odometer'&&typeof p.meterRef==='string'&&/^[a-z0-9][a-z0-9-]{1,23}$/.test(p.meterRef)&&integer(p.startTenths,9999999)&&integer(p.endTenths,9999999)&&p.endTenths>p.startTenths&&p.endTenths-p.startTenths===p.milesTenths);}
 function checkRows(rows:Row[],from:string,through:string,clean:boolean){
  if(!Array.isArray(rows)||rows.length>100||new Set(rows.map(r=>r.visitId)).size!==rows.length||rows.some(r=>!uuid(r.visitId)||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1||!day(r.date)||r.date<from||r.date>through||
   (r.observedMilliseconds!==null&&!integer(r.observedMilliseconds,86400000))||(r.mileageTenths!==null&&!integer(r.mileageTenths,5000))||
-  r.mileageClaimId!==null&&!uuid(r.mileageClaimId)||r.approvalId!==null&&!uuid(r.approvalId)||clean&&(r.observedMilliseconds===null||r.mileageTenths===null||!uuid(r.mileageClaimId)||!uuid(r.approvalId))))throw Error('Exact period rows cannot be verified.');
+  r.mileageClaimId!==null&&!uuid(r.mileageClaimId)||r.approvalId!==null&&!uuid(r.approvalId)||!validPending(r)||clean&&(r.observedMilliseconds===null||r.mileageTenths===null||!uuid(r.mileageClaimId)||!uuid(r.approvalId))))throw Error('Exact period rows cannot be verified.');
 }
 export function PetWorkerPeriodDesk({tenantId,worker,from,through,ready}:{tenantId:string;worker:string;from:string;through:string;ready:boolean}){
+ const [selected,setSelected]=useState<string[]>([]),[confirmMileage,setConfirmMileage]=useState(false);
  const [command,setCommand]=useState(''),[confirm,setConfirm]=useState(false),[draft,setDraft]=useState<{preview:Preview;id:string}|null>(null);
- const state=useExact<Receipt>(tenantId,worker+':'+from+':'+through,()=>{setDraft(null);setCommand('');setConfirm(false);});
+ const state=useExact<Receipt>(tenantId,worker+':'+from+':'+through,()=>{setDraft(null);setCommand('');setConfirm(false);setSelected([]);setConfirmMileage(false);});
  const pin={workerId:worker,from,through},bounded=uuid(worker)&&day(from)&&day(through)&&Date.parse(through)-Date.parse(from)>=0&&Date.parse(through)-Date.parse(from)<14*86400000;
  function verify(raw:unknown,id:string,exact?:Preview){
   const p=raw as {tenantId:string;receipt:Receipt},r=p?.receipt;
@@ -98,12 +102,27 @@ export function PetWorkerPeriodDesk({tenantId,worker,from,through,ready}:{tenant
   if(exact&&r.rows.some((x,i)=>Object.keys(x).some(k=>x[k as keyof Row]!==exact.rows[i][k as keyof Row])))throw Error('Frozen rows differ from approved preview.');
   return r;
  }
- function preview(){if(!bounded||!ready)return;setConfirm(false);setDraft(null);
-  void state.run(async(call,live)=>{const r=await call('/preview',pin) as unknown as Preview;
-   if(!r||r.tenantId!==tenantId||r.workerId!==worker||r.from!==from||r.through!==through||!hex(r.reviewDigest)||!integer(r.unplaced,1800)||typeof r.oversized!=='boolean'||typeof r.canSeal!=='boolean')throw Error('Exact period preview does not match selection.');
-   checkRows(r.rows,from,through,false);if(r.verifiedTime!==r.rows.reduce((n,x)=>n+(x.observedMilliseconds??0),0)||r.verifiedMileage!==r.rows.reduce((n,x)=>n+(x.mileageTenths??0),0)||
-    r.canSeal!==(!r.oversized&&r.unplaced===0&&r.rows.length>0&&r.rows.every(x=>x.state==='ready')))throw Error('Exact period totals or completeness differ.');
+ function verifiedPreview(raw:unknown){const r=raw as Preview;
+  if(!r||r.tenantId!==tenantId||r.workerId!==worker||r.from!==from||r.through!==through||!hex(r.reviewDigest)||!integer(r.unplaced,1800)||typeof r.oversized!=='boolean'||typeof r.canSeal!=='boolean')throw Error('Exact period preview does not match selection.');
+  checkRows(r.rows,from,through,false);if(r.verifiedTime!==r.rows.reduce((n,x)=>n+(x.observedMilliseconds??0),0)||r.verifiedMileage!==r.rows.reduce((n,x)=>n+(x.mileageTenths??0),0)||
+   r.canSeal!==(!r.oversized&&r.unplaced===0&&r.rows.length>0&&r.rows.every(x=>x.state==='ready')))throw Error('Exact period totals or completeness differ.');return r;
+ }
+ function preview(){if(!bounded||!ready)return;setConfirm(false);setDraft(null);setSelected([]);setConfirmMileage(false);
+  void state.run(async(call,live)=>{const r=verifiedPreview(await call('/preview',pin));
    if(live()){setDraft({preview:r,id:crypto.randomUUID()});state.setMessage(r.canSeal?'All observed visit-time and mileage evidence verified. Review before sealing.':'Incomplete evidence. No payroll handoff can be sealed.');}});
+ }
+ function approveMileage(){
+  if(!draft||!ready||!confirmMileage||!selected.length||selected.length>12||draft.preview.oversized||draft.preview.unplaced!==0)return;
+  const exact=draft.preview,claims=exact.rows.filter(r=>selected.includes(r.visitId)&&r.pendingReview?.canApprove).map(r=>({visitId:r.visitId,visitVersion:r.visitVersion,claimId:r.pendingReview!.id,claimDigest:r.pendingReview!.digest}));
+  if(claims.length!==selected.length)return;
+  setDraft(null);setSelected([]);setConfirmMileage(false);setConfirm(false);
+  void state.run(async(call,live)=>{
+   let r:Preview;
+   try{r=verifiedPreview(await call('/approve-mileage',{...pin,reviewDigest:exact.reviewDigest,selected:claims,confirmed:true}));}
+   catch{if(!live())return;r=verifiedPreview(await call('/preview',pin));}
+   const checked=claims.every(c=>r.rows.some(x=>x.visitId===c.visitId&&x.visitVersion===c.visitVersion&&x.mileageClaimId===c.claimId&&x.state==='ready'&&uuid(x.approvalId)));
+   if(live()){setDraft({preview:r,id:crypto.randomUUID()});state.setMessage(checked?'Selected exact mileage claims now have independent approved evidence. No wages or reimbursement paid.':'Selected outcome not confirmed. Review current evidence before another decision.');}
+  });
  }
  function seal(){if(!draft?.preview.canSeal||!confirm||!ready)return;const exact=draft;setCommand(exact.id);setConfirm(false);setDraft(null);
   void state.run(async(call,live,show)=>{let r:Receipt;try{r=verify(await call('/seal',{...pin,commandId:exact.id,reviewDigest:exact.preview.reviewDigest,confirmed:true}),exact.id,exact.preview);}
@@ -127,6 +146,12 @@ export function PetWorkerPeriodDesk({tenantId,worker,from,through,ready}:{tenant
   {state.message&&<p role="status">{state.message}</p>}
   {draft&&<section aria-label="Exact worker period plan" style={box}><p>Command ID <code>{draft.id}</code></p><p>Verified subset: {draft.preview.verifiedTime} observed ms; {(draft.preview.verifiedMileage/10).toFixed(1)} approved business miles. {draft.preview.unplaced} unplaced; {draft.preview.oversized?'source exceeds bounds':''}</p>
    {draft.preview.rows.map(r=><p key={r.visitId}>{r.date} | {r.state?.replaceAll('_',' ')} | {r.observedMilliseconds??'Unverified'} ms | {r.mileageTenths===null?'Mileage unknown':(r.mileageTenths/10).toFixed(1)+' mi'}<br/><code>{r.visitId}</code></p>)}
+   {draft.preview.rows.some(r=>r.pendingReview)&&<section aria-label="Pending mileage review" style={box}><strong>Review pending business mileage</strong>
+    <p>Review each actual attestation. Select only verified claims (up to 12). Conflicting or changed evidence blocks the entire selected action.</p>
+    {draft.preview.rows.filter(r=>r.pendingReview).map(r=>{const c=r.pendingReview!;return <label key={r.visitId} style={box}><span>{r.date} | {(c.milesTenths/10).toFixed(1)} miles | {c.mode==='no_travel'?'Explicit no business travel':`Meter ${c.meterRef}: ${(Number(c.startTenths)/10).toFixed(1)} to ${(Number(c.endTenths)/10).toFixed(1)} miles`}</span><code>{r.visitId}</code>
+      <span><input type="checkbox" checked={selected.includes(r.visitId)} disabled={!ready||!c.canApprove||draft.preview.oversized||draft.preview.unplaced!==0||selected.length>=12&&!selected.includes(r.visitId)} onChange={()=>{setSelected(old=>old.includes(r.visitId)?old.filter(v=>v!==r.visitId):[...old,r.visitId]);setConfirmMileage(false);}}/> Select this exact claim {c.canApprove?'':'(individual review required)'}</span></label>;})}
+    <label><input type="checkbox" checked={confirmMileage} disabled={!selected.length} onChange={e=>setConfirmMileage(e.target.checked)}/> I independently verified each selected actual travel or no-travel attestation.</label>
+    <button style={button} type="button" disabled={!ready||state.busy||!confirmMileage||!selected.length} onClick={approveMileage}>Approve selected mileage evidence</button></section>}
    <label><input type="checkbox" checked={confirm} disabled={!draft.preview.canSeal} onChange={e=>setConfirm(e.target.checked)}/> Confirm exact evidence for separate payroll review, not pay approval.</label>
    <button type="button" style={button} disabled={!ready||state.busy||!confirm||!draft.preview.canSeal} onClick={seal}>Seal clean worker evidence handoff</button></section>}
   <label>Worker period command ID<input style={field} value={command} disabled={state.busy} onChange={e=>setCommand(e.target.value)}/></label>

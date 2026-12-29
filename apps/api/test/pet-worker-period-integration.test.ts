@@ -65,11 +65,28 @@ test('signed exact worker business odometer attestations and independent reviews
   const p2=await claim(second,'odometer','van-a',10020,10050),d2={...key(second),action:'decide',claimId:p2.claim.id,claimDigest:p2.claim.digest,outcome:'approved',confirmed:true};
   check(await call('POST',mileage,manager,d2),409);check(await call('POST',mileage,manager,{...d2,outcome:'declined'}),201);
   const p2b=await claim(second,'odometer','van-a',10035,10050);assert.equal(p2b.claim.revision,2);
-  check(await call('POST',mileage,manager,{...key(second),action:'decide',claimId:p2b.claim.id,claimDigest:p2b.claim.digest,outcome:'approved',confirmed:true}),201);
+
   const finish=await patch(third,'completed');
-  const p3=await claim(finish,'no_travel',null,null,null);assert.equal(p3.claim.milesTenths,0);
+  const thirdOverlap=await claim(finish,'odometer','van-a',10040,10055);
+  const overlapping=await period(),overlapSelection=overlapping.rows.filter((r:any)=>r.pendingReview?.canApprove).map((r:any)=>({visitId:r.visitId,visitVersion:r.visitVersion,claimId:r.pendingReview.id,claimDigest:r.pendingReview.digest}));
+  assert.equal(overlapSelection.length,2); // Both pass separately, but overlap each other.
+  check(await call('POST',endpoint+'/approve-mileage',manager,{...previewPin,reviewDigest:overlapping.reviewDigest,selected:overlapSelection,confirmed:true}),409);
+  assert.equal((await period()).rows.filter((r:any)=>r.state==='mileage_pending').length,2);
+  const p3=check(await call('POST',mileage,worker,{...key(finish),action:'correct',claimId:thirdOverlap.claim.id,claimDigest:thirdOverlap.claim.digest,sourceDigest:thirdOverlap.sourceDigest,reason:'travel_method_correction',mode:'no_travel',meterRef:null,startTenths:null,endTenths:null,confirmed:true}),201);
+  assert.equal(p3.claim.milesTenths,0);
   const incomplete=await period();assert.equal(incomplete.canSeal,false);assert.ok(incomplete.rows.some((r:any)=>r.state==='mileage_pending'));
-  check(await call('POST',mileage,manager,{...key(finish),action:'decide',claimId:p3.claim.id,claimDigest:p3.claim.digest,outcome:'approved',confirmed:true}),201);
+  const decisions=incomplete.rows.filter((r:any)=>r.pendingReview?.canApprove).map((r:any)=>({visitId:r.visitId,visitVersion:r.visitVersion,claimId:r.pendingReview.id,claimDigest:r.pendingReview.digest}));
+  assert.equal(decisions.length,2);
+  assert.equal(incomplete.rows.find((r:any)=>r.visitId===second.id).pendingReview.milesTenths,15);
+  const batch={...previewPin,reviewDigest:incomplete.reviewDigest,selected:decisions,confirmed:true};
+  check(await call('POST',endpoint+'/approve-mileage',worker,batch),404);
+  check(await call('POST',endpoint+'/approve-mileage',manager,{...batch,selected:[decisions[0],{...decisions[1],claimDigest:'0'.repeat(64)}]}),409);
+  assert.equal((await period()).rows.filter((r:any)=>r.state==='mileage_pending').length,2);
+  const completed=check(await call('POST',endpoint+'/approve-mileage',manager,batch),200);
+  assert.equal(completed.canSeal,true);assert.equal(completed.verifiedMileage,50);
+  check(await call('POST',endpoint+'/approve-mileage',manager,batch),409); // No replaying an old period review.
+  assert.equal(check(await call('GET',q(second),manager),200).state,'approved');
+  assert.equal(check(await call('GET',q(finish),manager),200).state,'approved');
   const clean=await period();assert.equal(clean.canSeal,true);assert.equal(clean.verifiedMileage,50);assert.equal(clean.rows.length,3);
   assert.equal(clean.verifiedTime,[first,second,finish].reduce((sum,row)=>sum+Date.parse(row.data.actualCompletedAt)-Date.parse(row.data.actualArrivedAt),0));
   assert.doesNotMatch(JSON.stringify(clean),/PRIVATE|meterRef|workerLabel|petId|address/);
