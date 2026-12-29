@@ -622,3 +622,57 @@ export async function applyApprovedTurnover(s:Scope,approvalId:string,c:{request
     return {receipt:turnoverReceipt(record),replayed:false};
   });
 }
+
+type ActualLine={requestId:string;commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
+type ActualGroup={sourceSha256:string;lines:ActualLine[]};
+function actualGroupReview(s:Scope,estimate:Row,baselineCents:number,rows:Row[],lines:ActualLine[]){
+ if(lines.length<1||lines.length>12||rows.length+lines.length>300||new Set(lines.map(l=>l.requestId)).size!==lines.length||new Set(lines.map(l=>normalize(l.sourceReference))).size!==lines.length)
+  throw blocked('Choose one to twelve distinct documented cost lines within the current ledger capacity.');
+ if(lines.some(l=>rows.some(r=>r.itemType===costType&&r.data.normalizedReference===normalize(l.sourceReference))))throw blocked('A source line already exists in this estimate. Do not duplicate actual costs.');
+ const current=totals(baselineCents,rows),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+ let added=0,exposureDelta=0;const byCommitment=new Map<string,number>();
+ for(const l of lines){
+  if(!safe(l.amountCents)||l.amountCents<1||l.amountCents>maxCents||!validDay(l.occurredOn)||l.occurredOn>new Date().toISOString().slice(0,10)||!l.sourceReference.trim())throw blocked('Record an actual dated whole-cent cost line.');
+  if(!current.commitments.some(r=>r.id===l.commitmentId))throw missing();
+  added=addCents(added,l.amountCents);byCommitment.set(l.commitmentId,addCents(byCommitment.get(l.commitmentId)??0,l.amountCents));
+ }
+ const impacts=[];for(const [id,amount] of byCommitment){
+  const c=current.commitments.find(r=>r.id===id)!;
+  const prior=c.actualCents,next=addCents(prior,amount),original=Number(c.data.amountCents),active=c.release?0:original;
+  exposureDelta=addCents(exposureDelta,Math.max(active,next)-Math.max(active,prior));
+  impacts.push({commitmentId:id,title:c.title,originalCents:original,priorActualCents:prior,projectedActualCents:next,released:!!c.release,overCommitmentCents:Math.max(0,next-original)});
+ }
+ const facts={sourceSha256:source.sha256,projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version,lines,
+   budgetCents:current.budgetCents,priorActualCents:current.actualCents,projectedActualCents:addCents(current.actualCents,added),priorExposureCents:current.exposureCents,
+   projectedExposureCents:addCents(current.exposureCents,exposureDelta),projectedBudgetLeftCents:addCents(current.budgetLeftCents,-exposureDelta),impacts};
+ return {...facts,sha256:digest(facts)};
+}
+export async function readActualCostGroup(s:Scope){return db.transaction(async tx=>{
+ await lock(tx,s);const {estimate,baselineCents}=await accepted(tx,s),rows=await ledgers(tx,s),current=totals(baselineCents,rows),source=bidCommitmentSource(s,estimate,baselineCents,rows);
+ return {projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version,sourceSha256:source.sha256,budgetCents:current.budgetCents,actualCents:current.actualCents,exposureCents:current.exposureCents,
+  commitments:current.commitments.map(r=>({id:r.id,title:r.title,amountCents:r.data.amountCents,actualCents:r.actualCents,released:!!r.release}))};
+});}
+export async function reviewActualCostGroup(s:Scope,c:ActualGroup){return db.transaction(async tx=>{
+ await lock(tx,s);const {estimate,baselineCents}=await accepted(tx,s),rows=await ledgers(tx,s),review=actualGroupReview(s,estimate,baselineCents,rows,c.lines);
+ if(review.sourceSha256!==c.sourceSha256)throw blocked('Current accepted estimate or actual-cost ledger changed. Reload first.');
+ return {review};
+});}
+export async function applyActualCostGroup(s:Scope,c:ActualGroup&{expectedSha256:string}){return db.transaction(async tx=>{
+ await lock(tx,s);const {estimate,baselineCents}=await accepted(tx,s),rows=await ledgers(tx,s),binding=digest({reviewedActualCostGroup:c});
+ const previous=c.lines.map(l=>rows.find(r=>r.data.requestId===l.requestId));
+ if(previous.some(Boolean)){
+  if(!previous.every(r=>r?.itemType===costType&&r.createdByUserId===s.actorId&&r.data.inputDigest===binding))throw blocked('Only the exact original reviewed actual-cost group may be recovered.');
+  return {records:previous.map(r=>render(r!)),replayed:true};
+ }
+ const reviewed=actualGroupReview(s,estimate,baselineCents,rows,c.lines);
+ if(reviewed.sourceSha256!==c.sourceSha256||reviewed.sha256!==c.expectedSha256)throw blocked('Current accepted estimate or actual-cost ledger changed. Review exact figures first.');
+ const records=[];
+ for(const l of c.lines){
+  const link=rows.find(r=>r.id===l.commitmentId&&r.itemType===commitmentType)!;
+  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:costType,title:link.title,status:'recorded',createdByUserId:s.actorId,
+   data:{...scopes(s),commitmentId:link.id,amountCents:l.amountCents,sourceReference:l.sourceReference,occurredOn:l.occurredOn,requestId:l.requestId,inputDigest:binding,normalizedReference:normalize(l.sourceReference)}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:costType,entityId:saved.id,action:'permit_cost_record_actual',metadata:{projectId:s.projectId,estimateId:s.estimateId,version:saved.version}});
+  records.push(render(saved));
+ }
+ return {records,replayed:false};
+});}
