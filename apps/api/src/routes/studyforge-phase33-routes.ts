@@ -558,6 +558,7 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
   app.delete(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const tenantId = tenant(request), userId = actor(request), id = identifier(request);
     const removed = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
       await tx.execute(sql`UPDATE studyforge_study_sets SET folder_id=NULL,version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND folder_id=${id}`);
       return tx.execute(sql`UPDATE studyforge_folders SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL RETURNING id`);
     });
@@ -573,6 +574,54 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     const result = await db.execute(sql`SELECT id,title,course,folder_id,difficulty,exam_date,summary,quality_score,generation_provenance,status,version,created_at,updated_at FROM studyforge_study_sets WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND deleted_at IS NULL AND (${status}::text IS NULL OR status=${status}) AND (${folderId}::text IS NULL OR folder_id=${folderId}) AND (${search}::text IS NULL OR title ILIKE ${search} OR course ILIKE ${search}) ORDER BY updated_at DESC LIMIT 200`);
     return { sets: result.rows.map(camel) };
   });
+
+  // Reorganizing personal material does not generate content, alter learning history or share a set.
+  async function organizeStudySets(request:FastifyRequest,reply:FastifyReply,verify:boolean){
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),input=body(request);
+      if(Object.keys(input).some(k=>!['destinationFolderId','destinationVersion','entries'].includes(k))||
+        !Object.hasOwn(input,'destinationFolderId')||!Object.hasOwn(input,'destinationVersion')||
+        !Array.isArray(input.entries)||input.entries.length<1||input.entries.length>20)throw new InputError('Choose 1-20 exact study sets and a destination folder');
+      const destinationFolderId=optionalId(input.destinationFolderId,'destinationFolderId');
+      const destinationVersion=destinationFolderId?integer(input.destinationVersion,'destinationVersion',1,2147483647):null;
+      if(!destinationFolderId&&input.destinationVersion!==null)throw new InputError('Unfiled destination must not have a version');
+      const entries=(input.entries as unknown[]).map(raw=>{
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new InputError('Each selected set must be pinned');
+        const e=raw as Row;
+        if(Object.keys(e).some(k=>!['setId','expectedVersion','sourceFolderId'].includes(k))||!Object.hasOwn(e,'sourceFolderId'))throw new InputError('Each selected set must be pinned');
+        const setId=optionalId(e.setId,'setId'),sourceFolderId=optionalId(e.sourceFolderId,'sourceFolderId');
+        if(!setId||sourceFolderId===destinationFolderId)throw new InputError('Select a set outside the destination');
+        return {setId,sourceFolderId,expectedVersion:integer(e.expectedVersion,'expectedVersion',1,2147483646)};
+      });
+      if(new Set(entries.map(e=>e.setId)).size!==entries.length)throw new InputError('Duplicate study sets');
+      const conflict=()=>new InputError('Study set or folder changed; reopen the library','STUDYFORGE_ORGANIZE_CONFLICT',409);
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        if(destinationFolderId){
+          const folder=await tx.execute(sql`SELECT version FROM studyforge_folders WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${destinationFolderId} AND deleted_at IS NULL FOR SHARE`);
+          if(!folder.rows[0]||Number(folder.rows[0].version)!==destinationVersion)throw conflict();
+        }
+        const records=new Map<string,Row>();
+        for(const e of [...entries].sort((a,b)=>a.setId.localeCompare(b.setId))){
+          const rows=await tx.execute(sql`SELECT id,folder_id,version FROM studyforge_study_sets WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${e.setId} AND deleted_at IS NULL FOR UPDATE`);
+          const row=rows.rows[0] as Row|undefined;
+          if(!row||Number(row.version)!==e.expectedVersion+(verify?1:0)||row.folder_id!==(verify?destinationFolderId:e.sourceFolderId))throw conflict();
+          records.set(e.setId,row);
+        }
+        if(!verify)for(const e of entries){
+          const updated=await tx.execute(sql`UPDATE studyforge_study_sets SET folder_id=${destinationFolderId},version=version+1,updated_at=NOW()
+            WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${e.setId} AND version=${e.expectedVersion} AND deleted_at IS NULL RETURNING id,folder_id,version`);
+          if(!updated.rows[0])throw conflict();
+          records.set(e.setId,updated.rows[0] as Row);
+        }
+        return entries.map(e=>{const r=records.get(e.setId)!;return {setId:r.id,folderId:r.folder_id,version:Number(r.version)};});
+      });
+      return {destinationFolderId,destinationVersion,sets:result,verifiedCurrentPlacement:verify};
+    }catch(error){return failure(reply,error);}
+  }
+  app.put(`${base}/study-sets/organize`,{preHandler:writeGuards},(request,reply)=>organizeStudySets(request,reply,false));
+  app.post(`${base}/study-sets/organize/verify`,{preHandler:readGuards},(request,reply)=>organizeStudySets(request,reply,true));
 
   app.post(`${base}/study-sets`, { preHandler: writeGuards }, async (request, reply) => {
     try {
@@ -590,10 +639,6 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     try {
       const input = body(request);
       const folderId = input.folderId === undefined ? undefined : optionalId(input.folderId, 'folderId');
-      if (folderId) {
-        const folder = await db.execute(sql`SELECT 1 FROM studyforge_folders WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${folderId} AND deleted_at IS NULL`);
-        if (!folder.rows[0]) throw new InputError('Folder not found', 'STUDYFORGE_FOLDER_NOT_FOUND', 404);
-      }
       const status = input.status === undefined ? undefined : String(input.status);
       if (status && !['active', 'archived'].includes(status)) throw new InputError('status is invalid');
       const difficulty = input.difficulty === undefined ? undefined : String(input.difficulty);
@@ -603,6 +648,10 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       const access = status === 'active' ? await resolveStudyForgeAccess(userId, tenantId) : null;
       const result = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        if(folderId){
+          const folder=await tx.execute(sql`SELECT id FROM studyforge_folders WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${folderId} AND deleted_at IS NULL FOR SHARE`);
+          if(!folder.rows[0])throw new InputError('Folder not found','STUDYFORGE_FOLDER_NOT_FOUND',404);
+        }
         const current = await tx.execute(sql`
           SELECT status,version FROM studyforge_study_sets
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${identifier(request)}
