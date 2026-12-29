@@ -54,9 +54,11 @@ test('Phase 33 web surface includes complete artifacts, touch and keyboard study
   const client = read('apps/web/src/lib/auth.ts');
   for (const label of [
     'Folders and study sets', 'Turn notes into a full learning system', 'Key terms',
-    'flashcards', 'short answers', 'Attempt history', 'Last-minute cram section',
+    'flashcards', 'short answers', 'Attempt history',
     'Countdowns that respect your time zone', 'Access and usage', 'Application Stack',
   ]) assert.match(shell, new RegExp(label, 'i'));
+  const review=read('apps/web/src/components/module-shells/StudyForgeRecallDesk.tsx');
+  assert.match(shell,/StudyForgeRecallDesk/);assert.match(review,/Last-minute cram section/);assert.match(review,/Download separate answer key/);
   const focus=read('apps/web/src/components/module-shells/StudyForgeFlashcardFocus.tsx');
   assert.match(shell,/StudyForgeFlashcardFocus/);
   assert.match(focus, /e\.key\s*===\s*' '/);
