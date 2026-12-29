@@ -816,6 +816,9 @@ test('training drafts allow tenant owners or explicit module managers and reject
   const completed = await db.execute(sql`SELECT status FROM shared_workflow_runs WHERE tenant_id=${owner.currentTenantId} AND id=${String(manager.json().run.id)}`);
   assert.equal(completed.rows[0].status,'completed');
 
+  // This owner-access scenario deliberately downgrades shared fixture grants.
+  // Restore each original grant before later independent workflow tests.
+  try {
   for (const moduleId of [ids.techdeck,ids.faultlinelab]) {
     await db.execute(sql`
       UPDATE tenant_user_module_access SET access_level='user',updated_at=NOW()
@@ -846,6 +849,9 @@ test('training drafts allow tenant owners or explicit module managers and reject
   await fabric.deliverDataFabricInbox(String(tenantOwner.json().run.inbox_id));
   const ownerCompleted = await db.execute(sql`SELECT status FROM shared_workflow_runs WHERE tenant_id=${owner.currentTenantId} AND id=${String(tenantOwner.json().run.id)}`);
   assert.equal(ownerCompleted.rows[0].status,'completed');
+  } finally {
+    for (const moduleId of [ids.techdeck,ids.faultlinelab]) await db.execute(sql`UPDATE tenant_user_module_access SET access_level='manager',updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND user_id=${owner.id} AND module_id=${moduleId}`);
+  }
 });
 
 test('TorqueShed training drafts require manager review, a completed diagnosis, and delivery-time authority', async () => {
@@ -1936,6 +1942,10 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  const techUnchanged=await db.execute(sql`SELECT title FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.equal(techUnchanged.rows[0].title,'Human technical follow-up');
  assert.equal((await get()).json().review.id,accepted.json().reviewId);
  const nativePath='/v1/modules/callcommand-ai/product/ticket-routing/calls/'+callId+'/native-outcomes';
+ const techModule=await ensureModule('techdeck');
+ await db.execute(sql`UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=${tenant} AND user_id=${owner.id} AND module_id=${String(techModule.id)}`);
+ try{const restricted=await get(owner,tenant,nativePath);assert.equal(restricted.statusCode,200,restricted.body);assert.deepEqual(restricted.json().results,[{kind:'pulsedesk_request',state:'linked',recordId:ticketId,path:'/modules/pulsedesk/tickets/'+ticketId}]);assert.doesNotMatch(restricted.body,new RegExp(techId));}
+ finally{await db.execute(sql`UPDATE tenant_user_module_access SET access_level='manager' WHERE tenant_id=${tenant} AND user_id=${owner.id} AND module_id=${String(techModule.id)}`);}
  const linked=await get(owner,tenant,nativePath);assert.equal(linked.statusCode,200,linked.body);
  assert.deepEqual(linked.json().results,[{kind:'techdeck_ticket',state:'linked',recordId:techId,path:'/modules/techdeck/tickets/'+techId},{kind:'pulsedesk_request',state:'linked',recordId:ticketId,path:'/modules/pulsedesk/tickets/'+ticketId}]);
  assert.notEqual((await get(foreign,foreign.currentTenantId,nativePath)).statusCode,200);
