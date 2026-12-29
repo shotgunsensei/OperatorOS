@@ -9,6 +9,7 @@ import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
 import FoodTruckCateringQuoteDocument from './FoodTruckCateringQuoteDocument';
 import FoodTruckCateringMenuDraft from './FoodTruckCateringMenuDraft';
+import FoodTruckCateringTimeField from './FoodTruckCateringTimeField';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:10,padding:'clamp(10px,3vw,20px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -241,7 +242,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original catering action</button></div>}
     <form key={epoch} style={panel} aria-label="Record catering inquiry" onSubmit={newInquiry}>
       <label style={label}>Internal reference<input style={field} name="reference" required minLength={2} maxLength={40} disabled={disabled}/></label>
-      <label style={label}>Service date and time (UTC)<input style={field} name="serviceAt" type="datetime-local" required disabled={disabled}/></label>
+      <FoodTruckCateringTimeField name="serviceAt" label="Service date and time (UTC)" disabled={disabled}/>
       <label style={label}>Headcount<input style={field} name="headcount" inputMode="numeric" required disabled={disabled}/></label>
       <button style={button} disabled={disabled}>Save catering inquiry</button>
     </form>
@@ -259,7 +260,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <form aria-label="Replace unquoted catering inquiry" style={panel} onSubmit={reviseInquiry}>
           <p>Keep the original inquiry as an immutable record and open a replacement ready for quoting. Nothing is booked or communicated.</p>
           <label style={label}>New internal reference<input style={field} name="reference" required maxLength={40} disabled={disabled}/></label>
-          <label style={label}>Revised service date (UTC)<input style={field} name="serviceAt" type="datetime-local" required defaultValue={selected.inquiry.serviceAt.slice(0,16)} disabled={disabled}/></label>
+          <FoodTruckCateringTimeField name="serviceAt" label="Revised service date (UTC)" initial={selected.inquiry.serviceAt.slice(0,16)} disabled={disabled}/>
           <label style={label}>Revised headcount<input style={field} name="headcount" required inputMode="numeric" defaultValue={selected.inquiry.headcount} disabled={disabled}/></label>
           <label><input name="confirmed" required type="checkbox" disabled={disabled}/> Replace this exact inquiry without a quote.</label>
           <button style={button} disabled={disabled}>Record revised catering inquiry</button>
@@ -290,7 +291,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
           const current=onlyBlank?[]:rows;if(current.length+lines.length>20)return false;
           setRows([...current,...lines.map(l=>({...l,quantity:String(l.quantity),unitCents:String(l.unitCents)}))]);setApproved(false);return true;
         }}/>
-        <label style={label}>Prep deadline (UTC)<input style={field} name="prepDueAt" type="datetime-local" required disabled={disabled} onChange={()=>setApproved(false)}/></label>
+        <FoodTruckCateringTimeField name="prepDueAt" label="Prep deadline (UTC)" disabled={disabled} serviceUtc={selected.inquiry.serviceAt} onChange={()=>setApproved(false)}/>
         {Array.from({length:rowCount},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
           <legend>Quote line {i+1}</legend>
           <label style={label}>Prep item<input style={field} name={'item'+i} value={rows[i].item} onChange={e=>editRow(i,{item:e.target.value})} maxLength={60} required disabled={disabled}/></label>

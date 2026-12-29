@@ -2,6 +2,7 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodCateringDepositInput,type FoodCateringDepositPlan,type FoodCateringDepositRevision} from '@/lib/auth';
 import {buttonStyles} from '@/lib/design-tokens';
+import FoodTruckCateringTimeField from './FoodTruckCateringTimeField';
 
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
@@ -14,7 +15,7 @@ const cents=(s:string)=>{
 
 export default function FoodTruckCateringDepositPlan({tenant,inquiry,quote,subtotal}:{tenant:string;inquiry:string;quote:string;subtotal:number}){
   const [report,setReport]=useState<FoodCateringDepositPlan|null>(null),[pending,setPending]=useState<Pending|null>(null);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[confirmed,setConfirmed]=useState(false);
   const lock=useRef(false);
   const run=async(work:()=>Promise<void>)=>{
     if(lock.current)return;
@@ -35,7 +36,7 @@ export default function FoodTruckCateringDepositPlan({tenant,inquiry,quote,subto
     if(record.quoteId!==quote||record.quoteSubtotalCents!==subtotal||record.actualOutstandingCents!==null||record.recordedReceivedCents!==null)
       throw new Error('The plan does not match the approved quote.');
     if(entry&&![record.plan,...record.priorRevisions].some(revision=>matches(revision,entry)))throw mismatch();
-    setReport(record);
+    setReport(record);setConfirmed(false);
     if(entry){setPending(null);setNotice('Verified the saved deposit target. No funds were collected.');}
   };
   const save=(entry:Pending)=>run(async()=>{
@@ -82,10 +83,10 @@ export default function FoodTruckCateringDepositPlan({tenant,inquiry,quote,subto
           {report.priorRevisions.map(row=><li key={row.revision}>Revision {row.revision} · {money(row.depositTargetCents)} · {utc(row.dueAt)} · {row.reference}</li>)}
         </ul></details>}
         <form aria-label="Review internal deposit target" key={report.plan?.revision??0} onSubmit={submit} style={{display:'grid',gap:8}}>
-          <label>Deposit target (dollars) <input name="deposit" inputMode="decimal" required maxLength={10}/></label>
-          <label>Target date/time (UTC, not local) <input name="due" type="datetime-local" required step={60}/></label>
-          <label>Internal review reference <input name="reference" minLength={6} maxLength={40} required autoComplete="off"/></label>
-          <label><input type="checkbox" name="confirm" value="yes" required/> Review this estimate only. Do not collect anything.</label>
+          <label>Deposit target (dollars) <input name="deposit" inputMode="decimal" required maxLength={10} onChange={()=>setConfirmed(false)}/></label>
+          <FoodTruckCateringTimeField name="due" label="Target date/time (UTC, not local)" disabled={busy||!!pending} onChange={()=>setConfirmed(false)}/>
+          <label>Internal review reference <input name="reference" minLength={6} maxLength={40} required autoComplete="off" onChange={()=>setConfirmed(false)}/></label>
+          <label><input type="checkbox" name="confirm" value="yes" required checked={confirmed} onChange={e=>setConfirmed(e.currentTarget.checked)}/> Review this estimate only. Do not collect anything.</label>
           <button type="submit" style={button} disabled={busy||!!pending}>Save reviewed deposit target</button>
         </form>
       </>}
