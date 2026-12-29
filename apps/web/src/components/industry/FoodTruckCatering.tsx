@@ -48,6 +48,22 @@ function matchesApproval(quote:FoodCateringCase['quote'],m:QuotePending){
   return !!quote&&quote.requestId===m.input.requestId&&quote.approvedBy===m.actorId&&quote.managerApproved===true&&quote.prepDueAt===m.input.prepDueAt&&quote.subtotalCents===subtotal(m.input.lines)&&
     Number.isFinite(Date.parse(quote.approvedAt))&&quote.lines.length===m.input.lines.length&&m.input.lines.every((l,i)=>{const r=quote.lines[i];return r.item===l.item&&r.lane===l.lane&&r.quantity===l.quantity&&r.unitCents===l.unitCents;});
 }
+/** Explicit planned serving ratio, rounded up once per quote line. */
+function PortionPlanner({headcount,line,disabled,apply}:{headcount:number;line:number;disabled:boolean;apply:(value:string)=>void}){
+ const [servings,setServings]=useState('1'),[guests,setGuests]=useState('1'),[extra,setExtra]=useState('0');
+ const valid=Number.isSafeInteger(headcount)&&headcount>=1&&headcount<=5000&&/^\d{1,4}$/.test(servings)&&/^\d{1,4}$/.test(guests)&&/^\d{1,4}$/.test(extra)&&
+  Number(servings)>=1&&Number(servings)<=5000&&Number(guests)>=1&&Number(guests)<=5000&&Number(extra)<=5000;
+ const calculated=valid?Math.ceil(headcount*Number(servings)/Number(guests))+Number(extra):null;
+ return <details><summary>Plan quantities from guest count</summary><section aria-label={'Portion planner for quote line '+line} style={panel}>
+   <p>For this inquiry of {headcount} guests, enter the actual serving rule you intend to quote. Whole units round up; extra portions must be explicit. There is no reservation or automatic charge.</p>
+   <label style={label}>Planned portions per group<input style={field} inputMode="numeric" maxLength={4} value={servings} disabled={disabled} onChange={e=>setServings(e.target.value)}/></label>
+   <label style={label}>Guests per group<input style={field} inputMode="numeric" maxLength={4} value={guests} disabled={disabled} onChange={e=>setGuests(e.target.value)}/></label>
+   <label style={label}>Additional planned portions<input style={field} inputMode="numeric" maxLength={4} value={extra} disabled={disabled} onChange={e=>setExtra(e.target.value)}/></label>
+   <button type="button" style={button} disabled={disabled} onClick={()=>{setServings('1');setGuests('1');setExtra('0');}}>One portion per guest</button>
+   {calculated!==null&&calculated<=5000?<strong aria-live="polite">Reviewed planned quantity: {calculated} whole portions</strong>:<p>Enter whole positive serving and guest groups, and a total between 1 and 5000 portions.</p>}
+   <button type="button" style={button} disabled={disabled||calculated===null||calculated<1||calculated>5000} onClick={()=>{if(calculated!==null&&calculated>=1&&calculated<=5000)apply(String(calculated));}}>Use planned quantity for this line</button>
+ </section></details>;
+}
 const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
@@ -280,6 +296,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
           <label style={label}>Prep item<input style={field} name={'item'+i} value={rows[i].item} onChange={e=>editRow(i,{item:e.target.value})} maxLength={60} required disabled={disabled}/></label>
           <label style={label}>Prep lane<select style={field} name={'lane'+i} value={rows[i].lane} onChange={e=>editRow(i,{lane:e.target.value as FoodCateringLine['lane']})} required disabled={disabled}>{Object.entries(laneName).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
           <label style={label}>Quantity<input style={field} name={'quantity'+i} value={rows[i].quantity} onChange={e=>editRow(i,{quantity:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
+          <PortionPlanner key={selected.inquiry.id+':'+i} headcount={selected.inquiry.headcount} line={i+1} disabled={disabled} apply={value=>editRow(i,{quantity:value})}/>
           <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} value={rows[i].unitCents} onChange={e=>editRow(i,{unitCents:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
         </fieldset>)}
         <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>{setRows(old=>[...old,blankQuote()]);setApproved(false);}}>Add quote line</button>
