@@ -1,5 +1,5 @@
 'use client';
-import {useRef,useState, type CSSProperties} from 'react';
+import {useEffect,useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
@@ -14,6 +14,7 @@ import PosUnknownResolution,{PosUnknownResolutionBatch} from './PosUnknownResolu
 import PosHeaderMapping from './PosHeaderMapping';
 import type {PosHeaderMap} from './pos-header-mapping';
 import {CONSIGNMENT_MAPPED_POS_MAPPING,decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
+import {getActiveTenantId} from '@/lib/auth';
 import type {useIndustryRecords} from './useIndustryRecords';
 const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
@@ -64,22 +65,37 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
 }
 export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   const [state,setState]=useState<{p:Review;hash:string;mapping?:MappedProof;rowRefusals?:Array<string|null>}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
-  const attempt=useRef(0),saving=useRef(false);
+  const attempt=useRef(0),saving=useRef(false),[resumeId,setResumeId]=useState(''),[notice,setNotice]=useState('');
   const receipts=ops.records.filter(r=>r.kind==='pos_review'||r.kind==='pos_evidence_review');
-  const exists=state&&receipts.some(r=>r.kind==='pos_evidence_review'&&r.data.sourceSha256===state.hash);
+  const sameFile=state?receipts.filter(r=>r.kind==='pos_evidence_review'&&r.data.sourceSha256===state.hash):[],exists=sameFile.length>0;
+  const exactMapping=state&&sameFile.length===1&&sameFile[0].version===1&&sameFile[0].status==='recorded'&&sameFile[0].tenantId===getActiveTenantId()&&(state.mapping?sameFile[0].data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING&&sameFile[0].data.sourceProfile===state.mapping.profile&&sameFile[0].data.mappingSha256===state.mapping.mappingSha256&&sameFile[0].data.normalizedRowsSha256===state.mapping.normalizedRowsSha256:sameFile[0].data.mappingVersion!==CONSIGNMENT_MAPPED_POS_MAPPING);
+  useEffect(()=>{
+    if(!resumeId)return;
+    const r=receipts.filter(row=>row.id===resumeId&&row.kind==='pos_evidence_review'&&row.tenantId===getActiveTenantId()&&row.version===1&&row.status==='recorded');
+    if(r.length!==1)return;
+    try{decodeConsignmentPosEvidence(r[0].data);}catch{setErr('The exact saved row evidence is unreadable. Keep the original export.');setResumeId('');return;}
+    const el=document.getElementById('pos-source-'+resumeId);
+    if(!(el instanceof HTMLDetailsElement))return;
+    el.open=true;el.scrollIntoView({block:'start'});el.querySelector('summary')?.focus();setResumeId('');
+  },[resumeId,ops.records]);
+  function resumeExisting(){
+    if(!exactMapping||!state||ops.loading||ops.refreshRequired||ops.working)return;
+    try{decodeConsignmentPosEvidence(sameFile[0].data);}catch{setErr('The exact saved row evidence is unreadable. Keep the original export.');return;}
+    setNotice('Original saved source and mapping verified. Historical classifications remain unchanged even if current inventory has changed. Continue in its native reconciliation desk.');setResumeId(sameFile[0].id);
+  }
   function clearMappedReview(){
     if(saving.current)return;
-    ++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(false);
+    ++attempt.current;setState(null);setErr('');setNotice('');setResumeId('');setPage(0);setFilter('all');setBusy(false);
   }
   function acceptMapped(bytes:Uint8Array,proof:MappedProof,rowRefusals:Array<string|null>){
     if(saving.current||!ops.canManage)return;
-    ++attempt.current;setErr('');setPage(0);setFilter('all');setBusy(false);
+    ++attempt.current;setErr('');setNotice('');setResumeId('');setPage(0);setFilter('all');setBusy(false);
     const p=previewPos(bytes,ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
     setState({p,hash:proof.sourceSha256,mapping:proof,rowRefusals});
   }
   async function load(file?:File){
     if(saving.current)return;
-    const version=++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(!!file);
+    const version=++attempt.current;setState(null);setErr('');setNotice('');setResumeId('');setNotice('');setResumeId('');setPage(0);setFilter('all');setBusy(!!file);
     if(!file)return;
     try{
       if(file.size>MAX_BYTES||file.size===0)throw new Error('Select a nonempty normalized CSV no larger than 1,000,000 bytes.');
@@ -91,11 +107,17 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   }
   async function save(){
     if(!canEdit||!ops.canManage||!state||exists||saving.current)return;
-    saving.current=true;setErr('');
+    saving.current=true;setErr('');setNotice('');
     const data=evidenceReceiptData(state.p,state.hash),mapping=state.mapping;
-    try{await ops.create({kind:'pos_evidence_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:mapping?
-      {...data,mappingVersion:CONSIGNMENT_MAPPED_POS_MAPPING,sourceProfile:mapping.profile,mappingSha256:mapping.mappingSha256,
-        normalizedRowsSha256:mapping.normalizedRowsSha256}:data});}
+    const expected=mapping?{...data,mappingVersion:CONSIGNMENT_MAPPED_POS_MAPPING,sourceProfile:mapping.profile,mappingSha256:mapping.mappingSha256,normalizedRowsSha256:mapping.normalizedRowsSha256}:data;
+    const tenant=getActiveTenantId();
+    try{
+      const saved=await ops.create({kind:'pos_evidence_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:expected},row=>{
+        if(!tenant||getActiveTenantId()!==tenant||row.tenantId!==tenant||row.kind!=='pos_evidence_review'||row.status!=='recorded'||row.version!==1||!Object.entries(expected).every(([key,value])=>row.data[key]===value))return false;
+        try{decodeConsignmentPosEvidence(row.data);return true;}catch{return false;}
+      });
+      if(getActiveTenantId()===tenant){setNotice('Exact native review saved. Continue directly with original row reconciliation.');setResumeId(saved.id);}
+    }
     catch(e){setErr(e instanceof Error?e.message:'Review receipt could not be saved.');}finally{saving.current=false;}
   }
   if(!ops.canManage)return null;
@@ -107,7 +129,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
     <div style={box}><strong>3. Save a review receipt</strong><p>Save the confirmed standard mapping, file fingerprint, row numbers, classifications, and matched amounts. Managers can reopen that evidence without uploading the raw file.</p></div></div>
     <PosHeaderMapping disabled={!canEdit||ops.working} onReset={clearMappedReview} onPreview={acceptMapped}/>
-    {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}
+    {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}{notice&&<p role="status">{notice}</p>}
     {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>
       {state.mapping&&<p>Mapped one-item sales. Changing the source column selections clears this preview; confirm them again before saving.</p>}
       <div style={grid}><div><small>REVIEWED SALES BASIS</small><h3>{usd(p.saleBasisCents)}</h3></div><div><small>REVIEWED REFUNDS BASIS</small><h3>{usd(-p.refundBasisCents)}</h3></div><div><small>NET REVIEWED BASIS · NOT POSTED</small><h3>{usd(p.saleBasisCents-p.refundBasisCents)}</h3></div></div>
@@ -126,7 +148,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       <ol style={{listStyle:'none',padding:0,display:'grid',gap:space.sm}}>{rows.slice(page*20,page*20+20).map(l=><li key={l.line} style={box}><strong>Row {l.line} · {l.flag}</strong><span>{state.mapping?'Mapped source row':l.key||'No valid key'} · {l.sku||'No valid SKU'}{l.flag==='reviewed'?' · '+usd(l.basis):''}</span>
         {state.mapping&&<small>Row fingerprint {state.mapping.rowHashes[l.line-2]?.slice(0,16)}</small>}<small>{state.rowRefusals?.[l.line-2]??l.detail}</small></li>)}</ol>
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
-      <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
+      {exists&&<section style={box}><strong>Original source already retained</strong><p>{exactMapping?'Open its immutable historical row review rather than creating another snapshot. Current preview totals may differ as inventory changes.':'A different mapping or ambiguous source exists. Verify the original saved mapping before reopening; no new review can be recorded for this fingerprint.'}</p><button type="button" style={buttonStyles.secondary} disabled={!exactMapping||ops.loading||ops.refreshRequired||ops.working} onClick={resumeExisting}>Resume exact original saved POS review</button></section>}<button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}
     <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id} id={'pos-source-'+r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence source={r} ops={ops} canEdit={canEdit}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
   </section>;
