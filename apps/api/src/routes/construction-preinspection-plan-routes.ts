@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,captureAndPreparePreinspectionGroup,decidePreinspection,listDailyPreinspectionReviews,listPreinspectionPlanningWork,applyPreinspectionPlanningWork,listPreparationGroupWork,reviewPreparationGroup,submitPreparationGroup,readPreparationGroup,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError} from '../lib/industry/construction-preinspection-plan.js';
+import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,captureAndPreparePreinspectionGroup,decidePreinspection,listDailyPreinspectionReviews,listPreinspectionPlanningWork,applyPreinspectionPlanningWork,listPreparationGroupWork,reviewPreparationGroup,submitPreparationGroup,readPreparationGroup,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError,fieldWalkCommand,readAssignedFieldWalk,saveAssignedFieldWalk,listMyAssignedFieldWalks} from '../lib/industry/construction-preinspection-plan.js';
 const base='/v1/modules/permit-warranty/projects/:projectId/inspections/:inspectionId/preinspection-plan';
 const uuid=z.string().uuid().transform(v=>v.toLowerCase()),sha=z.string().regex(/^[a-f0-9]{64}$/),version=z.number().int().positive();
 const path=z.object({projectId:uuid,inspectionId:uuid}).strict(),query=z.object({}).strict();
@@ -16,6 +16,17 @@ function fail(reply:FastifyReply,e:unknown){if(!(e instanceof PreinspectionError
 function scope(r:FastifyRequest,p:z.output<typeof path>){const a=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};return {...p,tenantId:a.tenantContext.tenantId,actorId:a.user.id};}
 export function registerPreinspectionPlanRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')],write=[...read,requireTenantModuleWriteAccess];
+ const fieldActor=(r:FastifyRequest,p:z.output<typeof path>)=>({...scope(r,p),manager:manager(r)});
+ app.get('/v1/modules/permit-warranty/my-inspection-field-walks',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  const a=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(a.tenantContext.viaPlatformRole)return hide(reply);if(!query.safeParse(r.query).success)return invalid(reply);
+  try{return await listMyAssignedFieldWalks({tenantId:a.tenantContext.tenantId,actorId:a.user.id});}catch(e){return fail(reply,e);}
+ });
+ for(const method of ['GET','POST'] as const)app.route({method,url:base+'/field-walk',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:16384}:{}),handler:async(r,reply)=>{
+  if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hide(reply);
+  const p=path.safeParse(r.params),c=method==='POST'?fieldWalkCommand.safeParse(r.body):undefined;
+  if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+  try{return c?.success?await saveAssignedFieldWalk(fieldActor(r,p.data),c.data):await readAssignedFieldWalk(fieldActor(r,p.data));}catch(e){return fail(reply,e);}
+ }});
  const daily='/v1/modules/permit-warranty/preinspection-daily-review';
  const dailyScope=(r:FastifyRequest)=>{const a=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};return {tenantId:a.tenantContext.tenantId,actorId:a.user.id};};
  const planning='/v1/modules/permit-warranty/preinspection-planning-work';

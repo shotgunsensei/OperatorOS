@@ -219,7 +219,7 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
     assert.equal((await call('PUT',correctionPath+'/return',reviewer,{...returnCommand,digest:'0'.repeat(64)})).statusCode,409);
     const requested=await call('PUT',correctionPath+'/return',reviewer,returnCommand);
     assert.equal(requested.statusCode,200,requested.body);
-    assert.deepEqual(requested.json(),{...correctionDraft.json(),version:2,status:'returned',canEdit:false,canReview:false,canFreeze:false,returnReason:returnCommand.reason});
+    assert.deepEqual(requested.json(),{...correctionDraft.json(),version:2,status:'returned',canEdit:false,canWithdraw:false,canReview:false,canFreeze:false,returnReason:returnCommand.reason});
     assert.deepEqual((await call('PUT',correctionPath+'/return',reviewer,returnCommand)).json(),requested.json());
     assert.equal((await call('PUT',correctionPath+'/return',reviewer,{...returnCommand,reason:'Changed reason must not overwrite.'})).statusCode,409);
     const authorView=(await call('GET','/drafts',manager)).json().drafts.find((d:{id:string})=>d.id===correctionId);
@@ -236,6 +236,26 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
       AND item_type='private_hoa_advisory_draft_return_v1' AND data->>'draftId'=$2`,[tenant,correctionId]);
     assert.equal(returnHistory.rows.length,1);assert.equal(returnHistory.rows[0].data.reason,returnCommand.reason);
     assert.equal(returnHistory.rows[0].data.digest,returnCommand.digest);assert.equal(returnHistory.rows[0].data.officerIds,undefined);
+    const withdrawCommand={expectedVersion:4,digest:fixed.json().digest,reason:'The internal proposal is no longer needed.',withdrawalConfirmed:true};
+    assert.equal((await call('PUT',correctionPath+'/withdraw',reviewer,withdrawCommand)).statusCode,404);
+    assert.equal((await call('PUT',correctionPath+'/withdraw',manager,{...withdrawCommand,expectedVersion:3})).statusCode,409);
+    const withdrawnDrafts=await Promise.all([1,2].map(()=>call('PUT',correctionPath+'/withdraw',manager,withdrawCommand)));
+    assert.deepEqual(withdrawnDrafts.map(r=>r.statusCode),[200,200]);assert.deepEqual(withdrawnDrafts[0].json(),withdrawnDrafts[1].json());
+    const withdrawnView=withdrawnDrafts[0].json();assert.equal(withdrawnView.status,'withdrawn');assert.equal(withdrawnView.version,5);assert.equal(withdrawnView.canEdit,false);assert.equal(withdrawnView.canFreeze,false);assert.equal(withdrawnView.canWithdraw,false);assert.equal(withdrawnView.withdrawalReason,withdrawCommand.reason);
+    assert.equal((await call('GET','/drafts',reviewer)).json().drafts.some((d:{id:string})=>d.id===correctionId),false);
+    assert.equal((await call('PUT',correctionPath+'/withdraw',manager,{...withdrawCommand,reason:'Attempt to replace retained reason.'})).statusCode,409);
+    assert.equal((await call('PUT',correctionPath,manager,{...correctionProposal,expectedVersion:5})).statusCode,409);
+    assert.equal((await call('PUT',correctionPath+'/review',reviewer,{expectedVersion:5,digest:withdrawCommand.digest,advisoryOnlyConfirmed:true})).statusCode,404);
+    assert.equal((await call('PUT',correctionPath+'/freeze',manager,{expectedVersion:4,digest:withdrawCommand.digest,advisoryOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('PUT','/'+correctionId,manager,input)).statusCode,409);assert.equal((await call('GET','/'+correctionId,manager)).statusCode,404);
+    const withdrawnDb=await databasePool.query<{status:string;data:Record<string,unknown>}>(`SELECT status,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2`,[tenant,correctionId]);
+    assert.equal(withdrawnDb.rows[0].status,'withdrawn');assert.equal(withdrawnDb.rows[0].data.approvedDigest,withdrawCommand.digest);
+    const returnedWithdrawId=randomUUID(),returnedWithdrawPath='/drafts/'+returnedWithdrawId;
+    const returnCandidate=await call('PUT',returnedWithdrawPath,manager,proposal);
+    assert.equal((await call('PUT',returnedWithdrawPath+'/return',reviewer,{...returnCommand,digest:returnCandidate.json().digest})).statusCode,200);
+    const returnedWithdraw=await call('PUT',returnedWithdrawPath+'/withdraw',manager,{...withdrawCommand,expectedVersion:2,digest:returnCandidate.json().digest});
+    assert.equal(returnedWithdraw.statusCode,200,returnedWithdraw.body);assert.equal(returnedWithdraw.json().returnReason,returnCommand.reason);
+
 
   } finally {
     await app?.close();

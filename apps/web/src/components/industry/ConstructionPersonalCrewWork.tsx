@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionMyAssignedFieldWalks} from './ConstructionAssignedFieldWalk';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -52,6 +53,7 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
  return <section aria-label="My crew work across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>My crew work across jobs</h3><p>Your actual assigned visits only. Acknowledge pending visits, report a field blocker or submit a completed-work handoff using the native job controls. An independent manager still reviews completion.</p>
   <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||!!focus&&!!selected} onClick={()=>void run(async signal=>{await load(signal);setSelected(undefined);})}>{focus?'Load exact assigned crew visit':'Refresh my assigned crew work'}</button>
+  {!focus&&<ConstructionMyAssignedFieldWalks tenantId={tenantId} canWrite={canWrite}/>}
   {!focus&&<label>Assigned work stage<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All current assigned visits</option><option value="scheduled">Awaiting my acknowledgement</option><option value="acknowledged">Acknowledged visits</option><option value="field_blocked">Blocked visits</option></select></label>}
   {truncated&&<p>First 200 assigned visits shown; this is a bounded list.</p>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}

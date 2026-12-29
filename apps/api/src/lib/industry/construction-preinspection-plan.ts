@@ -3,6 +3,8 @@ import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {constructionContract} from './construction.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {z} from 'zod';
 const slug='permit-warranty',templateType='construction_preinspection_template_v1',planType='construction_preinspection_plan_v1',prepType='construction_preinspection_preparation_v1',decisionType='construction_preinspection_decision_v1';
 type Scope={tenantId:string;projectId:string;inspectionId:string;actorId:string};type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 export type Requirement={label:string;category:'photo_reference'|'report_reference'|'correction'|'field_note'};
@@ -334,4 +336,91 @@ export async function submitPreparationGroup(s:DailyScope,input:PreparationGroup
  const results=[];for(const x of input.selections){const result=await preparePreinspectionLocked(tx,{...s,projectId:x.projectId,inspectionId:x.inspectionId},x.command,binding);if(result.replayed)throw blocked('An existing preparation cannot be reused by another group.');const p=result.preparation;results.push({projectId:x.projectId,inspectionId:x.inspectionId,requestId:x.command.requestId,planId:x.command.planId,planSha256:x.command.planSha256,preparationId:p.id,preparationSha256:p.sha256,evidence:x.command.evidence,note:x.command.note});}
  const receipt={requestId:input.requestId,binding,expectedSha256,results},payload=JSON.stringify(receipt);
  const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:preparationGroupType,title:'Actual scheduled inspection preparations',status:'recorded',createdByUserId:s.actorId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
+});}
+
+// An existing named same-job crew worker may be assigned the exact current
+// preparation checklist. Observations are not evidence-reference submissions,
+// original-file verification or authority readiness/pass decisions.
+const walkType='construction_preinspection_field_walk_v1';
+const walkId=z.string().uuid(),walkVer=z.number().int().positive(),walkSha=z.string().regex(/^[a-f0-9]{64}$/);
+const walkBase=z.object({requestId:walkId,planId:walkId,planSha256:walkSha,previousId:walkId.nullable()});
+const walkLine=z.object({index:z.number().int().min(0).max(11),state:z.enum(['observed_ready','blocked','not_checked']),note:z.string().trim().min(3).max(400)}).strict();
+export const fieldWalkCommand=z.discriminatedUnion('action',[
+ walkBase.extend({action:z.literal('assign'),dispatchId:walkId,dispatchVersion:walkVer,reason:z.string().trim().min(3).max(400)}).strict(),
+ walkBase.extend({action:z.literal('submit'),lines:z.array(walkLine).min(1).max(12),confirmed:z.literal(true)}).strict(),
+ walkBase.extend({action:z.literal('review'),decision:z.enum(['reviewed','return']),note:z.string().trim().min(3).max(400)}).strict(),
+ walkBase.extend({action:z.literal('withdraw'),note:z.string().trim().min(3).max(400)}).strict(),
+]);
+type WalkCommand=z.infer<typeof fieldWalkCommand>;
+type WalkActor=Scope&{manager:boolean};
+async function walkMember(tx:Tx,s:Scope,userId:string,manager=false){
+ const m=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users worker ON worker.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${userId} AND roster.role IN ('owner','admin','member') AND worker.status='active' AND worker.deleted_at IS NULL AND worker.platform_role='user' FOR SHARE OF roster,worker`);
+ if(m.rows.length!==1)return false;
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${userId} AND m.slug=${slug} FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(userId,s.tenantId,slug,{requireTenantGrants:true});
+ return access.hasAccess&&!access.viaPlatformRole&&['user','manager'].includes(access.accessLevel)&&(!manager||access.accessLevel==='manager'||['owner','admin'].includes(m.rows[0].role));
+}
+async function walkDispatch(tx:Tx,s:Scope,dispatchId?:string){
+ const rows=await tx.execute<{id:string;version:number;workerId:string;workerName:string;title:string;endsAt:string}>(sql`
+ SELECT d.id,d.version,u.id AS "workerId",u.name AS "workerName",d.title,d.data->>'endsAt' AS "endsAt" FROM module_workflow_items d
+ JOIN module_workflow_items m ON m.id::text=d.data->>'milestoneId' AND m.tenant_id=d.tenant_id AND m.module_slug=d.module_slug AND m.item_type='industry_v1:crew_milestone' AND m.deleted_at IS NULL AND m.status IN ('scheduled','in_progress') AND m.data->>'projectId'=${s.projectId}
+ JOIN users u ON u.id::text=d.data->>'assigneeId' AND u.status='active' AND u.deleted_at IS NULL
+ WHERE d.tenant_id=${s.tenantId} AND d.module_slug=${slug} AND d.item_type='construction_crew_dispatch_v1' AND d.status='acknowledged' AND d.deleted_at IS NULL AND d.data->>'projectId'=${s.projectId} AND d.data->>'endsAt'>=${new Date().toISOString()} ${dispatchId?sql`AND d.id=${dispatchId}`:sql``} ORDER BY u.name,d.id LIMIT 51`);
+ if(rows.rows.length>50)throw blocked('This job exceeds its current crew assignment review limit.');
+ return rows.rows.filter(r=>Number.isFinite(Date.parse(r.endsAt))&&(!!dispatchId||r.workerId!==s.actorId));
+}
+async function walkContext(tx:Tx,s:WalkActor){
+ if(!await walkMember(tx,s,s.actorId,s.manager))throw missing();
+ const h=await head(tx,s),plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;
+ if(!plan||!planCurrent(plan,h))throw blocked('The exact scheduled preparation plan is not current.');
+ const all=await history(tx,s,walkType),events=all.map(record).filter(r=>r.facts.planId===plan.id);
+ const ordered:typeof events=[];let last:string|null=null;
+ while(true){const next=events.filter(r=>r.facts.previousId===last);if(!next.length)break;if(next.length!==1||ordered.includes(next[0]))throw blocked('The field walk history could not be verified.');ordered.push(next[0]);last=next[0].id;}
+ if(ordered.length!==events.length||new Set(ordered.map(r=>r.requestId)).size!==ordered.length)throw blocked('The field walk history could not be verified.');
+ let assigned:typeof events[number]|undefined;
+ for(const [index,r] of ordered.entries()){
+  const f=r.facts,p=ordered[index-1]?.facts;
+  if(f.planSha256!==plan.sha256||!['assign','submit','review','withdraw'].includes(f.action))throw blocked('The field walk history could not be verified.');
+  if(f.action==='assign'){if(f.recordedBy===f.workerId||p&&p.action!=='withdraw')throw blocked('The field walk history could not be verified.');assigned=r;continue;}
+  if(!assigned||f.workerId!==assigned.facts.workerId||f.dispatchId!==assigned.facts.dispatchId||f.dispatchVersion!==assigned.facts.dispatchVersion||f.workerName!==assigned.facts.workerName)throw blocked('The field walk history could not be verified.');
+  const allowed=f.action==='submit'?f.recordedBy===f.workerId&&(p?.action==='assign'||p?.action==='review'&&p.decision==='return')&&Array.isArray(f.lines)&&f.lines.length===plan.facts.template.requirements.length&&f.lines.every((x:unknown,i:number)=>{const l=walkLine.safeParse(x);return l.success&&l.data.index===i;}):f.action==='review'?f.recordedBy!==f.workerId&&p?.action==='submit'&&['reviewed','return'].includes(f.decision):f.recordedBy!==f.workerId&&p?.action!=='withdraw'&&!(p?.action==='review'&&p.decision==='reviewed');
+  if(!allowed)throw blocked('The field walk history could not be verified.');
+ }
+ const tail=ordered.at(-1)??null,assignment=[...ordered].reverse().find(r=>r.facts.action==='assign')??null;
+ const dispatch=assignment?(await walkDispatch(tx,s,String(assignment.facts.dispatchId))).find(r=>r.id===assignment.facts.dispatchId&&r.version===assignment.facts.dispatchVersion&&r.workerId===assignment.facts.workerId):undefined;
+ const currentWorker=!!dispatch&&await walkMember(tx,s,dispatch.workerId);
+ const own=currentWorker&&assignment?.facts.workerId===s.actorId;
+ if(!s.manager&&!own)throw missing();
+ const reviewed=tail?.facts.action==='review'&&tail.facts.decision==='reviewed',closed=reviewed||tail?.facts.action==='withdraw';
+ const prepared=(await history(tx,s,prepType)).map(record).some(r=>r.facts.planId===plan.id);
+ const canAssign=s.manager&&!prepared&&!reviewed&&(!tail||tail.facts.action==='withdraw');
+ const canSubmit=own&&!prepared&&!!tail&&(tail.facts.action==='assign'||tail.facts.action==='review'&&tail.facts.decision==='return');
+ const canReview=s.manager&&currentWorker&&!prepared&&tail?.facts.action==='submit'&&assignment?.facts.workerId!==s.actorId;
+ const canWithdraw=s.manager&&!!assignment&&!closed&&tail?.facts.action!=='withdraw'&&assignment.facts.workerId!==s.actorId;
+ const requirements=plan.facts.template.requirements as Requirement[];
+ const candidates=s.manager&&canAssign?await walkDispatch(tx,s):[];
+ const eligible=[];for(const c of candidates)if(await walkMember(tx,s,c.workerId))eligible.push(c);
+ return {h,plan,ordered,tail,assignment,currentWorker,canAssign,canSubmit,canReview,canWithdraw,requirements,eligible};
+}
+function walkView(s:WalkActor,b:Awaited<ReturnType<typeof walkContext>>){
+ return {projectId:s.projectId,inspectionId:s.inspectionId,title:b.h.title,scheduledDate:b.h.scheduledDate,planId:b.plan.id,planSha256:b.plan.sha256,requirements:b.requirements.map(r=>({label:r.label,category:r.category})),current:b.currentWorker,canAssign:b.canAssign,canSubmit:b.canSubmit,canReview:b.canReview,canWithdraw:b.canWithdraw,eligible:b.eligible,
+ events:b.ordered.filter(r=>s.manager||r.facts.workerId===s.actorId).map(r=>({id:r.id,requestId:r.facts.recordedBy===s.actorId?r.requestId:null,action:r.facts.action,workerName:r.facts.workerName,dispatchId:r.facts.dispatchId,dispatchVersion:r.facts.dispatchVersion,previousId:r.facts.previousId,reason:r.facts.reason,lines:r.facts.lines,decision:r.facts.decision,note:r.facts.note,recordedAt:r.recordedAt}))};
+}
+export async function readAssignedFieldWalk(s:WalkActor){return db.transaction(async tx=>{await lock(tx,s);return walkView(s,await walkContext(tx,s));});}
+export async function saveAssignedFieldWalk(s:WalkActor,c:WalkCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const b=await walkContext(tx,s),prior=retry(await history(tx,s,walkType),s,c);if(prior)return walkView(s,b);
+ if(c.planId!==b.plan.id||c.planSha256!==b.plan.sha256||c.previousId!==(b.tail?.id??null)||b.ordered.length>=24)throw blocked('The exact preparation or field walk changed. Reload before continuing.');
+ if(c.action==='assign'&&!b.canAssign||c.action==='submit'&&!b.canSubmit||c.action==='review'&&!b.canReview||c.action==='withdraw'&&!b.canWithdraw)throw blocked('That field walk action is no longer available.');
+ const selected=c.action==='assign'?b.eligible.find(r=>r.id===c.dispatchId&&r.version===c.dispatchVersion):null;
+ if(c.action==='assign'&&!selected)throw blocked('Choose an exact current acknowledged same-job crew visit.');
+ if(c.action==='submit'&&(c.lines.length!==b.requirements.length||c.lines.some((r,i)=>r.index!==i)))throw blocked('Record one actual observation or not-checked note for every exact requirement.');
+ const worker=selected?{workerId:selected.workerId,workerName:selected.workerName,dispatchId:selected.id,dispatchVersion:selected.version}:{workerId:b.assignment!.facts.workerId,workerName:b.assignment!.facts.workerName,dispatchId:b.assignment!.facts.dispatchId,dispatchVersion:b.assignment!.facts.dispatchVersion};
+ await write(tx,s,walkType,'Assigned internal field readiness walk',c,{projectId:s.projectId,inspectionId:s.inspectionId,planId:b.plan.id,planSha256:b.plan.sha256,recordedBy:s.actorId,...worker,previousId:c.previousId,action:c.action,...(c.action==='assign'?{reason:c.reason}:c.action==='submit'?{lines:c.lines}:c.action==='review'?{decision:c.decision,note:c.note}:{note:c.note})});
+ return walkView(s,await walkContext(tx,s));
+});}
+export async function listMyAssignedFieldWalks(s:{tenantId:string;actorId:string}){const root={...s,projectId:'',inspectionId:'',manager:false};return db.transaction(async tx=>{
+ await lock(tx,root);if(!await walkMember(tx,root,s.actorId))throw missing();
+ const rows=await tx.execute<{projectId:string;inspectionId:string}>(sql`SELECT DISTINCT data->>'projectId' AS "projectId",data->>'inspectionId' AS "inspectionId" FROM module_workflow_items WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND item_type=${walkType} AND deleted_at IS NULL AND data->>'facts' IS NOT NULL AND (data->>'facts')::jsonb->>'workerId'=${s.actorId} ORDER BY "projectId","inspectionId" LIMIT 51`);
+ const work=[];for(const row of rows.rows.slice(0,50))try{work.push(walkView({...root,...row},await walkContext(tx,{...root,...row})));}catch(e){if(!(e instanceof PreinspectionError))throw e;}
+ return {work,truncated:rows.rows.length>50};
 });}
