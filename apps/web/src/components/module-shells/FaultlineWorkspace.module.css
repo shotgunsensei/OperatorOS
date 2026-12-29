@@ -14,3 +14,24 @@
 .workspace :global(.fl-route-toolbar button) { min-height: 44px; }
 @media(max-width:650px) { .introduction { grid-template-columns: 1fr; gap: 16px; } .introduction a { grid-column: 1; justify-self: stretch; } .workspace :global(.fl-route-card) { padding: 21px; } }
 @media(prefers-reduced-motion:reduce) { .workspace :global(.fl-route-card) { transition: none; } }
+
+.investigationHero { display:grid;gap:14px;padding:clamp(14px,3vw,24px);border:1px solid #7b66a2;border-radius:13px;background:linear-gradient(100deg,#0a0716f7,#171128e8 60%,#15102dc9),url(/app-brand/faultlinelab-hero.webp) center/cover #100d1e;min-width:0;overflow-wrap:anywhere;color:#f2efff; }
+.investigationHero h2 { margin:4px 0 0;font-size:clamp(22px,4vw,36px);line-height:1.2;letter-spacing:-.035em; }
+.investigationHero p { margin:0;color:#ddd6f5;line-height:1.5;font-size:14px; }
+.missionIdentity { display:flex;gap:12px;align-items:center;min-width:0; }
+.missionIdentity img { flex-shrink:0; }
+.missionStats { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,103px),1fr));gap:8px;min-width:0; }
+.missionStats > div { display:grid;gap:4px;min-width:0;padding:10px;border:1px solid #51416d;border-top:3px solid #a78bfa;border-radius:8px;background:#151225ea;overflow-wrap:anywhere; }
+.missionStats small { color:#d2c7ed;text-transform:capitalize; }
+.missionStats strong { font-size:clamp(18px,3vw,26px);color:#67e8f9;font-variant-numeric:tabular-nums; }
+.missionNav,.assignmentMeta { display:flex;flex-wrap:wrap;gap:7px;min-width:0; }
+.missionNav a { display:inline-flex;align-items:center;min-height:44px;border:1px solid #7966a1;border-radius:7px;padding:7px 10px;background:#241c3b;color:#e6dbff;text-decoration:none;font-weight:700;white-space:normal; }
+.assignmentMeta span { display:inline-flex;border:1px solid #7966a1;border-radius:5px;padding:4px 8px;font-size:12px;color:#dcd1f6;text-transform:capitalize; }
+.workspace :global(.fl-card) { overflow-wrap:anywhere; }
+.workspace :global(.fl-card-grid) { grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); }
+.workspace :global(.fl-card button),.workspace :global(.fl-inline-form button),.workspace :global(.fl-form input:not([type=checkbox])),.workspace :global(.fl-form select) { min-height:44px;max-width:100%; }
+.workspace :global(.fl-inline-form input) { min-width:min(100%,220px); }
+.workspace :global(.fl-score[data-passed=false]) { border-color:#fb923c; }
+.workspace :global(.fl-score[data-passed=false] h2) { color:#fdba74; }
+.workspace :global([id^=faultline-current-]) { scroll-margin-top:16px; }
+@media(max-width:620px){.missionNav a{flex:1 1 130px;justify-content:center}.workspace :global(.fl-side){grid-template-columns:minmax(0,1fr)}.workspace :global(.fl-catalog-tools){grid-template-columns:minmax(0,1fr)}}
