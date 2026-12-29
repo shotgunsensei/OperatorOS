@@ -1,5 +1,6 @@
 'use client';
 
+import {ConstructionCrewVisitObservation} from './ConstructionCrewVisitObservation';
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionCrewNativeCompletion} from './ConstructionCrewNativeCompletion';
 import {ConstructionCrewScheduleMove} from './ConstructionCrewScheduleMove';
@@ -256,6 +257,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
         {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
+        {m&&(canManage||r.canReportBlocker)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working}/>}
         {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
             tenantId={tenantId} path={base+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'}

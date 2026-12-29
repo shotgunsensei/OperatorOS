@@ -1099,3 +1099,46 @@ export async function listPersonalCrewWork(s:Omit<Scope,'projectId'|'manager'>){
   return {assignments:result.map(row=>({...row,...labels.get(row.id)})),truncated:rows.rows.length>200};
  });
 }
+
+// Field arrival and departure attestations are not payroll, GPS verification,
+// billing, or milestone completion. The original schedule is unchanged.
+const visitObservationType='construction_crew_visit_observation_v1';
+const observationId=z.string().uuid();
+export const crewVisitObservationCommand=z.object({requestId:observationId,expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive(),previousId:observationId.nullable(),action:z.enum(['arrive','depart','review']),note:z.string().trim().min(3).max(550),confirmed:z.literal(true)}).strict();
+type ObservationCommand=z.infer<typeof crewVisitObservationCommand>;
+const observationPayload=z.object({projectId:observationId,appointmentId:observationId,milestoneId:observationId,workerId:observationId,actorId:observationId,command:crewVisitObservationCommand,recordedAt:z.string().refine(actualInstant)}).strict();
+type ObservationPayload=z.infer<typeof observationPayload>;
+async function currentObservationParticipant(tx:Tx,s:Scope){
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ await eligibleParticipant(tx,s,s.actorId,s.manager);
+}
+async function visitObservationContext(tx:Tx,s:Scope,id:string){
+ await currentObservationParticipant(tx,s);await checkProject(tx,s);
+ const row=await getAppointment(tx,s,id),m=await nativeMilestone(tx,s,String(row.data.milestoneId));
+ if(!m)throw missing();
+ const own=row.data.assigneeId===s.actorId,workerId=String(row.data.assigneeId),workerActive=['acknowledged','field_blocked'].includes(row.status);
+ if(!s.manager&&(!own||!workerActive))throw missing();
+ const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,visitObservationType),sql`${items.data}->>'appointmentId'=${id}`)).limit(4);
+ if(rows.length>3)throw blocked('The visit observation history could not be verified.');
+ const entries=rows.map(r=>{const p=observationPayload.safeParse(JSON.parse(String(r.data.payload)));
+  if(!p.success||proofDigest(p.data)!==r.data.sha256||p.data.actorId!==r.createdByUserId||p.data.projectId!==s.projectId||p.data.appointmentId!==id||p.data.milestoneId!==m.id||p.data.workerId!==workerId||r.status!==p.data.command.action||r.version!==1)throw blocked('The visit observation history could not be verified.');
+  return {id:r.id,p:p.data};});
+ const stages=['arrive','depart','review'] as const;entries.sort((a,b)=>stages.indexOf(a.p.command.action)-stages.indexOf(b.p.command.action));
+ if(new Set(entries.map(e=>e.p.command.requestId)).size!==entries.length||entries.some((e,i)=>e.p.command.action!==stages[i]||e.p.command.previousId!==(i?entries[i-1].id:null)||e.p.command.expectedAppointmentVersion>row.version||e.p.command.expectedMilestoneVersion>m.version||e.p.command.expectedAppointmentVersion<(i?entries[i-1].p.command.expectedAppointmentVersion:1)||e.p.command.expectedMilestoneVersion<(i?entries[i-1].p.command.expectedMilestoneVersion:1)||e.p.recordedAt<(i?entries[i-1].p.recordedAt:'')||(i<2?e.p.actorId!==workerId:e.p.actorId===workerId)))throw blocked('The visit observation history could not be verified.');
+ const now=Date.now(),starts=actualInstant(row.data.startsAt)?Date.parse(row.data.startsAt):NaN,ends=actualInstant(row.data.endsAt)?Date.parse(row.data.endsAt):NaN;
+ const canArrive=own&&row.status==='acknowledged'&&['scheduled','in_progress'].includes(m.status)&&entries.length===0&&Number.isFinite(starts)&&Number.isFinite(ends)&&ends>starts&&now>=starts-60*60_000&&now<=ends;
+ const canDepart=own&&workerActive&&entries.length===1&&now>=Date.parse(entries[0].p.recordedAt)&&now<=Date.parse(entries[0].p.recordedAt)+24*60*60_000;
+ const canReview=s.manager&&!own&&entries.length===2;
+ return {row,m,workerId,entries,canArrive,canDepart,canReview};
+}
+function observationView(b:Awaited<ReturnType<typeof visitObservationContext>>,s:Scope){return {appointmentId:b.row.id,projectId:s.projectId,milestoneId:b.m.id,appointmentVersion:b.row.version,milestoneVersion:b.m.version,canArrive:b.canArrive,canDepart:b.canDepart,canReview:b.canReview,entries:b.entries.map(({id,p})=>({id,action:p.command.action,requestId:p.actorId===s.actorId?p.command.requestId:null,note:p.command.note,recordedAt:p.recordedAt,previousId:p.command.previousId,appointmentVersion:p.command.expectedAppointmentVersion,milestoneVersion:p.command.expectedMilestoneVersion,recordedByMe:p.actorId===s.actorId}))};}
+export async function readCrewVisitObservation(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return observationView(await visitObservationContext(tx,s,id),s);});}
+export async function writeCrewVisitObservation(s:Scope,id:string,c:ObservationCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const b=await visitObservationContext(tx,s,id),prior=b.entries.find(e=>e.p.command.requestId===c.requestId);
+ if(prior){if(prior.p.actorId!==s.actorId||proofDigest(prior.p.command)!==proofDigest(c))throw blocked('This visit observation request changed.');return observationView(b,s);}
+ if(b.row.version!==c.expectedAppointmentVersion||b.m.version!==c.expectedMilestoneVersion||c.previousId!==(b.entries.at(-1)?.id??null)||!(c.action==='arrive'?b.canArrive:c.action==='depart'?b.canDepart:b.canReview))throw blocked('The exact assignment or visit observation stage changed. Reload before continuing.');
+ const p:ObservationPayload={projectId:s.projectId,appointmentId:id,milestoneId:b.m.id,workerId:b.workerId,actorId:s.actorId,command:c,recordedAt:new Date().toISOString()};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:visitObservationType,title:'Actual field visit observation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,payload:JSON.stringify(p),sha256:proofDigest(p)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:visitObservationType,entityId:saved.id,action:'permit_crew_visit_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});
+ return observationView(await visitObservationContext(tx,s,id),s);
+});}
