@@ -691,6 +691,19 @@ async function defectReports(tx:Tx,s:Scope,grantRow:Row,g:DefectGrant,manager=fa
  if(new Set(result.map(x=>x.commandId)).size!==result.length)throw releaseChanged();
  return result.sort((a,b)=>a.submittedAt.localeCompare(b.submittedAt)||a.id.localeCompare(b.id));
 }
+// Existing exact referred report creates one native reported callback, no dispatch or coverage.
+async function createReferredHomeownerCallback(tx:Tx,s:Scope,i:z.infer<typeof defectCallback>,report:Awaited<ReturnType<typeof defectReports>>[number],at:number){
+ if(report.review?.id!==i.reviewId||report.review.disposition!=='refer_for_callback'||report.handoff||report.reportDigest!==i.reportDigest)throw releaseChanged();
+ const common={grantId:i.grantId,recipientId:i.recipientId,projectId:s.projectId,reportId:i.reportId,reportDigest:i.reportDigest,commandId:i.commandId,recordedAt:new Date(at).toISOString()};
+ const contract=constructionContract.warranty,data=contract.parse({projectId:s.projectId,reported:report.submittedAt.slice(0,10),due:i.due,contact:i.contact,note:i.note,resolution:''});
+ try{contract.validateState({status:contract.initial,data});}catch{throw releaseChanged();}
+ const [native]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:warranty',title:i.title,status:contract.initial,createdByUserId:s.actorId,data}).returning();
+ const commandSalt=randomBytes(32).toString('hex'),commandDigest=hash([commandSalt,i]);
+ await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectHandoffType,title:'Private homeowner defect callback handoff',status:'recorded',createdByUserId:s.actorId,
+  data:{...common,reviewId:i.reviewId,callbackId:native.id,callbackFingerprint:nativeFingerprint(native),commandSalt,commandDigest}});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:native.itemType,entityId:native.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:native.status}});
+ return {state:'callback_recorded',callbackId:native.id};
+}
 export function registerConstructionHomeownerDefects(app:FastifyInstance,manager:(r:unknown)=>boolean){
  const enabled=process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED==='1'&&uuid.safeParse(pilot).success;
  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
@@ -744,16 +757,19 @@ export function registerConstructionHomeownerDefects(app:FastifyInstance,manager
     await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectReviewType,title:'Private homeowner defect triage',status:'recorded',createdByUserId:s.actorId,
      data:{...common,disposition:i.disposition}});return {state:i.disposition};
    }
-   if(report.review?.id!==i.reviewId||report.review.disposition!=='refer_for_callback')throw releaseChanged();
-   const contract=constructionContract.warranty,data=contract.parse({projectId:s.projectId,reported:report.submittedAt.slice(0,10),due:i.due,contact:i.contact,note:i.note,resolution:''});
-   try{contract.validateState({status:contract.initial,data});}catch{throw releaseChanged();}
-   const [native]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:warranty',title:i.title,status:contract.initial,createdByUserId:s.actorId,data}).returning();
-   const commandSalt=randomBytes(32).toString('hex'),commandDigest=hash([commandSalt,i]);
-   await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectHandoffType,title:'Private homeowner defect callback handoff',status:'recorded',createdByUserId:s.actorId,
-    data:{...common,reviewId:i.reviewId,callbackId:native.id,callbackFingerprint:nativeFingerprint(native),commandSalt,commandDigest}});
-   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:native.itemType,entityId:native.id,
-    action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:native.status}});
-   return {state:'callback_recorded',callbackId:native.id};
+   return createReferredHomeownerCallback(tx,s,i,report,at);
+  });}catch(e){return fail(reply,e);}
+ });
+ // Same released job/recipient only. Do not list other grants or widen the exact pilot.
+ const callbackGroup=z.object({grantId:uuid,recipientId:uuid,items:z.array(defectCallback).min(2).max(12),confirmedInternalCallbacks:z.literal(true)}).strict();
+ app.post(defectManagerPath+'/callback-group',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+  try{const s=scopeFor(r),input=callbackGroup.parse(r.body);empty.parse(r.query);return await db.transaction(async tx=>{
+   await lock(tx,s);await exactManager(tx,s);const {row,g,at}=await activeDefect(tx,s,input.grantId,input.recipientId),reports=await defectReports(tx,s,row,g,true);
+   if(new Set(input.items.map(x=>x.reportId)).size!==input.items.length||new Set(input.items.map(x=>x.commandId)).size!==input.items.length||input.items.some(x=>x.grantId!==input.grantId||x.recipientId!==input.recipientId))throw releaseChanged();
+   const selected=input.items.map(x=>({input:x,report:reports.find(y=>y.id===x.reportId)}));
+   if(selected.some(x=>!x.report||x.report.status!=='refer_for_callback'||x.report.review?.id!==x.input.reviewId||x.report.reportDigest!==x.input.reportDigest||x.report.handoff))throw releaseChanged();
+   const created=[];for(const x of selected){const c=await createReferredHomeownerCallback(tx,s,x.input,x.report!,at);created.push({reportId:x.input.reportId,callbackId:c.callbackId});}
+   return {state:'callback_group_recorded',created};
   });}catch(e){return fail(reply,e);}
  });
  for(const method of ['GET','POST'] as const)app.route({method,url:defectOwnerPath,onRequest:noStore,preHandler:[authenticate],...(method==='POST'?{bodyLimit:2048}:{}),handler:async(r,reply)=>{
