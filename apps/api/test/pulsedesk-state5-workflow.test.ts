@@ -9,7 +9,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
-  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,
+  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,pulsedeskTimeEntries,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -500,4 +500,21 @@ test('PulseDesk facility task assigned worker starts and resolves then independe
  const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.version,ticket.version);assert.equal(unchanged.status,ticket.status);
  const rows=await db.select().from(pulsedeskFacilityRequests).where(eq(pulsedeskFacilityRequests.id,request.id));assert.equal(rows.length,1);assert.equal(rows[0].version,request.version+7);
  const receipts=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,request.id),eq(activityFeed.action,'exact_facility_work')));assert.equal(receipts.length,7);
+});
+
+test('PulseDesk actual work minutes exact owner recovery rejects changed or foreign replay without duplicate time',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900006,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic actual work time',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/time-entries',key='pulsedesk:time:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
+ const input={minutes:15,workType:'remote',description:'Reviewed operational configuration.',expectedVersion:ticket.version,phiAcknowledged:true};
+ check(await inject('GET',read,member),404);
+ check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);
+ const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().timeEntry.id,attempts[1].json().timeEntry.id);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.timeEntry.minutes,15);assert.equal(exact.timeEntry.userId,member.id);assert.equal(exact.timeEntry.idempotencyKey,key);
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input,head),409);check(await inject('POST',path,member,{...input,minutes:20},head),409);
+ const entries=await db.select().from(pulsedeskTimeEntries).where(eq(pulsedeskTimeEntries.ticketId,ticket.id));assert.equal(entries.length,1);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,ticket.id));assert.equal(events.length,1);assert.equal(events[0].visibility,'internal');
 });

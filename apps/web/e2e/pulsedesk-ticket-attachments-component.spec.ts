@@ -15,8 +15,9 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
     bundle: true, write: false, outdir: resolve(web, 'test-results/fixture'),
     jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'pulsedesk-ticket-fixture', setup(plugin) {
-      plugin.onResolve({ filter: /^@\/lib\/auth$|^next\/(navigation|link)$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      plugin.onResolve({ filter: /^@\/lib\/auth$|^@\/components\/AuthProvider$|^next\/(navigation|link)$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
+        if (args.path === '@/components/AuthProvider') return { contents: 'export const useAuth=()=>({user:{id:"fixture-agent"},captureIdentity:()=>()=>true})' };
         if (args.path === 'next/navigation') return { contents: 'export function usePathname(){return "/pulsedesk/tickets"}' };
         if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function Action(){return null}' };
