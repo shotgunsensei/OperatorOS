@@ -348,6 +348,21 @@ test('signed field punch list preserves before and after references with indepen
     const returnedBatchItem=expectStatus(await call(staff,'GET',otherPunch),200).records.find((r:any)=>r.id===batchB.id);
     assert.equal(returnedBatchItem.canSubmit,true);
     expectStatus(await call(staff,'PATCH',otherPunch+'/'+batchB.id,{action:'submit',expectedVersion:returnedBatchItem.version,afterEvidenceId:proofB.id}),409);
+    const captureGroupA=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Actual fresh group east repair',beforeEvidenceId:batchBeforeA.id}),201).record;
+    const newCapture=(version:number,reference:string)=>({requestId:randomUUID(),expectedVersion:version,observed:'2026-12-09',category:'report_reference',title:'Actual after-work observation',reference,observation:'Actual repaired fitting verified in the field.'});
+    const captureGroup={requestId:randomUUID(),confirmedActualReferences:true,items:[{id:captureGroupA.id,projectId:project.id,capture:newCapture(captureGroupA.version,'GROUP-AFTER-EAST')},{id:batchB.id,projectId:neighboring.id,capture:newCapture(returnedBatchItem.version,'GROUP-AFTER-WEST')}]},captureGroupPath=desk+'/capture-group';
+    expectStatus(await call(unassigned,'POST',captureGroupPath,captureGroup),404);
+    const countEvidence=async()=> (await db.select({id:moduleWorkflowItems.id}).from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'industry_v1:inspection_evidence')))).length;
+    const evidenceCount=await countEvidence();
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,expectedVersion:returnedBatchItem.version+1}}]}),409);
+    assert.equal(await countEvidence(),evidenceCount);assert.equal(expectStatus(await call(staff,'GET',punch),200).records.find((r:any)=>r.id===captureGroupA.id).status,'open');
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,reference:'GROUP-AFTER-EAST'}}]}),409);
+    const capturedGroup=expectStatus(await call(staff,'POST',captureGroupPath,captureGroup),201).receipt;
+    assert.deepEqual(capturedGroup.items.map((r:any)=>[r.punchId,r.reference,r.status]),[[captureGroupA.id,'GROUP-AFTER-EAST','ready'],[batchB.id,'GROUP-AFTER-WEST','ready']]);
+    assert.equal(await countEvidence(),evidenceCount+2);assert.deepEqual(expectStatus(await call(staff,'POST',captureGroupPath,captureGroup),200).receipt,capturedGroup);
+    assert.deepEqual(expectStatus(await call(staff,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),200).receipt,capturedGroup);expectStatus(await call(unassigned,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),404);expectStatus(await call(other,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),404);
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,reference:'CHANGED-AFTER'}}]}),409);assert.equal(await countEvidence(),evidenceCount+2);
+    for(const [i,source] of capturedGroup.items.entries()){const path=(i===0?punch:otherPunch)+'/'+source.punchId;expectStatus(await call(staff,'PATCH',path,{action:'accept',expectedVersion:source.version,acceptance:'Self review forbidden.'}),403);expectStatus(await call(owner,'PATCH',path,{action:'accept',expectedVersion:source.version,acceptance:'Separate manager verified actual reference.'}),200);}
     const blockerItem=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Blocked hardware repair'}),201).record;
     const blockerPath=punch+'/'+blockerItem.id;
     const blockedInput={action:'report_blocker',expectedVersion:blockerItem.version,reason:'Replacement fitting is not available.'};
