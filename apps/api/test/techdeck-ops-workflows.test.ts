@@ -362,8 +362,21 @@ test('native TechDeck assigned technician attaches an exact approved runbook wit
   const result=await db.execute(sql`SELECT c.body,e.evidence_type FROM techdeck_ticket_comments c JOIN techdeck_evidence e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id
     WHERE c.tenant_id=${tenant} AND c.id=${resolved.commentId} AND e.id=${resolved.resultEvidenceId}`);
   assert.equal(result.rows[0].evidence_type,'test_result');assert.match(String(result.rows[0].body),/Technician confirmed expected synthetic service response/);
+  const recurrencePath='/tickets/'+t.id+'/recurrence/'+randomUUID(), recurrence={expectedVersion:ticket.version,resolvedAt:ticket.resolvedAt,
+   observedIssue:'Synthetic observed service failure returned.',nextAction:'Inspect current service event log.',reviewed:true};
+  check(await call('PUT',recurrencePath,viewer,recurrence),403);check(await call('PUT',recurrencePath,ownerB,recurrence),404);check(await call('PUT',recurrencePath,ownerA,recurrence),409);
+  check(await call('PUT',recurrencePath,member,{...recurrence,expectedVersion:t.version}),409);
+  const resumed=check(await call('PUT',recurrencePath,member,recurrence),201);
+  assert.equal(resumed.previousResolvedAt,ticket.resolvedAt);assert.equal(resumed.version,ticket.version+1);
+  const currentTicket=check(await call('GET','/tickets/'+t.id,member),200);
+  assert.equal(currentTicket.status,'in_progress');assert.equal(currentTicket.resolvedAt,null);assert.equal(currentTicket.respondedAt,ticket.respondedAt);assert.equal(currentTicket.resolutionDeadline,ticket.resolutionDeadline);
+  assert.deepEqual(check(await call('PUT',recurrencePath,member,recurrence),200),resumed);
+  check(await call('PUT',recurrencePath,member,{...recurrence,nextAction:'Different next diagnostic action'}),409);
+  check(await call('PUT','/tickets/'+t.id+'/recurrence/'+randomUUID(),member,recurrence),409);
+  const history=await db.execute(sql`SELECT id,body FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${t.id} AND id IN (${resumed.commentId},${resolved.commentId})`);
+  assert.equal(history.rows.length,2);assert.ok(history.rows.some(r=>r.id===resumed.commentId&&String(r.body).includes(recurrence.nextAction)));
  }finally{
-  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1') AND data->>'ticketId'=${t.id}`);
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1','private_techdeck_ticket_recurrence_v1') AND data->>'ticketId'=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_evidence WHERE tenant_id=${tenant} AND ticket_id=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_documents WHERE tenant_id=${tenant} AND id=${draft.id}`);
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${t.id}`);
