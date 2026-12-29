@@ -423,11 +423,79 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    async duplicateOptions(actor:PropertyActor,id:string,reviewerAllowed:boolean){
+      if(!reviewerAllowed)throw absent();
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,id);
+        if(!await canReview(client,actor,row)||!await clarificationReviewer(client,actor,row)||row.status!=='under_review'||
+          !row.reporter_id||!row.unit_id||!await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw absent();
+        await member(client,actor.tenantId,row.reporter_id);
+        const notes=await caseFollowups(client,actor.tenantId,id);
+        if(notes.length>50||!currentClosureRequests(actor,row,notes).some(request=>request.reason==='duplicate'))throw absent();
+        const others=(await client.query<Row>(`SELECT case_id,unit_id,reporter_id,reviewer_id,status,version,description,public_note,internal_note
+          FROM hoa_private_cases c WHERE c.tenant_id=$1 AND c.unit_id=$2 AND c.reporter_id=$3 AND c.reviewer_id=$4
+           AND c.case_id<>$5 AND c.status='under_review'
+           AND NOT EXISTS(SELECT 1 FROM module_workflow_items link WHERE link.tenant_id=c.tenant_id AND link.module_slug=$6
+            AND link.item_type='private_hoa_case_duplicate_link_v1' AND link.status='recorded' AND link.deleted_at IS NULL AND link.data->>'sourceId'=c.case_id::text)
+          ORDER BY c.case_id LIMIT 21`,[actor.tenantId,row.unit_id,row.reporter_id,actor.userId,id,propertyModuleSlug])).rows;
+        const candidates=[];
+        for(const candidate of others.slice(0,20))if(await canReview(client,actor,candidate))candidates.push({id:candidate.case_id,version:candidate.version,description:candidate.description});
+        const saved=(await client.query<{data:any}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2
+          AND item_type='private_hoa_case_duplicate_link_v1' AND status='recorded' AND deleted_at IS NULL
+          AND data->>'sourceId'=$3 ORDER BY created_at DESC,id LIMIT 1`,[actor.tenantId,propertyModuleSlug,id])).rows[0]?.data;
+        const current=saved&&saved.actorId===actor.userId&&saved.sourceVersion===row.version&&candidates.some(target=>target.id===saved.targetId&&target.version===saved.targetVersion)?saved:null;
+        return {caseId:id,caseVersion:row.version,options:candidates,more:others.length>20,current:current?{targetId:current.targetId,targetVersion:current.targetVersion,sourceVersion:current.sourceVersion}:null};
+      });
+    },
+    async linkDuplicate(actor:PropertyActor,id:string,expectedVersion:number,targetId:string,targetVersion:number,requestId:string){
+      if(id===targetId)throw conflict();
+      return transaction(actor,async client=>{
+        // Both exact assigned records are locked in stable order; no other
+        // reporter or unit becomes visible and no case state is changed.
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['hoa-case-duplicate-request/'+actor.tenantId+'/'+requestId]);
+        const pins=new Map<string,Row>();
+        for(const key of [id,targetId].sort())pins.set(key,await find(client,actor.tenantId,key,true));
+        const row=pins.get(id)!,target=pins.get(targetId)!;
+        if(!await canReview(client,actor,row)||!await canReview(client,actor,target)||!await clarificationReviewer(client,actor,row)||
+          row.reporter_id===null||row.reporter_id!==target.reporter_id||!row.unit_id||row.unit_id!==target.unit_id||
+          !await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw absent();
+        if(row.status!=='under_review'||target.status!=='under_review'||target.version!==targetVersion)throw conflict();
+        await member(client,actor.tenantId,row.reporter_id);
+        const notes=await caseFollowups(client,actor.tenantId,id);
+        if(notes.length>50||!currentClosureRequests(actor,row,notes).some(request=>request.reason==='duplicate'))throw conflict();
+        const digest=createHash('sha256').update(JSON.stringify(['hoa-case-duplicate-link-v1',actor.tenantId,actor.userId,id,expectedVersion,targetId,targetVersion,requestId])).digest('hex');
+        const previous=(await client.query<{data:any;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2
+          AND item_type='private_hoa_case_duplicate_link_v1' AND status='recorded' AND deleted_at IS NULL AND data->>'requestId'=$3 LIMIT 2`,
+          [actor.tenantId,propertyModuleSlug,requestId])).rows;
+        if(previous.length){
+          if(previous.length!==1||previous[0].created_by_user_id!==actor.userId||previous[0].data.digest!==digest||row.version!==expectedVersion+1)throw conflict();
+          return {caseId:id,sourceVersion:row.version,targetId,targetVersion,requestId};
+        }
+        if(row.version!==expectedVersion)throw conflict();
+        const outgoing=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_link_v1'
+          AND status='recorded' AND deleted_at IS NULL AND data->>'sourceId'=$3 LIMIT 1`,[actor.tenantId,propertyModuleSlug,targetId]);
+        // Canonical target cannot be itself a duplicate trail; no hidden cycles.
+        const incoming=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_link_v1'
+          AND status='recorded' AND deleted_at IS NULL AND data->>'targetId'=$3 LIMIT 1`,[actor.tenantId,propertyModuleSlug,id]);
+        if(outgoing.rowCount||incoming.rowCount)throw conflict();
+        const saved=(await client.query<Row>(`UPDATE hoa_private_cases SET version=version+1,updated_at=now() WHERE tenant_id=$1 AND case_id=$2 AND version=$3 RETURNING *`,
+          [actor.tenantId,id,expectedVersion])).rows[0];
+        if(!saved)throw conflict();
+        const data={sourceId:id,sourceVersion:saved.version,targetId,targetVersion,requestId,actorId:actor.userId,digest};
+        await client.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,'private_hoa_case_duplicate_link_v1','Private reviewed duplicate relation','recorded',$4::jsonb)`,
+          [actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify(data)]);
+        await log(client,actor,'review_updated',row.unit_id,saved);
+        return {caseId:id,sourceVersion:saved.version,targetId,targetVersion,requestId};
+      });
+    },
+
     async decideClosureRequest(actor:PropertyActor,id:string,expectedVersion:number,digest:string,requestId:string,decision:'close'|'continue',reason:string){
       return transaction(actor,async client=>{
         const row=await find(client,actor.tenantId,id,true);
         if(!(await canReview(client,actor,row)))throw absent();
         if(row.status!=='under_review'||row.version!==expectedVersion||!row.reporter_id||!await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw conflict();
+        await member(client,actor.tenantId,row.reporter_id);
         const notes=await caseFollowups(client,actor.tenantId,id);
         if(notes.length>50||!currentClosureRequests(actor,row,notes).some(item=>item.id===requestId)||closureDigest(actor,row,notes)!==digest)throw conflict();
         const status=decision==='close'?'closed':'under_review';
