@@ -40,6 +40,7 @@ import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacemen
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentDayDesk from './ConsignmentDayDesk';
+import ConsignmentExpiredHoldDesk from './ConsignmentExpiredHoldDesk';
 import ConsignmentUnpaidHoldBatch from './ConsignmentUnpaidHoldBatch';
 import ConsignmentResumeHolds from './ConsignmentResumeHolds';
 import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
@@ -544,6 +545,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       });
       return getActiveTenantId()===tenantId;
     }}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Day desk'&&<ConsignmentExpiredHoldDesk key={'ConsignmentExpiredHoldDesk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} blocked={basketCancelling||checkoutBlocked||Boolean(restoreBasket)||batchHolding} excluded={basketIds} onBusy={setBasketCancelling} onReload={()=>void ops.reload()}/>}
     {tagPrintError&&tab==='Day desk'&&<p role="alert">{tagPrintError}</p>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Override reviews'&&<ConsignmentOverrideReview key={'ConsignmentOverrideReview:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={'ConsignmentStoreCredit:'+tenantId} tenantId={tenantId} canEdit={canEdit}/>}
