@@ -8,7 +8,8 @@ import {PetCareCorrection} from './PetCareCorrection';
 import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetActiveCareSupport} from './PetActiveCareSupport';
-import {PetVisitReturnChecklist,PetRecordedReturn,supportsPetReturn,petReturnSubmission} from './PetVisitReturnChecklist';
+import {PetReturnFollowthrough} from './PetReturnFollowthrough';
+import {PetVisitReturnChecklist,PetRecordedReturn,supportsPetReturn,petReturnSubmission,petReturnConcern} from './PetVisitReturnChecklist';
 import {PetActiveCareTimeline} from './PetActiveCareTimeline';
 import {PetArrivalException} from './PetArrivalException';
 import {PetBookedHandoff} from './PetBookedHandoff';
@@ -1020,6 +1021,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite&&row.status==='completed'&&row.data.returnRecordedAt&&<PetRecordedReturn data={row.data}/>}
+              {canWrite&&row.status==='completed'&&petReturnConcern(row.data)&&<PetReturnFollowthrough key={tenantId+':return-followthrough:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} mask={['returnPet','returnEntry','returnEquipment'].reduce((m,k,i)=>m|(row.data[k]==='not_verified'?1<<i:0),0)} ready={ready&&!store.refreshRequired&&!store.error}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&row.data.actualCompletedAt&&<PetVisitMileage key={tenantId+':mileage:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
                 <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}

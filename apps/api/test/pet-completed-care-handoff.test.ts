@@ -185,6 +185,27 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     assert.equal(returned.status,'completed');assert.equal(returned.version,walkArrived.version+1);assert.equal(returned.data.returnRecordedBy,workerAccount.id);assert.ok(Number.isFinite(Date.parse(returned.data.returnRecordedAt)));
     for(const [key,value] of Object.entries(handback))assert.equal(returned.data[key],value);
     assert.equal(returned.data.ownerSummary,undefined);assert.equal(returned.data.shareCareChecklist,undefined);assert.equal(returned.data.careRecordedAt,undefined);
+    const returnTask=ops+'/return-followthrough',returnPin={visitId:returned.id,visitVersion:returned.version};
+    const returnUrl=returnTask+'?'+new URLSearchParams({visitId:returned.id,visitVersion:String(returned.version)});
+    check(await req('GET',returnUrl,otherWorker),404);
+    const initialReturn=check(await req('GET',returnUrl),200);assert.equal(initialReturn.mask,2);assert.equal(initialReturn.canAssign,true);
+    const assignReturn={...returnPin,action:'assign',commandId:randomUUID(),confirmed:true};
+    check(await req('POST',returnTask,workerAccount,assignReturn),404);
+    const task=check(await req('POST',returnTask,manager,assignReturn),200);assert.ok(task.task.id);
+    assert.deepEqual(check(await req('POST',returnTask,manager,assignReturn),200),task);
+    const attemptReturn={...returnPin,action:'record',commandId:randomUUID(),taskId:task.task.id,previousId:null,results:{pet:'not_applicable',entry:'still_unverified',equipment:'not_applicable'},confirmed:true};
+    check(await req('POST',returnTask,workerAccount,{...attemptReturn,results:{...attemptReturn.results,pet:'verified_after_review'}}),409);
+    check(await req('POST',returnTask,manager,attemptReturn),409);
+    const stillOpen=check(await req('POST',returnTask,workerAccount,attemptReturn),200);assert.equal(stillOpen.canRecord,true);
+    const closeReturn={...returnPin,action:'close',commandId:randomUUID(),taskId:task.task.id,resultId:stillOpen.results[0].id,confirmed:true};
+    check(await req('POST',returnTask,manager,closeReturn),409);
+    const observedReturn=check(await req('POST',returnTask,workerAccount,{...attemptReturn,commandId:randomUUID(),previousId:stillOpen.results[0].id,results:{...attemptReturn.results,entry:'verified_after_review'}}),200);
+    const reviewedClose={...closeReturn,resultId:observedReturn.results[1].id};
+    check(await req('POST',returnTask,workerAccount,reviewedClose),409);
+    const closedReturn=check(await req('POST',returnTask,manager,reviewedClose),200);assert.ok(closedReturn.closure.id);assert.equal(closedReturn.canClose,false);
+    assert.deepEqual(check(await req('POST',returnTask,manager,reviewedClose),200),closedReturn);
+    const [unchangedReturn]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,returned.id));assert.deepEqual(unchangedReturn.data,returned.data);assert.equal(unchangedReturn.version,returned.version);
+
     await patch(worker,manager,{status:'revoked'});
     check(await req('GET',url(),workerAccount),404);
     check(await req('GET',followUrl,workerAccount),404);
