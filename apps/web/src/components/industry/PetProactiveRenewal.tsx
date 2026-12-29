@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId,type IndustryRecord} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import {PetHouseholdRenewal} from './PetHouseholdRenewal';
 const endpoint='/api/modules/pet-service-manager/industry-operations/proactive-renewal';
 const panel={...cardStyle,padding:10,minWidth:0,display:'grid',gap:8,overflowWrap:'anywhere'} as const;
 const field={width:'100%',minHeight:44,boxSizing:'border-box'} as const,button={...buttonStyles.secondary,minHeight:44};
@@ -63,6 +64,7 @@ export function PetProactiveRenewal({tenantId,records,ready,reload}:{tenantId:st
    <button type="submit" style={button} disabled={!ready||!petId}>Review proactive renewal</button>
   </fieldset></form>
   {current&&<section aria-label="Reviewed proactive renewal" style={panel}><strong>{current.petLabel}</strong><p>Previous expiry {current.previousExpiry}; new native clearance {current.effectiveFrom} through {current.validThrough}.</p><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the actual evidence and explicitly approve these exact dates.</label><button type="button" style={button} disabled={!ready||busy||!confirmed} onClick={submit}>Record proactive eligibility renewal</button></section>}
+  <PetHouseholdRenewal tenantId={tenantId} options={options} ready={ready&&!busy&&!intent.current} reload={reload}/>
   {result&&<section aria-label="Recorded proactive renewal" style={panel}><p>Receipt {result.receiptId}; coverage {result.effectiveFrom} through {result.validThrough}; {result.currentState==='renewal_current'?'renewal recorded in current evidence':'current evidence changed'}.</p></section>}
   {intent.current&&!busy&&<button type="button" style={button} disabled={!ready} onClick={()=>void recover()}>Recover original eligibility renewal receipt</button>}{message&&<p role="status">{message}</p>}
  </details>;

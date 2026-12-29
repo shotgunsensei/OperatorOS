@@ -66,6 +66,19 @@ test('signed proactive Pet clearance renewal before any booking without overridi
     const originals=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,initial.id));assert.equal(originals[0].version,1);assert.equal(originals[0].data.validThrough,days(2));
     check(await book(),201);
     assert.doesNotMatch(JSON.stringify(check(await req('GET',path),200)),/private_proactive_eligibility_renewal/);
+    const groupHome=await mkHouse(),groupA=await mkPet(groupHome),groupB=await mkPet(groupHome),groupC=await mkPet(groupHome);
+    const aPrior=check(await review(groupA,'cleared',days(-10),days(4)),201),bPrior=check(await review(groupB,'cleared',days(-10),days(6)),201),cPrior=check(await review(groupC,'cleared',days(-10),days(5)),201);
+    const groupInput={householdId:groupHome,householdVersion:1,entries:[{...p,petId:groupA,validThrough:days(62)},{...p,petId:groupB,validThrough:days(70),source:'in_person_reviewed'}]};
+    check(await req('POST',endpoint+'/cohort-preview',member,groupInput),404);
+    const groupPreview=check(await req('POST',endpoint+'/cohort-preview',manager,groupInput),200);assert.equal(groupPreview.entries.length,2);
+    const groupCommand={...groupInput,commandId:randomUUID(),confirmed:true,entries:groupInput.entries.map((e,i)=>({...e,reviewDigest:groupPreview.entries[i].reviewDigest}))};
+    check(await review(groupB,'hold',days(15),null),201);check(await req('POST',endpoint+'/cohort',manager,groupCommand),409);
+    const notRenewed=check(await req('GET',path),200).records;assert.equal(notRenewed.filter((r:any)=>r.kind==='eligibility_review'&&r.data.petId===groupA).length,1);
+    const freshInput={...groupInput,entries:[groupInput.entries[0],{...p,petId:groupC,validThrough:days(75)}]},freshPreview=check(await req('POST',endpoint+'/cohort-preview',manager,freshInput),200);
+    const freshCommand={...freshInput,commandId:randomUUID(),confirmed:true,entries:freshInput.entries.map((e,i)=>({...e,reviewDigest:freshPreview.entries[i].reviewDigest}))};
+    const groupSaved=check(await req('POST',endpoint+'/cohort',manager,freshCommand),200).receipt;assert.equal(groupSaved.entries.length,2);assert.deepEqual(groupSaved.entries.map((e:any)=>e.priorReviewId),[aPrior.id,cPrior.id]);assert.deepEqual(check(await req('POST',endpoint+'/cohort',manager,freshCommand),200).receipt,groupSaved);assert.deepEqual(check(await req('GET',endpoint+'/cohort-receipt?commandId='+freshCommand.commandId),200).receipt,groupSaved);
+    const groupRows=check(await req('GET',path),200).records;for(const original of [aPrior,bPrior,cPrior])assert.deepEqual(groupRows.find((r:any)=>r.id===original.id),original);assert.equal(groupRows.filter((r:any)=>r.kind==='eligibility_review'&&r.data.petId===groupB&&r.data.decision==='hold').length,1);
+
   }finally{
     await app.close();
     const tenantIds=people.map(user=>user.currentTenantId);
