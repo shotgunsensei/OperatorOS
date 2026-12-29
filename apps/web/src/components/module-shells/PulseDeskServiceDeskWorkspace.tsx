@@ -120,6 +120,9 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [requestedAssetId, setRequestedAssetId] = useState('');
   const [assetIssueDeepLink, setAssetIssueDeepLink] = useState(false);
+  const [equipmentPrep,setEquipmentPrep]=useState<{tenantId:string;id:string;version:number;organization:string;site:string;department:string;location:string}|null>(null);
+  const [equipmentPrepNotice,setEquipmentPrepNotice]=useState('');
+
   const [queueState, setQueueState] = useState({ tenantKey, ...EMPTY_QUEUE_VIEW });
   const activeQueueView = queueState.tenantKey === tenantKey && view === 'tickets' ? queueState : EMPTY_QUEUE_VIEW;
   const { filters, sort } = activeQueueView;
@@ -272,6 +275,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     const intent = JSON.stringify([tenantKey, pathname, view, canWriteModule, canManageModule]);
     if (deepLinkIntent.current === intent) return;
     deepLinkIntent.current = intent;
+    setEquipmentPrep(null);setEquipmentPrepNotice('');
     const path = pathname;
     const ticketMatch = path.match(/\/(?:tickets|requests)\/([a-z0-9-]+)\/?$/);
     const assetIssueMatch = path.match(/\/assets\/([a-z0-9-]+)\/report-issue\/?$/);
@@ -309,17 +313,36 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     }
   }
 
+  const exactIssueAsset=assets.find(a=>a.id===requestedAssetId&&a.tenantId===tenantKey&&a.status!=='retired'&&Number.isSafeInteger(a.version)&&a.version>0);
+  function prepareEquipmentIssue(form:HTMLFormElement|null){
+    const a=exactIssueAsset;if(!form||!a||!canWriteModule||loading||busy)return;
+    const source={tenantId:tenantKey,id:String(a.id),version:Number(a.version),organization:String(a.directoryOrganizationId??''),site:String(a.directorySiteId??''),department:String(a.departmentId??''),location:String(a.locationLabel??'')};
+    const values={directoryOrganizationId:source.organization,directorySiteId:source.site,departmentId:source.department,locationLabel:source.location};
+    const fields=Object.entries(values).map(([name,value])=>({field:form.elements.namedItem(name),value}));
+    if(fields.some(({field,value})=>!(field instanceof HTMLInputElement||field instanceof HTMLSelectElement)||(!!field.value&&field.value!==value)||(field instanceof HTMLSelectElement&&value&&!Array.from(field.options).some(o=>o.value===value)))){setEquipmentPrepNotice('Existing typed routing or unavailable directory choices conflict. Review and clear those fields first; nothing was overwritten.');return;}
+    for(const {field,value} of fields)if(field instanceof HTMLInputElement||field instanceof HTMLSelectElement)field.value=value;
+    const summary=form.elements.namedItem('summary');if(summary instanceof HTMLInputElement&&!summary.value.trim())summary.value=('Equipment issue: '+String(a.assetTag)+' | '+String(a.name)).slice(0,160);
+    setEquipmentPrep(source);setEquipmentPrepNotice('Recorded equipment identity and location are ready. Add actual issue details, review, and create the native request.');
+    const context=form.elements.namedItem('description');if(context instanceof HTMLTextAreaElement)context.focus();
+  }
+  function equipmentPrepCurrent(){
+    const p=equipmentPrep,a=exactIssueAsset;
+    return !p||!!a&&p.tenantId===tenantKey&&p.id===a.id&&p.version===a.version&&p.organization===String(a.directoryOrganizationId??'')&&p.site===String(a.directorySiteId??'')&&p.department===String(a.departmentId??'')&&p.location===String(a.locationLabel??'');
+  }
   async function createTicket(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-    await mutate('Ticket creation', () => moduleShellApi.pulsedesk.createServiceTicket({
+    if(assetIssueDeepLink&&!exactIssueAsset){setEquipmentPrepNotice('The linked equipment could not be verified. Review the loaded asset or explicitly continue without it.');return;}
+    if(equipmentPrep&&(!equipmentPrepCurrent()||data.get('assetId')!==equipmentPrep.id||String(data.get('directoryOrganizationId')??'')!==equipmentPrep.organization||String(data.get('directorySiteId')??'')!==equipmentPrep.site||String(data.get('departmentId')??'')!==equipmentPrep.department||String(data.get('locationLabel')??'')!==equipmentPrep.location)){setEquipmentPrepNotice('Exact equipment details changed. Refresh and review current equipment before saving this request.');return;}
+    await mutate('Ticket creation', async () => {const saved=await moduleShellApi.pulsedesk.createServiceTicket({
       summary: data.get('summary'), description: data.get('description'), category: data.get('category'),
       priority: data.get('priority'), ticketTypeKey: data.get('ticketTypeKey'), locationLabel: data.get('locationLabel'),
       directoryOrganizationId: data.get('directoryOrganizationId') || null, directorySiteId: data.get('directorySiteId') || null,
       requesterContactId: data.get('requesterContactId') || null, departmentId: data.get('departmentId') || null,
-      assetId: data.get('assetId') || null, queueId: data.get('queueId') || null, teamId: data.get('teamId') || null,
+      assetId: data.get('assetId') || null, ...(equipmentPrep?{expectedAssetVersion:equipmentPrep.version}:{}), queueId: data.get('queueId') || null, teamId: data.get('teamId') || null,
       slaPolicyId: data.get('slaPolicyId') || null,
       isPatientImpacting: data.get('isPatientImpacting') === 'on', phiAcknowledged: data.get('phiAcknowledged') === 'on',
-    }), { reset: form });
+    });if(equipmentPrep&&((saved as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||!saved.id||saved.version!==1||saved.status!=='new'||saved.assetId!==equipmentPrep.id||saved.directoryOrganizationId!==(equipmentPrep.organization||null)||saved.directorySiteId!==(equipmentPrep.site||null)||saved.departmentId!==(equipmentPrep.department||null)||saved.locationLabel!==(equipmentPrep.location||null)))throw Error('Exact saved equipment issue could not be confirmed. Refresh the current ticket queue before submitting again.');
+    if(currentScope.current===scope){setEquipmentPrep(null);setEquipmentPrepNotice('');}return saved;}, { reset: form });
   }
 
   async function updateTicket(event: FormEvent<HTMLFormElement>) {
@@ -442,12 +465,17 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
             <CoreSuiteSection title="Location, routing, and response targets" description="Optional details for the team handling this request." defaultOpen={assetIssueDeepLink}>
             <div className="pds-grid-3"><select name="directoryOrganizationId" aria-label="Service client" defaultValue=""><option value="">No service client</option>{clients.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="directorySiteId" aria-label="Facility" defaultValue=""><option value="">No facility</option>{sites.map(row => <option key={row.id} value={row.id}>{row.organization?.name ? `${row.organization.name} · ` : ''}{row.name}</option>)}</select><select name="requesterContactId" aria-label="Requester contact" defaultValue=""><option value="">No requester contact</option>{contacts.map(row => <option key={row.id} value={row.id}>{row.firstName} {row.lastName}</option>)}</select></div>
             {assetIssueDeepLink && <div className="pds-route-context" role="status">Reporting an issue for the selected equipment. Confirm the equipment and enter only PHI-minimized operational details.</div>}
-            <div className="pds-grid-3"><input name="locationLabel" maxLength={120} aria-label="Operational location" placeholder="Operational location" /><select name="departmentId" aria-label="Department" defaultValue=""><option value="">No department</option>{configuration?.departments.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="assetId" aria-label="Operational equipment" value={requestedAssetId} onChange={event => setRequestedAssetId(event.target.value)}><option value="">No equipment</option>{assets.map(row => <option key={String(row.id)} value={String(row.id)}>{String(row.assetTag)} · {String(row.name)}</option>)}</select></div>
+            {assetIssueDeepLink&&!exactIssueAsset&&<section className="pds-form"><p role="status">The linked equipment is not currently verified. No equipment issue can be created from this link until it is loaded.</p><button type="button" className="pds-secondary" disabled={Boolean(busy)||loading} onClick={()=>{setRequestedAssetId('');setAssetIssueDeepLink(false);setEquipmentPrep(null);setEquipmentPrepNotice('');}}>Continue without linked equipment</button></section>}
+            {exactIssueAsset&&<section className="pds-form" aria-label="Prepare exact equipment issue"><strong>{exactIssueAsset.assetTag} | {exactIssueAsset.name}</strong><small>Recorded location: {exactIssueAsset.locationLabel||'Not recorded'} | version {exactIssueAsset.version}</small><button type="button" className="pds-secondary" disabled={Boolean(busy)||loading||!!equipmentPrep} onClick={event=>prepareEquipmentIssue(event.currentTarget.form)}>Use recorded equipment routing</button></section>}{equipmentPrep&&<button type="button" className="pds-secondary" disabled={Boolean(busy)} onClick={()=>{setEquipmentPrep(null);setEquipmentPrepNotice('Verified routing pin cleared. Review any manually retained details before creating an ordinary request.');}}>Clear verified equipment routing</button>}
+            {equipmentPrepNotice&&<p role="status">{equipmentPrepNotice}</p>}
+            {equipmentPrep&&!equipmentPrepCurrent()&&<p role="alert">The equipment source changed. Clear the verified routing and review current details.</p>}
+
+            <div className="pds-grid-3"><input name="locationLabel" maxLength={120} aria-label="Operational location" placeholder="Operational location" /><select name="departmentId" aria-label="Department" defaultValue=""><option value="">No department</option>{configuration?.departments.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="assetId" aria-label="Operational equipment" value={requestedAssetId} aria-disabled={!!equipmentPrep} onChange={event => {if(!equipmentPrep)setRequestedAssetId(event.target.value);}}><option value="">No equipment</option>{assets.map(row => <option key={String(row.id)} value={String(row.id)}>{String(row.assetTag)} · {String(row.name)}</option>)}</select></div>
             <div className="pds-grid-3"><select name="queueId" aria-label="Service queue" defaultValue=""><option value="">Unqueued</option>{configuration?.queues.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="teamId" aria-label="Assigned team" defaultValue=""><option value="">No team</option>{configuration?.teams.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="slaPolicyId" aria-label="SLA policy" defaultValue=""><option value="">Default/no SLA</option>{configuration?.slaPolicies.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></div>
             </CoreSuiteSection>
             <label className="pds-check"><input type="checkbox" name="isPatientImpacting" /> Patient-care operations impacted (no patient details)</label>
             <label className="pds-ack"><input type="checkbox" name="phiAcknowledged" required /> I confirm this contains operational information only and no patient data or unnecessary PHI.</label>
-            <button disabled={Boolean(busy)}><Plus size={14} /> Create ticket</button>
+            <button disabled={Boolean(busy)||assetIssueDeepLink&&!exactIssueAsset||!!equipmentPrep&&!equipmentPrepCurrent()}><Plus size={14} /> Create ticket</button>
           </form> : <section className="pds-card"><Empty text="Ask a PulseDesk user or manager to create an operational ticket." /></section>}
 
           {canWriteModule&&<PulseDeskPendingCallIntakes key={tenantKey} tenantKey={tenantKey} busy={Boolean(busy)} revision={intakeRevision}

@@ -534,3 +534,17 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
  const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
 });
+test('PulseDesk exact equipment issue creation locks recorded asset identity and routing',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const asset=check(await inject('POST','/v1/modules/pulsedesk/assets',member,{assetTag:'EXACT-ISSUE-85',name:'Office scanner',equipmentType:'operational_equipment',locationLabel:'Room A',phiAcknowledged:true}),201);
+ const path='/v1/modules/pulsedesk/tickets',input={summary:'Equipment issue: EXACT-ISSUE-85',description:'Observed paper feed issue',category:'other',ticketTypeKey:'incident',priority:'normal',assetId:asset.id,locationLabel:'Room A',expectedAssetVersion:asset.version,phiAcknowledged:true};
+ check(await inject('POST',path,member,{...input,expectedAssetVersion:asset.version+1}),409);
+ check(await inject('POST',path,member,{...input,locationLabel:'Room B'}),409);
+ const foreign=await inject('POST',path,ownerB,input);assert.ok([404,409].includes(foreign.statusCode),foreign.body);
+ check(await inject('POST',path,viewer,input),403);
+ const saved=check(await inject('POST',path,member,input),201);assert.equal(saved.tenantId,t);assert.equal(saved.assetId,asset.id);assert.equal(saved.locationLabel,'Room A');assert.equal(saved.version,1);
+ const writes=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(writes.length,1);assert.equal(writes[0].createdByUserId,member.id);
+ const updated=check(await inject('PATCH','/v1/modules/pulsedesk/assets/'+asset.id,member,{expectedVersion:asset.version,locationLabel:'Room C',phiAcknowledged:true}),200);
+ assert.equal(updated.version,asset.version+1);check(await inject('POST',path,member,input),409);
+ const unchanged=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(unchanged.length,1);assert.equal(unchanged[0].locationLabel,'Room A');
+});
