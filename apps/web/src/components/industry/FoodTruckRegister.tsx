@@ -753,6 +753,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
   const [cashSplitPlan,setCashSplitPlan]=useState<CashSplitPlan|null>(null);
   const [cart,setCart]=useState<FoodDraftEntry[]>([]);
+  const [removedDraft,setRemovedDraft]=useState<{entry:FoodDraftEntry;index:number;after:FoodDraftEntry[];menuId:string;stop:FoodRegisterReviewedStop|null}|null>(null);
+  const [clearDraftReview,setClearDraftReview]=useState<{cart:FoodDraftEntry[];menuId:string;stop:FoodRegisterReviewedStop|null}|null>(null);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
   const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
   const [stopInvalid,setStopInvalid]=useState(false);
@@ -1472,12 +1474,40 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const simpleDraftItems=new Set((menu?.definition.items??[]).filter(item=>item.variants.length===1&&
     item.modifierGroups.length===0&&!item.allergyNotes&&!soldOut.has(item.id)&&cart.filter(entry=>entry.line.itemId===item.id).every(entry=>entry.line.variantId===item.variants[0].id)).map(item=>item.id));
   const compactDraft=compactSimpleFoodDraft(cart,simpleDraftItems);
-  function removeLastDraftLine(){
-    if(!composing||busy||operation.current||choice||saveAttempt||!lastDraftLine)return;
+  const canUndoDraft=!!removedDraft&&composing&&!!menu&&!busy&&!choice&&!saveAttempt&&removedDraft.after===cart&&
+    removedDraft.menuId===menu.id&&removedDraft.stop===stopContext&&!stopMenuMismatch&&!outdatedDraft&&!soldOut.has(removedDraft.entry.line.itemId)&&!unavailableInCart;
+  useEffect(()=>{
+    if(removedDraft&&(removedDraft.after!==cart||removedDraft.menuId!==menu?.id||removedDraft.stop!==stopContext||!composing||saveAttempt))setRemovedDraft(null);
+    if(clearDraftReview&&(clearDraftReview.cart!==cart||clearDraftReview.menuId!==menu?.id||clearDraftReview.stop!==stopContext||!composing||saveAttempt))setClearDraftReview(null);
+  },[cart,menu?.id,stopContext,composing,saveAttempt,removedDraft,clearDraftReview]);
+  function removeUnsentDraftLine(index:number,focusSearch=false){
+    const original=cart[index];
+    if(!composing||busy||operation.current||choice||saveAttempt||!original||!menu)return;
+    const after=cart.filter((_,i)=>i!==index);
+    // Restore only the exact removed row, not the previous tip or note.
     if(cart.length===1){setCashTip('');setDraftMenuId(null);}
-    setCart(current=>current.at(-1)===lastDraftLine?current.slice(0,-1):current);
-    setQuickPickStatus(lastDraftLine.label+' removed from the ticket draft.');
-    searchBox.current?.focus();
+    setRemovedDraft(!outdatedDraft&&!stopMenuMismatch?{entry:original,index,after,menuId:menu.id,stop:stopContext}:null);
+    setClearDraftReview(null);setCart(after);
+    setQuickPickStatus(original.label+' removed from the ticket draft.');
+    if(focusSearch)searchBox.current?.focus();
+  }
+  function removeLastDraftLine(){removeUnsentDraftLine(cart.length-1,true);}
+  function undoUnsentDraftRemoval(){
+    if(!canUndoDraft||!removedDraft||!menu||operation.current||getActiveTenantId()!==tenant)return;
+    const item=menu.definition.items.find(x=>x.id===removedDraft.entry.line.itemId),entry=item?foodDraftEntry(item,removedDraft.entry.line):null;
+    if(!entry)return;
+    const restored=[...cart.slice(0,removedDraft.index),entry,...cart.slice(removedDraft.index)];
+    if(restored.length>50||draftTip===null)return;
+    try{quoteRegisterMenuSelection(menu.definition,{lines:restored.map(e=>e.line),tipCents:draftTip});}catch{setFault('The removed item no longer fits the native ticket limits.');return;}
+    setCart(restored);setDraftMenuId(menu.id);setRemovedDraft(null);setQuickPickStatus(entry.label+' restored to its original draft position. Recheck any requested tip.');
+  }
+  function confirmClearUnsentDraft(){
+    if(!clearDraftReview||clearDraftReview.cart!==cart||clearDraftReview.menuId!==menu?.id||clearDraftReview.stop!==stopContext||
+      !composing||busy||operation.current||choice||saveAttempt||getActiveTenantId()!==tenant)return;
+    try{if(readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id))throw Error('The original hold needs review.');sessionStorage.removeItem(draftKey);}
+    catch{setFault('Could not safely discard the unsent draft. Check original saved references before repeating.');return;}
+    setCart([]);setDraftMenuId(null);setCashTip('');setNote('');setChannel('walk-up');setPickupChoices(null);setPickupSlot('');
+    setRemovedDraft(null);setClearDraftReview(null);setQuickPickStatus('Unsent ticket discarded. No order, cash or stock booking was recorded.');searchBox.current?.focus();
   }
   const canRepeat=!!receipt&&!!menu&&composing&&!busy&&!cart.length&&!choice&&!saveAttempt&&!stopMenuMismatch&&pendingLoaded;
   async function reviewRepeatReceipt(){
@@ -1720,6 +1750,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           onClick={removeLastDraftLine}>Remove last added line</button>
         <span>{lastDraftLine.line.quantity} × {lastDraftLine.label}{lastDraftLine.choiceLabel?' · '+lastDraftLine.choiceLabel:''}</span>
       </div>}
+      {canUndoDraft&&<div role="group" aria-label="Undo removed draft item" style={row}><span>{removedDraft!.entry.line.quantity} × {removedDraft!.entry.label} removed.</span><button type="button" style={{...counterKey,minHeight:46}} onClick={undoUnsentDraftRemoval}>Undo removed draft line</button></div>}
       {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
       {availableOnly&&<p style={{margin:0}}>Hides items marked sold out. It doesn’t change your ticket.</p>}
       {!sorted.length&&<div style={{display:'grid',gap:8,justifyItems:'start'}}>
@@ -1823,12 +1854,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
               aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
             <button style={button} disabled={busy||!!saveAttempt||!!choice}
-              aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
-                if(cart.length===1)setCashTip('');
-                setCart(items=>items.filter((_,n)=>n!==i));
-              }}>Remove</button>
+              aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>removeUnsentDraftLine(i)}>Remove</button>
           </div>;
         })}
+        {!saveAttempt&&<div style={row}>{clearDraftReview?.cart===cart?<section aria-label="Confirm discard unsent ticket" style={section}>
+          <strong>Discard all {draftUnits} unsent {draftUnits===1?'item':'items'}?</strong>
+          <p>No held ticket exists. This clears the draft lines, note, requested tip and selected pickup slot only.</p>
+          <button type="button" style={counterKey} disabled={busy||!!choice} onClick={confirmClearUnsentDraft}>Confirm discard unsent ticket</button>
+          <button type="button" style={button} disabled={busy} onClick={()=>setClearDraftReview(null)}>Keep current ticket draft</button>
+        </section>:<button type="button" style={{...button,minHeight:46}} disabled={busy||!!choice} onClick={()=>setClearDraftReview({cart,menuId:menu.id,stop:stopContext})}>Discard entire unsent ticket</button>}</div>}
         <label>Order type<select style={input} value={channel} disabled={busy||!!saveAttempt}
           onChange={e=>setChannel(e.target.value==='pickup'?'pickup':'walk-up')}><option value="walk-up">Walk-up</option><option value="pickup">Pickup</option></select></label>
         <label>Optional cash tip (dollars)<input style={input} inputMode="decimal" maxLength={10}
