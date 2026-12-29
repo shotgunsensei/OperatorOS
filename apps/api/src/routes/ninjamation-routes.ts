@@ -119,7 +119,7 @@ async function script(
   executor: Executor = db,
 ): Promise<Row | null> {
   const result = await executor.execute(sql`
-    SELECT s.*,v.id AS script_version_id,v.content,v.content_sha256,v.static_analysis,
+    SELECT s.*,v.id AS script_version_id,v.content,v.content_sha256,v.static_analysis,v.provenance_json,v.safety_status,
       v.created_at AS version_created_at
     FROM ninjamation_scripts s
     JOIN ninjamation_script_versions v
@@ -190,6 +190,7 @@ export async function registerNinjamationRoutes(app: FastifyInstance) {
   });
 
   app.get('/v1/modules/ninjamation/scripts/:id', { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     const { tenantId } = context(request);
     const id = String((request.params as any).id);
     const current = await script(tenantId, id);
@@ -263,7 +264,48 @@ export async function registerNinjamationRoutes(app: FastifyInstance) {
     }
   });
 
+  // Create a distinct inert draft from an exact current approved source. The
+  // existing review chain and sync identity are never inherited or rewritten.
+  app.post('/v1/modules/ninjamation/scripts/:id/adapt', {preHandler:writeGuards,bodyLimit:4096}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenantId,userId}=context(request),sourceId=String((request.params as any).id);
+    if((request as any).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Current organization write access required.'});
+    const input=request.body as Record<string,unknown>,uuid=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!=='confirmed,expectedSha256,expectedSourceVersion,expectedVersion,name,reason,requestId'||input.confirmed!==true||!uuid(sourceId)||!uuid(input.requestId)||
+      typeof input.expectedVersion!=='number'||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1||typeof input.expectedSourceVersion!=='number'||!Number.isSafeInteger(input.expectedSourceVersion)||input.expectedSourceVersion<1||typeof input.expectedSha256!=='string'||!/^[a-f0-9]{64}$/.test(input.expectedSha256)||
+      typeof input.name!=='string'||input.name.trim().length<2||input.name.trim().length>180||typeof input.reason!=='string'||input.reason.trim().length<6||input.reason.trim().length>750||/[\u0000-\u001f\u007f]/.test(input.name)||/[\u0000\u007f]/.test(input.reason))return reply.code(400).send({error:'Choose an exact approved source, a distinct draft name, and the adaptation purpose.'});
+    const command={sourceId,requestId:String(input.requestId),expectedVersion:input.expectedVersion,expectedSourceVersion:input.expectedSourceVersion,expectedSha256:input.expectedSha256,name:input.name.trim(),reason:input.reason.trim()},commandSha256=sha256(JSON.stringify(command));
+    try{
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'ninjamation-adaptation:'+tenantId+':'+command.requestId},0))`);
+        const module=await tx.execute(sql`SELECT id FROM modules WHERE slug='ninjamation' LIMIT 1`);if(!module.rows[0])return {state:'conflict' as const};const modId=String(module.rows[0].id);
+        const prior=await tx.execute(sql`SELECT id,object_id,actor_user_id,metadata_json FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${modId} AND object_type='ninjamation_script' AND event_type='script.adaptation_created' AND correlation_id=${command.requestId} LIMIT 2`);
+        if(prior.rows.length){const r=prior.rows[0] as Row;
+          if(prior.rows.length!==1||r.actor_user_id!==userId||r.metadata_json?.commandSha256!==commandSha256||r.metadata_json?.sourceId!==sourceId)return {state:'conflict' as const};
+          const child=await script(tenantId,String(r.object_id),tx);
+          if(!child||child.owner_user_id!==userId||child.source!=='manual'||child.status!=='draft'||child.version!==1||child.current_version_number!==1||child.content_sha256!==command.expectedSha256||sha256(String(child.content))!==command.expectedSha256||child.provenance_json?.derivedFrom?.scriptId!==sourceId||child.provenance_json?.requestId!==command.requestId)return {state:'conflict' as const};
+          return {state:'ok' as const,receipt:{id:String(r.id),requestId:command.requestId,sourceId,sourceVersion:command.expectedSourceVersion,sourceSha256:command.expectedSha256,draftId:String(child.id),draftName:String(child.name),draftVersion:1,draftStatus:'draft',reviewRequired:true,replayed:true}};
+        }
+        const locked=await tx.execute(sql`SELECT s.*,v.id AS script_version_id,v.content,v.content_sha256,v.provenance_json FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id AND v.version_number=s.current_version_number WHERE s.tenant_id=${tenantId} AND s.id=${sourceId} AND s.deleted_at IS NULL FOR UPDATE OF s`);
+        const source=locked.rows[0] as Row|undefined;if(!source)return {state:'missing' as const};
+        if(source.status!=='approved'||source.sync_state!=='active'||!source.approved_at||!source.approved_by_user_id||source.version!==command.expectedVersion||source.current_version_number!==command.expectedSourceVersion||source.content_sha256!==command.expectedSha256||typeof source.content!=='string'||sha256(source.content)!==command.expectedSha256||source.name.toLowerCase()===command.name.toLowerCase())return {state:'conflict' as const};
+        if(source.source==='catalog_import'&&(!['Apache-2.0','MIT','BSD-2-Clause','BSD-3-Clause'].includes(source.source_license)||!source.source_repository||!source.source_path||!source.source_commit))return {state:'conflict' as const};
+        const review=await tx.execute(sql`SELECT id FROM ninjamation_reviews WHERE tenant_id=${tenantId} AND script_id=${sourceId} AND script_version_id=${source.script_version_id} AND reviewer_user_id=${source.approved_by_user_id} AND decision='approved' LIMIT 1`);
+        if(!review.rows[0])return {state:'conflict' as const};
+        const validated=parseScriptCreate({name:command.name,description:source.description,language:source.language,category:source.category,riskTier:source.risk_tier,content:source.content});
+        const analysis=analyzeScript(source.content);if(analysis.contentSha256!==command.expectedSha256||analysis.criticalCount>0)return {state:'conflict' as const};
+        const derivedFrom={scriptId:sourceId,versionId:source.script_version_id,versionNumber:command.expectedSourceVersion,contentSha256:command.expectedSha256,source:source.source,repository:source.source_repository??null,path:source.source_path??null,commit:source.source_commit??null,license:source.source_license??null};
+        const earlier=source.provenance_json?.rootSource,rootSource=earlier&&typeof earlier==='object'&&!Array.isArray(earlier)&&uuid(earlier.scriptId)&&typeof earlier.contentSha256==='string'&&/^[a-f0-9]{64}$/.test(earlier.contentSha256)?earlier:derivedFrom;
+        const child=await tx.execute(sql`INSERT INTO ninjamation_scripts(tenant_id,created_by_user_id,owner_user_id,name,source_display_name,description,language,category,source,risk_tier,file_name,tags,source_license) VALUES (${tenantId},${userId},${userId},${validated.name},${validated.name},${validated.description},${validated.language},${validated.category},'manual',${validated.riskTier},${safeFileName(validated.name,validated.language)},${JSON.stringify([validated.language,'adapted-draft'])}::jsonb,${source.source_license??null}) ON CONFLICT DO NOTHING RETURNING id`);
+        if(!child.rows[0])return {state:'conflict' as const};
+        const draftId=String(child.rows[0].id);await tx.execute(sql`INSERT INTO ninjamation_script_versions(tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,provenance_json,safety_status) VALUES (${tenantId},${draftId},1,${source.content},${analysis.contentSha256},${JSON.stringify(analysis)}::jsonb,${userId},${JSON.stringify({derivedFrom,rootSource,adaptationReason:command.reason,requestId:command.requestId,reviewRequired:true})}::jsonb,'review_required')`);
+        const event=await appendActivityEvent({tenantId,moduleId:modId,actorUserId:userId,objectType:'ninjamation_script',objectId:draftId,eventType:'script.adaptation_created',summary:'Created a separate unapproved adaptation draft from the exact reviewed source.',metadata:{sourceId,sourceVersion:command.expectedSourceVersion,sourceSha256:command.expectedSha256,commandSha256},correlationId:command.requestId},tx);
+        return {state:'ok' as const,receipt:{id:String(event.id),requestId:command.requestId,sourceId,sourceVersion:command.expectedSourceVersion,sourceSha256:command.expectedSha256,draftId,draftName:validated.name,draftVersion:1,draftStatus:'draft',reviewRequired:true,replayed:false}};
+      });
+      if(result.state==='missing')return notFound(reply);if(result.state==='conflict')return reply.code(409).send({error:'Exact approved source or original adaptation changed; no new draft was created.'});return reply.code(result.receipt.replayed?200:201).send(result.receipt);
+    }catch(error){if(validation(reply,error))return;if(isUniqueViolation(error))return reply.code(409).send({error:'A distinct draft name or the original request is required.'});throw error;}
+  });
   app.patch('/v1/modules/ninjamation/scripts/:id', { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const input = parseScriptPatch(request.body);
       const { tenantId, userId } = context(request);
@@ -280,22 +322,21 @@ export async function registerNinjamationRoutes(app: FastifyInstance) {
         if (current.status === 'retired') return { state: 'retired' as const };
 
         let nextVersionNumber = Number(current.current_version_number);
+        const sourceVersion=await tx.execute(sql`SELECT content,content_sha256,provenance_json FROM ninjamation_script_versions WHERE tenant_id=${tenantId} AND script_id=${id} AND version_number=${nextVersionNumber} LIMIT 1`);
+        const priorVersion=sourceVersion.rows[0] as Row|undefined;
+        if(current.source==='catalog_import'&&typeof priorVersion?.provenance_json?.reviewedCatalogDigest==='string')return {state:'reviewed_source' as const};
+        if(input.draftOnly&&(current.status!=='draft'||priorVersion?.content_sha256!==input.expectedContentSha256||typeof priorVersion?.content!=='string'||sha256(priorVersion.content)!==input.expectedContentSha256))return {state:'conflict' as const};
         let analysis: ReturnType<typeof analyzeScript> | null = null;
         if (input.content !== undefined) {
           analysis = analyzeScript(input.content);
-          const currentVersion = await tx.execute(sql`
-            SELECT content_sha256 FROM ninjamation_script_versions
-            WHERE tenant_id=${tenantId} AND script_id=${id}
-              AND version_number=${nextVersionNumber} LIMIT 1
-          `);
-          if (String(currentVersion.rows[0]?.content_sha256) !== analysis.contentSha256) {
+          if (String(priorVersion?.content_sha256) !== analysis.contentSha256) {
             nextVersionNumber += 1;
             await tx.execute(sql`
               INSERT INTO ninjamation_script_versions (
-                tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id
+                tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,provenance_json,safety_status
               ) VALUES (
                 ${tenantId},${id},${nextVersionNumber},${input.content},${analysis.contentSha256},
-                ${JSON.stringify(analysis)}::jsonb,${userId}
+                ${JSON.stringify(analysis)}::jsonb,${userId},${JSON.stringify(priorVersion?.provenance_json?.derivedFrom?{derivedFrom:priorVersion.provenance_json.derivedFrom,rootSource:priorVersion.provenance_json.rootSource,adaptationReason:priorVersion.provenance_json.adaptationReason,previousContentSha256:priorVersion.content_sha256,reviewRequired:true}:{})}::jsonb,${analysis.criticalCount>0?'critical_findings':'review_required'}
               )
             `);
           }
@@ -325,6 +366,7 @@ export async function registerNinjamationRoutes(app: FastifyInstance) {
       });
       if (updated.state === 'missing') return notFound(reply);
       if (updated.state === 'conflict') return conflict(reply);
+      if (updated.state === 'reviewed_source') return reply.code(409).send({error:'Keep the platform-reviewed original intact. Create a separate adaptation draft.',code:'NINJAMATION_REVIEWED_SOURCE_IMMUTABLE'});
       if (updated.state === 'retired') {
         return reply.code(409).send({
           error: 'Retired scripts cannot be edited',
