@@ -21,6 +21,7 @@ import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
 import CallCommandFailureFollowup from './CallCommandFailureFollowup';
+import CallCommandHistorySearch from './CallCommandHistorySearch';
 import CallCommandExistingLine from './CallCommandExistingLine';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { buildCallCommandWorkflowFocus } from '@/lib/companion-workflow';
@@ -945,8 +946,9 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
   return (
     <div id="callcommand-calls" style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}>
-        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review inbound and outbound calls recorded by your phone service and their actual outcomes."/>
+        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review recent inbound and outbound calls, or search full saved live history using the filters below."/>
         <button type="button" style={{...quiet,minHeight:44}} disabled={!!busy} onClick={onRefresh}><RefreshCw size={15}/>Refresh call history</button>
+        {historyVerified&&<CallCommandHistorySearch key={getActiveTenantId()??'history'} numbers={numbers} onChoose={setSelectedCallId}/>}
         <Field label="Search calls">
           <input style={field} type="search" value={query} placeholder="Caller, status, or summary" onChange={event => setQuery(event.target.value)}/>
         </Field>
