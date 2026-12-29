@@ -11,7 +11,7 @@ type Pin={reviewId:string;stockId:string;expectedVersion:number;sku:string;from:
 type Command={requestId:string;countId:string;cohortDigest:string;lines:(Pin&{reason:string})[];reviewed:true};
 function getCandidates(count:IndustryRecord,records:IndustryRecord[]):Pin[]{
  try{const source=JSON.parse(String(count.data.lines)) as Array<{id:string;version:number;sku:string;status:string;binCode:string;outcome:string}>;
- if(count.data.recordedByMe!==false||count.status!=='recorded'||count.version!==1||!Array.isArray(source)||source.length!==count.data.expectedCount||source.length>12||!bin(count.data.bin)||!/^[a-f0-9]{64}$/.test(String(count.data.cohortDigest)))return [];
+ if(count.data.recordedByMe!==false||count.status!=='recorded'||count.version!==1||!Array.isArray(source)||source.length!==count.data.expectedCount||source.length>24||!bin(count.data.bin)||!/^[a-f0-9]{64}$/.test(String(count.data.cohortDigest)))return [];
  const scoped=records.filter(r=>r.tenantId===count.tenantId),stock=scoped.filter(r=>['stock_item','owned_stock_item'].includes(r.kind));
  return source.flatMap(l=>{
   if(!['missing','misplaced'].includes(l.outcome)||!uuid(l.id)||typeof l.sku!=='string'||l.binCode!==count.data.bin||l.status!==count.data.stage)return [];
