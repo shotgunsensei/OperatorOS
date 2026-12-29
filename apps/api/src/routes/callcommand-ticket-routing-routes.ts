@@ -697,6 +697,41 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return saved??reply.code(409).send({error:'Saved line, workflow or unfinished call changed, or schedule is unchanged. Reload and review.'});}
   catch{return reply.code(409).send({error:'The exact weekly schedule could not be confirmed. Refresh before retrying.'});}
  });
+ // Copy one exact saved schedule to explicitly reviewed existing business
+ // numbers, atomically. This never copies receptionist, workflow or identity.
+ app.post(root+'/lines/:id/copy-business-hours',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['sourceDigest','targets','confirmed'])||typeof raw.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.sourceDigest)||raw.confirmed!==true||
+    !Array.isArray(raw.targets)||raw.targets.length<1||raw.targets.length>12)return reply.code(400).send({error:'Review one current source and one to twelve exact destination numbers.'});
+  const targets:{id:string;digest:string}[]=[];
+  for(const target of raw.targets){if(!exact(target,['id','digest'])||!uuid(target.id)||target.id===params.id||typeof target.digest!=='string'||!/^[a-f0-9]{64}$/.test(target.digest)||targets.some(t=>t.id===target.id))return reply.code(400).send({error:'Each destination number must be distinct and current.'});targets.push({id:target.id,digest:target.digest});}
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const source=await answeringPolicy(tx,tenant,params.id,true);
+    if(!source?.schedule||source.digest!==raw.sourceDigest)return null;
+    const reviewed:NonNullable<Awaited<ReturnType<typeof answeringPolicy>>>[]=[];
+    for(const target of [...targets].sort((a,b)=>a.id.localeCompare(b.id))){
+      const current=await answeringPolicy(tx,tenant,target.id,true);
+      if(!current||current.digest!==target.digest||JSON.stringify(current.schedule)===JSON.stringify(source.schedule)||
+       !source.schedule.always&&current.afterHoursBehavior==='voicemail'&&current.voicemailSetupState!=='ready'||
+       !source.schedule.always&&current.afterHoursBehavior==='forward'&&!current.directForward.configured)return null;
+      const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${target.id} AND provider='twilio' AND status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+      if(open.rows[0])return null;reviewed.push(current);
+    }
+    const results=[];
+    for(const current of reviewed){
+      const changed=await tx.execute(sql`UPDATE callcommand_channels SET business_hours=${JSON.stringify(source.schedule)}::jsonb,version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${current.lineId} AND version=${current.lineVersion} RETURNING id`);
+      if(!changed.rows[0])throw Error('Exact destination changed.');
+      const view=await answeringPolicy(tx,tenant,current.lineId);
+      if(!view||view.lineVersion!==current.lineVersion+1||view.profileId!==current.profileId||view.profileVersion!==current.profileVersion||view.flowId!==current.flowId||view.flowVersion!==current.flowVersion||
+         view.liveBehavior!==current.liveBehavior||view.afterHoursBehavior!==current.afterHoursBehavior||view.recordingEnabled!==current.recordingEnabled||view.recordingConsentRequired!==current.recordingConsentRequired||
+         JSON.stringify(view.schedule)!==JSON.stringify(source.schedule))throw Error('Exact copied hours unconfirmed.');
+      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.business_hours.copied',entityType:'channel',entityId:current.lineId,metadata:{sourceLineId:source.lineId,sourceLineVersion:source.lineVersion,lineVersion:view.lineVersion}});
+      results.push(view);
+    }
+    return {sourceLineId:source.lineId,sourceLineVersion:source.lineVersion,targets:results};
+  });return saved??reply.code(409).send({error:'Source or destination changed, schedule already matches, an unfinished call exists or a closed-hours policy is unavailable. Review each number again; nothing was copied.'});}
+  catch{return reply.code(409).send({error:'Exact schedule copy unconfirmed. Reload the saved numbers before another attempt.'});}
+ });
  // Retire an obsolete human destination without deleting verification or call
  // history. General tenant only; no active calls or live provider activity.
  async function transferRetirement(tx:Tx,tenant:string,targetId:string,write=false){

@@ -82,7 +82,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       {stage==='receptionist'&&canAdmin&&profile&&current&&<PublicFaqEditor key={tenant+':'+line.id+':'+line.version+':'+profile.id+':faq'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<LineAnsweringPolicy key={tenant+':'+line.id+':'+line.version+':'+profile.id+':'+flow.activeVersion}
         tenant={tenant} line={line} profileId={String(profile.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
-        disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
+        disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')} otherLines={eligible.filter(l=>l.id!==line.id&&l.profileId&&l.activeFlowId).map(l=>({id:String(l.id),name:String(l.name??'Business number'),version:Number(l.version)}))}/>}
       {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
         {sharedWorkflowLines.length>1&&<div style={{...cardStyle,padding:10}}>
@@ -324,8 +324,41 @@ type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVer
  schedule?:WeeklySchedule|null;directForward?:{configured:boolean;usedBy:string[];canClear:boolean;targetLabel:string|null;verifiedMatch:boolean};voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
-function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
- tenant:string;line:Row;profileId:string;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>;onHumanHelp:()=>void;
+function CopySavedBusinessHours({tenant,source,lines,disabled,onSaved}:{tenant:string;source:AnsweringView;lines:{id:string;name:string;version:number}[];disabled:boolean;onSaved:()=>Promise<unknown>}){
+ const [selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<AnsweringView[]>([]),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const work=useRef<AbortController|null>(null);
+ useEffect(()=>()=>work.current?.abort(),[]);
+ const endpoint=(id:string,action:string)=>'/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(id)+'/'+action;
+ const scheduleLabel=(v:WeeklySchedule|null|undefined)=>!v?'Unconfirmed':v.always?'Always open':scheduleDays.map(([day,label])=>label+': '+(v.weekly[day]?.map(r=>r.open+' - '+r.close).join(', ')||'Closed')).join(' / ');
+ const validTarget=(v:AnsweringView,id:string)=>v.lineId===id&&v.lineVersion===lines.find(l=>l.id===id)?.version&&/^[a-f0-9]{64}$/.test(v.digest)&&typeof v.liveBehavior==='string'&&typeof v.afterHoursBehavior==='string';
+ const copyable=(v:AnsweringView)=>!!source.schedule&&JSON.stringify(v.schedule)!==JSON.stringify(source.schedule)&&
+    (source.schedule.always||v.afterHoursBehavior!=='voicemail'||v.voicemailSetupState==='ready')&&(source.schedule.always||v.afterHoursBehavior!=='forward'||v.directForward?.configured===true);
+ async function review(save=false){
+  if(work.current||disabled||getActiveTenantId()!==tenant||!source.schedule||save&&(!confirmed||reviewed.length!==selected.length||!reviewed.every(copyable)))return;
+  const c=new AbortController();work.current=c;setBusy(true);setNote('');
+  try{if(save){
+   const r=await fetch(endpoint(source.lineId,'copy-business-hours'),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({sourceDigest:source.digest,targets:reviewed.map(v=>({id:v.lineId,digest:v.digest})),confirmed:true})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.sourceLineId!==source.lineId||v.sourceLineVersion!==source.lineVersion||!Array.isArray(v.targets)||v.targets.length!==reviewed.length||
+    !reviewed.every(old=>v.targets.some((item:AnsweringView)=>item.lineId===old.lineId&&item.lineVersion===old.lineVersion+1&&JSON.stringify(item.schedule)===JSON.stringify(source.schedule)&&item.profileId===old.profileId&&item.profileVersion===old.profileVersion&&item.flowId===old.flowId&&item.flowVersion===old.flowVersion&&item.liveBehavior===old.liveBehavior&&item.afterHoursBehavior===old.afterHoursBehavior&&item.recordingEnabled===old.recordingEnabled&&item.recordingConsentRequired===old.recordingConsentRequired)))throw Error(v.error??'Exact copied schedule unconfirmed. Reload the saved numbers before any new request.');
+   setNote('Saved the reviewed weekly schedule for '+reviewed.length+' other number(s). Their receptionist, workflow, recording and answering choices remain unchanged.');setSelected([]);setReviewed([]);setConfirmed(false);await onSaved();
+  }else{
+   if(!selected.length||selected.length>12)throw Error('Select one to twelve exact saved numbers.');
+   const result=await Promise.all(selected.map(async id=>{const r=await fetch(endpoint(id,'answering-policy'),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});const v=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!validTarget(v,id))throw Error('A selected number changed or is unavailable. Refresh the saved numbers.');return v as AnsweringView;}));
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;setReviewed(result);setConfirmed(false);
+  }}catch(e){if(!c.signal.aborted){setReviewed([]);setConfirmed(false);setNote(e instanceof Error?e.message:'Exact copy unconfirmed; reload before another request.');}}
+  finally{if(work.current===c)work.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details style={{...cardStyle,padding:10,minWidth:0}}><summary>Copy these saved weekly hours to other numbers</summary><p>Copy the exact saved schedule and timezone only; each destination retains its own receptionist, workflow and ticket routing. Review its current answering behavior first. No number is activated and no call is placed.</p>
+ <p>{scheduleLabel(source.schedule)} ({source.schedule?.timezone})</p>
+ {lines.map(l=><label key={l.id} style={{display:'block'}}><input type="checkbox" checked={selected.includes(l.id)} disabled={busy||disabled||!selected.includes(l.id)&&selected.length>=12} onChange={e=>{setSelected(old=>e.target.checked?[...old,l.id]:old.filter(id=>id!==l.id));setReviewed([]);setConfirmed(false);}}/> {l.name}</label>)}
+ <button type="button" style={button} disabled={busy||disabled||!selected.length} onClick={()=>void review()}>Review selected destination hours</button>
+ {reviewed.length>0&&<><ul>{reviewed.map(v=><li key={v.lineId}><strong>{lines.find(l=>l.id===v.lineId)?.name}</strong>: {scheduleLabel(v.schedule)} ({v.schedule?.timezone??v.timezone}); outside hours: {v.afterHoursBehavior.replaceAll('_',' ')}. {!copyable(v)&&'Already matches or its closed-hours route needs review first.'}</li>)}</ul>
+ <label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!reviewed.every(copyable)} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed every destination and understand this replaces its current weekly schedule.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!reviewed.every(copyable)} onClick={()=>void review(true)}>Copy reviewed weekly schedule</button></>}{note&&<p role="status">{note}</p>}</details>;
+}
+function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp,otherLines}:{
+ tenant:string;line:Row;profileId:string;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>;onHumanHelp:()=>void;otherLines:{id:string;name:string;version:number}[];
 }){
  const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const [hours,setHours]=useState<WeeklySchedule|null>(null),[hoursReviewed,setHoursReviewed]=useState(false);
@@ -395,6 +428,7 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
     <button type="button" style={button} disabled={busy||disabled} onClick={()=>{setHours(null);setHoursReviewed(false);}}>Cancel schedule edit</button>
     </>}
    </fieldset>}
+   {view.schedule&&otherLines.length>0&&<CopySavedBusinessHours key={view.digest} tenant={tenant} source={view} lines={otherLines} disabled={busy||disabled||!!hours} onSaved={async()=>{await act();await onRefresh?.();}}/>}
    <p>Recording {view.recordingEnabled?'enabled':'disabled'}; recording consent {view.recordingConsentRequired?'required':'not required'} (unchanged). Security Confirmation is a separate optional caller-routing step, not account authentication.</p>
    <label>During business hours<select style={field} value={live} disabled={busy||disabled} onChange={e=>{setLive(e.target.value);setConfirmed(false);}}>
     {!liveChoices.some(([id])=>id===live)&&<option value={live}>Current saved mode: {live.replaceAll('_',' ')}</option>}

@@ -536,5 +536,22 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',nativeFlowRoute,200)).configuration.email,'original@example.invalid');
   const otherFlow=(await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`)).rows[0];assert.equal(otherFlow.active_flow_id,dedicated.workflow.id);
 
+  // Copy only reviewed saved hours from one current number to two independent
+  // source-backed numbers while retaining each one's distinct assignment.
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='ai_intake' WHERE tenant_id=${tenant} AND id IN (${emptyLine},${firstRun.id},${separateFlowLine.id})`);
+  const sourcePolicyPath=route+'/lines/'+emptyLine+'/answering-policy';
+  const sourceBefore=await call('GET',sourcePolicyPath,200);
+  const copiedHours={always:false,timezone:'America/New_York',weekly:{mon:[{open:'08:00',close:'12:00'},{open:'13:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[{open:'09:00',close:'16:00'}],sat:[],sun:[]}};
+  const sourceSaved=await call('PATCH',route+'/lines/'+emptyLine+'/business-hours',200,{digest:sourceBefore.digest,schedule:copiedHours,confirmed:true});
+  const destinations=[firstRun.id,separateFlowLine.id],beforeCopies=await Promise.all(destinations.map(id=>call('GET',route+'/lines/'+id+'/answering-policy',200)));
+  const copyPath=route+'/lines/'+emptyLine+'/copy-business-hours',copyCommand={sourceDigest:sourceSaved.digest,targets:beforeCopies.map(v=>({id:v.lineId,digest:v.digest})),confirmed:true};
+  await call('POST',copyPath,403,copyCommand,staff);
+  await call('POST',copyPath,409,{...copyCommand,targets:[copyCommand.targets[0],{...copyCommand.targets[1],digest:'0'.repeat(64)}]});
+  for(const prior of beforeCopies){const unchanged=await call('GET',route+'/lines/'+prior.lineId+'/answering-policy',200);assert.equal(unchanged.lineVersion,prior.lineVersion);assert.deepEqual(unchanged.schedule,prior.schedule);}
+  const copied=await call('POST',copyPath,200,copyCommand);assert.equal(copied.sourceLineId,emptyLine);assert.equal(copied.targets.length,2);
+  for(const prior of beforeCopies){const actual=await call('GET',route+'/lines/'+prior.lineId+'/answering-policy',200);assert.deepEqual(actual.schedule,copiedHours);assert.equal(actual.lineVersion,prior.lineVersion+1);assert.equal(actual.profileId,prior.profileId);assert.equal(actual.flowId,prior.flowId);assert.equal(actual.afterHoursBehavior,prior.afterHoursBehavior);assert.equal(actual.recordingEnabled,prior.recordingEnabled);}
+  await call('POST',copyPath,409,copyCommand);
+
+
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
