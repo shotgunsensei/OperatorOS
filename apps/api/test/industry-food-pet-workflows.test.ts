@@ -234,6 +234,16 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,workerHours,{status:'released'}),200);
     const ordinaryAfterRelease=check(await post(pet,linked('2027-06-07','18:00')),201);
     check(await patch(pet,ordinaryAfterRelease,{status:'cancelled'}),200);
+    const originalHours=check(await post(pet,hourInput),201),coveredVisit=check(await post(pet,linked('2027-06-07','09:00')),201);
+    const replacementPath=endpoint(pet)+'/worker-hours-replacement',replacement={sourceId:originalHours.id,sourceVersion:originalHours.version,commandId:'cc1859cc-bfd5-4c6e-b82e-b8deebd94f8f',weekdayMask:62,opens:'10:00',closes:'18:00',confirmed:true};
+    const replace=(payload:typeof replacement,u=owner)=>app.inject({method:'POST',url:replacementPath,headers:headers(u),payload});
+    check(await replace(replacement,staff),404);check(await replace(replacement),409);
+    const [unchangedHours]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalHours.id));assert.equal(unchangedHours.status,'active');assert.equal(unchangedHours.version,originalHours.version);
+    const altered={...replacement,opens:'08:00',closes:'18:00'},replacementReceipt=check(await replace(altered),200).receipt;
+    assert.deepEqual(check(await replace(altered),200).receipt,replacementReceipt);check(await replace({...altered,closes:'19:00'}),409);
+    const currentSchedule=check(await list(pet),200).records.find((r:{id:string})=>r.id===replacementReceipt.replacementId);assert.equal(currentSchedule.status,'active');assert.equal(currentSchedule.data.closes,'18:00');
+    const [stillCovered]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,coveredVisit.id));assert.equal(stillCovered.version,coveredVisit.version);assert.equal(stillCovered.status,'booked');
+    check(await patch(pet,coveredVisit,{status:'cancelled'}),200);check(await patch(pet,currentSchedule,{status:'released'}),200);
     check(await post(pet,linked('2027-06-04','10:00'),staff),409);
     check(await post(pet,linked('2027-06-16','10:00')),409);
     const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);
