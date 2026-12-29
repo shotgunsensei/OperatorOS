@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,reviewWorkOrderCompletionBatch,applyWorkOrderCompletionBatch,readWorkOrderCompletionBatch,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -41,6 +41,13 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
    if(!empty.safeParse(r.query).success)return invalid(reply);
    try{return await listSubcontractorCompletionReviews(actor.tenantContext.tenantId,actor.user.id);}catch(e){return failure(reply,e);}
   });
+  const batchReview='/v1/modules/'+slug+'/subcontractor-completion-reviews/batch';
+  const selected=z.array(order.extend({version,editionSha256:z.string().regex(/^[a-f0-9]{64}$/),receiptId:uuid}).strict()).min(2).max(10);
+  const batchRequest=z.object({requestId:uuid,selected,decisions:z.array(z.object({id:uuid,requestId:uuid,action:z.enum(['verify','return']),note:z.string().trim().min(6).max(550)}).strict()).min(2).max(10)}).strict();
+  const managerOnly=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  app.post(batchReview+'/review',{onRequest:noStore,preHandler:read,bodyLimit:16384},async(r,reply)=>{if(!managerOnly(r))return reply.code(403).send({error:'Independent review unavailable.'});const b=z.object({selected}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await reviewWorkOrderCompletionBatch(scope(r,''),b.data.selected);}catch(e){return failure(reply,e);}});
+  app.post(batchReview+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{if(!managerOnly(r))return reply.code(403).send({error:'Independent review unavailable.'});const b=z.object({input:batchRequest,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedInternalScope:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);try{const result=await applyWorkOrderCompletionBatch(scope(r,''),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}});
+  app.get(batchReview+'/receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!managerOnly(r))return reply.code(403).send({error:'Independent review unavailable.'});const p=z.object({requestId:uuid}).strict().safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await readWorkOrderCompletionBatch(scope(r,''),p.data.requestId);}catch(e){return failure(reply,e);}});
   app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
    if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned directions unavailable.'});
