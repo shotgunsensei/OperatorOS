@@ -6,6 +6,7 @@ import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup
 import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
 import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
 import {registerTradeFlowKitFieldStart} from './tradeflowkit-field-start.js';
+import {registerTradeFlowKitFieldBlocker} from './tradeflowkit-field-blocker.js';
 import {registerTradeFlowKitDispatchRoutes} from './tradeflowkit-dispatch-routes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -490,6 +491,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
   registerTradeFlowKitDispatchDay(app);
   registerTradeFlowKitCloseoutRoutes(app);
   registerTradeFlowKitFieldStart(app);
+  registerTradeFlowKitFieldBlocker(app);
   registerTradeFlowKitQuoteFollowupRoutes(app);
   registerTradeFlowKitFollowupOutcomeRoutes(app);
   registerTradeFlowKitMyWork(app);

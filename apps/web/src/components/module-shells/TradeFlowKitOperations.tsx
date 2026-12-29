@@ -22,6 +22,7 @@ import TradeFlowKitDispatchDay from './TradeFlowKitDispatchDay';
 import TradeFlowKitDispatchDesk from './TradeFlowKitDispatchDesk';
 import TradeFlowKitCloseoutDesk from './TradeFlowKitCloseoutDesk';
 import TradeFlowKitFieldStart from './TradeFlowKitFieldStart';
+import type {BlockerReceipt} from './TradeFlowKitFieldBlocker';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
@@ -118,6 +119,7 @@ export default function TradeFlowKitOperations({
   const [conflict, setConflict] = useState(false);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
+  const [fieldBlockerReceipt,setFieldBlockerReceipt]=useState<BlockerReceipt|null>(null);
   const [selectedJobId, setSelectedJobId] = useState('');
   const [taskDraft, setTaskDraft] = useState<{ key: string; title: string; priority: string } | null>(null);
   const [settings, setSettings] = useState<TradeFlowKitSettings | null>(null);
@@ -568,7 +570,7 @@ export default function TradeFlowKitOperations({
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
                 {exactDetail&&<TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<TradeFlowKitJobRevenueDesk key={JSON.stringify(['TradeFlowKitJobRevenueDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>}
-                {exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
+                {exactDetail&&fieldBlockerReceipt?.jobId===selectedJob.id&&<section aria-label="Verified original appointment blocker receipt" style={{display:"grid",gap:6,padding:10,border:"1px solid var(--tfk-border,#8795a8)",borderRadius:8}}><strong>Original blocker recorded: {fieldBlockerReceipt.category.replaceAll("_"," ")}</strong><span>Native receipt {fieldBlockerReceipt.receiptId} · job revision {fieldBlockerReceipt.newVersion}</span><small>Historical witnessed blocker; review current job and internal notes before dispatching.</small></section>}{exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={receipt=>{if(receipt)setFieldBlockerReceipt(receipt);void load();}}/>}
                 {exactDetail&&<TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
                   <h4>Workflow stage</h4>
