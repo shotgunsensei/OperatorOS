@@ -110,7 +110,7 @@ test('Food exact-host held tickets share one private pickup slot and release wit
     for(const held of [staffOrderA,staffOrderB])await write(orderBase+held,{expectedMenuId:staffMenu,channel:'pickup',note:'Private test note',
       tipCents:0,lines:[{itemId:'fixture-tea',variantId:'standard',quantity:1,modifierIds:[]}]});
     await write(planPath+'/'+randomUUID(),{date:staffDate,timezone:'UTC',stopVersion:1,baseRevision:0,paused:false,reviewed:true,
-      slots:[{start:'17:15',end:'17:30',limit:1}]});
+      slots:[{start:'17:15',end:'17:30',limit:1},{start:'17:30',end:'17:45',limit:1},{start:'17:45',end:'18:00',limit:1}]});
     await write(planPath+'/menu-review/'+randomUUID(),{planRevision:1,menuId:staffMenu,reviewed:true});
     await page.goto(app+workspace);
     await page.getByRole('region',{name:'Stop schedule'}).getByRole('button',{name:/Phone private allocation stop/}).click();
@@ -199,6 +199,25 @@ test('Food exact-host held tickets share one private pickup slot and release wit
     await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText(/Recorded slot 17:15 local/)).toBeVisible();
+    // Actual registered held tickets can be scheduled across the observed free windows.
+    const staffOrderC=randomUUID(),staffOrderD=randomUUID();
+    for(const held of [staffOrderC,staffOrderD])await write(orderBase+held,{expectedMenuId:staffMenu,channel:'pickup',note:'',tipCents:0,lines:[{itemId:'fixture-tea',variantId:'standard',quantity:1,modifierIds:[]}]});
+    await assigning.getByRole('button',{name:'Refresh held pickup tickets'}).click();
+    const planner=batch.getByRole('region',{name:'Plan selected unassigned pickup tickets'});
+    const refC=staffOrderC.slice(-6).toUpperCase(),refD=staffOrderD.slice(-6).toUpperCase();
+    await planner.getByLabel('Select unassigned pickup '+refD,{exact:true}).check();
+    await planner.getByLabel('Select unassigned pickup '+refC,{exact:true}).check();
+    await planner.getByRole('button',{name:'Draft earliest available pickup windows'}).click();
+    await expect(batch.getByRole('combobox',{name:'Batch action for ticket '+refD})).toHaveValue('allocate:17:30');
+    await expect(batch.getByRole('combobox',{name:'Batch action for ticket '+refC})).toHaveValue('allocate:17:45');
+    await expect(batch.getByRole('button',{name:'Record reviewed pickup slot batch'})).toBeDisabled();
+    await batch.getByLabel('I reviewed every selected ticket and slot change.').check();
+    const proposedWrite=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/allocation-batches/'));
+    await batch.getByRole('button',{name:'Record reviewed pickup slot batch'}).click();
+    const proposedResult=await proposedWrite;expect(proposedResult.status()).toBe(201);
+    expect((await proposedResult.json()).results.map((r:{orderId:string;value:{localStart:string;action:string}})=>({id:r.orderId,slot:r.value.localStart,action:r.value.action}))).toEqual([
+      {id:staffOrderD,slot:'17:30',action:'allocate'},{id:staffOrderC,slot:'17:45',action:'allocate'}]);
+    await expect(batch).toContainText('Original pickup batch recorded: 2 internal slots');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   } finally {
     try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
