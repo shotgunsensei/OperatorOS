@@ -1,5 +1,6 @@
 'use client';
 import TradeFlowKitMyWork from './TradeFlowKitMyWork';
+import TradeFlowKitJobRevenueDesk from './TradeFlowKitJobRevenueDesk';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Archive, Bookmark, CheckCircle2, Circle, Clock3, Download, ListChecks, Loader2, Pencil, Plus, RefreshCw, Save, Search, Settings2, Share2, Trash2, Wrench, X } from 'lucide-react';
@@ -565,6 +566,7 @@ export default function TradeFlowKitOperations({
               {selectedJob && <>
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
                 {exactDetail&&<TradeFlowKitDispatchDesk key={JSON.stringify([tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
+                {exactDetail&&<TradeFlowKitJobRevenueDesk key={JSON.stringify([tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>}
                 {exactDetail&&<TradeFlowKitCloseoutDesk key={JSON.stringify([tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
                 {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
                   <h4>Workflow stage</h4>
