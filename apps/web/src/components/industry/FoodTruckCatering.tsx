@@ -65,6 +65,39 @@ function PortionPlanner({headcount,line,disabled,apply}:{headcount:number;line:n
    <button type="button" style={button} disabled={disabled||calculated===null||calculated<1||calculated>5000} onClick={()=>{if(calculated!==null&&calculated>=1&&calculated<=5000)apply(String(calculated));}}>Use planned quantity for this line</button>
  </section></details>;
 }
+/** Draft recommendation from explicitly entered full line costs, not realized margin. */
+function SalePricePlanner({quantity,item,line,disabled,apply}:{quantity:string;item:string;line:number;disabled:boolean;apply:(value:string)=>void}){
+ const [cost,setCost]=useState(''),[target,setTarget]=useState(''),[reviewed,setReviewed]=useState(false);
+ // Input is decimal dollars / percent, converted exactly to cents / basis points.
+ const scaled=(raw:string,max:number):number|null=>{
+   if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw))return null;
+   const [whole,fraction='']=raw.split('.'),n=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+   return Number.isSafeInteger(n)&&n>=0&&n<=max?n:null;
+ };
+ const units=/^\d{1,4}$/.test(quantity)?Number(quantity):0;
+ const totalCost=scaled(cost,100000000),basisPoints=scaled(target,9500);
+ let proposed:number|null=null;
+ if(item.trim()&&units>=1&&units<=5000&&totalCost!==null&&totalCost>0&&basisPoints!==null){
+   // Require gross line revenue * (1-target) >= the entered estimated cost.
+   // Round upward once to an exact per-portion cent, never silently cap.
+   const denominator=units*(10000-basisPoints);
+   const n=Math.ceil(totalCost*10000/denominator);
+   if(Number.isSafeInteger(n)&&n>=1&&n<=999999&&n*units<=100000000)proposed=n;
+ }
+ useEffect(()=>setReviewed(false),[quantity,item,cost,target]);
+ return <details><summary>Plan price from reviewed line cost</summary><section aria-label={'Cost-based quote price for line '+line} style={panel}>
+   <p>Enter your own complete estimated labor, ingredients, packaging and other intended direct line costs for all {units||'planned'} portions. This calculation does not look up costs, reserve stock, add tax, fees, or guarantee profit. Blank or zero cost does not produce a proposed price.</p>
+   <label style={label}>Estimated total line cost (dollars)<input inputMode="decimal" style={field} value={cost} maxLength={10} disabled={disabled} onChange={e=>setCost(e.target.value)}/></label>
+   <label style={label}>Target contribution percentage of line revenue<input inputMode="decimal" style={field} value={target} maxLength={5} disabled={disabled} onChange={e=>setTarget(e.target.value)}/></label>
+   <div style={{display:'flex',flexWrap:'wrap',gap:6}}>{['15','25','30','40'].map(value=><button type="button" key={value} style={button} aria-pressed={target===value} disabled={disabled} onClick={()=>setTarget(value)}>{value}% target</button>)}</div>
+   {proposed!==null&&totalCost!==null?<article style={panel} aria-live="polite"><strong>Proposed unit price: {money(proposed)}</strong>
+     <p>Planned line subtotal {money(proposed*units)} · entered estimated line cost {money(totalCost)} · planned contribution before other costs {money(proposed*units-totalCost)}.</p>
+     <p>Rounded upward to a cent per portion to meet the entered target. Only the proposed unit price is copied; the worksheet is not saved as actual cost evidence.</p>
+     <label><input type="checkbox" checked={reviewed} disabled={disabled} onChange={e=>setReviewed(e.target.checked)}/> I reviewed the estimated cost, target, quantity and proposed price for this line.</label>
+     <button type="button" style={button} disabled={disabled||!reviewed} onClick={()=>{apply(String(proposed));setReviewed(false);}}>Use proposed unit price in quote draft</button>
+   </article>:<p>Enter a named item, positive cost, valid quantity and a target between 0 and 95%. Out-of-range proposals must be reviewed with an editable custom price.</p>}
+ </section></details>;
+}
 const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
@@ -299,6 +332,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
           <label style={label}>Quantity<input style={field} name={'quantity'+i} value={rows[i].quantity} onChange={e=>editRow(i,{quantity:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
           <PortionPlanner key={selected.inquiry.id+':'+i} headcount={selected.inquiry.headcount} line={i+1} disabled={disabled} apply={value=>editRow(i,{quantity:value})}/>
           <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} value={rows[i].unitCents} onChange={e=>editRow(i,{unitCents:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
+          <SalePricePlanner key={selected.inquiry.id+':price:'+i} item={rows[i].item} quantity={rows[i].quantity} line={i+1} disabled={disabled} apply={value=>editRow(i,{unitCents:value})}/>
         </fieldset>)}
         <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>{setRows(old=>[...old,blankQuote()]);setApproved(false);}}>Add quote line</button>
         {rowCount>1&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRows(old=>old.slice(0,-1));setApproved(false);}}>Remove last line</button>}
