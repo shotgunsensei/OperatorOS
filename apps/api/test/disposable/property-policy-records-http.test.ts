@@ -370,6 +370,17 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual((await call('POST',editionBatchPath+'/recover',manager,{...editionCommand,rows:[...editionCommand.rows].reverse()})).json(),editionProof);
     assert.equal((await call('POST',editionBatchPath+'/recover',reviewer,editionCommand)).statusCode,409);
     assert.equal((await call('PUT',editionBatchPath,manager,{...editionCommand,rows:[editionCommand.rows[0],{...editionCommand.rows[1],note:'Altered request cannot change retained batch.'}]})).statusCode,409);
+    const targetBatchRequests=[randomUUID(),randomUUID()];
+    for(const [i,id] of targetBatchRequests.entries()){const openedTarget=await call('PUT',req(id),manager,{...open,documentId,revision:3,digest:v3.json().digest,purpose:'Separate fictional preparation target request '+i});assert.equal(openedTarget.statusCode,201,openedTarget.body);}
+    const targetBatchPath='/preparation-target-batches/'+randomUUID(),targetBatchInput={entries:targetBatchRequests.map(requestId=>({requestId,eventId:randomUUID(),expectedVersion:1,documentDigest:v3.json().digest,expectedSequence:0})),dueOn:new Date(Date.now()+259200000).toISOString().slice(0,10),reason:'Prepare separate records for the internal working session.',eachInternalTargetConfirmed:true};
+    assert.equal((await call('PUT',targetBatchPath,reviewer,targetBatchInput)).statusCode,404);
+    assert.equal((await call('PUT',targetBatchPath,manager,{...targetBatchInput,entries:[targetBatchInput.entries[0],{...targetBatchInput.entries[1],expectedVersion:99}]})).statusCode,409);
+    assert.equal((await call('GET',req(targetBatchRequests[0]),manager)).json().preparationTarget,undefined);
+    const targetBatchProof=await call('PUT',targetBatchPath,manager,targetBatchInput);assert.equal(targetBatchProof.statusCode,201,targetBatchProof.body);
+    assert.equal(targetBatchProof.json().receipts.length,2);
+    for(const id of targetBatchRequests)assert.equal((await call('GET',req(id),reviewer)).json().preparationTarget.dueOn,targetBatchInput.dueOn);
+    assert.deepEqual((await call('POST',targetBatchPath+'/recover',manager,targetBatchInput)).json(),targetBatchProof.json());
+
 
 
 
