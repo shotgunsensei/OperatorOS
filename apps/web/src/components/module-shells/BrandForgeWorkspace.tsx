@@ -13,6 +13,7 @@ import { BrandForgeCompletePanel, type BrandForgeCompleteTab } from './BrandForg
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import { buildBrandForgeWorkflowFocus } from '@/lib/companion-workflow';
 import BrandSvgConceptExporter from './BrandSvgConceptExporter';
+import BrandForgeCreativeHandoff from './BrandForgeCreativeHandoff';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
 import { ErrorState } from '@/components/ExperiencePrimitives';
@@ -355,6 +356,7 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
           )}
           {tab === 'personas' && <PersonasPanel personas={personas} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'campaigns' && <CampaignsPanel campaigns={campaigns} brands={brands} personas={personas} requestedCampaignId={requestedCampaign.id} exactRoute={requestedCampaign.requested} onOpenCampaign={openCampaign} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'copy-studio' && tenantKey && <BrandForgeCreativeHandoff key={tenantKey} tenantId={tenantKey} assets={copyAssets} campaigns={campaigns} canWrite={canWrite} disabled={saving} onSaved={asset=>setCopyAssets(current=>current.map(item=>item.id===asset.id?asset:item))}/>}
           {tab === 'copy-studio' && <CopyPanel assets={copyAssets} brands={brands} campaigns={campaigns} generations={generations} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'calendar' && <CalendarPanel items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'analytics' && <AnalyticsPanel dashboard={dashboard} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />}
