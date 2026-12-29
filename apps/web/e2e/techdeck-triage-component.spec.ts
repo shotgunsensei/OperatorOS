@@ -49,11 +49,15 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
   await draft.fill('Printer test draft');
   await composer.click();
   await expect(draft).toBeHidden();
-  await composer.click();
+  await page.getByRole('button',{name:'Create technician ticket',exact:true}).click();
   await expect(draft).toHaveValue('Printer test draft');
   await composer.click();
+  await page.getByRole('button',{name:'Go to ticket list',exact:true}).click();
+  await expect(page.getByLabel('Ticket filters')).toBeFocused();
   const lanes=page.getByRole('group',{name:'Ticket triage lanes'});
   const list=page.getByTestId('techdeck-ticket-list');
+  await lanes.getByRole('button',{name:'My active tickets 3'}).click();
+  await expect(list.getByRole('heading')).toHaveText(['#3 Meeting room tablet','#5 Awaiting rack photos','#6 Website follow-up']);
   const overdue=lanes.getByRole('button',{name:'Overdue 2'});
   await overdue.click();
   await expect(overdue).toHaveAttribute('aria-pressed','true');

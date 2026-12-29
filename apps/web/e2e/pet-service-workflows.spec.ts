@@ -4237,6 +4237,9 @@ test('mobile workday opens exact native completion and training panels without d
   const unrelated=visit('booked-b','Other worker appointment','booked','qual-b','walking','15:00');
   await openFixture(page,'pet',[qualified,other,row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),ownBooked,ownArrived,unrelated],{userId:worker,manager:false});
   const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'});
+  const navigation=page.getByRole('navigation',{name:'Service desk sections'});await expect(navigation.getByRole('button',{name:'Intake & waivers'})).toHaveCount(0);
+  await navigation.getByRole('button',{name:'Visit agenda'}).click();await expect(agenda).toBeFocused();
+  await expect(workday.getByLabel('Recorded workday counts')).toContainText('Scheduled');
   await expect(workday).toContainText('Own active visit');await expect(workday).toContainText('Own training appointment');await expect(workday).not.toContainText('Other worker appointment');
   await page.route('**/booked-handoff?*',r=>r.fulfill({json:{visitId:ownBooked.id,version:1,state:'not_acknowledged',canAcknowledge:true,acknowledgedAt:null},headers:{'Cache-Control':'private, no-store'}}));
   await page.route('**/training-followup?*',r=>r.fulfill({json:{tenantId:'tenant-sample',state:'none'},headers:{'Cache-Control':'private, no-store'}}));
@@ -4246,6 +4249,8 @@ test('mobile workday opens exact native completion and training panels without d
   await workday.getByRole('button',{name:'Open completion workflow: Own active visit'}).click();
   const active=agenda.getByRole('article',{name:'Own active visit'}),form=active.getByRole('form',{name:'Complete visit'});
   await expect(form.getByLabel('Follow-up for staff')).toBeFocused();await form.getByLabel('Follow-up for staff').fill('Keep unsaved draft');
+  await navigation.getByRole('button',{name:'Households & pets'}).click();await expect(page.getByRole('region',{name:'Households and pets'})).toBeFocused();
+  await navigation.getByRole('button',{name:'Visit agenda'}).click();await expect(agenda).toBeFocused();
   const followup=workday.getByRole('button',{name:'Open training follow-up: Own training appointment'});await expect(followup).toBeDisabled();
   await expect(form.getByLabel('Follow-up for staff')).toHaveValue('Keep unsaved draft');await active.getByRole('button',{name:'Cancel',exact:true}).click();
   await followup.click();

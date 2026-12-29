@@ -17,6 +17,7 @@ const guidance:Record<Category,{title:string;body:string}>={
  failed:{title:'Failure recorded',body:'The recorded call failed. Check the existing request with support if you need to understand why; no replacement is scheduled here.'},
  unconfirmed:{title:'Outcome unconfirmed',body:'Do not request a replacement call. Ask support to reconcile this exact request before you try again.'},
 };
+const outcomeAccent:Record<Category,string>={scheduled:'#c4b5fd',processing:'#c4b5fd',canceled:'#a8a29e',test_completed:'#a5b4fc',service_completed:'#6ee7b7',setup_failed:'#fdba74',failed:'#fca5a5',unconfirmed:'#fbbf24'};
 const time=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v));
 const field={width:'100%',minHeight:44,minWidth:0,boxSizing:'border-box' as const};
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -47,15 +48,15 @@ export function OutCallDeliveryOutcome({tenantId,userId,calls,recordId,onRefresh
  }
  const shown=outcome&&exact&&outcome.call.id===selected&&getActiveTenantId()===tenantId?outcome:undefined;
  return <section aria-label="Actual callback outcome" style={panel}>
-  <h2 style={{margin:0}}>Check an actual callback outcome</h2>
+  <header style={{display:'grid',gap:4}}><small style={{color:'#c4b5fd',fontWeight:850,letterSpacing:'.12em'}}>RETAINED DELIVERY / EXACT REQUEST</small><h2 style={{margin:0}}>Check an actual callback outcome</h2></header>
   <p style={{margin:0,color:semantic.textMuted}}>Choose an existing request, then check its retained delivery evidence. No call, SMS, provider probe or new charge is initiated.</p>
   <label>Saved callback request<select style={field} value={selected} disabled={busy} onChange={e=>{sequence.current++;setSelected(e.target.value);setOutcome(undefined);setError('');}}>
    <option value="">Choose an existing request</option>{calls.map(c=><option key={c.id} value={c.id}>{time(c.scheduledAt)?new Date(c.scheduledAt).toLocaleString():'Unverified date'} / {c.status} / {c.id.slice(-8)}</option>)}
   </select></label>
   <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!exact||busy} onClick={()=>void check()}>{busy?'Checking existing record':'Check exact callback outcome'}</button>
   {error&&<p role="alert">{error}</p>}
-  {shown&&<section aria-label="Verified retained callback evidence" style={{...panel,border:'1px solid currentColor'}}>
-   <strong>{guidance[shown.call.category].title}</strong><p>{guidance[shown.call.category].body}</p>
+  {shown&&<section aria-label="Verified retained callback evidence" style={{...panel,border:'1px solid '+outcomeAccent[shown.call.category],borderInlineStart:'4px solid '+outcomeAccent[shown.call.category]}}>
+   <strong style={{color:outcomeAccent[shown.call.category],fontSize:20}}>{guidance[shown.call.category].title}</strong><p style={{margin:0}}>{guidance[shown.call.category].body}</p>
    <dl style={{display:'grid',gap:space.xs,margin:0}}><dt>Scheduled</dt><dd style={{margin:0}}>{new Date(shown.call.scheduledAt).toLocaleString()}</dd>
    {shown.call.startedAt&&<><dt>Platform began processing</dt><dd style={{margin:0}}>{new Date(shown.call.startedAt).toLocaleString()}</dd></>}
    {shown.call.completedAt&&<><dt>Terminal outcome recorded</dt><dd style={{margin:0}}>{new Date(shown.call.completedAt).toLocaleString()}</dd></>}

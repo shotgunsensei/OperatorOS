@@ -10,6 +10,7 @@ import FoodTruckStockCountBatch from './FoodTruckStockCountBatch';
 import FoodTruckStockWasteBatch from './FoodTruckStockWasteBatch';
 import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
+import type {FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
 import FoodTruckModifierRecipe from './FoodTruckModifierRecipe';
 import FoodTruckStockThreshold from './FoodTruckStockThreshold';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
@@ -44,7 +45,7 @@ const usageLabels:Record<FoodSaleUsageStatus,string>={
 };
 type Attempt=()=>Promise<string>;
 
-export default function FoodTruckStock({tenant,station}:{tenant:string;station:string}) {
+export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{tenant:string;station:string;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void}) {
   const [stock,setStock]=useState<Awaited<ReturnType<typeof api.stockIngredients>>|null>(null);
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
   const [selected,setSelected]=useState('');
@@ -318,7 +319,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
             setStock(null);setHistory(null);setWaste(null);loadStock();
           }}/>}
       </section>
-      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled}/>
+      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled} onAvailabilityReview={onAvailabilityReview}/>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>
           <label>Ingredient name<input style={field} name="name" required maxLength={80} disabled={disabled}/></label>

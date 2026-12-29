@@ -1,4 +1,5 @@
 'use client';
+import TradeFlowKitFieldDraftReview from './TradeFlowKitFieldDraftReview';
 
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
@@ -101,7 +102,7 @@ export default function TradeFlowKitTrash({
           }} />
           <TrashGroup title="Invoices" kind="invoices" Icon={Receipt} rows={data.invoices} hasMore={data.hasMore.invoices} canWrite={canWrite} canManage={canManage} restoring={restoring} selected={selected} onToggle={toggle} onRestore={restore} onRestoreSelected={restoreSelected} render={row => {
             const invoice = row as TradeFlowKitTrashResponse['invoices'][number];
-            return <><strong>{invoice.number ? `Invoice #${invoice.number}` : 'Draft invoice'}</strong><small>{invoice.status} · {money(invoice.totalCents)} · archived {new Date(invoice.deletedAt).toLocaleDateString()}</small></>;
+            return <><strong>{invoice.number ? `Invoice #${invoice.number}` : 'Draft invoice'}</strong><small>{invoice.status} · {money(invoice.totalCents)} · archived {new Date(invoice.deletedAt).toLocaleDateString()}</small>{invoice.fieldReviewed&&<><small>Reviewed withdrawal · retained history only</small>{canWrite&&<TradeFlowKitFieldDraftReview tenantId={tenantKey} invoice={invoice} disabled={!!restoring} historical/>}</>}</>;
           }} />
         </div>
       ) : null}
@@ -118,25 +119,26 @@ function TrashGroup({
   onRestoreSelected: (kind: 'jobs' | 'invoices', rows: TrashRow[]) => Promise<void>;
   render: (row: TrashRow) => ReactNode;
 }) {
-  const selectedCount = rows.filter(row => selected.has(`${kind}:${row.id}`)).length;
+  const locked=(row:TrashRow)=>kind==='invoices'&&'fieldReviewed' in row&&row.fieldReviewed===true;
+  const selectedCount = rows.filter(row => !locked(row)&&selected.has(`${kind}:${row.id}`)).length;
   return (
     <section aria-labelledby={`tradeflowkit-trash-${kind}`}>
       <h3 id={`tradeflowkit-trash-${kind}`}><Icon size={15} /> {title} <span>{rows.length}{hasMore ? '+' : ''}</span></h3>
       {canManage && kind !== 'customers' && rows.length > 0 && <div className="tfk-trash-bulk" data-testid={`tradeflowkit-${kind}-bulk-restore`}>
         <small>{selectedCount} selected · max 25</small>
-        <button type="button" disabled={!!restoring || selectedCount === 0} onClick={() => void onRestoreSelected(kind, rows)}>
+        <button type="button" disabled={!!restoring || selectedCount === 0} onClick={() => void onRestoreSelected(kind, rows.filter(row=>!locked(row)))}>
           {restoring === `bulk:${kind}` ? <Loader2 className="spin" size={13} /> : <ArchiveRestore size={13} />} Restore selected
         </button>
       </div>}
       {rows.length === 0 ? <p className="empty">No archived {kind}.</p> : rows.map(row => (
         <article key={row.id} data-testid={`tradeflowkit-trash-${kind}-${row.id}`}>
-          {canManage && kind !== 'customers' && <input type="checkbox" aria-label={`Select archived ${kind.slice(0, -1)} ${row.id}`} checked={selected.has(`${kind}:${row.id}`)} disabled={!!restoring || (!selected.has(`${kind}:${row.id}`) && selectedCount >= 25)} onChange={() => onToggle(kind, row.id)} />}
+          {canManage && kind !== 'customers' && !locked(row)&&<input type="checkbox" aria-label={`Select archived ${kind.slice(0, -1)} ${row.id}`} checked={selected.has(`${kind}:${row.id}`)} disabled={!!restoring || (!selected.has(`${kind}:${row.id}`) && selectedCount >= 25)} onChange={() => onToggle(kind, row.id)} />}
           <div>{render(row)}</div>
-          {canWrite ? (
+          {canWrite&&!locked(row) ? (
             <button type="button" disabled={!!restoring} onClick={() => void onRestore(kind, row)}>
               {restoring === `${kind}:${row.id}` ? <Loader2 className="spin" size={14} /> : <ArchiveRestore size={14} />} Restore
             </button>
-          ) : <span className="read-only">Read only</span>}
+          ) : <span className="read-only">{locked(row)?'Historical only':'Read only'}</span>}
         </article>
       ))}
       {hasMore && <p className="bounded">Showing the 50 most recently archived records.</p>}

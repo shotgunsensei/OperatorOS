@@ -2,6 +2,8 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
+import {ConstructionWarrantyAcceptClose} from './ConstructionWarrantyAcceptClose';
+import {ConstructionWarrantyServiceHistory} from './ConstructionWarrantyServiceHistory';
 import {confirmsWarrantyAcceptance,confirmsWarrantyDecline} from './permit-warranty-acceptance-receipt';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -90,7 +92,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [team,setTeam]=useState<Team[]>([]);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
-  const [working,setWorking]=useState(false);
+  const [nativeWorking,setWorking]=useState(false),[compoundPending,setCompoundPending]=useState(false);
+  const working=nativeWorking||compoundPending;
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const [unverifiedProof,setUnverifiedProof]=useState<{visit:Visit;attempt:ServiceUpdate}>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
@@ -178,7 +181,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
     target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
-    if(saving.current||!ctrl.current)return;
+    if(saving.current||compoundPending||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
       const data=await api<{visits:Visit[]}>(base,{signal});
@@ -355,6 +358,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {unverifiedProof&&<section aria-label="Original repair proof awaiting confirmation" style={{...card,border:'1px solid currentColor'}}><strong>Original repair proof awaiting confirmation</strong><p>The submitted repair reference and summary are retained while the native receipt is checked. Do not submit a second repair report.</p><p>{String(unverifiedProof.attempt.proofReference)}: {String(unverifiedProof.attempt.repairSummary)}</p><button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void recheckProof()}>Check original repair proof</button></section>}
     {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
+    {canManage&&claimVersion!==undefined&&<ConstructionWarrantyServiceHistory key={tenantId+':'+projectId+':'+claimId+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} disabled={working||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance}/> }
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
@@ -388,6 +392,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Send to internal review</button>
           </form></details>}
         {canWrite&&visit.canSubmit&&<WarrantyRepairProofForm key={visit.id+':'+visit.version} busy={working} submit={e=>proof(e,visit)}/>}
+        {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canAccept&&claimVersion!==undefined&&['reported','scheduled'].includes(claimStatus??'')&&<ConstructionWarrantyAcceptClose key={'accept-close:'+visit.id+':'+visit.version+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} visit={visit} disabled={nativeWorking||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance} onPending={setCompoundPending} onRecorded={id=>{setMessage('Confirmed independent repair acceptance and internal callback closure. Receipt '+id+'. Coverage did not change.');setVisits(undefined);onResolved?.();}}/>}
         {canWrite&&canManage&&visit.canAccept&&<details><summary>Record service acceptance</summary>
           <form style={formStyle} onSubmit={e=>accept(e,visit)}>
             <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>

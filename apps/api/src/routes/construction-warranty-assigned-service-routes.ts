@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -80,6 +80,12 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     const p=claim.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
     try{return reply.send({visits:await listWarrantyService(scope(r,p.data))});}catch(e){return failure(reply,e);}
   });
+  app.get(base+'/private-history',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=claim.safeParse(r.params),q=z.object({expectedClaimVersion:z.string().regex(/^[1-9]\d{0,15}$/).transform(Number).pipe(version)}).strict().safeParse(r.query);
+    if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Private service history unavailable.'});
+    if(!p.success||!q.success)return invalid(reply);
+    try{return await warrantyServiceHistory(scope(r,p.data),q.data.expectedClaimVersion);}catch(e){return failure(reply,e);}
+  });
   app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=claim.safeParse(r.params),c=dispatch.safeParse(r.body);
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
@@ -91,6 +97,18 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const {id,...parent}=p.data;return reply.send({visit:await updateWarrantyService(scope(r,parent),id,c.data)});}
     catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/accept-and-close',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=z.object({requestId:uuid,expectedVisitVersion:version,expectedClaimVersion:version,expectedAssigneeId:uuid,expectedProofReference:reference,expectedRepairSummary:note,expectedProofSubmittedAt:instant,ackReference:reference,ackDate:day,confirmedActualResponse:z.literal(true),confirmedInternalClosure:z.literal(true)}).strict().safeParse(r.body);
+    if(dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent warranty closure unavailable.'});
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const {id,...parent}=p.data,{confirmedActualResponse:_,confirmedInternalClosure:__,...input}=c.data;const result=await acceptAndCloseWarrantyService(scope(r,parent),id,input);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/accept-and-close/receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=visit.extend({requestId:uuid}).safeParse(r.params);
+    if(dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent warranty closure unavailable.'});
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const {id,requestId,...parent}=p.data;return await readWarrantyAcceptanceClose(scope(r,parent),id,requestId);}catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/resolve-callback',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     const p=visit.safeParse(r.params);

@@ -6,10 +6,11 @@ import Link from 'next/link';
 import OperatorLogo from '../brand/OperatorLogo';
 import styles from './AccountFlowFrame.module.css';
 
-export default function AccountFlowFrame({ title, description, children }: {
+export default function AccountFlowFrame({ title, description, children, step }: {
   title: string;
   description: ReactNode;
   children: ReactNode;
+  step?: string;
 }) {
   return (
     <main className={styles.screen}>
@@ -31,6 +32,7 @@ export default function AccountFlowFrame({ title, description, children }: {
         <div className={styles.formCard}>
           <header className={styles.header}>
             <p className={styles.eyebrow}>YOUR OPERATOROS ACCOUNT</p>
+            {step && <p className={styles.step} aria-label="Current account step" aria-live="polite">{step}</p>}
             <h1 id="account-flow-title">{title}</h1>
             <p>{description}</p>
           </header>

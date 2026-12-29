@@ -1,8 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, MailCheck, UserRound, LayoutGrid } from 'lucide-react';
 import { useAuth } from '../AuthProvider';
+import { brand } from '@/lib/brand';
 import { colors } from '../SaasLayout';
 import AccountFlowFrame from './AccountFlowFrame';
 
@@ -38,7 +39,11 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
   };
 
   return (
-    <AccountFlowFrame title="Create your OperatorOS account" description="Set up one account for your organization and connected apps.">
+    <AccountFlowFrame title="Create your OperatorOS account" description={submitted ? "Your request has been processed. Follow the next steps if a verification message arrives." : "Create your account first. Review eligible applications and evaluation access after signing in. No subscription is purchased by registering."} step={submitted ? "2 · Check email" : "1 · Account details"}>
+
+        <div aria-label="Account setup steps" style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:6,margin:'0 0 18px'}}>
+          {[{title:'Create account',Icon:UserRound},{title:'Verify email',Icon:MailCheck},{title:'Open My Apps',Icon:LayoutGrid}].map(({title,Icon},index)=><div key={title} style={{display:'grid',justifyItems:'center',alignContent:'start',gap:5,border:'1px solid '+(index===(submitted?1:0)?'#5793be':colors.border),borderRadius:8,background:index===(submitted?1:0)?'#19354a':colors.bg,padding:'9px 4px',color:colors.text,textAlign:'center',fontSize:11,lineHeight:1.25}} aria-current={index===(submitted?1:0)?'step':undefined}><Icon size={18} aria-hidden="true"/><span>{index+1}. {title}</span></div>)}
+        </div>
 
         {submitted ? (
           <div data-testid="register-success" role="status" style={{ textAlign: 'center' }}>
@@ -48,11 +53,14 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
               aria-hidden="true"
               style={{ display: 'block', margin: '0 auto 16px' }}
             />
-            <p style={{ color: colors.text, fontSize: 14, marginBottom: 24 }}>
+            <h2 style={{fontSize:19,margin:'0 0 8px',color:colors.text}}>Check your email</h2>
+            <p style={{ color: colors.text, fontSize: 14, marginBottom: 10 }}>
               If this email is new, your account has been created. Check your inbox for the verification link, then sign in to continue.
+            </p><p style={{color:colors.textMuted,fontSize:13,lineHeight:1.6}}>No message yet? Check junk mail or try again later. If you already have an account, sign in or use password recovery.
             </p>
+            <p style={{color:colors.textMuted,fontSize:12,lineHeight:1.5,margin:'0 0 18px'}}>Signing in lets you check the current account status without starting a purchase or trial.</p>
             <button data-testid="button-go-login" onClick={() => onSwitch('login')}
-              style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: colors.accent, color: '#fff', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+              style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
               Sign in
             </button>
           </div>
@@ -66,7 +74,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
           }}>{error}</div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} aria-busy={loading}>
           <div style={{ marginBottom: 16 }}>
             <label htmlFor="register-name" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Full name</label>
             <input id="register-name" autoComplete="name" data-testid="input-name" type="text" value={name} onChange={e => setName(e.target.value)} required
@@ -81,12 +89,13 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
           </div>
           <div style={{ marginBottom: 24 }}>
             <label htmlFor="register-password" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Password</label>
-            <input id="register-password" autoComplete="new-password" data-testid="input-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8}
+            <input id="register-password" autoComplete="new-password" data-testid="input-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} aria-describedby="register-password-help"
               style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bg, color: colors.text, fontSize: 14, outline: 'none', boxSizing: 'border-box' }}
               placeholder="At least 8 characters" />
+            <small id="register-password-help" style={{display:'block',marginTop:7,color:colors.textMuted,lineHeight:1.5}}>Use at least 8 characters. Prefer a unique password for this account.</small>
           </div>
           <button type="submit" data-testid="button-register" disabled={loading}
-            style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: loading ? colors.textDim : colors.accent, color: '#fff', fontSize: 14, fontWeight: 600, cursor: loading ? 'default' : 'pointer' }}>
+            style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: loading ? colors.textDim : `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: loading ? 'default' : 'pointer' }}>
             {loading ? 'Creating account...' : 'Create OperatorOS account'}
           </button>
         </form>

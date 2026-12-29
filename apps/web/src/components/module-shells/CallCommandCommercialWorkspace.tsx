@@ -1,9 +1,9 @@
 'use client';
 
 import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
-import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel} from './CallCommandRoutingControls';
+import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel,assignableLine} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
-import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask} from './callcommand-live-history';
+import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
 import CallCommandRealtimeHealth from './CallCommandRealtimeHealth';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -11,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import {
   Activity, AlertTriangle, ArrowRight, Bot, CheckCircle2, CircleDollarSign, Clock3,
   CreditCard, FileText, GitBranch, HeartPulse, Loader2, PhoneCall, Plus,
-  Radio, RefreshCw, Search, ShieldCheck, Sparkles, Users, Workflow,
+  Radio, RefreshCw, Search, ShieldCheck, Users, Workflow,
 } from 'lucide-react';
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import {transferVerificationResult,transferVerificationError,validTransferCode,transferVerificationView} from './callcommand-transfer-verification';
@@ -20,7 +20,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
-import CallCommandFailureFollowup,{CallCommandInvestigationWorkday} from './CallCommandFailureFollowup';
+import CallCommandFailureFollowup,{CallCommandInvestigationWorkday,CallCommandCallerRequests,CallCommandCallerWorkday} from './CallCommandFailureFollowup';
 import CallCommandHistorySearch from './CallCommandHistorySearch';
 import CallCommandExistingLine from './CallCommandExistingLine';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -162,7 +162,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     setProduct(value);
     const generalChannels = value.channels.filter(isGeneralProduct);
     const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
     setFlow(current => ({
       ...current,
       channelId: generalChannelIds.has(current.channelId) ? current.channelId : generalChannels[0]?.id || '',
@@ -184,13 +184,13 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   useEffect(() => {
     if (!selectedCallId || !product) { setCallDetail(null); setCallDetailLoading(false); return; }
     const generalChannelIds = new Set(product.channels.filter(isGeneralProduct).map(item => String(item.id)));
-    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
     if (!selected && selectedCallId!==recordId) { setCallDetail(null); setCallDetailLoading(false); return; }
     let active = true;
     setCallDetail(null);
     setCallDetailLoading(true);
     moduleShellApi.callcommand.productCall(selectedCallId)
-      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&generalChannelIds.has(String(result.call?.channelId??'')))setCallDetail(result);else setCallDetail(null);}})
+      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&(result.call.generalHistoryVerified===true||generalChannelIds.has(String(result.call?.channelId??''))))setCallDetail(result);else setCallDetail(null);}})
       .catch(caught => { if (active) { setCallDetail(null); setError(errorMessage(caught, 'This call record could not be loaded.')); } })
       .finally(() => { if (active) setCallDetailLoading(false); });
     return () => { active = false; };
@@ -245,7 +245,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const allGeneralFlows = (product?.flows ?? []).filter(isGeneralProduct);
   const generalFlows=allGeneralFlows.filter(x=>x.status!=='archived');
   const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
   const generalCallIds = new Set(generalCalls.map(item => String(item.id)));
   const commercialProduct = product ? {
     ...product,
@@ -665,39 +665,35 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {notice && <div role="status" style={{ ...panel, borderColor: 'rgba(52,211,153,.45)', color: '#6ee7b7', marginBottom: space.md }}><CheckCircle2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{notice}</div>}
     <section data-testid="banner-callcommand-provider" style={{ ...panel, display: view === 'setup' ? 'none' : 'flex', gap: 12, alignItems: 'center', marginBottom: space.lg, borderColor: voiceChecksPassed ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.45)' }}>
       <span style={{ color: voiceChecksPassed ? '#34d399' : '#fbbf24' }}>{voiceChecksPassed ? <CheckCircle2 size={19}/> : <AlertTriangle size={19}/>}</span>
-      <div style={{ flex: 1 }}><strong>{voiceChecksPassed ? 'Saved number and routing checks passed' : telephonyConfigured ? 'Twilio voice credentials configured; connection not verified' : 'Twilio voice setup not confirmed'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{voiceChecksPassed ? 'These are saved provider and routing checks, not a new live connection test. Review the receptionist workflow separately.' : 'Number inventory and Verify have separate requirements. Configuration, workflows, and call review remain available; review provider setup and connection checks before enabling live calls or transfers.'}</div></div>
+      <div style={{ flex: 1 }}><strong>{voiceChecksPassed ? 'Saved number and routing checks passed' : telephonyConfigured ? 'Twilio voice credentials configured; connection not verified' : 'Twilio voice setup not confirmed'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{voiceChecksPassed ? 'These are saved provider and routing checks for the setup context, not a new live connection test. Review the exact number and receptionist workflow separately.' : 'Number inventory and Verify have separate requirements. Configuration, workflows, and call review remain available; review provider setup and connection checks before enabling live calls or transfers.'}</div></div>
     </section>
     {commercialUnavailable && <div role="status" style={{ ...panel, borderColor: 'rgba(251,191,36,.35)', color: '#fde68a', marginBottom: space.md }}>
       <p><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Current access, number pricing and readiness could not be verified. Setup changes and provider actions are paused until the workspace is refreshed. {product ? 'Your existing configuration is available to review.' : 'Your saved workspace has not loaded yet.'}</p>
       <button type="button" style={quiet} disabled={!!busy} onClick={() => void refreshVisibleWorkspace()}><RefreshCw size={14}/>{busy === 'refresh' ? 'Retrying workspace connection…' : 'Retry workspace connection'}</button>
     </div>}
 
-    {view === 'overview' && <section style={{ ...panel, marginBottom: space.lg, padding: 0, overflow: 'hidden' }}>
-      <div style={{ padding: '22px 24px', background: 'radial-gradient(circle at 88% 0,rgba(16,185,129,.22),transparent 38%),linear-gradient(135deg,rgba(6,78,59,.3),rgba(5,15,22,.2))' }}>
-        <Heading icon={<Sparkles/>} title={goLiveReady ? 'CallCommand setup checks passed' : 'Finish setting up your receptionist'} subtitle={goLiveReady ? 'Saved phone and workflow checks passed. Make a live call to confirm the connection works.' : 'Complete the checklist below. CallCommand will not claim live readiness until Twilio confirms the number and incoming route.'}/>
-        {generalChannels.length>0&&<a style={{...quiet,display:'inline-flex',marginBottom:12}} href={hrefFor('/setup')}>Finish setup for an existing number</a>}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{readiness.map(item => <Badge key={item.label} tone={item.ready ? 'good' : 'warn'}>{item.ready ? 'Ready' : 'Next'} · {item.label}</Badge>)}</div>
-      </div>
-    </section>}
+    {view==='overview'&&<LineOperationsOverview lines={generalChannels} profiles={generalProfiles} flows={generalFlows}
+      numbers={commercialNumbers} calls={generalCalls} verified={!commercialUnavailable&&!!commercial} canAdmin={canAdmin} canWrite={canWrite}
+      runtimeConfigured={realtimeConfigured} busy={!!busy} hrefFor={hrefFor} onRefresh={()=>void refreshVisibleWorkspace()}/>}
 
     {view === 'overview' && <>
-      {commercialProduct && <div style={{ marginBottom: space.lg }}>
+      {commercialProduct && <details style={{...panel,marginBottom:space.lg}}><summary style={{cursor:'pointer',fontWeight:750}}>Additional setup and operations recommendations</summary><div style={{marginTop:12}}>
         <CoreSuiteWorkdayBrief
           moduleId="callcommand-ai"
           eyebrow="Next best receptionist actions"
           brief={buildCallCommandWorkflowFocus(commercialProduct, readiness, reconciliationIssues, goLiveReady, canAdmin)}
           hrefFor={hrefFor}
         />
-      </div>}
+      </div></details>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: space.md, marginBottom: space.lg }}>
         {[
-          ['Calls today', generalCalls.filter(item => String(item.createdAt ?? '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length, PhoneCall], ['Active calls', commercialProduct?.sessions.filter(item => !item.endedAt).length ?? 0, Radio],
-          ['Follow-up actions', commercialProduct?.actionRuns.length ?? 0, Activity], ['Available call lanes', firstNumber(commercial, ['capacity.available', 'concurrency.available']), Users],
+          ['Recent calls today', generalCalls.filter(item => String(item.createdAt ?? '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length, PhoneCall], ['Active calls', commercialProduct?.sessions.filter(item => !item.endedAt).length ?? 0, Radio],
+          ['Recent recorded actions', commercialProduct?.actionRuns.length ?? 0, Activity], ['Available call lanes', firstNumber(commercial, ['capacity.available', 'concurrency.available']), Users],
         ].map(([label, value, Icon]: any) => <article key={label} style={panel}><Icon size={17} color="#2dd4bf"/><div style={{ fontSize: 27, fontWeight: 900, marginTop: 7 }}>{value === null ? '—' : value}</div><div style={{ color: semantic.textMuted, fontSize: 12 }}>{label}</div></article>)}
       </div>
-      <section style={panel}><Heading icon={<HeartPulse/>} title="What needs attention" subtitle="These checks reflect this organization's current setup; a global Twilio credential alone does not make a phone number ready."/>
+      <details style={panel}><summary style={{cursor:'pointer',fontWeight:800}}>Detailed saved readiness checklist</summary><p style={{color:semantic.textMuted}}>These checks concern the currently displayed setup context. Review your exact number above before relying on any result.</p>
         <div style={{ display: 'grid', gap: 8 }}>{readiness.map(item => <div key={item.label} style={{ display: 'flex', gap: 10, padding: 11, border: '1px solid rgba(94,234,212,.13)', borderRadius: 9 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={17}/> : <AlertTriangle size={17}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{item.detail}</div></div></div>)}</div>
-      </section>
+      </details>
     </>}
 
     {view === 'setup' && product && <CallCommandExistingLine lines={generalChannels} profiles={generalProfiles} flows={generalFlows}
@@ -786,6 +782,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     </div>}
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
+    {view === 'actions'&&canWrite&&<CallCommandCallerWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandInvestigationWorkday disabled={!!busy||commercialUnavailable} canAdmin={canAdmin} hrefFor={hrefFor}/>}
     {view === 'actions' && <FollowUpWorkspace product={commercialProduct} canWrite={canWrite} busy={busy} hrefFor={hrefFor} onAdvance={(type, item) => void run(`work:${item.id}`, () => moduleShellApi.callcommand.productUpdateObject(type, item.id, { status: type === 'leads' ? 'contacted' : 'completed' }), `${type === 'leads' ? 'Lead' : type === 'tickets' ? 'Ticket' : 'Task'} updated.`)}/>}
 
@@ -793,6 +790,76 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'health' && <section style={panel}><Heading icon={<HeartPulse/>} title="Health and go-live readiness" subtitle="Check number ownership, incoming call routing, billing, the receptionist, its workflow, and the live conversation service. A disconnected number is never removed automatically." action={<div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}><button style={quiet} disabled={!!busy} onClick={() => void refreshVisibleWorkspace()}><RefreshCw size={14}/>{busy === 'refresh' ? 'Refreshing…' : 'Refresh'}</button><button style={quiet} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: false }), 'Checked phone-number inventory, routing, billing, and stalled setup. No changes were made.')}><ShieldCheck size={14}/>{busy === 'number-reconcile' ? 'Checking…' : 'Check connections'}</button><button style={primary} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile-repair', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: true }), 'Safe routing fixes completed. Anything that could disconnect a number still needs manual review.')}><RefreshCw size={14}/>Repair safe connection issues</button></div>}/><CallCommandRealtimeHealth health={realtimeEvidence} href={hrefFor('/calls')}/><div style={{ display: 'grid', gap: 9, marginTop: 12 }}>{readiness.map(item => <div key={item.label} style={{ padding: 12, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, display: 'flex', gap: 10 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={17}/> : <AlertTriangle size={17}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>{item.detail}</div></div></div>)}</div>{reconciliationIssues.length > 0 && <div style={{ marginTop: 16 }}><h3 style={{ fontSize: 14 }}>Connection issues needing review</h3><div style={{ display: 'grid', gap: 7 }}>{reconciliationIssues.map(issue => <div key={issue.id} style={{ padding: 10, border: '1px solid rgba(251,113,133,.35)', borderRadius: 8 }}><strong>{words(issue.issueType) || 'Connection issue'}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{issue.safeAutoRepair ? 'A safe repair is available.' : 'Manual review is required; CallCommand will not disconnect or remove anything automatically.'} · {friendlyCallStatus(issue.status)}</div></div>)}</div></div>}</section>}
   </section>;
+}
+
+/** A line-first desk, not a second provider configuration wizard. Its primary
+ * actions open the existing exact signed setup controls with a selected line. */
+function LineOperationsOverview({lines,profiles,flows,numbers,calls,verified,canAdmin,canWrite,runtimeConfigured,busy,hrefFor,onRefresh}:{
+ lines:Row[];profiles:Row[];flows:Row[];numbers:Row[];calls:Row[];verified:boolean;canAdmin:boolean;canWrite:boolean;
+ runtimeConfigured:boolean;busy:boolean;hrefFor:(path:string)=>string;onRefresh:()=>void;
+}){
+ const tenant=getActiveTenantId()??'',eligible=lines.filter(assignableLine),retired=lines.filter(line=>!assignableLine(line)&&line.routingMode!=='msp');
+ const [selected,setSelected]=useState('');
+ useEffect(()=>setSelected(''),[tenant]);
+ const line=eligible.find(l=>String(l.id)===selected)??(eligible.length===1&&!selected?eligible[0]:undefined);
+ const profile=line&&profiles.find(p=>p.id===line.profileId&&p.status==='active');
+ const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
+ const exact=line&&numbers.find(n=>n.id===line.id&&n.profileId===line.profileId&&n.activeFlowId===line.activeFlowId);
+ const savedReady=verified&&!!exact&&savedInboundRouteReady(exact);
+ const latest=line&&calls.filter(c=>c.channelId===line.id&&c.direction==='inbound').sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??'')))[0];
+ const path=(stage:'assignment'|'receptionist'|'answering'|'destination'|'security'|'evidence')=>hrefFor('/setup')+'?'+new URLSearchParams({line:String(line?.id??''),stage}).toString();
+ const actionStyle={...quiet,minHeight:44,textDecoration:'none',whiteSpace:'normal' as const};
+ const nextStage=!profile||!flow?'assignment':!savedReady||!runtimeConfigured?'evidence':'answering';
+ const facts=[
+  {icon:Bot,label:'Default receptionist',value:profile?.name??'No available assignment',ready:!!profile,stage:'receptionist' as const},
+  {icon:GitBranch,label:'Default workflow',value:flow?flow.name+' - revision '+flow.activeVersion:'No published assignment',ready:!!flow,stage:'assignment' as const},
+  {icon:PhoneCall,label:'Saved phone checks',value:!verified?'Refresh required':savedReady?'Checks passed':'Review required',ready:savedReady,stage:'evidence' as const},
+ ];
+ return <section aria-label="CallCommand business line operations" style={{...panel,padding:0,overflow:'hidden',marginBottom:space.lg}}>
+   <div style={{padding:'clamp(18px,3vw,30px)',backgroundImage:'linear-gradient(90deg,rgba(3,13,19,.98) 0%,rgba(5,27,29,.87) 55%,rgba(3,13,19,.50)),url(/app-brand/callcommand-ai-hero.webp)',backgroundSize:'cover',backgroundPosition:'center right',minWidth:0}}>
+    <div style={{display:'flex',gap:11,alignItems:'center',marginBottom:14}}><span aria-hidden="true" style={{height:44,width:44,flexShrink:0,background:'center / contain no-repeat url(/app-brand/callcommand-ai-mark.svg)'}}/>
+     <span style={{fontWeight:850,letterSpacing:'.12em',fontSize:12,color:'#99f6e4'}}>CALLCOMMAND AI / BUSINESS LINE DESK</span></div>
+    <h2 style={{fontSize:'clamp(23px,4vw,34px)',margin:0,lineHeight:1.14}}>Your business phone. One clear workflow.</h2>
+    <p style={{maxWidth:520,lineHeight:1.5,color:'#c9e5e3'}}>Choose the exact number first. See who answers, where requests go, and what the saved call records establish. No simulated calls.</p>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <a style={{...primary,minHeight:44,textDecoration:'none'}} href={hrefFor('/actions')}><Activity size={17}/>Caller follow-up workday</a>
+      <a style={actionStyle} href={hrefFor('/calls')}><PhoneCall size={16}/>Actual call history</a>
+      <button style={actionStyle} disabled={busy} onClick={onRefresh}><RefreshCw size={15}/>Refresh saved status</button>
+    </div>
+   </div>
+   <div style={{display:'grid',gap:12,padding:'clamp(12px,2vw,20px)',minWidth:0}}>
+    {eligible.length===0?<div>{verified?<><h3>No current business number configured</h3><p>Start with a business number you already own, or use the approved new-number setup. Saving a plan does not place or activate a call.</p><a href={hrefFor('/setup')} style={actionStyle}>Set up a business number</a></>:<p role="status">Current saved number status is unavailable. Refresh before beginning another setup.</p>}</div>:<>
+     <label style={{display:'grid',gap:6,fontWeight:750}}>Select your business line
+      <select style={{...field,minHeight:44}} value={line?.id??''} disabled={busy||!verified} onChange={e=>setSelected(e.target.value)}><option value="">Choose a saved number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select>
+     </label>
+     {!line?<p style={{margin:0,color:semantic.textMuted}}>Choose one saved number; there is no organization-wide default assumed here.</p>:<>
+      <div style={{display:'flex',flexWrap:'wrap',alignItems:'center',gap:8}}><strong style={{flex:'1 1 160px',overflowWrap:'anywhere'}}>{lineLabel(line)}</strong><Badge tone={savedReady?'good':'warn'}>{savedReady?'Saved checks passed':'Setup or connection review needed'}</Badge></div>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>{facts.map(f=><article key={f.label} style={{border:'1px solid #2a4a50',borderRadius:10,padding:12,minWidth:0,overflowWrap:'anywhere',background:'#08151d'}}>
+       <f.icon size={19} color="#5eead4"/><p style={{margin:'7px 0 4px',fontSize:12,color:semantic.textMuted}}>{f.label}</p><strong>{String(f.value)}</strong>
+       {canAdmin&&verified&&<div style={{marginTop:8}}><a style={{color:'#99f6e4'}} href={path(f.stage==='receptionist'&&!profile?'assignment':f.stage)} aria-label={'Review exact '+f.label.toLowerCase()}>Review exact setting</a></div>}
+      </article>)}</div>
+      <div style={{padding:12,border:'1px solid #2a4a50',borderRadius:10,background:'#071b23',display:'grid',gap:8}}>
+       <strong>From first answer to completed work</strong>
+       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,155px),1fr))',gap:8}}>
+        {canAdmin&&verified&&<a style={{...primary,minHeight:44,textDecoration:'none'}} href={path(nextStage)}>{nextStage==='assignment'?'1. Finish answering defaults':nextStage==='evidence'?'Review blocked saved checks':'1. Review answering behavior'}</a>}
+        {canAdmin&&verified&&flow&&<a style={actionStyle} href={path('destination')}>2. Choose ticket destination</a>}
+        {canAdmin&&verified&&flow&&<a style={actionStyle} href={path('security')}>Caller identity settings</a>}
+        <a style={actionStyle} href={hrefFor('/actions')}>3. Review caller requests</a>
+       </div>
+       {!canAdmin&&<small>Configuration changes require an authorized administrator; current history and permitted work remain accessible.</small>}
+       <p style={{margin:0,color:semantic.textMuted}}>A configured destination is not a delivered ticket. A confirmed caller request is not proof that a person was contacted.</p>
+      </div>
+      <div style={{padding:12,border:'1px solid #2a4a50',borderRadius:10,display:'grid',gap:8}}><strong>Latest inbound call from the recent saved history</strong>
+       {verified&&latest?<><span>{carrierHistoryOutcome(latest)} / {aiHistoryOutcome(latest)}{transferHistoryOutcome(latest)?' / '+transferHistoryOutcome(latest):''}</span><a style={{color:'#99f6e4'}} href={hrefFor('/calls/'+encodeURIComponent(String(latest.id)))}>Open exact call record</a></>:<span>{verified?'No inbound call in this recent snapshot. Open full history; this is not proof that no calls exist.':'Current history is not verified.'}</span>}
+       {canAdmin&&verified&&<IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={busy} hrefFor={hrefFor}/>}
+       <small>Realtime configuration {runtimeConfigured&&verified?'present':'not confirmed'}. Saved configuration and historical status do not guarantee a successful live call.</small>
+      </div>
+     </>}
+    </>}
+    {retired.length>0&&<details><summary>Retired or unavailable saved numbers ({retired.length})</summary><p>These are not available for new routing setup. Historical calls remain in history.</p><ul>{retired.map(l=><li key={l.id}>{lineLabel(l)} - {words(l.lifecycleState??l.status)}</li>)}</ul><a href={hrefFor('/calls')}>Review historical calls</a></details>}
+    {!canWrite&&verified&&<small>Read-only workspace; no saved configuration controls are enabled.</small>}
+   </div>
+ </section>;
 }
 
 function savedInboundRouteReady(number: Row): boolean {
@@ -1013,7 +1080,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
               <span style={{ flex:'1 1 180px',minWidth:0,overflowWrap:'anywhere' }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
                 <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call record</small>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{carrierHistoryOutcome(item)}{item.summary ? ` · ${item.summary}` : ''}</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{carrierHistoryOutcome(item)}{transferHistoryOutcome(item)?' - '+transferHistoryOutcome(item):''}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
               <Badge tone={item.realtimeStatus==='failed'?'warn':item.realtimeStatus==='completed'&&aiHistoryConnected(item)?'good':'neutral'}>{aiHistoryOutcome(item)}</Badge>
             </button>
@@ -1041,6 +1108,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
               </div>
             ))}
           </div>
+          {call.historicalLineRetired===true&&<p>Historical call on retired line: {String(call.historicalLineName??'Business number')}. The original line no longer appears in current setup.</p>}
+          {transferHistoryOutcome(call)&&<p role="status"><strong>Human transfer:</strong> {transferHistoryOutcome(call)}. Review the exact recorded call for available follow-up work.</p>}
           {call.realtimeStatus==='failed' && <div role="status" style={{color:'#fde68a',overflowWrap:'anywhere',padding:12,border:'1px solid rgba(251,191,36,.35)',borderRadius:9,marginBottom:14}}>
             <strong>{aiHistoryConnected(call)?'The AI connection was confirmed before the failure.':'No AI conversation was confirmed for this call.'}</strong>
             {!hasRecordedCarrierTerminal(call)&&<p>A final carrier status has not been recorded. This does not establish that the call is still connected or that it completed.</p>}
@@ -1053,6 +1122,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           </div>}
           {call.direction==='inbound'&&canWrite&&<CallCommandFailureFollowup key={callId} callId={callId}
             disabled={!!busy||!historyVerified} canAdmin={canAdmin} hrefFor={hrefFor} onRecorded={onRefresh}/>}
+          {call.direction==='inbound'&&canWrite&&<CallCommandCallerRequests key={'caller-request:'+callId} callId={callId} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
           <h3>Transcript</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: '#061117', border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, color: '#d8f3ef', fontFamily: 'inherit', lineHeight: 1.55 }}>{call.transcript ?? 'No transcript was retained for this call.'}</pre>
           <Timeline title="Call timeline" items={rows(detail.events)} label={friendlyEventLabel} detail={friendlyEventDetail}/>
@@ -1238,7 +1308,7 @@ function FollowUpWorkspace({ product, canWrite, busy, hrefFor,onAdvance }: { pro
       <Heading icon={group.type === 'tickets' ? <FileText/> : group.type === 'leads' ? <Users/> : <CheckCircle2/>} title={group.title} subtitle="Saved follow-up work created from this organization's calls and workflows."/>
       {group.items.length ? <div style={{ display: 'grid', gap: 8 }}>{group.items.slice(0, 20).map(item => {
         const terminal = ['completed', 'won', 'lost', 'canceled'].includes(String(item.status));
-        const investigation=group.type==='tasks'&&item.title==='Review unsuccessful inbound call'&&!!item.callId&&!!item.actionRunId;
+        const investigation=group.type==='tasks'&&['Review unsuccessful inbound call','Caller requested human follow-up'].includes(String(item.title))&&!!item.callId&&!!item.actionRunId;
         return <article key={item.id} style={{ padding: 10, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', justifyContent: 'space-between' }}><strong>{item.title ?? item.name ?? item.company ?? 'Call follow-up'}</strong><Badge tone={terminal ? 'good' : 'neutral'}>{item.status}</Badge></div>
           {investigation&&<><p style={{color:semantic.textMuted}}>{item.description}</p>{item.callId&&<a href={hrefFor('/calls/'+encodeURIComponent(String(item.callId)))}>Open original recorded call</a>}</>}

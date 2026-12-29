@@ -105,3 +105,118 @@ export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRec
   </>}{note&&<p role="status">{note}</p>}
  </section>;
 }
+
+
+type CallerDestination='techdeck'|'tradeflowkit'|'pulsedesk';
+const destinationLabels:Record<CallerDestination,string>={techdeck:'TechDeck support ticket',tradeflowkit:'TradeFlowKit prospect lead',pulsedesk:'PulseDesk operations request'};
+type CallerRoute={destination:CallerDestination;digest:string};
+type NativeReceipt={destination:CallerDestination;path:string|null;currentStatus:string|null;recordVersion:number|null;terminal:boolean;reviewed:boolean;reviewDigest:string|null;lastReview:{status:string;recordVersion:number;reviewedAt:string}|null};
+type CallerReviewTask={id:string;status:string;assignedToMe:boolean;unassigned:boolean;updatedAt:string;outcome:'no-further-action'|'operator-reported-handled'|'native-request-created'|null;nativeReceipt?:NativeReceipt|null};
+function isNativeReceipt(x:NativeReceipt):boolean {
+ return !!x&&Object.hasOwn(destinationLabels,x.destination)&&(x.path===null||new RegExp('^/modules/'+x.destination+'/'+(x.destination==='tradeflowkit'?'leads':'tickets')+'/[a-f0-9-]{36}$','i').test(x.path))&&
+  (x.currentStatus===null||typeof x.currentStatus==='string')&&(x.recordVersion===null||Number.isSafeInteger(x.recordVersion)&&x.recordVersion>0)&&
+  typeof x.terminal==='boolean'&&typeof x.reviewed==='boolean'&&(x.reviewDigest===null||/^[a-f0-9]{64}$/.test(x.reviewDigest))&&
+  (x.lastReview===null||!!x.lastReview&&typeof x.lastReview.status==='string'&&Number.isInteger(x.lastReview.recordVersion)&&Number.isFinite(Date.parse(x.lastReview.reviewedAt)));
+}
+const labelStatus=(status:string|null)=>status?status.replaceAll('_',' '):'Unavailable';
+export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskId}:{callId:string;disabled:boolean;onRecorded?:()=>void;focusTaskId?:string}){
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),initialReviewLoaded=useRef(false),[tasks,setTasks]=useState<CallerReviewTask[]|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),
+  [review,setReview]=useState<CallerReviewTask|null>(null),[closeout,setCloseout]=useState<CallerReviewTask|null>(null),[outcome,setOutcome]=useState<CallerReviewTask['outcome']>(null),[confirmed,setConfirmed]=useState(false),[route,setRoute]=useState<CallerRoute|null>(null),[sourceVersion,setSourceVersion]=useState('');
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setTasks(null);setReview(null);setCloseout(null);setOutcome(null);setConfirmed(false);setBusy(false);setNotice('');setRoute(null);setSourceVersion('');};
+  const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant,callId]);
+ async function act(action?:'claim'|'release'|'complete'|'route-native'|'review-native',task?:CallerReviewTask){
+  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||action&&!task||action==='complete'&&(!confirmed||!outcome)||action==='route-native'&&(!confirmed||!route||!sourceVersion)||action==='review-native'&&(!confirmed||!task?.nativeReceipt?.reviewDigest))return;
+  const c=new AbortController();controller.current=c;setBusy(true);setNotice('');
+  try{const body=action&&task?{action,taskId:task.id,expectedUpdatedAt:task.updatedAt,confirmed:true,...(action==='complete'?{outcome}:action==='route-native'?{destination:route!.destination,routeDigest:route!.digest,expectedSourceVersion:sourceVersion,operationsOnlyApproved:route!.destination==='pulsedesk'}:action==='review-native'?{reviewDigest:task.nativeReceipt!.reviewDigest}:{})}:undefined;
+   const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests',{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||!Number.isFinite(Date.parse(v.sourceVersion))||v.nativeRoute!==null&&(!v.nativeRoute||!Object.hasOwn(destinationLabels,v.nativeRoute.destination)||!/^[a-f0-9]{64}$/.test(v.nativeRoute.digest))||!Array.isArray(v.tasks)||v.tasks.length>10||v.tasks.some((x:CallerReviewTask)=>!x||!/^[a-f0-9-]{36}$/i.test(x.id)||!['open','in_progress','completed','canceled'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.unassigned!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||x.nativeReceipt!=null&&!isNativeReceipt(x.nativeReceipt)))throw Error('Exact caller request could not be verified.');
+   const saved=task&&v.tasks.find((x:CallerReviewTask)=>x.id===task.id);
+   if(action&&(!saved||action==='claim'&&(!saved.assignedToMe||saved.status!=='in_progress')||action==='release'&&(!saved.unassigned||saved.status!=='open')||action==='complete'&&(saved.status!=='completed'||saved.outcome!==outcome)||action==='route-native'&&(saved.status!=='completed'||saved.outcome!=='native-request-created'||saved.nativeReceipt?.destination!==route?.destination||!saved.nativeReceipt?.path)||action==='review-native'&&(!saved.nativeReceipt?.reviewed||saved.nativeReceipt.lastReview?.recordVersion!==task?.nativeReceipt?.recordVersion||saved.nativeReceipt.lastReview?.status!==task?.nativeReceipt?.currentStatus)))throw Error('Exact caller request result unconfirmed. Reload.');
+   setTasks(v.tasks);setRoute(v.nativeRoute);setSourceVersion(v.sourceVersion);setReview(null);setCloseout(null);setOutcome(null);setConfirmed(false);
+   if(action){setNotice(action==='claim'?'Assigned to you for review.':action==='release'?'Returned to the internal queue.':action==='route-native'?'Original native request created and linked. No caller contact was sent.':action==='review-native'?'Reviewed exact destination disposition recorded. No caller contact or delivery was verified.':'Operator review outcome recorded. No contact or delivery receipt was generated.');onRecorded?.();}
+  }catch(e){if(!c.signal.aborted){setTasks(null);setReview(null);setCloseout(null);setOutcome(null);setConfirmed(false);setRoute(null);setSourceVersion('');setNotice(e instanceof Error?e.message:'Exact caller request unavailable. Reload before acting.');}}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ // Selecting a workday request is already an explicit review action. Fetch
+ // its fresh exact receipt once, never on passive call history navigation.
+ useEffect(()=>{if(focusTaskId&&!disabled&&!initialReviewLoaded.current&&tenant&&getActiveTenantId()===tenant&&navigator.onLine&&document.visibilityState==='visible'){
+  initialReviewLoaded.current=true;void act();
+ }});
+ return <details open={focusTaskId?true:undefined}><summary>Caller-requested human follow-up</summary><section aria-label="Caller-requested human follow-up" style={{...cardStyle,display:'grid',gap:8,minWidth:0}}>
+  <p>Review only explicit recorded caller requests after an unsuccessful transfer. This is separate from diagnosing the phone system. None of these actions places a call or sends a message.</p>
+  <button style={button} type="button" disabled={disabled||busy} onClick={()=>void act()}>Load actual caller requests</button>
+  {tasks?.length===0&&<p>No explicit caller follow-up request is recorded for this call.</p>}
+  {focusTaskId&&tasks&&!tasks.some(task=>task.id===focusTaskId)&&<p role="status">The exact selected request is no longer available. Refresh the current caller workday.</p>}
+  {(focusTaskId?tasks?.filter(task=>task.id===focusTaskId):tasks)?.map(task=><article key={task.id} style={{borderTop:'1px solid currentColor',paddingBlock:8}}><strong>{task.status==='open'?'Waiting for a reviewer':task.status==='in_progress'?'Review in progress':task.status==='completed'?'Review completed':task.status}</strong>
+   <p>{task.unassigned?'Unassigned':task.assignedToMe?'Assigned to you':'Assigned to another operator'}{task.outcome==='operator-reported-handled'?' - operator reported handled; contact is not verified.':task.outcome==='no-further-action'?' - no further action recorded.':task.outcome==='native-request-created'?' - original native work created.':''}</p>
+   {task.nativeReceipt&&<section aria-label="Original native work outcome" style={{padding:9,border:'1px solid currentColor',borderRadius:8,display:'grid',gap:6,minWidth:0}}>
+    <strong>{destinationLabels[task.nativeReceipt.destination]}</strong>
+    <p style={{margin:0}}>Current destination status: {labelStatus(task.nativeReceipt.currentStatus)}{task.nativeReceipt.recordVersion?' (record revision '+task.nativeReceipt.recordVersion+')':''}.</p>
+    {task.nativeReceipt.path?<a href={task.nativeReceipt.path}>Open original {destinationLabels[task.nativeReceipt.destination]}</a>:<small>Original destination record is no longer available to this review.</small>}
+    {task.nativeReceipt.lastReview&&<p style={{margin:0}}>Previous review: {labelStatus(task.nativeReceipt.lastReview.status)}, revision {task.nativeReceipt.lastReview.recordVersion}, {new Date(task.nativeReceipt.lastReview.reviewedAt).toLocaleString()}. {task.nativeReceipt.reviewed?'Matches current destination revision.':'Current destination revision no longer matches that review.'}</p>}
+    {task.nativeReceipt.reviewDigest&&task.nativeReceipt.terminal&&task.status==='completed'&&<button style={button} type="button" disabled={disabled||busy} onClick={()=>{setCloseout(task);setReview(null);setOutcome(null);setConfirmed(false);}}>Review recorded native disposition</button>}
+    {closeout?.id===task.id&&<section aria-label="Confirm exact native disposition"><p>Record review of {labelStatus(closeout.nativeReceipt?.currentStatus??null)} at destination revision {closeout.nativeReceipt?.recordVersion}. This does not change the destination, establish caller contact, or declare external delivery.</p>
+     <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy||disabled}/> I reviewed the exact native record and its current recorded disposition.</label>
+     <button style={button} type="button" disabled={disabled||busy||!confirmed} onClick={()=>void act('review-native',closeout)}>Record reviewed native disposition</button>
+     <button style={button} type="button" disabled={busy} onClick={()=>{setCloseout(null);setConfirmed(false);}}>Cancel native disposition review</button></section>}
+   </section>}
+   {task.status==='open'&&task.unassigned&&<button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('claim',task)}>Take caller request for review</button>}
+   {task.status==='in_progress'&&task.assignedToMe&&<><button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('release',task)}>Return caller request to queue</button><button style={button} type="button" disabled={disabled||busy} onClick={()=>{setReview(task);setCloseout(null);setOutcome(null);setConfirmed(false);}}>Review closing caller request</button></>}
+   {review?.id===task.id&&<div><label>Recorded review outcome <select value={outcome??''} onChange={e=>{setOutcome(e.target.value as CallerReviewTask['outcome']);setConfirmed(false);}}><option value="">Choose outcome</option><option value="no-further-action">No further action needed</option><option value="operator-reported-handled">Handled by operator (manual attestation)</option>{route&&<option value="native-request-created">Create {destinationLabels[route.destination]}</option>}</select></label>{outcome==='native-request-created'&&route&&<p>Current phone line destination: {destinationLabels[route.destination]}. This creates one internal record containing only the fact that a caller requested help after an unsuccessful transfer. No name, contact, clinical details, or AI summary are copied. {route.destination==='pulsedesk'?'Confirm that this is exclusively an operational request, not clinical or patient work.':''}</p>}<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request{outcome==='native-request-created'&&route?.destination==='pulsedesk'?' and confirm it is operations-only':''}. Do not claim that OperatorOS contacted the caller.</label><button style={button} type="button" disabled={disabled||busy||!outcome||!confirmed} onClick={()=>void act(outcome==='native-request-created'?'route-native':'complete',task)}>{outcome==='native-request-created'?'Create reviewed native request':'Record reviewed caller request outcome'}</button></div>}
+  </article>)}
+  {notice&&<p role="status">{notice}</p>}
+ </section></details>;
+}
+
+
+type CallerWorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;updatedAt:string;createdAt:string;lineName:string;lineRetired:boolean};
+type CallerHandoffItem=Omit<CallerWorkdayItem,'status'>&{receipt:NativeReceipt};
+export function CallCommandCallerWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){
+ const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[work,setWork]=useState<CallerWorkdayItem[]|null>(null),
+  [selected,setSelected]=useState<CallerWorkdayItem|CallerHandoffItem|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false),[handoffs,setHandoffs]=useState<CallerHandoffItem[]>([]),[handoffsTruncated,setHandoffsTruncated]=useState(false);
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setWork(null);setHandoffs([]);setHandoffsTruncated(false);setSelected(null);setBusy(false);setNotice('');setTruncated(false);};
+  const hide=()=>{if(document.visibilityState!=='visible')clear();};clear();window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant]);
+ async function load(keepReview=false){
+  if(active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine)return;
+  const c=new AbortController();active.current=c;setBusy(true);setNotice('');
+  if(!keepReview)setSelected(null);
+  try{
+   const r=await fetch(root+'caller-workday',{credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),v=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||
+    new Set(v.work.map((x:CallerWorkdayItem)=>x?.taskId)).size!==v.work.length||v.work.some((x:CallerWorkdayItem)=>!x||
+      !/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||!['open','in_progress'].includes(x.status)||
+      x.assignedToMe!==(x.status==='in_progress')||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isFinite(Date.parse(x.updatedAt))))throw Error('Current caller workday could not be verified.');
+   if(typeof v.handoffsTruncated!=='boolean'||!Array.isArray(v.handoffs)||v.handoffs.length>100||new Set(v.handoffs.map((x:CallerHandoffItem)=>x?.taskId)).size!==v.handoffs.length||
+    v.handoffs.some((x:CallerHandoffItem)=>!x||!/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||
+      typeof x.assignedToMe!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||!Number.isFinite(Date.parse(x.createdAt))||!isNativeReceipt(x.receipt)||x.receipt.reviewed))throw Error('Current routed follow-through could not be verified.');
+   setWork(v.work);setTruncated(v.truncated);setHandoffs(v.handoffs);setHandoffsTruncated(v.handoffsTruncated);
+  }catch(e){if(!c.signal.aborted){setWork(null);setHandoffs([]);setHandoffsTruncated(false);setSelected(null);setNotice(e instanceof Error?e.message:'Current caller workday unavailable.');}}
+  finally{if(active.current===c){active.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Caller follow-up workday" style={{...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  <h3 style={{margin:0}}>Caller requests waiting for your team</h3><p>Claim explicit caller-requested follow-up here, then review and record the exact disposition or create the configured native work. Technical investigations are separate. No contact is sent.</p>
+  <button style={button} type="button" disabled={disabled||busy} onClick={()=>void load()}>Load caller follow-up workday</button>
+  {work&&<><p role="status">{work.filter(x=>x.assignedToMe).length} assigned to you; {work.filter(x=>!x.assignedToMe).length} waiting for review. {truncated?'More are waiting; refresh after completing review.':''}</p>
+   {work.map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}><strong>{item.lineName}{item.lineRetired?' (historical retired line)':''}</strong>
+    <p>{item.assignedToMe?'Assigned to you':'Waiting for reviewer'} - {new Date(item.createdAt).toLocaleString()}</p>
+    <button style={button} type="button" disabled={disabled||busy} onClick={()=>setSelected(item)} aria-pressed={selected?.taskId===item.taskId}>Work on this caller request</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a></article>)}
+   <section aria-label="Routed native follow-through" style={{display:'grid',gap:8,minWidth:0}}>
+    <h4 style={{margin:0}}>Routed work awaiting disposition review ({handoffs.length})</h4>
+    <p style={{margin:0}}>Follow the original destination's recorded status rather than assuming a routed caller request was handled.</p>
+    {handoffsTruncated&&<small>More routed records may exist; the current view is bounded.</small>}
+    {[...handoffs].sort((a,b)=>Number(!!b.receipt.reviewDigest)-Number(!!a.receipt.reviewDigest)).map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}>
+      <strong>{item.lineName}{item.lineRetired?' (historical retired line)':''}</strong>
+      <p>{destinationLabels[item.receipt.destination]} - {labelStatus(item.receipt.currentStatus)}{item.receipt.reviewDigest?' - Ready to review recorded disposition':''}</p>
+      <button style={button} type="button" disabled={disabled||busy} onClick={()=>setSelected(item)} aria-pressed={selected?.taskId===item.taskId}>Review routed caller request</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a>
+    </article>)}
+   </section>
+   {selected&&<section aria-label="Selected caller request"><button style={button} type="button" disabled={busy} onClick={()=>setSelected(null)}>Close selected request</button>
+     <CallCommandCallerRequests key={tenant+':'+selected.taskId} callId={selected.callId} focusTaskId={selected.taskId} disabled={disabled} onRecorded={()=>void load(true)}/></section>}
+  </>}{notice&&<p role="status">{notice}</p>}
+ </section>;
+}

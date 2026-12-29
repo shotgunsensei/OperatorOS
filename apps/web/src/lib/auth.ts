@@ -1448,6 +1448,7 @@ export interface TradeFlowKitQuote {
   notes: string | null; expiresAt: string | null; version: number;
 }
 export interface TradeFlowKitInvoice extends TradeFlowKitQuote {
+  sourceId?: string|null;
   sourceQuoteId: string | null; dueDate: string | null; paidAt: string | null;
   paidCents: number; balanceCents: number; paymentMethod: string | null; paymentReference: string | null;
 }
@@ -1482,7 +1483,7 @@ export interface TradeFlowKitSearchResponse {
 export interface TradeFlowKitTrashResponse {
   customers: Array<Pick<TradeFlowKitCustomer, 'id' | 'name' | 'email' | 'phone' | 'version'> & { deletedAt: string }>;
   jobs: Array<Pick<TradeFlowKitJob, 'id' | 'customerId' | 'number' | 'title' | 'status' | 'version'> & { deletedAt: string }>;
-  invoices: Array<Pick<TradeFlowKitInvoice, 'id' | 'customerId' | 'jobId' | 'number' | 'status' | 'totalCents' | 'balanceCents' | 'version'> & { deletedAt: string }>;
+  invoices: Array<Pick<TradeFlowKitInvoice, 'id' | 'customerId' | 'jobId' | 'number' | 'status' | 'totalCents' | 'balanceCents' | 'version'> & { deletedAt: string;fieldReviewed?:boolean }>;
   hasMore: { customers: boolean; jobs: boolean; invoices: boolean };
 }
 export interface TradeFlowKitBulkRecord { id: string; expectedVersion: number }
@@ -1876,8 +1877,8 @@ export const moduleShellApi = {
       apiFetch(`/modules/snapproofos/reports${query ? `?${query}` : ''}`) as Promise<any>,
     createReport: (caseId: string, title: string): Promise<SnapProofReport> =>
       apiFetch(`/modules/snapproofos/cases/${encodeURIComponent(caseId)}/reports`, { method: 'POST', body: JSON.stringify({ title }) }) as Promise<any>,
-    submitReport: (id: string): Promise<SnapProofReport> =>
-      apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' }) as Promise<any>,
+    submitReport: (id: string, input: {expectedVersion:number;expectedContentHash:string;requestId:string}): Promise<SnapProofReport & {submissionReceiptId:string;requestId:string;replayed:boolean}> =>
+      apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/submit`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     decideReport: (id: string, input: Record<string, unknown>): Promise<SnapProofReport> =>
       apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     downloadReport: (id: string, format: 'json' | 'csv'): Promise<Blob> =>
@@ -2017,6 +2018,10 @@ export const moduleShellApi = {
     createVehicle: (input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch('/modules/torqueshed/vehicles', { method: 'POST', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     updateVehicle: (id: string, input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     addMileage: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/mileage-events`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
+    changeServiceSchedule:(tenant:string,vehicle:string,service:string,command:string,input:import('../components/module-shells/TorqueShedServiceSchedule').WorkshopScheduleInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/schedule/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedServiceSchedule').WorkshopScheduleReceipt>,
+    buildCostEvidence:(tenant:string,build:string)=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(build)+'/service-cost-evidence',{headers:{'X-Tenant-Id':tenant}}) as Promise<import('../components/module-shells/TorqueShedBuildCostEvidence').BuildServiceCostView>,
+    linkBuildCostEvidence:(tenant:string,build:string,command:string,input:import('../components/module-shells/TorqueShedBuildCostEvidence').BuildServiceCostInput)=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(build)+'/service-cost-evidence/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedBuildCostEvidence').BuildServiceCostReceipt>,
+    closePlannedService:(vehicle:string,service:string,command:string,input:import('../components/module-shells/TorqueShedPlannedService').CloseServiceInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/closeout/'+encodeURIComponent(command),{method:'PUT',body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedPlannedService').CloseServiceReceipt>,
     serviceCostCorrections:(vehicle:string,service:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/cost-corrections') as Promise<{vehicleId:string;serviceId:string;corrections:import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionReceipt[]}>,
     correctServiceCost:(vehicle:string,service:string,command:string,input:import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/cost-corrections/'+encodeURIComponent(command),{method:'PUT',body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionReceipt>,
     serviceParts:(vehicle:string,service:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/parts') as Promise<{vehicleId:string;serviceId:string;parts:import('../components/module-shells/TorqueShedServiceHistory').NativePart[]}>,
@@ -2031,6 +2036,10 @@ export const moduleShellApi = {
     updateBuildStage:(id:string,input:{expectedVersion:number;status:string})=>apiFetch('/modules/torqueshed/build-stages/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
     addBuildTask: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/tasks`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     listReminders: (): Promise<{ reminders: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/reminders') as Promise<any>,
+    diagnosticServicePlan:(tenant:string,vehicle:string,diagnostic:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/diagnostics/'+encodeURIComponent(diagnostic)+'/service-plan',{headers:{'X-Tenant-Id':tenant}}) as Promise<import('../components/module-shells/TorqueShedDiagnosticServicePlan').DiagnosticServicePlanView>,
+    scheduleDiagnosticService:(tenant:string,vehicle:string,diagnostic:string,command:string,input:import('../components/module-shells/TorqueShedDiagnosticServicePlan').DiagnosticServicePlanInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/diagnostics/'+encodeURIComponent(diagnostic)+'/service-plan/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedDiagnosticServicePlan').DiagnosticServicePlanReceipt>,
+    reminderServicePlan:(tenant:string,vehicle:string,reminder:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/service-plan',{headers:{'X-Tenant-Id':tenant}}) as Promise<import('../components/module-shells/TorqueShedReminderServicePlan').ServicePlanView>,
+    scheduleReminderService:(tenant:string,vehicle:string,reminder:string,command:string,input:import('../components/module-shells/TorqueShedReminderServicePlan').ServicePlanInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/service-plan/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedReminderServicePlan').ServicePlanReceipt>,
     planReminder:(tenant:string,vehicle:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').PlanInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').PlanReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminder-plans/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').PlanReceipt>,
     reviseReminder:(tenant:string,vehicle:string,reminder:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/reschedule/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').RescheduleReceipt>,
     completeReminder:(tenant:string,vehicle:string,reminder:string,command:string,input:import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionInput):Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionReceipt>=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/reminders/'+encodeURIComponent(reminder)+'/complete/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedMaintenanceDesk').CompletionReceipt>,
@@ -3457,7 +3466,8 @@ export type FoodVoidReviewInput={basis:string;outcome:'confirmed_unpaid'|'follow
 export type FoodVoidReview={id:string;reason:string|null;voidedAt:string;basis:string|null;status:'awaiting_review'|'reviewed'|'mismatched';
   canReview:boolean;review:{basis:string|null;outcome:FoodVoidReviewInput['outcome'];sourceRef:string|null;reviewedAt:string}|null};
 export type FoodSafeDrop={id:string;amountCents:number;movedAt:string;evidence:{sourceRef:string;acceptedAt:string}|null;canAccept:boolean};
-export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true};
+export type FoodSafeDropCommandReceipt={actorId:string;stationId:string;drawerId:string;movementId:string;commandId:string;amountCents:number;movedAt:string;state:'matched'|'absent';evidence:FoodSafeDrop['evidence']};
+export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true;expectedActorId?:string};
 export type FoodSafeDropHandoffSummary={drawerId:string;sealedAt:string;recordedDrops:number;receivedDrops:number;waitingDrops:number;
   recordedCents:number;receivedCents:number;waitingCents:number};
 export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
@@ -3477,12 +3487,13 @@ export interface FoodRegisterRefund extends FoodRegisterRefundInput {
 export type FoodCashRefundRequestInput={amountCents:number;reason:string;basis:string};
 export type FoodCashRefundDecisionInput={basis:string;outcome:'record-returned-cash'|'decline';reason:string;physicallyReturned:boolean};
 export type FoodCashRefundRequest=FoodCashRefundRequestInput&{id:string;requesterId:string;requestedAt:string;status:'pending'|'recorded'|'declined';canRecord:boolean;canDecline:boolean;stationId:string;drawerId:string;receiptId:string;totalCents:number;refundedCents:number;managerId?:string;decisionReason?:string;decidedAt?:string;refund?:{id:string;amountCents:number;reason:string;receiptId:string;recordedBy:string;recordedAt:string}};
+export type FoodStationRefundQueue={stationId:string;requests:(FoodCashRefundRequest&{sourceState:'current'|'changed'|'drawer-closed-or-held'|'unavailable'})[];truncated:boolean};
 export type FoodCashRefundRequestDesk={totalCents:number;refundedCents:number;basis:string;open:boolean;canRequest:boolean;request:FoodCashRefundRequest|null};
 export interface FoodRegisterRefundPage {
   splitEvidenceAvailable?:true;
   refunds:FoodRegisterRefund[]; totalRefundedCents:number; remainingRefundableCents:number; canRecord:boolean; nextCursor:string|null;
 }
-export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string }
+export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string; offlineRecoveryAvailable?:true }
 export interface FoodRegisterMovementInput { kind: 'pay-in'|'pay-out'|'drop'; amountCents: number; reason: string }
 export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
   id:string; actorName:string|null; actorId:string|null; movedAt:string;
@@ -3510,6 +3521,7 @@ export type FoodPaidWasteReview={state:'unavailable';receiptId:string;usageStatu
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
 export type FoodReceiptCostBatchInput={reviewedSource:true;entries:(Omit<FoodPurchaseCostEvidence,'commandId'>&{ingredientId:string;consumedQuantity:number})[]};
 export type FoodReceiptCostBatchReceipt={commandId:string;stationId:string;drawerId:string;receiptId:string;actorId:string;input:FoodReceiptCostBatchInput;components:{ingredientId:string;evidence:FoodPurchaseCostEvidence&{recordedAt:string;recordedBy:string}}[]};
+export type FoodReceiptConfigurationCost={stationId:string;drawerId:string;receiptId:string;status:'unavailable'|'missing_evidence'|'complete';estimatedCents:string|null;configurations:{itemId:string;variantId:string;name:string;variantName:string;modifierIds:string[];quantity:number;estimatedCents:string|null;averagePortionCents:string|null}[]};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
     evidence:(FoodPurchaseCostEvidence & {recordedAt:string;recordedBy:string|null})|null}[]};
@@ -3578,11 +3590,12 @@ type FoodStationPairColumn={station:FoodStopComparison['station'];candidates:Foo
   rows:Pick<FoodStopComparison['rows'][number],'id'|'title'|'localDate'|'status'|'drawerCount'>[];totals:FoodStopComparison['totals']};
 export type FoodStopComparisonFilter={stationId:string;from:string;through:string};
 export type FoodStopCompareCandidate={id:string;title:string;localDate:string};
+type FoodStopCompareBreakdown<T>={originalItemSalesCents:T;originalTaxCents:T;originalTipCents:T;refundItemCents:T;refundTaxCents:T;refundTipCents:T;foodCents:T;laborCents:T;feesCents:T};
 type FoodStopCompareCash<T>={grossCents:T;refundCents:T;netAfterRefundsCents:T;beforeTaxAndTipsCents:T;taxCents:T;tipCents:T};
 export type FoodStopComparison={state:'choose_stops'|'reviewed'|'withheld';station:{id:string;label:string};window:{from:string;through:string};
-  candidates:FoodStopCompareCandidate[];truncated:boolean;totals:(FoodStopCompareCash<string>&{reviewedContributionCents:string})|null;
+  candidates:FoodStopCompareCandidate[];truncated:boolean;totals:(FoodStopCompareCash<string>&FoodStopCompareBreakdown<string>&{reviewedContributionCents:string})|null;
   rows:(FoodStopCompareCandidate & {status:'reviewed'|'other_station'|'refunds_unallocated'|'needs_review'|'overlap';
-    cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null})[]};
+    cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null;costBreakdown:FoodStopCompareBreakdown<number>|null})[]};
 export type FoodStopLedgerReport={
   refundCategories?:{itemsCents:number;taxCents:number;tipCents:number;refundCount:number};
   links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
@@ -3719,7 +3732,8 @@ export type FoodPickupPreorderReceipt={commandId:string;stationId:string;drawerI
 export type FoodPickupAllocationBatchEntry={drawerId:string;orderId:string;operationId:string;input:FoodPickupAllocationAction};
 export type FoodPickupAllocationBatchReceipt={id:string;stopId:string;stationId:string;actorId:string;entries:FoodPickupAllocationBatchEntry[];
   results:{drawerId:string;orderId:string;operationId:string;value:FoodPickupAllocation}[]};
-export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];truncated:boolean;
+export type FoodPickupWindowOccupancy=FoodPickupCapacitySlot&{windowStart:string;windowEnd:string;used:number;remaining:number;future:boolean};
+export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];occupancy?:FoodPickupWindowOccupancy[]|null;truncated:boolean;
   tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;stockClaimPending?:boolean;canCancel?:boolean;
     allocation:FoodPickupAllocation|null;revision:number}[]};
 const pickupCapacityPath=(stop:string,station:string)=>'/stops/'+encodeURIComponent(stop)+'/stations/'+encodeURIComponent(station)+'/pickup-plan';
@@ -3796,6 +3810,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPaidWasteReview>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste'),
   recordPaidWaste:(tenant:string,station:string,drawer:string,receipt:string,commandId:string,input:FoodPaidWasteInput)=>
     foodRegisterFetch<FoodPaidWasteSaved>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste/'+encodeURIComponent(commandId),'PUT',input),
+  receiptConfigurationCost:(tenant:string,station:string,drawer:string,receipt:string)=>foodRegisterFetch<FoodReceiptConfigurationCost>(tenant,stockCost(station,drawer,receipt)+'/configurations'),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCostBatch:(tenant:string,station:string,drawer:string,receipt:string,id:string,input:FoodReceiptCostBatchInput)=>
@@ -4056,6 +4071,7 @@ export const foodRegisterApi = {
       tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
   receiptRefunds:(tenant:string,drawer:string,receipt:string,after?:string)=>
     foodRegisterFetch<FoodRegisterRefundPage>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds'+registerParams(after)),
+  stationRefundRequests:(tenant:string,station:string)=>foodRegisterFetch<FoodStationRefundQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/cash-refund-requests'),
   readCashRefundRequest:(tenant:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodCashRefundRequestDesk>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request'),
   createCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundRequestInput)=>
@@ -4080,6 +4096,9 @@ export const foodRegisterApi = {
   exactSafeDrop:(tenant:string,station:string,drawer:string,movement:string,signal?:AbortSignal)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops?movementId='+encodeURIComponent(movement),'GET',undefined,signal),
+  safeDropCommandReceipt:(tenant:string,station:string,drawer:string,movement:string,command:string)=>
+    foodRegisterFetch<FoodSafeDropCommandReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'GET'),
   acceptSafeDrop:(tenant:string,station:string,drawer:string,movement:string,command:string,input:FoodSafeDropInput)=>
     foodRegisterFetch<NonNullable<FoodSafeDrop['evidence']>>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'PUT',input),
@@ -4129,7 +4148,7 @@ export const foodRegisterApi = {
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
-  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[]}>(tenant,registerDrawer(drawer)+'/close/review'),
+  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[];pendingRefundRequests?:number}>(tenant,registerDrawer(drawer)+'/close/review'),
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),

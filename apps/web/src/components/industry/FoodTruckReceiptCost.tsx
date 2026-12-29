@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent} from 'react';
-import {foodRegisterApi as api,type FoodPurchaseCostEstimate,type FoodPurchaseCostEvidence} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodPurchaseCostEstimate,type FoodPurchaseCostEvidence,type FoodReceiptConfigurationCost} from '@/lib/auth';
 import FoodTruckReceiptCostBatch from './FoodTruckReceiptCostBatch';
 import {buttonStyles} from '@/lib/design-tokens';
 
@@ -15,14 +15,15 @@ type Component=FoodPurchaseCostEstimate['components'][number];
 type Pending={id:string;evidence:FoodPurchaseCostEvidence};
 
 export default function FoodTruckReceiptCost({tenant,station,drawer,receipt}:{tenant:string;station:string;drawer:string;receipt:string}) {
-  const [report,setReport]=useState<FoodPurchaseCostEstimate|null>(null);
+  const [report,setReport]=useState<FoodPurchaseCostEstimate|null>(null),[configurations,setConfigurations]=useState<FoodReceiptConfigurationCost|null>(null);
   const [edit,setEdit]=useState<string|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
   const [batchBlocked,setBatchBlocked]=useState(false);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const active=useRef(false);
-  const refresh=async()=>setReport(await api.receiptCostEstimate(tenant,station,drawer,receipt));
+  const refresh=async()=>{setConfigurations(null);const value=await api.receiptCostEstimate(tenant,station,drawer,receipt);if(getActiveTenantId()===tenant)setReport(value);};
+  const readConfigurations=async()=>{setConfigurations(null);const r=await api.receiptConfigurationCost(tenant,station,drawer,receipt);if(getActiveTenantId()!==tenant)return;if(r.stationId!==station||r.drawerId!==drawer||r.receiptId!==receipt||!Array.isArray(r.configurations)||!(['unavailable','missing_evidence','complete'].includes(r.status)))throw Error('Could not verify the exact sold configuration.');if(r.status==='complete'&&(!r.estimatedCents||r.estimatedCents!==report?.estimatedCents||r.configurations.some(c=>!Number.isSafeInteger(c.quantity)||c.quantity<1||!/^\d+$/.test(c.estimatedCents??'')||!/^\d+$/.test(c.averagePortionCents??'')||BigInt(c.averagePortionCents!)!==(2n*BigInt(c.estimatedCents!)+BigInt(c.quantity))/(2n*BigInt(c.quantity)))||r.configurations.reduce((sum,c)=>sum+BigInt(c.estimatedCents!),0n)!==BigInt(r.estimatedCents)))throw Error('Configuration cost did not reconcile to the original receipt estimate. Refresh purchase evidence.');setConfigurations(r);};
   async function run(task:()=>Promise<void>){
     if(active.current)return;
     active.current=true;setBusy(true);setError('');
@@ -63,6 +64,9 @@ export default function FoodTruckReceiptCost({tenant,station,drawer,receipt}:{te
     {report?.status==='untracked'&&<p>No verified recipe usage for this original receipt. Estimate unavailable.</p>}
     {report?.status==='missing_evidence'&&<p>Estimate withheld until every used ingredient has verified-unit purchase evidence.</p>}
     {report?.status==='complete'&&<p>Estimated ingredient cost {money(report.estimatedCents)}</p>}
+    {report&&<button type="button" style={button} disabled={busy||!!pending||batchBlocked||!!edit} onClick={()=>void run(readConfigurations)}>Load exact sold configuration cost per portion</button>}
+    {configurations&&<section aria-label="Exact sold configuration costs" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}><p>Original sold recipe quantities only. Separate modifier selections have separate estimates; rounded average per portion is not an actual unit valuation. Extra waste is recorded separately.</p>{configurations.status!=='complete'?<p role="status">Cost per portion withheld: complete frozen recipe and purchase evidence are required.</p>:configurations.configurations.map(c=><article key={JSON.stringify([c.itemId,c.variantId,c.modifierIds])}><strong>{c.name} | {c.variantName}</strong><p>{c.modifierIds.length?'Exact options: '+c.modifierIds.join(', '):'Ordinary base recipe'} | {c.quantity} sold portions</p><p>Estimated ingredient total {money(c.estimatedCents)}; estimated average per portion {money(c.averagePortionCents)}</p></article>)}</section>}
+
     <FoodTruckReceiptCostBatch tenant={tenant} station={station} drawer={drawer} receipt={receipt} report={report} disabled={busy||!!pending||!!edit} onBusy={setBatchBlocked} refresh={refresh}/>
     {report?.components.map(component=><article key={component.ingredientId} style={{overflowWrap:'anywhere'}}>
       <strong>{component.name}</strong><p>Used {component.quantity} {component.unit}</p>

@@ -1,4 +1,6 @@
 import type {Pool,PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
@@ -11,6 +13,11 @@ type ActorBoundEvent=Event & {recorded_by:string|null};
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const occupancyKind='private_hoa_occupancy_event_v1';
+const occupancyData=z.object({unitId:z.string().uuid(),accountId:z.string().uuid(),kind:z.enum(['start','end']),effectiveOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),priorId:z.string().uuid().nullable(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type OccupancyInput=Omit<z.infer<typeof occupancyData>,'unitId'|'digest'>;
+type OccupancyRow={id:string;created_by_user_id:string;created_at:Date;data:unknown;status:string};
+const occupancyHash=(tenant:string,actor:string,id:string,unitId:string,value:OccupancyInput)=>createHash('sha256').update(JSON.stringify(['hoa-occupancy-event-v1',tenant,actor,id,unitId,value.accountId,value.kind,value.effectiveOn,value.priorId])).digest('hex');
 const columns='transfer_id,unit_id,owner_user_id,effective_on::text,recorded_at,prior_transfer_id';
 const eventView=(row:Event)=>({id:row.transfer_id,unitId:row.unit_id,ownerAccountId:row.owner_user_id,effectiveOn:row.effective_on,recordedAt:row.recorded_at,priorId:row.prior_transfer_id});
 
@@ -96,6 +103,20 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     if(result.rows.length!==1)throw missing();
     return result.rows[0].name;
   }
+  async function occupancyHistory(db:Query,tenant:string,unitId:string){
+    const rows=(await db.query<OccupancyRow>(`SELECT id,created_by_user_id,created_at,data,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'unitId'=$3 AND deleted_at IS NULL ORDER BY data->>'effectiveOn',CASE WHEN data->>'kind'='end' THEN 0 ELSE 1 END,id LIMIT 251 FOR SHARE`,[tenant,occupancyKind,unitId])).rows;
+    if(rows.length>250)throw conflict();
+    const latest=new Map<string,{id:string;kind:'start'|'end';effectiveOn:string}>();
+    const events=rows.map(row=>{
+      const parsed=occupancyData.safeParse(row.data);if(!parsed.success||row.status!=='recorded'||!row.created_by_user_id)throw conflict();const d=parsed.data;
+      const before=latest.get(d.accountId),date=new Date(d.effectiveOn+'T00:00:00Z');
+      if(d.unitId!==unitId||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==d.effectiveOn||d.effectiveOn<'2000-01-01'||d.effectiveOn>'2099-12-31'||d.digest!==occupancyHash(tenant,row.created_by_user_id,row.id,unitId,d)||d.priorId!==(before?.id??null)||
+        (d.kind==='start'?before&&(before.kind!=='end'||d.effectiveOn<before.effectiveOn):!before||before.kind!=='start'||d.effectiveOn<=before.effectiveOn))throw conflict();
+      latest.set(d.accountId,{id:row.id,kind:d.kind,effectiveOn:d.effectiveOn});
+      return {id:row.id,accountId:d.accountId,kind:d.kind,effectiveOn:d.effectiveOn,priorId:d.priorId,recordedAt:row.created_at};
+    });
+    return {events,latest};
+  }
   function importShape(rows:ImportRow[]){
     if(rows.length<1||rows.length>20||new Set(rows.map(row=>row.unitId)).size!==rows.length||
       new Set(rows.map(row=>row.transferId)).size!==rows.length)throw conflict();
@@ -124,6 +145,32 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     return reviews;
   }
   return{
+    occupancyTimeline(actor:PropertyActor,unitId:string,asOf:string){return managed(actor,async db=>{
+      await unit(db,actor.tenantId,unitId);
+      const {events,latest}=await occupancyHistory(db,actor.tenantId,unitId);
+      const active=new Map<string,typeof events[number]>();for(const e of events){if(e.effectiveOn>asOf)continue;if(e.kind==='start')active.set(e.accountId,e);else active.delete(e.accountId);}
+      return {unitId,asOf,events,active:[...active.values()],latest:[...latest.entries()].map(([accountId,e])=>({accountId,...e})),internalRelationshipNotAccess:true as const};
+    });},
+    recordOccupancy(actor:PropertyActor,unitId:string,id:string,input:OccupancyInput){return managed(actor,async db=>{
+      await unit(db,actor.tenantId,unitId,true);
+      const digest=occupancyHash(actor.tenantId,actor.userId,id,unitId,input);
+      const current=(await db.query<OccupancyRow>(`SELECT id,created_by_user_id,created_at,data,status FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,id,occupancyKind])).rows[0];
+      const {events,latest}=await occupancyHistory(db,actor.tenantId,unitId);
+      if(current){const prior=occupancyData.safeParse(current.data);const event=events.find(e=>e.id===id);if(!event||!prior.success||prior.data.digest!==digest||current.created_by_user_id!==actor.userId)throw conflict();return {created:false,event};}
+      if(events.length>=250)throw conflict();
+      const before=latest.get(input.accountId);
+      if(input.priorId!==(before?.id??null)||(input.kind==='start'?before&&(before.kind!=='end'||input.effectiveOn<before.effectiveOn):!before||before.kind!=='start'||input.effectiveOn<=before.effectiveOn))throw conflict();
+      if(input.kind==='start')await targetAccount(db,actor.tenantId,input.accountId);
+      const data={unitId,...input,digest};
+      const added=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private dated occupancy designation','recorded',$5::jsonb) ON CONFLICT DO NOTHING RETURNING created_at`,[id,actor.tenantId,actor.userId,occupancyKind,JSON.stringify(data)]);
+      if(!added.rows[0])throw conflict();
+      return {created:true,event:{id,accountId:input.accountId,kind:input.kind,effectiveOn:input.effectiveOn,priorId:input.priorId,recordedAt:added.rows[0].created_at}};
+    });},
+    occupancyReceipt(actor:PropertyActor,unitId:string,id:string){return managed(actor,async db=>{
+      await unit(db,actor.tenantId,unitId);const {events}=await occupancyHistory(db,actor.tenantId,unitId);
+      const own=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND created_by_user_id=$4 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,id,occupancyKind,actor.userId]);
+      const event=events.find(e=>e.id===id);if(!event||own.rows.length!==1)throw missing();return {unitId,event};
+    });},
     previewImport(actor:PropertyActor,rows:ImportRow[]){
       return managed(actor,async db=>{
         importShape(rows);

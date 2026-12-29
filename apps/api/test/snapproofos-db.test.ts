@@ -3,11 +3,13 @@ process.env.NODE_ENV = 'test';
 process.env.APP_ENV = 'test';
 
 import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
 import { after, before, test } from 'node:test';
 import cookie from '@fastify/cookie';
 import Fastify from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
+import {sha256Json} from '../src/lib/snapproofos.js';
 import { modules, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import {
   cleanupModule,
@@ -308,12 +310,16 @@ test('SnapProofOS persists private evidence, review, findings, custody, reports,
   });
   assert.equal(report.statusCode, 201, report.body);
   assert.match(report.json().contentHash, /^[0-9a-f]{64}$/);
-  const reportSubmit = await app.inject({
-    method: 'POST',
-    url: `/v1/modules/snapproofos/reports/${report.json().id}/submit`,
-    headers: headers(ownerA, ownerA.currentTenantId),
-    payload: {},
-  });
+  const submitPath=`/v1/modules/snapproofos/reports/${report.json().id}/submit`;
+  const exactSubmit={expectedVersion:report.json().version,expectedContentHash:report.json().contentHash,requestId:randomUUID()};
+  const stale=await app.inject({method:'POST',url:submitPath,headers:headers(ownerA,ownerA.currentTenantId),payload:{...exactSubmit,expectedVersion:exactSubmit.expectedVersion+1}});assert.equal(stale.statusCode,409,stale.body);
+  const wrongHash=await app.inject({method:'POST',url:submitPath,headers:headers(ownerA,ownerA.currentTenantId),payload:{...exactSubmit,expectedContentHash:'0'.repeat(64)}});assert.equal(wrongHash.statusCode,409,wrongHash.body);
+  const reportSubmit=await app.inject({method:'POST',url:submitPath,headers:headers(ownerA,ownerA.currentTenantId),payload:exactSubmit});assert.equal(reportSubmit.statusCode,200,reportSubmit.body);
+  assert.equal(reportSubmit.json().requestId,exactSubmit.requestId);assert.equal(reportSubmit.json().version,exactSubmit.expectedVersion+1);assert.equal(reportSubmit.json().replayed,false);assert.ok(reportSubmit.json().submissionReceiptId);
+  const replay=await app.inject({method:'POST',url:submitPath,headers:headers(ownerA,ownerA.currentTenantId),payload:exactSubmit});assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().replayed,true);assert.equal(replay.json().submissionReceiptId,reportSubmit.json().submissionReceiptId);assert.equal(replay.json().version,reportSubmit.json().version);
+  const viewerReplay=await app.inject({method:'POST',url:submitPath,headers:headers(viewer,ownerA.currentTenantId),payload:exactSubmit});assert.equal(viewerReplay.statusCode,403,viewerReplay.body);
+  const foreignReplay=await app.inject({method:'POST',url:submitPath,headers:headers(ownerB,ownerB.currentTenantId),payload:exactSubmit});assert.equal(foreignReplay.statusCode,409,foreignReplay.body);
+  const duplicate=await app.inject({method:'POST',url:submitPath,headers:headers(ownerA,ownerA.currentTenantId),payload:{...exactSubmit,requestId:randomUUID()}});assert.equal(duplicate.statusCode,409,duplicate.body);
   const reportApproval = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${report.json().id}/decision`,
@@ -337,6 +343,8 @@ test('SnapProofOS persists private evidence, review, findings, custody, reports,
   });
   assert.equal(chain.statusCode, 200, chain.body);
   assert.ok(chain.json().events.length >= 12);
+  const submissionEvents=await db.execute(sql`SELECT id,actor_user_id,metadata_json,correlation_id FROM shared_activity_events WHERE tenant_id=${ownerA.currentTenantId} AND module_id=${moduleRow.id} AND object_type='snapproof_report' AND object_id=${report.json().id} AND event_type='report_submitted'`);
+  assert.equal(submissionEvents.rows.length,1);assert.equal(submissionEvents.rows[0].id,reportSubmit.json().submissionReceiptId);assert.equal(submissionEvents.rows[0].actor_user_id,ownerA.id);assert.equal(submissionEvents.rows[0].correlation_id,exactSubmit.requestId);
   for (let index = 1; index < chain.json().events.length; index += 1) {
     assert.equal(chain.json().events[index].previousHash, chain.json().events[index - 1].eventHash);
   }
@@ -781,6 +789,7 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal(generated.statusCode, 201, generated.body);
   const reportId = generated.json().report.id;
   const snapshot = generated.json().report.content;
+  assert.equal(snapshot.fingerprintEncoding,'canonical-json-v1');assert.equal(sha256Json(snapshot),generated.json().report.contentHash);
   assert.equal(snapshot.totals.totalCents, 30000);
   assert.equal(snapshot.branding.companyName, 'Example Field Operations');
   assert.equal(snapshot.notes.length, 1);
@@ -789,16 +798,19 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${reportId}/submit`,
     headers: headers(ownerA, ownerA.currentTenantId),
-    payload: {},
+    payload: {expectedVersion:generated.json().report.version,expectedContentHash:generated.json().report.contentHash,requestId:randomUUID()},
   });
   assert.equal(reportSubmit.statusCode, 200, reportSubmit.body);
-  const reportApprove = await app.inject({
-    method: 'POST',
-    url: `/v1/modules/snapproofos/reports/${reportId}/decision`,
-    headers: headers(ownerA, ownerA.currentTenantId),
-    payload: { expectedVersion: reportSubmit.json().version, decision: 'approve' },
-  });
-  assert.equal(reportApprove.statusCode, 200, reportApprove.body);
+  const reviewQueue=await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(reviewQueue.statusCode,200,reviewQueue.body);assert.equal(reviewQueue.headers['cache-control'],'private, no-store');const queued=reviewQueue.json().work.find((r:any)=>r.id===reportId);assert.equal(queued.caseId,jobId);assert.equal(queued.caseVersion,proofApprove.json().version);assert.equal(queued.contentHash,reportSubmit.json().contentHash);assert.equal(queued.proofStatus,'approved');assert.equal(queued.content,undefined);
+  assert.equal((await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(viewer,ownerA.currentTenantId)})).statusCode,403);assert.ok(!(await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerB,ownerB.currentTenantId)})).json().work.some((r:any)=>r.id===reportId));
+  const decisionPath=`/v1/modules/snapproofos/reports/${reportId}/decision`,decisionCommand={expectedVersion:reportSubmit.json().version,expectedCaseVersion:queued.caseVersion,expectedContentHash:queued.contentHash,requestId:randomUUID(),decision:'approve',reason:'Actual synthetic report review.'};
+  const decide=(payload:Record<string,unknown>,who=ownerA,org=ownerA.currentTenantId)=>app.inject({method:'POST',url:decisionPath,headers:headers(who,org),payload});
+  assert.equal((await decide({...decisionCommand,expectedCaseVersion:queued.caseVersion+1})).statusCode,409);assert.equal((await decide({...decisionCommand,expectedContentHash:'0'.repeat(64)})).statusCode,409);assert.equal((await decide(decisionCommand,viewer)).statusCode,403);assert.equal((await decide(decisionCommand,ownerB,ownerB.currentTenantId)).statusCode,409);
+  await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify({...snapshot,generatedAt:'2000-01-01T00:00:00.000Z'})}::jsonb WHERE tenant_id=${ownerA.currentTenantId} AND id=${reportId}`);assert.equal((await decide(decisionCommand)).statusCode,409);await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify(snapshot)}::jsonb WHERE tenant_id=${ownerA.currentTenantId} AND id=${reportId}`);
+  const reportApprove=await decide(decisionCommand);assert.equal(reportApprove.statusCode,200,reportApprove.body);const decisionReceipt=reportApprove.json().decisionReceipt;assert.equal(decisionReceipt.requestId,decisionCommand.requestId);assert.equal(decisionReceipt.reportId,reportId);assert.equal(decisionReceipt.caseVersion,queued.caseVersion);assert.equal(decisionReceipt.contentHash,queued.contentHash);assert.equal(decisionReceipt.snapshotSha256,queued.contentHash);assert.equal(decisionReceipt.status,'approved');assert.match(decisionReceipt.custodyEventHash,/^[a-f0-9]{64}$/);
+  const originalDecision=await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/decision-receipts/${decisionCommand.requestId}`,headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(originalDecision.statusCode,200,originalDecision.body);assert.deepEqual(originalDecision.json().decisionReceipt,decisionReceipt);const replayDecision=await decide(decisionCommand);assert.equal(replayDecision.statusCode,200);assert.equal(replayDecision.json().replayed,true);assert.deepEqual(replayDecision.json().decisionReceipt,decisionReceipt);assert.equal((await decide({...decisionCommand,reason:'Changed review note'})).statusCode,409);
+  const custodyDecision=await db.execute(sql`SELECT id,event_hash,payload FROM snapproof_custody_events WHERE tenant_id=${ownerA.currentTenantId} AND case_id=${jobId} AND event_type='report_approved' AND payload->>'requestId'=${decisionCommand.requestId}`);assert.equal(custodyDecision.rows.length,1);assert.equal(custodyDecision.rows[0].id,decisionReceipt.custodyEventId);assert.equal(custodyDecision.rows[0].event_hash,decisionReceipt.custodyEventHash);
+  const afterReview=await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerA,ownerA.currentTenantId)});assert.ok(!afterReview.json().work.some((r:any)=>r.id===reportId));
   const immutable = await app.inject({
     method: 'PATCH',
     url: `/v1/modules/snapproofos/reports/${reportId}`,
@@ -806,6 +818,14 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     payload: { title: 'Rewrite approved history' },
   });
   assert.equal(immutable.statusCode, 409, immutable.body);
+
+  // A historical synthetic snapshot can have the old pre-serialization
+  // fingerprint. Preserve that recorded value, while witnessing actual JSON.
+  const historical=await app.inject({method:'POST',url:'/v1/modules/snapproofos/reports/generate',headers:headers(ownerA,ownerA.currentTenantId),payload:{jobId,title:'Historical synthetic report',reportType:'full_report',tone:'client_friendly'}});assert.equal(historical.statusCode,201,historical.body);const historyReport=historical.json().report,legacyContent={...historyReport.content};delete legacyContent.fingerprintEncoding;const legacyHash='e'.repeat(64);
+  await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify(legacyContent)}::jsonb,content_hash=${legacyHash} WHERE tenant_id=${ownerA.currentTenantId} AND id=${historyReport.id}`);
+  const legacyMeta=await app.inject({method:'PATCH',url:`/v1/modules/snapproofos/reports/${historyReport.id}`,headers:headers(ownerA,ownerA.currentTenantId),payload:{title:'Historical synthetic report renamed'}});assert.equal(legacyMeta.statusCode,200,legacyMeta.body);assert.equal(legacyMeta.json().report.contentHash,legacyHash);
+  const legacySubmit=await app.inject({method:'POST',url:`/v1/modules/snapproofos/reports/${historyReport.id}/submit`,headers:headers(ownerA,ownerA.currentTenantId),payload:{expectedVersion:legacyMeta.json().report.version,expectedContentHash:legacyHash,requestId:randomUUID()}});assert.equal(legacySubmit.statusCode,200,legacySubmit.body);
+  const legacyReview=await app.inject({method:'POST',url:`/v1/modules/snapproofos/reports/${historyReport.id}/decision`,headers:headers(ownerA,ownerA.currentTenantId),payload:{expectedVersion:legacySubmit.json().version,expectedCaseVersion:queued.caseVersion,expectedContentHash:legacyHash,requestId:randomUUID(),decision:'reject',reason:'Historical synthetic source returned.'}});assert.equal(legacyReview.statusCode,200,legacyReview.body);assert.equal(legacyReview.json().contentHash,legacyHash);assert.equal(legacyReview.json().decisionReceipt.contentHash,legacyHash);assert.equal(legacyReview.json().decisionReceipt.snapshotSha256,sha256Json(legacyContent));assert.notEqual(legacyReview.json().decisionReceipt.snapshotSha256,legacyHash);
 
   const viewerExport = await app.inject({
     method: 'POST',
@@ -843,6 +863,19 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion+1}`,headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,404);
   const repeatRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)});assert.deepEqual(repeatRecovery.json().exports,exactRecovery.json().exports);
+  const [packageDocx,packagePdf]=['docx','pdf'].map(format=>exactRecovery.json().exports.find((r:any)=>r.format===format));
+  const approvedHash=reportApprove.json().contentHash,packagePath=`/v1/modules/snapproofos/reports/${reportId}/delivery-package`;
+  const query=new URLSearchParams({expectedVersion:String(approvedVersion),expectedContentHash:approvedHash,pdfId:packagePdf.id,pdfHash:packagePdf.exportHash,docxId:packageDocx.id,docxHash:packageDocx.exportHash});
+  const packageGet=(who=viewer,org=ownerA.currentTenantId,params=query)=>app.inject({method:'GET',url:packagePath+'?'+params,headers:headers(who,org)});
+  const packet=await packageGet();assert.equal(packet.statusCode,200,packet.body);assert.equal(packet.headers['cache-control'],'private, no-store');assert.equal(packet.headers['x-snapproof-report-sha256'],approvedHash);assert.equal(packet.headers['x-snapproof-pdf-id'],packagePdf.id);assert.equal(packet.headers['x-snapproof-docx-id'],packageDocx.id);assert.equal(packet.headers['x-snapproof-package-sha256'],createHash('sha256').update(packet.rawPayload).digest('hex'));
+  const contents=new Map<string,Buffer>();let cursor=0;while(packet.rawPayload.readUInt32LE(cursor)===0x04034b50){const size=packet.rawPayload.readUInt32LE(cursor+18),nameLength=packet.rawPayload.readUInt16LE(cursor+26),extra=packet.rawPayload.readUInt16LE(cursor+28),start=cursor+30+nameLength+extra;const name=packet.rawPayload.subarray(cursor+30,cursor+30+nameLength).toString('utf8');contents.set(name,packet.rawPayload.subarray(start,start+size));cursor=start+size;}
+  assert.deepEqual([...contents.keys()].sort(),['READ-ME.txt','approved-report-editable.docx','approved-report.pdf','manifest.json'].sort());
+  const manifest=JSON.parse(contents.get('manifest.json')!.toString());assert.equal(manifest.reportContentHash,approvedHash);assert.equal(manifest.reportVersion,approvedVersion);assert.equal(manifest.status,'approved');for(const [name,source] of [['approved-report.pdf',packagePdf],['approved-report-editable.docx',packageDocx]] as const){const bytes=contents.get(name)!;assert.equal(createHash('sha256').update(bytes).digest('hex'),source.exportHash);assert.equal(bytes.length,source.byteLength);assert.equal(manifest.files.find((r:any)=>r.name===name).exportId,source.id);}
+  assert.match(contents.get('READ-ME.txt')!.toString(),/NOT SENT/);assert.deepEqual((await packageGet()).rawPayload,packet.rawPayload);assert.equal((await packageGet(ownerB,ownerB.currentTenantId)).statusCode,404);
+  const stale=new URLSearchParams(query);stale.set('expectedVersion',String(approvedVersion+1));assert.equal((await packageGet(viewer,ownerA.currentTenantId,stale)).statusCode,404);
+  const swapped=new URLSearchParams(query);swapped.set('pdfId',packageDocx.id);swapped.set('docxId',packagePdf.id);assert.equal((await packageGet(viewer,ownerA.currentTenantId,swapped)).statusCode,404);
+  const pdfOnly=new URLSearchParams(query);pdfOnly.delete('docxId');pdfOnly.delete('docxHash');const pdfPacket=await packageGet(viewer,ownerA.currentTenantId,pdfOnly);assert.equal(pdfPacket.statusCode,200);assert.equal(pdfPacket.headers['x-snapproof-docx-id'],'none');
+  assert.deepEqual((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)})).json().exports,exactRecovery.json().exports);
   const shared = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${reportId}/share-links`,

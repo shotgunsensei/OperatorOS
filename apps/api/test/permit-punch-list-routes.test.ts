@@ -348,6 +348,21 @@ test('signed field punch list preserves before and after references with indepen
     const returnedBatchItem=expectStatus(await call(staff,'GET',otherPunch),200).records.find((r:any)=>r.id===batchB.id);
     assert.equal(returnedBatchItem.canSubmit,true);
     expectStatus(await call(staff,'PATCH',otherPunch+'/'+batchB.id,{action:'submit',expectedVersion:returnedBatchItem.version,afterEvidenceId:proofB.id}),409);
+    const captureGroupA=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Actual fresh group east repair',beforeEvidenceId:batchBeforeA.id}),201).record;
+    const newCapture=(version:number,reference:string)=>({requestId:randomUUID(),expectedVersion:version,observed:'2026-12-09',category:'report_reference',title:'Actual after-work observation',reference,observation:'Actual repaired fitting verified in the field.'});
+    const captureGroup={requestId:randomUUID(),confirmedActualReferences:true,items:[{id:captureGroupA.id,projectId:project.id,capture:newCapture(captureGroupA.version,'GROUP-AFTER-EAST')},{id:batchB.id,projectId:neighboring.id,capture:newCapture(returnedBatchItem.version,'GROUP-AFTER-WEST')}]},captureGroupPath=desk+'/capture-group';
+    expectStatus(await call(unassigned,'POST',captureGroupPath,captureGroup),404);
+    const countEvidence=async()=> (await db.select({id:moduleWorkflowItems.id}).from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'industry_v1:inspection_evidence')))).length;
+    const evidenceCount=await countEvidence();
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,expectedVersion:returnedBatchItem.version+1}}]}),409);
+    assert.equal(await countEvidence(),evidenceCount);assert.equal(expectStatus(await call(staff,'GET',punch),200).records.find((r:any)=>r.id===captureGroupA.id).status,'open');
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,reference:'GROUP-AFTER-EAST'}}]}),409);
+    const capturedGroup=expectStatus(await call(staff,'POST',captureGroupPath,captureGroup),201).receipt;
+    assert.deepEqual(capturedGroup.items.map((r:any)=>[r.punchId,r.reference,r.status]),[[captureGroupA.id,'GROUP-AFTER-EAST','ready'],[batchB.id,'GROUP-AFTER-WEST','ready']]);
+    assert.equal(await countEvidence(),evidenceCount+2);assert.deepEqual(expectStatus(await call(staff,'POST',captureGroupPath,captureGroup),200).receipt,capturedGroup);
+    assert.deepEqual(expectStatus(await call(staff,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),200).receipt,capturedGroup);expectStatus(await call(unassigned,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),404);expectStatus(await call(other,'GET',captureGroupPath+'/receipts/'+captureGroup.requestId),404);
+    expectStatus(await call(staff,'POST',captureGroupPath,{...captureGroup,items:[captureGroup.items[0],{...captureGroup.items[1],capture:{...captureGroup.items[1].capture,reference:'CHANGED-AFTER'}}]}),409);assert.equal(await countEvidence(),evidenceCount+2);
+    for(const [i,source] of capturedGroup.items.entries()){const path=(i===0?punch:otherPunch)+'/'+source.punchId;expectStatus(await call(staff,'PATCH',path,{action:'accept',expectedVersion:source.version,acceptance:'Self review forbidden.'}),403);expectStatus(await call(owner,'PATCH',path,{action:'accept',expectedVersion:source.version,acceptance:'Separate manager verified actual reference.'}),200);}
     const blockerItem=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Blocked hardware repair'}),201).record;
     const blockerPath=punch+'/'+blockerItem.id;
     const blockedInput={action:'report_blocker',expectedVersion:blockerItem.version,reason:'Replacement fitting is not available.'};
@@ -378,6 +393,27 @@ test('signed field punch list preserves before and after references with indepen
     expectStatus(await call(owner,'PATCH',blockerPath,{action:'accept',expectedVersion:repairedBlocked.version,acceptance:'Actual completed fitting verified.'}),200);
     const blockerEvents=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'construction_punch_blocker_v1')));
     assert.equal(blockerEvents.length,2);assert.deepEqual(blockerEvents.map(r=>r.status).sort(),['reported','resolved']);
+    const crewA=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Crew change east',beforeEvidenceId:batchBeforeA.id}),201).record;
+    const crewB=expectStatus(await call(owner,'POST',otherPunch,{...input,requestId:randomUUID(),title:'Crew change west',beforeEvidenceId:batchBeforeB.id}),201).record;
+    const crewBlocked=expectStatus(await call(staff,'PATCH',punch+'/'+crewA.id,{action:'report_blocker',expectedVersion:crewA.version,reason:'Actual replacement part pending.'}),200).record;
+    const crew={requestId:randomUUID(),assigneeId:unassigned.id,reason:'Original crew unavailable across both jobs.',items:[{projectId:project.id,id:crewA.id,expectedVersion:crewBlocked.version,expectedAssigneeId:staff.id},{projectId:neighboring.id,id:crewB.id,expectedVersion:crewB.version,expectedAssigneeId:staff.id}]},crewPath=desk+'/crew-handoff';
+    expectStatus(await call(staff,'POST',crewPath+'/review',crew),403);
+    expectStatus(await call(owner,'POST',crewPath+'/review',{...crew,items:[crew.items[0],{...crew.items[1],expectedVersion:crewB.version+1}]}),409);
+    const crewReview=expectStatus(await call(owner,'POST',crewPath+'/review',crew),200);
+    assert.equal(crewReview.selected[0].blockerId,crewBlocked.data.openBlockerId);
+    const crewCommand={input:crew,expectedSha256:crewReview.sha256,confirmedHandoffs:true};
+    expectStatus(await call(owner,'POST',crewPath+'/apply',{...crewCommand,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',punch),200).records.find((r:any)=>r.id===crewA.id).data.assigneeId,staff.id);
+    const crewReceipt=expectStatus(await call(owner,'POST',crewPath+'/apply',crewCommand),201).receipt;
+    assert.deepEqual(crewReceipt.changes.map((r:any)=>[r.id,r.newAssigneeId,r.status]),[[crewA.id,unassigned.id,'open'],[crewB.id,unassigned.id,'open']]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',crewPath+'/receipts/'+crew.requestId),200).receipt,crewReceipt);
+    assert.deepEqual(expectStatus(await call(owner,'POST',crewPath+'/apply',crewCommand),200).receipt,crewReceipt);
+    expectStatus(await call(staff,'GET',crewPath+'/receipts/'+crew.requestId),403);
+    expectStatus(await call(other,'GET',crewPath+'/receipts/'+crew.requestId),404);
+    assert.ok(!expectStatus(await call(staff,'GET',desk),200).rows.some((r:any)=>r.id===crewA.id||r.id===crewB.id));
+    const reassignedBlocked=expectStatus(await call(unassigned,'GET',punch),200).records.find((r:any)=>r.id===crewA.id);
+    assert.equal(reassignedBlocked.data.openBlockerId,crewBlocked.data.openBlockerId);assert.equal(reassignedBlocked.canSubmit,false);
+
   }finally{
     await app.close();
     for(const membership of memberships){

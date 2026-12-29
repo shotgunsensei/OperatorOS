@@ -196,6 +196,26 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.deepEqual(cohort.map(r=>r.statusCode).sort(),[200,201],cohort.map(r=>r.body).join('\n'));
     assert.deepEqual(cohort[0].json(),cohort[1].json());assert.ok(cohort[0].json().work.every((row:{state:string})=>row.state==='accepted'));
     assert.deepEqual((await apiCall('POST','/acceptance-cohort/recover',manager,group)).json(),cohort[0].json());
+    const correctionIds=[randomUUID(),randomUUID()];
+    for(const [index,jobId] of correctionIds.entries()){
+      assert.equal((await apiCall('PUT','/'+jobId,manager,{...details,instructions:'Independent reviewed repair '+(index+1)+' for exact unit.'})).statusCode,201);
+      assert.equal((await apiCall('PUT','/'+jobId+'/proof',vendor,{proof:'Separate synthetic original proof '+(index+1)+' retained.'})).statusCode,200);
+    }
+    const correctionRows=(await apiCall('GET','/routing',manager)).json().work;
+    const correctionGroup={reviewedWork:correctionIds.map((jobId,index)=>({jobId,proofDigest:correctionRows.find((w:{id:string})=>w.id===jobId).proofDigest,instructions:'Perform exact corrected repair '+(index+1)+' and report measured proof.'})),eachProofReviewed:true,internalOnlyConfirmed:true};
+    assert.equal((await apiCall('PUT','/correction-cohort',vendor,correctionGroup)).statusCode,403);
+    assert.equal((await apiCall('POST','/correction-cohort/recover',manager,correctionGroup)).statusCode,409);
+    assert.equal((await apiCall('PUT','/correction-cohort',manager,{...correctionGroup,reviewedWork:[correctionGroup.reviewedWork[0],{...correctionGroup.reviewedWork[1],proofDigest:'0'.repeat(64)}]})).statusCode,409);
+    const beforeCorrection=(await apiCall('GET','/routing',manager)).json().work;
+    assert.ok(correctionIds.every(jobId=>beforeCorrection.find((w:{id:string})=>w.id===jobId).revokedAt===null));
+    const correctedGroup=await Promise.all([1,2].map(()=>apiCall('PUT','/correction-cohort',manager,correctionGroup)));
+    assert.deepEqual(correctedGroup.map(r=>r.statusCode).sort(),[200,201],correctedGroup.map(r=>r.body).join('\n'));
+    assert.deepEqual(correctedGroup[0].json(),correctedGroup[1].json());
+    assert.ok(correctedGroup[0].json().corrections.every((x:any)=>x.prior.proof===correctionRows.find((w:{id:string})=>w.id===x.prior.id).proof&&x.prior.revokedAt===x.replacement.dispatchedAt&&x.replacement.unitId===x.prior.unitId&&x.replacement.vendorId===x.prior.vendorId&&x.replacement.state==='dispatched'&&x.replacement.proof===null));
+    assert.deepEqual((await apiCall('POST','/correction-cohort/recover',manager,correctionGroup)).json(),correctedGroup[0].json());
+    assert.equal((await apiCall('POST','/correction-cohort/recover',manager,{...correctionGroup,reviewedWork:[correctionGroup.reviewedWork[0],{...correctionGroup.reviewedWork[1],instructions:'Different work instructions.'}]})).statusCode,409);
+    const mineAfter=(await apiCall('GET','/mine',vendor)).json().work;assert.ok(correctionIds.every(jobId=>!mineAfter.some((w:{id:string})=>w.id===jobId)));
+
 
   } finally {
     await app?.close();

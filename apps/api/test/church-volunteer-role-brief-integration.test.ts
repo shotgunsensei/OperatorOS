@@ -151,7 +151,25 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     const ready={...prep,previousId:helped.id,state:'ready',requestId:randomUUID()};
     const readyRace=await Promise.all([request('POST',staff,prepPath,ready),request('POST',staff,prepPath,{...ready,requestId:randomUUID()})]);
     assert.deepEqual(readyRace.map(r=>r.statusCode).sort(),[200,409]);
-    assert.equal(check(await request('GET',owner,prepAdmin+materialQuery),200).steps[0].current.state,'ready');
+    const prepCurrent=check(await request('GET',owner,prepAdmin+materialQuery),200);
+    assert.equal(prepCurrent.steps[0].current.state,'ready');
+    // Independently choose two current instructions in one transaction; no
+    // inferred readiness, manager impersonation or partial stale write.
+    const selected={coverageVersion:a.version+1,serviceVersion:service.version,briefId:published.briefId,batchId:randomUUID(),confirmed:true,
+      steps:[{step:'check-in',previousId:prepCurrent.steps[0].current.id,requestId:randomUUID(),state:'not-ready'},
+        {step:'reset-station',previousId:null,requestId:randomUUID(),state:'ready'}]};
+    check(await request('POST',second,prepPath,selected),404);
+    check(await request('POST',owner,prepAdmin,selected),404);
+    check(await request('POST',staff,prepPath,{...selected,steps:[selected.steps[0],{...selected.steps[1],previousId:randomUUID()}]}),409);
+    assert.deepEqual(check(await request('GET',staff,prepPath+materialQuery),200).steps,prepCurrent.steps);
+    const group=check(await request('POST',staff,prepPath,selected),200);
+    assert.equal(group.batchId,selected.batchId);assert.deepEqual(group.progresses.map((row:any)=>[row.step,row.state]),[['check-in','not-ready'],['reset-station','ready']]);
+    assert.deepEqual(check(await request('POST',staff,prepPath,selected),200),group);
+    check(await request('POST',staff,prepPath,{...selected,steps:[selected.steps[0],{...selected.steps[1],state:'not-ready'}]}),409);
+    check(await request('POST',staff,prepPath,{coverageVersion:selected.coverageVersion,serviceVersion:selected.serviceVersion,briefId:selected.briefId,confirmed:true,...selected.steps[0]}),409);
+    const currentGroup=check(await request('GET',staff,prepPath+materialQuery),200);
+    assert.equal(currentGroup.steps[0].current.id,group.progresses[0].id);assert.equal(currentGroup.steps[1].current.id,group.progresses[1].id);
+    check(await request('POST',staff,prepPath,{...prep,previousId:group.progresses[0].id,state:'ready',requestId:randomUUID()}),200);
 
     const withdrawal={action:'withdraw',coverageId:a.id,coverageVersion:a.version+1,
       serviceVersion:service.version,briefId:published.briefId};
@@ -163,24 +181,25 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     const withdrawn=check(await request('GET',owner,'/brief-admin/'+a.id),200);
     assert.deepEqual([withdrawn.coverageId,withdrawn.coverageVersion,withdrawn.serviceVersion,withdrawn.briefId,withdrawn.steps],
       [a.id,a.version+1,service.version,null,[]]);
-    const batchPlan={serviceId:service.id,serviceVersion:service.version,steps:['check-in','review-cues'],roles:[{coverageId:a.id,coverageVersion:a.version+1,materialPackId:'audio-station-v1'},{coverageId:b.id,coverageVersion:b.version+1,materialPackId:'presentation-v1'}],adultRoleAttested:true};
+    const batchPlan={serviceId:service.id,serviceVersion:service.version,steps:['check-in','review-cues'],roles:[{coverageId:a.id,coverageVersion:a.version+1,materialPackId:'audio-station-v1'},{coverageId:b.id,coverageVersion:b.version+1,steps:['check-in','check-equipment'],materialPackId:'presentation-v1'}],adultRoleAttested:true};
     check(await request('POST',owner,'/brief-batch/review',batchPlan),404);
     check(await request('POST',second,'/respond',{...answer,coverageId:b.id,coverageVersion:b.version,requestId:randomUUID()}),200);
     check(await request('POST',staff,'/brief-batch/review',batchPlan),403);
     check(await request('POST',outsider,'/brief-batch/review',batchPlan),403);
     const batchView=check(await request('POST',owner,'/brief-batch/review',batchPlan),200);
-    assert.equal(batchView.roles.length,2);assert.equal(batchView.roles[0].materialPack.id,'audio-station-v1');assert.equal(batchView.roles[1].materialPack.id,'presentation-v1');assert.ok(!JSON.stringify(batchView).includes('Private crew notes'));
+    assert.equal(batchView.roles.length,2);assert.equal(batchView.roles[0].materialPack.id,'audio-station-v1');assert.equal(batchView.roles[1].materialPack.id,'presentation-v1');assert.deepEqual(batchView.roles[1].steps,batchPlan.roles[1].steps);assert.ok(!JSON.stringify(batchView).includes('Private crew notes'));
     check(await request('POST',owner,'/brief-batch/confirm',{plan:batchPlan,digest:'0'.repeat(64),confirmed:true}),409);
     assert.equal(check(await request('GET',owner,'/brief-admin/'+a.id),200).briefId,null);
     const batchCommand={plan:batchPlan,digest:batchView.digest,confirmed:true};
     check(await request('POST',owner,'/brief-batch/confirm',{...batchCommand,plan:{...batchPlan,roles:[{...batchPlan.roles[0],materialPackId:'presentation-v1'},batchPlan.roles[1]]}}),409);
+    check(await request('POST',owner,'/brief-batch/confirm',{...batchCommand,plan:{...batchPlan,roles:[batchPlan.roles[0],{...batchPlan.roles[1],steps:['check-in']}]}}),409);
     const batchRace=await Promise.all([request('POST',owner,'/brief-batch/confirm',batchCommand),request('POST',owner,'/brief-batch/confirm',batchCommand)]);
     assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,409]);
     const result=batchRace.find(r=>r.statusCode===200)!.json();
     const newBrief=result.roles.find((r:any)=>r.coverageId===a.id).briefId;
     assert.equal(check(await view(staff),200).briefId,newBrief);assert.equal(check(await view(staff),200).materialPack.id,'audio-station-v1');
     const bBrief=check(await request('GET',second,'/brief/'+b.id+`?coverageVersion=${b.version+1}&serviceVersion=${service.version}`),200);
-    assert.equal(bBrief.briefId,result.roles.find((r:any)=>r.coverageId===b.id).briefId);assert.equal(bBrief.materialPack.id,'presentation-v1');
+    assert.equal(bBrief.briefId,result.roles.find((r:any)=>r.coverageId===b.id).briefId);assert.equal(bBrief.materialPack.id,'presentation-v1');assert.deepEqual(bBrief.steps,batchPlan.roles[1].steps);assert.deepEqual(check(await view(staff),200).steps,batchPlan.steps);
     check(await request('GET',staff,'/brief/'+b.id+`?coverageVersion=${b.version+1}&serviceVersion=${service.version}`),404);
     check(await request('POST',owner,'/brief',{...withdrawal,briefId:newBrief}),200);
     const batchWithdrawn=check(await request('GET',owner,'/brief-admin/'+a.id),200);

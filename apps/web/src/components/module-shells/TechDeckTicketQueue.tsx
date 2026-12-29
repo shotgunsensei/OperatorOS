@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CoreSuiteSection from './CoreSuiteSection';
 import TechDeckDispatchDesk from './TechDeckDispatchDesk';
 import TechDeckWorkLog from './TechDeckWorkLog';
+import TechDeckWorkEvidence from './TechDeckWorkEvidence';
+import TechDeckResolutionReview from './TechDeckResolutionReview';
 import TechDeckRecurrence from './TechDeckRecurrence';
 import TechDeckPriorityReview from './TechDeckPriorityReview';
 import TechDeckFollowupDesk from './TechDeckFollowupDesk';
@@ -39,10 +41,10 @@ interface TechDeckTicketQueueProps {
 }
 
 type AssignmentFilter = 'all' | 'mine' | 'unassigned';
-type QueueFocus = 'all' | 'overdue' | 'critical' | 'unassigned' | 'waiting';
+type QueueFocus = 'all' | 'mine' | 'overdue' | 'critical' | 'unassigned' | 'waiting';
 
 const QUEUE_FOCUS: Array<{ key: QueueFocus; label: string }> = [
-  { key: 'all', label: 'All tickets' }, { key: 'overdue', label: 'Overdue' },
+  { key: 'all', label: 'All tickets' }, { key: 'mine', label: 'My active tickets' }, { key: 'overdue', label: 'Overdue' },
   { key: 'critical', label: 'Critical' }, { key: 'unassigned', label: 'Unassigned' },
   { key: 'waiting', label: 'Waiting on client' },
 ];
@@ -150,6 +152,7 @@ export default function TechDeckTicketQueue({
   const [workLogRequest,setWorkLogRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[workLogBlocked,setWorkLogBlocked]=useState(false);
   const [followupRequest,setFollowupRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[followupBlocked,setFollowupBlocked]=useState(false);
   const [runbookRequest,setRunbookRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[runbookBlocked,setRunbookBlocked]=useState(false);
+  const [resolutionBlocked,setResolutionBlocked]=useState(false);
   const [dispatchRequest,setDispatchRequest]=useState<{ticketId:string;version:number;assignee:string|null;requestId:string;tenant:string;actor:string}>(),[dispatchBlocked,setDispatchBlocked]=useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -165,6 +168,11 @@ export default function TechDeckTicketQueue({
   const [queueFocus, setQueueFocus] = useState<QueueFocus>('all');
   const [now, setNow] = useState(Date.now);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const composeRef=useRef<HTMLDetailsElement>(null);
+  const queueRef=useRef<HTMLDivElement>(null);
+  const workDesksRef=useRef<HTMLElement>(null);
+  function focusDesk(target:HTMLElement|null){if(!target)return;target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});}
+  function openComposer(){if(composeRef.current)composeRef.current.open=true;titleInputRef.current?.focus();}
   const requestedTicketId = recordId ?? routeTicketId();
 
   useEffect(() => {
@@ -184,8 +192,10 @@ export default function TechDeckTicketQueue({
       .then(([response, requested]) => {
         if (cancelled) return;
         const listed = Array.isArray(response?.tickets) ? response.tickets : [];
-        setTickets(requested.ticket && !listed.some((ticket) => ticket.id === requested.ticket?.id)
-          ? [requested.ticket, ...listed]
+        // The exact requested native record wins over its list summary.
+        // Keep it first in the current queue; do not claim it was opened on failure.
+        setTickets(requested.ticket
+          ? [requested.ticket, ...listed.filter(ticket=>ticket.id!==requested.ticket?.id)]
           : listed);
         if (requested.unavailable) {
           setLoadError('The requested ticket is not available in this organization. It may have been removed, or your role may not allow access.');
@@ -217,13 +227,14 @@ export default function TechDeckTicketQueue({
     const active = tickets.filter(activeTicket);
     return {
       all: tickets,
+      mine: active.filter(ticket=>ticket.assignedToUserId===currentUserId),
       overdue: active.filter(ticket => ticketDeadline(ticket, now)?.overdue)
         .sort((a, b) => Date.parse(ticketDeadline(a, now)!.value) - Date.parse(ticketDeadline(b, now)!.value) || a.number - b.number),
       critical: active.filter(ticket => ticket.priority === 'critical'),
       unassigned: active.filter(ticket => ticket.assignedToUserId === null),
       waiting: active.filter(ticket => ticket.status === 'waiting_on_client'),
     };
-  }, [tickets, now]);
+  }, [tickets, now,currentUserId]);
 
   const visibleTickets = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -291,7 +302,7 @@ export default function TechDeckTicketQueue({
   }
 
   async function updateStatus(ticket: TechDeckTicket, status: TechDeckTicketStatus) {
-    if (!canWriteTickets || ticket.status === status || updatingId) return;
+    if (!canWriteTickets || ticket.status === status || updatingId || resolutionBlocked) return;
     setUpdatingId(ticket.id);
     setActionError(null);
     try {
@@ -308,7 +319,7 @@ export default function TechDeckTicketQueue({
   }
 
   async function updatePriority(ticket: TechDeckTicket, priority: TechDeckTicketPriority) {
-    if (!canWriteTickets || ticket.priority === priority || updatingId) return;
+    if (!canWriteTickets || ticket.priority === priority || updatingId || resolutionBlocked) return;
     setUpdatingId(ticket.id);
     setActionError(null);
     try {
@@ -368,20 +379,26 @@ export default function TechDeckTicketQueue({
 
       <div className="techdeck-ticket-heading">
         <div>
-          <div className="techdeck-ticket-eyebrow">Active service workflow</div>
+          <div className="techdeck-ticket-eyebrow">TECHDECK / TECHNICIAN WORKBENCH</div>
           <h2>Technician Ticket Queue</h2>
           <p>
-            Triage, prioritize, assign, and close support work while keeping the right technician, customer, and next action visible.
+            Work the exact ticket first: triage, confirm ownership, record the work, and review the resolution. Native follow-ups and runbooks remain attached to their current ticket.
           </p>
         </div>
         <div className="techdeck-ticket-metrics" aria-label="Ticket queue summary">
-          <Metric label="Active" value={String(metrics.active)} />
-          <Metric label="Critical" value={String(metrics.critical)} />
-          <Metric label="Assigned to me" value={String(metrics.mine)} />
-          <Metric label="Overdue" value={String(metrics.overdue)} />
+          <Metric label="Active" value={loading||loadError?'—':String(metrics.active)} />
+          <Metric label="Critical" value={loading||loadError?'—':String(metrics.critical)} />
+          <Metric label="Assigned to me" value={loading||loadError?'—':String(metrics.mine)} />
+          <Metric label="Overdue" value={loading||loadError?'—':String(metrics.overdue)} />
         </div>
       </div>
 
+      <div className="techdeck-workbench-shortcuts" role="group" aria-label="Technician workbench shortcuts">
+        <button type="button" className="techdeck-workbench-primary" disabled={loading||!!loadError} onClick={()=>focusDesk(queueRef.current)}>Go to ticket list</button>
+        {canWriteTickets&&<button type="button" onClick={openComposer}>Create technician ticket</button>}
+        {(canWriteTickets||canDispatchTickets)&&<button type="button" onClick={()=>focusDesk(workDesksRef.current)}>Go to native work desks</button>}
+        <button type="button" disabled={loading} onClick={()=>setReloadVersion(v=>v+1)}><RefreshCw size={16} aria-hidden="true"/> Refresh ticket queue</button>
+      </div>
       {!canWriteTickets && (
         <div className="techdeck-ticket-read-only" role="status" data-testid="techdeck-ticket-read-only">
           <ShieldCheck size={17} aria-hidden="true" />
@@ -390,38 +407,10 @@ export default function TechDeckTicketQueue({
       )}
 
       {requestedTicketId && !loading && (
-        <div className="techdeck-ticket-route-context" data-testid="techdeck-ticket-route-context" data-found={Boolean(requestedTicket)}>
-          {requestedTicket
+        <div className="techdeck-ticket-route-context" data-testid="techdeck-ticket-route-context" data-found={Boolean(requestedTicket)&&!loadError}>
+          {requestedTicket&&!loadError
             ? <><CheckCircle2 size={17} aria-hidden="true" /><span>Opened ticket: <strong>#{requestedTicket.number} {requestedTicket.title}</strong></span></>
             : <><AlertTriangle size={17} aria-hidden="true" /><span>The requested ticket is not available for this organization.</span></>}
-        </div>
-      )}
-
-      {!loading && trainingTicket && (
-        <div style={{ margin: '14px 0 18px' }}>
-          <OutcomeWorkflowAction
-            workflowKey="support.resolved_to_faultlinelab"
-            aggregateId={trainingTicket.id}
-            sourceVersion={trainingTicket.version}
-            sourceDeepLink={`/modules/techdeck/tickets/${trainingTicket.id}`}
-            sourceModuleSlug="techdeck"
-            sourceType="techdeck_ticket"
-            sourceKind="ticket"
-            payload={{ authorApproved: true, privacyReviewed: true }}
-            title="Turn this resolution into team practice"
-            description={`Use the lessons from ticket #${trainingTicket.number} to start a reusable troubleshooting exercise instead of letting the fix disappear into ticket history.`}
-            destinationLabel="FaultlineLab"
-            actionLabel="Preview training exercise"
-            confirmationText="Create an unpublished FaultlineLab draft with common identifiers masked. I have reviewed the ticket for customer-sensitive information and confirm it is appropriate for a training draft; a trainer must still complete a full privacy and technical review before publishing."
-            disabled={!canManageTickets}
-            disabledReason={!canManageTickets ? 'An organization administrator must approve this training draft.' : undefined}
-            previewItems={[
-              { label: 'Masked troubleshooting scenario', detail: 'Common email, phone, identifier, and payment-number patterns are masked in the draft' },
-              { label: 'Resolution-based review material', detail: 'The recorded outcome is retained for trainer validation' },
-              { label: 'Unpublished authoring draft', detail: 'No learner sees it until an author completes privacy, accuracy, and publishing review' },
-            ]}
-            testId="techdeck-create-training-exercise"
-          />
         </div>
       )}
 
@@ -439,11 +428,7 @@ export default function TechDeckTicketQueue({
         </div>
       )}
 
-      {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={dispatchRequest} onBlocked={setDispatchBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} handoffDisabled={workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onResumeWork={t=>setWorkLogRequest({ticketId:t.id,version:t.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} requested={runbookRequest} onBlocked={setRunbookBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
-      {canWriteTickets && <details className="techdeck-ticket-compose">
+      {canWriteTickets && <details ref={composeRef} className="techdeck-ticket-compose">
         <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
         <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
         <div className="techdeck-ticket-form-title">
@@ -540,7 +525,7 @@ export default function TechDeckTicketQueue({
       </div>}
 
       {!loading && !loadError && tickets.length >= 100 && <p className="techdeck-queue-coverage">Triage counts cover the newest 100 queue records and any ticket opened by direct link.</p>}
-      <div className="techdeck-ticket-toolbar" aria-label="Ticket filters">
+      <div ref={queueRef} tabIndex={-1} className="techdeck-ticket-toolbar" aria-label="Ticket filters">
         <label className="techdeck-ticket-search">
           <Search size={16} aria-hidden="true" />
           <span className="sr-only">Search tickets</span>
@@ -614,7 +599,7 @@ export default function TechDeckTicketQueue({
           {(canWriteTickets || tickets.length > 0) && <button
             type="button"
             onClick={() => {
-              if (tickets.length === 0 && canWriteTickets) titleInputRef.current?.focus();
+              if (tickets.length === 0 && canWriteTickets) openComposer();
               else clearFilters();
             }}
           >
@@ -630,7 +615,7 @@ export default function TechDeckTicketQueue({
             const canChangeAssignment = !assignmentOwnedByAnother || canManageTickets;
             const isUpdating = updatingId === ticket.id;
             return (
-              <article className="techdeck-ticket-card" key={ticket.id} data-testid={`techdeck-ticket-${ticket.id}`} data-active={ticket.id === requestedTicketId}>
+              <article className="techdeck-ticket-card" key={ticket.id} data-testid={`techdeck-ticket-${ticket.id}`} data-active={ticket.id === requestedTicketId} data-priority={ticket.priority} data-overdue={Boolean(deadline?.overdue)}>
                 <div className="techdeck-ticket-card-main">
                   <div className="techdeck-ticket-card-flags">
                     <span className={`techdeck-ticket-priority techdeck-ticket-priority-${ticket.priority}`}>
@@ -670,7 +655,7 @@ export default function TechDeckTicketQueue({
                     <span>Status</span>
                     <select
                       value={ticket.status}
-                      disabled={!canWriteTickets || Boolean(updatingId)}
+                      disabled={!canWriteTickets || Boolean(updatingId)||resolutionBlocked}
                       onChange={(event) => updateStatus(ticket, event.target.value as TechDeckTicketStatus)}
                       data-testid={`techdeck-ticket-status-${ticket.id}`}
                     >
@@ -683,7 +668,7 @@ export default function TechDeckTicketQueue({
                     <span>Priority</span>
                     <select
                       value={ticket.priority}
-                      disabled={!canWriteTickets || Boolean(updatingId)}
+                      disabled={!canWriteTickets || Boolean(updatingId)||resolutionBlocked}
                       onChange={(event) => updatePriority(ticket, event.target.value as TechDeckTicketPriority)}
                       data-testid={`techdeck-ticket-priority-${ticket.id}`}
                     >
@@ -694,7 +679,7 @@ export default function TechDeckTicketQueue({
                   </label>
                   <button
                     type="button"
-                    disabled={!canWriteTickets || Boolean(updatingId) || !canChangeAssignment}
+                    disabled={!canWriteTickets || Boolean(updatingId) || !canChangeAssignment||resolutionBlocked}
                     onClick={() => updateAssignment(ticket)}
                     data-testid={`techdeck-ticket-assignment-${ticket.id}`}
                   >
@@ -713,7 +698,7 @@ export default function TechDeckTicketQueue({
                     <button
                       type="button"
                       className="techdeck-ticket-archive"
-                      disabled={Boolean(updatingId)}
+                      disabled={Boolean(updatingId)||resolutionBlocked}
                       onClick={() => archiveTicket(ticket)}
                       data-testid={`techdeck-ticket-archive-${ticket.id}`}
                     >
@@ -723,12 +708,19 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
-                {canDispatchTickets&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setDispatchRequest({ticketId:ticket.id,version:ticket.version,assignee:ticket.assignedToUserId,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Review technician dispatch on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setRunbookRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Use reviewed runbook on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {(canDispatchTickets&&activeTicket(ticket)||canWriteTickets&&isMine&&activeTicket(ticket))&&<div className="techdeck-ticket-work-actions" role="group" aria-label={'Native work actions for ticket '+ticket.number}>
+                  <strong>Next work actions</strong>
+                {canDispatchTickets&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setDispatchRequest({ticketId:ticket.id,version:ticket.version,assignee:ticket.assignedToUserId,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Review technician dispatch on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setRunbookRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Use reviewed runbook on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
+                </div>}
+                {canWriteTickets&&(isMine||canDispatchTickets)&&<div className="techdeck-ticket-review-area" aria-label={'Evidence and review for ticket '+ticket.number}>
+                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)||resolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {canWriteTickets&&(isMine||canDispatchTickets)&&<TechDeckWorkEvidence key={"work-evidence:"+tenantKey+":"+currentUserId+":"+ticket.id+":"+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={resolutionBlocked||workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onBlocked={setResolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {canWriteTickets&&canDispatchTickets&&<TechDeckResolutionReview key={'resolution-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={resolutionBlocked||workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onBlocked={setResolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                </div>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
                     <AlertTriangle size={16} aria-hidden="true" />
@@ -740,6 +732,41 @@ export default function TechDeckTicketQueue({
           })}
         </div>
       ) : null}
+      {(canWriteTickets||canDispatchTickets)&&<section ref={workDesksRef} tabIndex={-1} aria-label="Native technician work desks" className="techdeck-native-desks">
+        <div><strong>Native work desks</strong><p>Use the action on a ticket to open its exact work record. These forms stay mounted while navigating this queue.</p></div>
+      {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={dispatchRequest} onBlocked={setDispatchBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} handoffDisabled={workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} onResumeWork={t=>setWorkLogRequest({ticketId:t.id,version:t.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} requested={runbookRequest} onBlocked={setRunbookBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
+      </section>}
+      {!loading && !loadError && trainingTicket && (
+        <div style={{ margin: '14px 0 18px' }}>
+          <OutcomeWorkflowAction
+            workflowKey="support.resolved_to_faultlinelab"
+            aggregateId={trainingTicket.id}
+            sourceVersion={trainingTicket.version}
+            sourceDeepLink={`/modules/techdeck/tickets/${trainingTicket.id}`}
+            sourceModuleSlug="techdeck"
+            sourceType="techdeck_ticket"
+            sourceKind="ticket"
+            payload={{ authorApproved: true, privacyReviewed: true }}
+            title="Turn this resolution into team practice"
+            description={`Use the lessons from ticket #${trainingTicket.number} to start a reusable troubleshooting exercise instead of letting the fix disappear into ticket history.`}
+            destinationLabel="FaultlineLab"
+            actionLabel="Preview training exercise"
+            confirmationText="Create an unpublished FaultlineLab draft with common identifiers masked. I have reviewed the ticket for customer-sensitive information and confirm it is appropriate for a training draft; a trainer must still complete a full privacy and technical review before publishing."
+            disabled={!canManageTickets}
+            disabledReason={!canManageTickets ? 'An organization administrator must approve this training draft.' : undefined}
+            previewItems={[
+              { label: 'Masked troubleshooting scenario', detail: 'Common email, phone, identifier, and payment-number patterns are masked in the draft' },
+              { label: 'Resolution-based review material', detail: 'The recorded outcome is retained for trainer validation' },
+              { label: 'Unpublished authoring draft', detail: 'No learner sees it until an author completes privacy, accuracy, and publishing review' },
+            ]}
+            testId="techdeck-create-training-exercise"
+          />
+        </div>
+      )}
+
     </section>
   );
 }
@@ -755,26 +782,40 @@ function Metric({ label, value }: { label: string; value: string }) {
 
 const ticketQueueCss = `
   .techdeck-queue-coverage { margin:0 0 10px;color:#c5dcef;font-size:.8rem; }
-  .techdeck-queue-focus { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin:0 0 12px; }
+  .techdeck-queue-focus { display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;margin:0 0 12px; }
   .techdeck-queue-focus button { display:flex;align-items:center;justify-content:space-between;gap:5px;text-align:left;min-height:46px;padding:7px 10px;color:#c5dcef;background:#173445;border:1px solid #79c5e449;border-radius:9px;font:inherit;cursor:pointer; }
   .techdeck-queue-focus button[aria-pressed=true] { background:#bdedff;color:#113041;border-color:#c2f0ff; }
   .techdeck-queue-focus button:focus-visible { outline:2px solid #b5e9ff;outline-offset:2px; }
   .techdeck-queue-focus strong { font-variant-numeric:tabular-nums;white-space:nowrap; }
-  @media(max-width:700px) { .techdeck-queue-focus {grid-template-columns:repeat(2,minmax(0,1fr));}.techdeck-queue-focus button:last-child {grid-column:1/-1;} }
+  @media(max-width:700px) { .techdeck-queue-focus {grid-template-columns:repeat(2,minmax(0,1fr));} }
 
   .techdeck-ticket-compose > summary { display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;min-height:44px;padding:0 13px;cursor:pointer;color:#dff2ff;background:#15374b;border:1px solid #65b6d18a;border-radius:8px;font:inherit;font-weight:800;list-style:none; }
   .techdeck-ticket-compose > summary::-webkit-details-marker { display:none; }
   .techdeck-ticket-compose > summary:focus-visible { outline:2px solid #b5e9ff;outline-offset:2px; }
   .techdeck-ticket-compose[open] > summary { margin-bottom:8px; }
   .techdeck-ticket-queue { padding: 18px; display: grid; gap: 16px; }
-  .techdeck-ticket-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
-  .techdeck-ticket-heading h2 { margin: 4px 0 0; color: #e5eefc; font-size: 20px; text-wrap: balance; }
-  .techdeck-ticket-heading p { margin: 6px 0 0; max-width: 720px; color: #8fa3bd; font-size: 13px; line-height: 1.5; text-wrap: pretty; }
+  .techdeck-ticket-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding:clamp(14px,3vw,24px);border:1px solid #375065;border-top:3px solid #38bdf8;border-radius:12px;background:linear-gradient(100deg,#07101df7,#0b1827d9),url('/app-brand/techdeck-hero.webp') center/cover; }
+  .techdeck-ticket-heading h2 { margin: 4px 0 0; color: #e5eefc; font-size: clamp(23px,3vw,34px); text-wrap: balance; }
+  .techdeck-ticket-heading p { margin: 6px 0 0; max-width: 720px; color: #c4d3e7; font-size: 14px; line-height: 1.5; text-wrap: pretty; }
   .techdeck-ticket-eyebrow { color: #38bdf8; font-size: 11px; font-weight: 900; text-transform: uppercase; }
   .techdeck-ticket-metrics { display: grid; grid-template-columns: repeat(4, minmax(82px, auto)); gap: 8px; }
   .techdeck-ticket-metrics > div { border: 1px solid rgba(56,189,248,.2); border-radius: 7px; padding: 9px 11px; background: #080d16; display: grid; gap: 2px; }
   .techdeck-ticket-metrics span { color: #8fa3bd; font-size: 10px; text-transform: uppercase; font-weight: 800; }
-  .techdeck-ticket-metrics strong { color: #e5eefc; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .techdeck-ticket-metrics strong { color: #e5eefc; font-size: clamp(20px,2vw,27px); font-variant-numeric: tabular-nums; }
+
+  .techdeck-workbench-shortcuts,.techdeck-ticket-work-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px;min-width:0}
+  .techdeck-workbench-shortcuts button,.techdeck-ticket-work-actions button {display:flex;align-items:center;justify-content:center;gap:7px;min-height:46px;padding:9px 12px;background:#163247;color:#e0f2fe;border:1px solid #467089;border-radius:8px;font:inherit;font-weight:750;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+  .techdeck-workbench-shortcuts .techdeck-workbench-primary {background:#7dd3fc;color:#081722;border-color:#bae6fd;font-weight:900}
+  .techdeck-workbench-shortcuts button:disabled,.techdeck-ticket-work-actions button:disabled {opacity:.55;cursor:not-allowed}
+  .techdeck-workbench-shortcuts button:focus-visible,.techdeck-ticket-work-actions button:focus-visible,.techdeck-ticket-toolbar:focus-visible,.techdeck-native-desks:focus-visible {outline:2px solid #bae6fd;outline-offset:3px}
+  .techdeck-ticket-work-actions {grid-column:1/-1;padding:12px;border:1px solid #29475c;border-radius:9px;background:#0e1d2b}
+  .techdeck-ticket-work-actions>strong {grid-column:1/-1;color:#bae6fd;font-size:13px}
+  .techdeck-ticket-review-area {grid-column:1/-1;display:grid;gap:9px;min-width:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+  .techdeck-ticket-review-area>* {min-width:0}
+  .techdeck-native-desks {scroll-margin-top:12px;display:grid;gap:10px;min-width:0;padding:14px;border:1px solid #355369;border-radius:10px;background:#0b1723}
+  .techdeck-native-desks>div>strong {color:#bae6fd;font-size:17px}
+  .techdeck-native-desks>div>p {font-size:13px;color:#c4d3e7;margin:5px 0 0}
+  .techdeck-ticket-toolbar {scroll-margin-top:12px}
   .techdeck-ticket-error { border: 1px solid rgba(239,68,68,.38); background: rgba(127,29,29,.2); color: #fecaca; border-radius: 7px; padding: 11px 12px; display: flex; gap: 10px; align-items: center; font-size: 13px; }
   .techdeck-ticket-read-only { border: 1px solid rgba(148,163,184,.32); background: #101826; color: #cbd5e1; border-radius: 7px; padding: 11px 12px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
   .techdeck-ticket-read-only > svg { color: #7dd3fc; flex: none; margin-top: 1px; }
@@ -791,7 +832,7 @@ const ticketQueueCss = `
   .techdeck-ticket-form-title span { color: #8fa3bd; font-size: 12px; margin-left: auto; }
   .techdeck-ticket-form label, .techdeck-ticket-toolbar label, .techdeck-ticket-card-controls label { display: grid; gap: 5px; min-width: 0; }
   .techdeck-ticket-form label > span, .techdeck-ticket-card-controls label > span { color: #8fa3bd; font-size: 11px; font-weight: 800; }
-  .techdeck-ticket-form input, .techdeck-ticket-form select, .techdeck-ticket-form textarea, .techdeck-ticket-toolbar input, .techdeck-ticket-toolbar select, .techdeck-ticket-card-controls select { width: 100%; box-sizing: border-box; border: 1px solid rgba(148,163,184,.24); background: #101826; color: #e5eefc; border-radius: 6px; padding: 9px 10px; color-scheme: dark; font: inherit; font-size: 13px; }
+  .techdeck-ticket-form input, .techdeck-ticket-form select, .techdeck-ticket-form textarea, .techdeck-ticket-toolbar input, .techdeck-ticket-toolbar select, .techdeck-ticket-card-controls select { width: 100%; box-sizing: border-box; border: 1px solid rgba(148,163,184,.24); background: #101826; color: #e5eefc; border-radius: 6px; padding: 9px 10px; color-scheme: dark; font: inherit; font-size: 14px;min-height:44px; }
   .techdeck-ticket-form input:focus, .techdeck-ticket-form select:focus, .techdeck-ticket-form textarea:focus, .techdeck-ticket-toolbar input:focus, .techdeck-ticket-toolbar select:focus, .techdeck-ticket-card-controls select:focus, .techdeck-ticket-card-controls button:focus-visible, .techdeck-ticket-error button:focus-visible, .techdeck-ticket-empty button:focus-visible { outline: 2px solid rgba(56,189,248,.46); outline-offset: 1px; border-color: #38bdf8; }
   .techdeck-ticket-form textarea { resize: vertical; }
   .techdeck-ticket-form-wide { grid-column: span 2; }
@@ -800,18 +841,21 @@ const ticketQueueCss = `
   .techdeck-ticket-self-assign input { width: 16px; height: 16px; padding: 0; accent-color: #38bdf8; }
   .techdeck-ticket-self-assign span { color: #c4d3e7 !important; font-size: 12px !important; }
   .techdeck-ticket-form-action { display: flex; align-items: end; }
-  .techdeck-ticket-form-action button { width: 100%; min-height: 38px; border: 0; border-radius: 6px; background: #0284c7; color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font: inherit; font-weight: 800; cursor: pointer; }
+  .techdeck-ticket-form-action button { width: 100%; min-height:44px;border:0;border-radius:6px;background:#0284c7; color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font: inherit; font-weight: 800; cursor: pointer; }
   .techdeck-ticket-form-action button:disabled, .techdeck-ticket-card-controls button:disabled, .techdeck-ticket-card-controls select:disabled { opacity: .55; cursor: not-allowed; }
   .techdeck-ticket-toolbar { display: grid; grid-template-columns: minmax(240px, 1fr) repeat(3, minmax(145px, auto)); gap: 10px; }
   .techdeck-ticket-search { position: relative; }
   .techdeck-ticket-search > svg { position: absolute; top: 10px; left: 10px; color: #8fa3bd; z-index: 1; }
   .techdeck-ticket-search input { padding-left: 34px; }
   .techdeck-ticket-list { display: grid; gap: 9px; }
-  .techdeck-ticket-card { border: 1px solid rgba(148,163,184,.18); border-radius: 8px; background: #0b111d; padding: 13px; display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 14px; align-items: start; }
+  .techdeck-ticket-card { border:1px solid #31475a;border-left:4px solid #426a80;border-radius:10px;background:#0b1421;padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 260px; gap: 14px; align-items: start; }
+  .techdeck-ticket-card[data-priority=critical] {border-left-color:#fb7185}
+  .techdeck-ticket-card[data-priority=high] {border-left-color:#fb923c}
+  .techdeck-ticket-card[data-overdue=true] {border-left-color:#f87171}
   .techdeck-ticket-card[data-active=true] { border-color: #38bdf8; box-shadow: 0 0 0 1px rgba(56,189,248,.5); background: rgba(14,165,233,.08); }
   .techdeck-ticket-card-main { min-width: 0; }
   .techdeck-ticket-card-flags { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-  .techdeck-ticket-priority, .techdeck-ticket-status-pill { display: inline-flex; width: fit-content; border-radius: 999px; padding: 3px 7px; font-size: 9px; font-weight: 900; text-transform: uppercase; }
+  .techdeck-ticket-priority, .techdeck-ticket-status-pill { display: inline-flex; width: fit-content; border-radius: 999px; padding: 3px 7px; font-size:11px;font-weight:850;text-transform:uppercase; }
   .techdeck-ticket-priority { color: #bae6fd; background: rgba(2,132,199,.2); }
   .techdeck-ticket-priority-critical { color: #fecaca; background: rgba(220,38,38,.22); }
   .techdeck-ticket-priority-high { color: #fed7aa; background: rgba(234,88,12,.22); }
@@ -827,7 +871,7 @@ const ticketQueueCss = `
   .techdeck-ticket-context span { display: inline-flex; align-items: center; gap: 5px; }
   .techdeck-ticket-context .techdeck-ticket-overdue { color: #fca5a5; font-weight: 800; }
   .techdeck-ticket-card-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .techdeck-ticket-card-controls button { min-height: 35px; border: 1px solid rgba(56,189,248,.24); background: #101826; color: #c4d3e7; border-radius: 6px; padding: 7px 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; }
+  .techdeck-ticket-card-controls button { min-height:44px;border:1px solid rgba(56,189,248,.4); background: #101826; color: #c4d3e7; border-radius: 6px; padding: 7px 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
   .techdeck-ticket-card-controls .techdeck-ticket-archive { color: #fca5a5; border-color: rgba(239,68,68,.28); }
   .techdeck-ticket-card > .techdeck-ticket-inline-error { grid-column: 1 / -1; }
   .techdeck-ticket-empty { border: 1px dashed rgba(56,189,248,.3); border-radius: 8px; min-height: 108px; padding: 16px; display: flex; align-items: center; justify-content: center; gap: 12px; color: #8fa3bd; font-size: 13px; }
@@ -862,6 +906,8 @@ const ticketQueueCss = `
   }
   @media (max-width: 480px) {
     .techdeck-ticket-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .techdeck-ticket-card-controls { grid-template-columns: 1fr; }
+    .techdeck-ticket-card-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .techdeck-ticket-form input,.techdeck-ticket-form select,.techdeck-ticket-form textarea,.techdeck-ticket-toolbar input,.techdeck-ticket-toolbar select,.techdeck-ticket-card-controls select {font-size:16px;}
+    .techdeck-ticket-review-area {grid-template-columns:1fr}
   }
 `;

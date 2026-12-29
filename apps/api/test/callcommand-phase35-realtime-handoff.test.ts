@@ -15,6 +15,9 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {signToken} from '../src/lib/auth.js';
+import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { modules, tenantModules } from '../src/schema.js';
@@ -45,6 +48,7 @@ let app: ReturnType<typeof Fastify>;
 let owner: User;
 let moduleRow: typeof modules.$inferSelect;
 let createdModule = false;
+let createdTechdeckModuleId:string|undefined;
 let profileId = '';
 let flowId = '';
 let consentChannelId = '';
@@ -110,7 +114,7 @@ async function cleanupTenant(tenantId: string) {
     await tx.execute(sql.raw(`SET LOCAL operatoros.allow_callcommand_usage_delete='on'`));
     await tx.execute(sql`UPDATE callcommand_calls SET capacity_lease_id=NULL WHERE tenant_id=${tenantId}`);
     for (const table of [
-      'callcommand_usage_events', 'callcommand_transfer_logs', 'callcommand_reports', 'callcommand_flow_traces',
+      'module_workflow_items','techdeck_tickets','techdeck_ticket_sequences','callcommand_usage_events', 'callcommand_transfer_logs', 'callcommand_reports', 'callcommand_flow_traces',
       'callcommand_tickets', 'callcommand_leads', 'callcommand_tasks', 'callcommand_action_runs',
       'callcommand_ingestion_events', 'callcommand_live_sessions', 'callcommand_lane_leases',
       'callcommand_events', 'callcommand_followups', 'callcommand_calls', 'callcommand_consents',
@@ -222,6 +226,8 @@ before(async () => {
 
   clearTelephonyCache();
   app = Fastify();
+  await app.register(cookie);
+  registerCallCommandFailureFollowupRoutes(app);
   const { registerCallCommandPhase35Routes } = await import('../src/routes/callcommand-phase35-routes.js');
   await registerCallCommandPhase35Routes(app);
   await app.ready();
@@ -259,6 +265,7 @@ after(async () => {
   if (owner) await db.delete(tenantModules).where(eq(tenantModules.tenantId, owner.currentTenantId));
   if (owner) await cleanupUser(owner.id);
   if (createdModule && moduleRow) await cleanupModule(moduleRow.id);
+  if(createdTechdeckModuleId)await cleanupModule(createdTechdeckModuleId);
 });
 
 test('consent-required eligible Realtime call gathers consent before SIP and DTMF consent creates tenant evidence before handoff', async () => {
@@ -374,6 +381,7 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal((await injectSigned(referPath,payload)).body,redirected.body);
   const resultPath=`/v1/modules/callcommand-ai/twilio/voice/transfer-result?call_id=${call.id}&transfer_id=${transfer.id}`;
   const resultPayload={CallSid:sid,DialCallStatus:'no-answer'};
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='callback' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
   const fallback=await injectSigned(resultPath,resultPayload);
   assert.equal(fallback.statusCode,200,fallback.body);assert.match(fallback.body,/unavailable/);assert.match(fallback.body,/<Hangup\/>/);
   assert.equal((await injectSigned(resultPath,resultPayload)).statusCode,200);
@@ -381,6 +389,119 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(saved.status,'completed');assert.equal(saved.disposition,'follow_up_required');assert.equal(saved.transfer_status,'failed');assert.equal(saved.lease_status,'released');
   const fact=(await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND event_type='provider.twilio.transfer_result'`)).rows[0];
   assert.deepEqual(fact.safe_payload,{carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'no-answer'});
+  const callbackChoicePath=`/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id=${call.id}&transfer_id=${transfer.id}`;
+  assert.match(fallback.body,/<Gather/);assert.match(fallback.body,/Press 1 to record a request/);
+  const countCallback=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_tasks WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND title='Caller requested human follow-up'`)).rows[0].n);
+  assert.equal(await countCallback(),0);
+  const forgedChoice=await app.inject({method:'POST',url:callbackChoicePath,payload:{CallSid:sid,Digits:'1'}});assert.equal(forgedChoice.statusCode,403);
+  assert.equal(await countCallback(),0);
+  const choice={CallSid:sid,Digits:'1'};
+  const requested=await injectSigned(callbackChoicePath,choice);
+  assert.equal(requested.statusCode,200,requested.body);assert.match(requested.body,/request for human follow-up has been recorded/);
+  assert.equal(await countCallback(),1);
+  assert.equal((await injectSigned(callbackChoicePath,choice)).body,requested.body);assert.equal(await countCallback(),1);
+  assert.equal((await injectSigned(callbackChoicePath,{...choice,Digits:'2'})).statusCode,409);assert.equal(await countCallback(),1);
+  const native=(await db.execute(sql`SELECT task.status,task.assigned_user_id,run.safe_result FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id WHERE task.tenant_id=${owner.currentTenantId} AND task.call_id=${call.id} AND task.title='Caller requested human follow-up'`)).rows[0];
+  assert.equal(native.status,'open');assert.equal(native.assigned_user_id,null);assert.equal(native.safe_result.externalDelivery,false);
+  assert.equal(native.safe_result.callerRequestedFollowup,true);
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='voicemail' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+
+  // Actual OpenAI REFER logs retain provider='openai', even though the failed
+  // carrier leg is signed by Twilio. Operators must be able to investigate it.
+  const followupPath='/v1/modules/callcommand-ai/product/failure-followup/'+call.id;
+  const headers={authorization:'Bearer '+signToken({userId:owner.id,email:owner.email,role:owner.role,tokenVersion:owner.tokenVersion,sessionType:'platform'}),'x-tenant-id':owner.currentTenantId};
+  const callerPath=followupPath+'/caller-requests';
+  const callerRead=await app.inject({method:'GET',url:callerPath,headers});
+  assert.equal(callerRead.statusCode,200,callerRead.body);assert.equal(callerRead.json().tasks.length,1);
+  const callerTask=callerRead.json().tasks[0];assert.equal(callerTask.unassigned,true);assert.equal(callerTask.status,'open');
+  const callerQueuePath='/v1/modules/callcommand-ai/product/failure-followup/caller-workday';
+  const loadCallerQueue=async()=>{const r=await app.inject({method:'GET',url:callerQueuePath,headers});assert.equal(r.statusCode,200,r.body);return r.json().work as Row[];};
+  const queueStart=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);
+  assert.equal(queueStart?.callId,call.id);assert.equal(queueStart?.status,'open');assert.equal(queueStart?.assignedToMe,false);
+  assert.equal(queueStart?.lineRetired,false);assert.ok(!Object.hasOwn(queueStart??{},'providerCallSid'));
+
+  const action=(payload:Row)=>app.inject({method:'POST',url:callerPath,headers,payload});
+  const generic=await app.inject({method:'PATCH',url:'/v1/modules/callcommand-ai/product/tasks/'+callerTask.id,headers,payload:{status:'completed'}});
+  assert.equal(generic.statusCode,409,generic.body);
+  const claim={action:'claim',taskId:callerTask.id,expectedUpdatedAt:callerTask.updatedAt,confirmed:true};
+  const races=await Promise.all([action(claim),action(claim)]);assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,404]);
+  const claimed=races.find(r=>r.statusCode===200)!.json().tasks[0];assert.equal(claimed.status,'in_progress');assert.equal(claimed.assignedToMe,true);
+  const queueClaimed=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);
+  assert.equal(queueClaimed?.status,'in_progress');assert.equal(queueClaimed?.assignedToMe,true);
+
+  const stale=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:'2000-01-01T00:00:00.000Z',confirmed:true,outcome:'no-further-action'});assert.equal(stale.statusCode,409);
+  const released=await action({action:'release',taskId:callerTask.id,expectedUpdatedAt:claimed.updatedAt,confirmed:true});assert.equal(released.statusCode,200,released.body);assert.equal(released.json().tasks[0].unassigned,true);
+  assert.equal((await loadCallerQueue()).find(r=>r.taskId===callerTask.id)?.status,'open');
+
+  const reclaimed=await action({...claim,expectedUpdatedAt:released.json().tasks[0].updatedAt});assert.equal(reclaimed.statusCode,200,reclaimed.body);
+  // The signed caller opt-in can become exactly one reviewed native request
+  // without inventing an analyzed call or identifying the caller.
+  const [existingTechdeck]=await db.select().from(modules).where(eq(modules.slug,'techdeck')).limit(1);
+  const techdeck=existingTechdeck??await createTestModule('techdeck');
+  if(!existingTechdeck)createdTechdeckModuleId=techdeck.id;
+  await db.insert(tenantModules).values({tenantId:owner.currentTenantId,moduleId:techdeck.id,status:'enabled',source:'admin',allowAllMembers:true});
+  await db.execute(sql`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,status,title,data)
+   VALUES(${owner.currentTenantId},${owner.id},'callcommand-ticket-routing-private','ticket_route_v1','recorded','Preferred reviewed ticket route',
+    ${JSON.stringify({flowId,flowVersion:1,destination:'techdeck',email:null,endpointId:null,endpointVersion:null})}::jsonb)`);
+  const review=await app.inject({method:'GET',url:callerPath,headers});assert.equal(review.statusCode,200,review.body);
+  const view=review.json();assert.equal(view.nativeRoute.destination,'techdeck');
+  const handoff={action:'route-native',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,expectedSourceVersion:view.sourceVersion,destination:'techdeck',routeDigest:view.nativeRoute.digest,confirmed:true,operationsOnlyApproved:false};
+  const wrongRoute=await action({...handoff,destination:'pulsedesk'});assert.equal(wrongRoute.statusCode,409,wrongRoute.body);
+  const old=await action({...handoff,routeDigest:'a'.repeat(64)});assert.equal(old.statusCode,409,old.body);
+  const raced=await Promise.all([action(handoff),action(handoff)]);assert.deepEqual(raced.map(r=>r.statusCode).sort(),[200,409]);
+  const completed=raced.find(r=>r.statusCode===200)!;const result=completed.json().tasks[0];
+  assert.equal(result.status,'completed');assert.equal(result.outcome,'native-request-created');
+  assert.equal(result.nativeReceipt.destination,'techdeck');assert.match(result.nativeReceipt.path,/^\/modules\/techdeck\/tickets\/[a-f0-9-]{36}$/);
+  const ticketId=result.nativeReceipt.path.split('/').at(-1);
+  const ticket=(await db.execute(sql`SELECT title,description FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0];
+  assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/No caller identity/);
+  assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
+  const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
+  assert.equal(result.nativeReceipt.currentStatus,'open');assert.equal(result.nativeReceipt.reviewDigest,null);
+  assert.equal((await loadCallerQueue()).some(r=>r.taskId===callerTask.id),false);
+  const loadHandoffs=async()=>{const r=await app.inject({method:'GET',url:callerQueuePath,headers});assert.equal(r.statusCode,200,r.body);return r.json().handoffs as Row[];};
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'open');
+  // Synthetic native destination progression is deliberately separate from
+  // the signed carrier receipt; review cannot close or contact a caller.
+  await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=2,resolved_at=NOW(),updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const terminal=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0];
+  assert.equal(terminal.nativeReceipt.currentStatus,'resolved');assert.equal(terminal.nativeReceipt.recordVersion,2);
+  assert.equal(terminal.nativeReceipt.terminal,true);assert.match(terminal.nativeReceipt.reviewDigest,/^[a-f0-9]{64}$/);
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'resolved');
+  const disposition={action:'review-native',taskId:callerTask.id,expectedUpdatedAt:terminal.updatedAt,reviewDigest:terminal.nativeReceipt.reviewDigest,confirmed:true};
+  assert.equal((await action({...disposition,reviewDigest:'a'.repeat(64)})).statusCode,409);
+  const reviewed=await action(disposition);assert.equal(reviewed.statusCode,200,reviewed.body);
+  const first=reviewed.json().tasks[0].nativeReceipt;
+  assert.equal(first.reviewed,true);assert.equal(first.lastReview.recordVersion,2);assert.equal(first.lastReview.status,'resolved');
+  assert.deepEqual((await action(disposition)).json().tasks[0].nativeReceipt,first);
+  assert.equal((await loadHandoffs()).some(r=>r.taskId===callerTask.id),false);
+  await db.execute(sql`UPDATE techdeck_tickets SET status='open',version=3,updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const changed=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0].nativeReceipt;
+  assert.equal(changed.reviewed,false);assert.equal(changed.currentStatus,'open');assert.equal(changed.lastReview.recordVersion,2);assert.equal(changed.reviewDigest,null);
+  assert.equal((await action(disposition)).statusCode,409);
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'open');
+  await db.execute(sql`UPDATE techdeck_tickets SET status='closed',version=4,closed_at=NOW(),updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const terminalAgain=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0].nativeReceipt;
+  const reviewedAgain=await action({...disposition,reviewDigest:terminalAgain.reviewDigest});assert.equal(reviewedAgain.statusCode,200,reviewedAgain.body);
+  assert.equal(reviewedAgain.json().tasks[0].nativeReceipt.lastReview.recordVersion,4);
+  const receipts=(await db.execute(sql`SELECT safe_result->'callerNativeReviewReceipts' AS reviews FROM callcommand_action_runs WHERE tenant_id=${owner.currentTenantId}
+   AND call_id=${call.id} AND safe_result->>'callerNativeRecordId'=${ticketId}`)).rows[0].reviews as Row[];
+  assert.deepEqual(receipts.map(r=>[r.recordVersion,r.status]),[[2,'resolved'],[4,'closed']]);
+  assert.equal((await db.execute(sql`SELECT version FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0].version,4);
+  assert.equal((await loadHandoffs()).some(r=>r.taskId===callerTask.id),false);
+
+  assert.equal(await countCallback(),1);
+  const read=await app.inject({method:'GET',url:followupPath,headers});
+  assert.equal(read.statusCode,200,read.body);const source=read.json();
+  assert.equal(source.failureKind,'transfer-failure');assert.equal(source.task,null);
+  const payloadForTask={sourceVersion:source.sourceVersion,failureKind:'transfer-failure',confirmed:true};
+  const created=await app.inject({method:'POST',url:followupPath,headers,payload:payloadForTask});
+  assert.equal(created.statusCode,201,created.body);const task=created.json().task;assert.equal(task.status,'open');assert.equal(task.assignedToMe,true);
+  const repeated=await app.inject({method:'POST',url:followupPath,headers,payload:payloadForTask});
+  assert.equal(repeated.statusCode,200,repeated.body);assert.equal(repeated.json().task.id,task.id);
+  const queue=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/workday',headers});
+  assert.equal(queue.statusCode,200,queue.body);assert.ok(queue.json().work.some((r:Row)=>r.callId===call.id&&r.taskId===task.id&&r.failureKind==='transfer-failure'));
+
 });
 
 test('signed general REFER outside a verified destination schedule does not dial and releases its lane',async()=>{

@@ -100,7 +100,53 @@ async function correctionView(tx:Tx,tenant:string,user:string,row:typeof activit
  return {receiptId:row.id,requestId:c.requestId,countId:c.countId,reviewId:c.reviewId,stockId:c.stockId,sku:c.sku,from:c.from,to:c.to,priorVersion:c.expectedVersion,newVersion:c.expectedVersion+1,movementId:move.id};
  }catch{return null;}
 }
+// Independent manager reviews an exact set of existing count discrepancies
+// together. Each child is the normal independent review, never a stock move.
+const reviewBatchKind='consignment_location_variance_batch',reviewBatchAction='consignment_location_variance_batch_reviewed';
+type ReviewBatch={requestId:string;countId:string;cohortDigest:string;lines:{stockId:string;expectedVersion:number;sku:string;outcome:string;observedBin:string|null;reason:string}[]};
+function parseReviewBatch(raw:unknown):ReviewBatch|null{
+ try{const b=exact(raw,['requestId','countId','cohortDigest','lines','verified']);if(!id(b.requestId)||!id(b.countId)||typeof b.cohortDigest!=='string'||!hash.test(b.cohortDigest)||b.verified!==true||!Array.isArray(b.lines)||b.lines.length<2||b.lines.length>12)return null;
+ const lines=b.lines.map((raw,i)=>{const l=exact(raw,['stockId','expectedVersion','sku','outcome','observedBin','reason']);const d=parseLocationReview({countId:b.countId,stockId:l.stockId,expectedVersion:l.expectedVersion,reference:'COUNT-REVIEW-'+String(b.requestId).toUpperCase()+'/TAG-'+(i+1),outcome:l.outcome,observedBin:l.observedBin,reason:l.reason,verified:true});return {stockId:String(d.stockId),expectedVersion:Number(d.expectedVersion),sku:text(l.sku,1,48),outcome:String(d.outcome),observedBin:d.observedBin===null?null:String(d.observedBin),reason:String(d.reason)};}).sort((a,b)=>a.stockId.localeCompare(b.stockId));
+ if(new Set(lines.map(l=>l.stockId)).size!==lines.length||new Set(lines.map(l=>l.sku.trim().toUpperCase())).size!==lines.length)return null;return {requestId:b.requestId,countId:b.countId,cohortDigest:b.cohortDigest,lines};
+ }catch{return null;}
+}
+async function exactSealedCount(tx:Tx,tenant:string,c:ReviewBatch){
+ const [source]=await tx.select().from(items).where(and(...lane(tenant),eq(items.itemType,count),eq(items.id,c.countId),eq(items.status,'recorded'))).limit(1);
+ if(!source||source.version!==1||source.data.cohortDigest!==c.cohortDigest||typeof source.data.bin!=='string'||!status(source.data.stage))return null;
+ try{const lines: (Row&Observation)[]=JSON.parse(String(source.data.lines)),observed=JSON.parse(String(source.data.observations));
+  if(!Array.isArray(lines)||!Array.isArray(observed)||lines.length!==source.data.expectedCount||lines.length<2||lines.length>12||new Set(lines.map(l=>l.id)).size!==lines.length||!lines.every(l=>id(l.id)&&version(l.version)&&typeof l.sku==='string'&&typeof l.title==='string'&&l.binCode===source.data.bin&&l.status===source.data.stage&&['seen','missing','misplaced'].includes(l.outcome)))return null;
+  const rows=lines.map(({id,version,sku,title,status,binCode})=>({id,version,sku,title,status,binCode}));
+  if(digest(tenant,source.data.bin,source.data.stage,rows)!==c.cohortDigest||JSON.stringify(lines.map(l=>[l.id,l.version,l.sku,l.outcome,l.observedBin]))!==JSON.stringify(observed)||lines.filter(l=>l.outcome==='missing').length!==source.data.missingCount||lines.filter(l=>l.outcome==='misplaced').length!==source.data.misplacedCount||lines.filter(l=>l.outcome==='seen').length!==source.data.seenCount)return null;
+  return c.lines.every(l=>lines.some(o=>o.id===l.stockId&&o.version===l.expectedVersion&&o.sku===l.sku&&['missing','misplaced'].includes(o.outcome)))?source:null;
+ }catch{return null;}
+}
+const batchDigest=(t:string,u:string,c:ReviewBatch)=>createHash('sha256').update(JSON.stringify([t,u,c])).digest('hex');
+const batchRows=(tx:Tx,t:string,requestId:string)=>tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,reviewBatchKind),eq(activityFeed.entityId,requestId),eq(activityFeed.action,reviewBatchAction))).limit(2);
+async function reviewBatchReceipt(tx:Tx,t:string,u:string,row:typeof activityFeed.$inferSelect){
+ try{const stored=JSON.parse(String(row.metadata?.command)),c=parseReviewBatch({...stored,verified:true});if(!c||row.userId!==u||row.entityId!==c.requestId||row.metadata?.digest!==batchDigest(t,u,c)||!await exactSealedCount(tx,t,c))return null;
+  const ids=row.metadata?.reviewIds;if(!Array.isArray(ids)||ids.length!==c.lines.length||!ids.every(id)||new Set(ids).size!==ids.length)return null;
+  const reviews=await tx.select().from(items).where(and(...lane(t),eq(items.itemType,reviewKind),inArray(items.id,ids)));
+  if(reviews.length!==ids.length)return null;
+  const lines=[];for(let i=0;i<c.lines.length;i++){const l=c.lines[i],r=reviews.find(x=>x.id===ids[i]);
+   if(!r||r.version!==1||r.status!=='reviewed'||r.createdByUserId!==u||r.data.countId!==c.countId||r.data.stockId!==l.stockId||r.data.expectedVersion!==l.expectedVersion||r.data.sku!==l.sku||r.data.outcome!==l.outcome||r.data.observedBin!==l.observedBin||r.data.reason!==l.reason||r.data.reference!=='COUNT-REVIEW-'+c.requestId.toUpperCase()+'/TAG-'+(i+1)||r.data.batchDigest!==row.metadata?.digest)return null;
+   lines.push({reviewId:r.id,stockId:l.stockId,expectedVersion:l.expectedVersion,sku:l.sku,outcome:l.outcome,observedBin:l.observedBin});
+  }
+  return {receiptId:row.id,requestId:c.requestId,countId:c.countId,cohortDigest:c.cohortDigest,lines};
+ }catch{return null;}
+}
+function registerVarianceBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
+ const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],path='/v1/modules/consignment/industry-operations/location-count-variance-batch',actor=(r:unknown)=>{const a=r as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:a.tenantContext.tenantId,user:a.user.id};};
+ app.get(path,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const q=r.query as {requestId?:unknown};if(!q||Object.keys(q).length!==1||!id(q.requestId))return reply.code(400).send({error:'Choose original variance review request.'});const {tenant,user}=actor(r),requestId=q.requestId;const result=await db.transaction(async tx=>{const prior=await batchRows(tx,tenant,requestId);return prior.length===1?reviewBatchReceipt(tx,tenant,user,prior[0]):null;},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Original independent variance batch not confirmed.'});});
+ app.post(path,{preHandler:guards,bodyLimit:16000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const c=parseReviewBatch(r.body);if(!c)return reply.code(400).send({error:'Review two to twelve distinct exact counted discrepancies and actual findings.'});const {tenant,user}=actor(r),hash=batchDigest(tenant,user,c);
+  try{const result=await db.transaction(async tx=>{await lock(tx,tenant);const prior=await batchRows(tx,tenant,c.requestId);if(prior.length){const saved=prior.length===1&&prior[0].metadata?.digest===hash?await reviewBatchReceipt(tx,tenant,user,prior[0]):null;if(!saved)throw Error('VARIANCE_CHANGED');return {status:200,body:saved};}
+   const source=await exactSealedCount(tx,tenant,c);if(!consignmentLocationCountEnabled()||!source||source.createdByUserId===user)throw Error('VARIANCE_CHANGED');
+   const reviewIds=[];for(let i=0;i<c.lines.length;i++){const l=c.lines[i],data=parseLocationReview({countId:c.countId,stockId:l.stockId,expectedVersion:l.expectedVersion,reference:'COUNT-REVIEW-'+c.requestId.toUpperCase()+'/TAG-'+(i+1),outcome:l.outcome,observedBin:l.observedBin,reason:l.reason,verified:true});const result=await recordLocationReview(tx,{tenantId:tenant,actorId:user},{...data,batchDigest:hash},()=>Error('VARIANCE_CHANGED'),()=>Error('VARIANCE_CHANGED'));if(result.replay)throw Error('VARIANCE_CHANGED');reviewIds.push(result.record.id);}
+   const [saved]=await tx.insert(activityFeed).values({tenantId:tenant,userId:user,entityType:reviewBatchKind,entityId:c.requestId,action:reviewBatchAction,metadata:{moduleSlug:slug,command:JSON.stringify(c),digest:hash,reviewIds}}).returning();const body=await reviewBatchReceipt(tx,tenant,user,saved);if(!body)throw Error('VARIANCE_CHANGED');return {status:201,body};
+  });return reply.code(result.status).send(result.body);}catch{return reply.code(409).send({error:'Exact original count, independent reviewer, physical finding or current stock changed. No new variance batch was recorded.'});}
+ });
+}
 export function registerConsignmentLocationCount(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
+ registerVarianceBatch(app,manager,lock);
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],correctionPath='/v1/modules/consignment/industry-operations/location-count-bin-correction',actor=(r:unknown)=>{const a=r as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:a.tenantContext.tenantId,user:a.user.id};};
  app.get(correctionPath,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const q=r.query as {requestId?:unknown};if(!q||Object.keys(q).length!==1||!id(q.requestId))return reply.code(400).send({error:'Use original correction reference.'});const {tenant,user}=actor(r),requestId=q.requestId;const result=await db.transaction(async tx=>{const rows=await correctionOriginal(tx,tenant,requestId);return rows.length===1?correctionView(tx,tenant,user,rows[0]):null;},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Original bin correction not confirmed.'});});
  app.post(correctionPath,{preHandler:guards,bodyLimit:1800},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Manager access required.'});const c=correctionInput(r.body);if(!c)return reply.code(400).send({error:'Review original counted tag, independent finding and actual physical bin.'});const {tenant,user}=actor(r);

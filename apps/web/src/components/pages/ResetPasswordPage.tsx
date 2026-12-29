@@ -43,7 +43,7 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
   };
 
   return (
-    <AccountFlowFrame title="Choose a new password" description="Use the link from your email or paste the reset token, then choose a password.">
+    <AccountFlowFrame title="Choose a new password" description={message ? "Your password change was confirmed. Return to sign in with your new password." : "Use the link from your email or paste the reset token, then choose a password."} step={message ? "3 · Return to sign in" : "2 · Choose a new password"}>
 
         {error && (
           <div data-testid="reset-error" role="alert" style={{
@@ -61,7 +61,7 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
           }}>{message}</div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} aria-busy={loading}>
           <div style={{ marginBottom: 16 }}>
             <label htmlFor="reset-token" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Reset token</label>
             <input
@@ -74,8 +74,9 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
                 border: `1px solid ${brand.borderSoft}`, background: brand.bgPrimary,
                 color: colors.text, fontSize: 14, outline: 'none', boxSizing: 'border-box',
               }}
-              placeholder="Paste your reset token"
+              aria-describedby="reset-token-help" placeholder="Paste your reset token"
             />
+            <small id="reset-token-help" style={{display:'block',marginTop:7,color:colors.textMuted,lineHeight:1.5}}>The email link may fill this automatically. Keep the token private.</small>
           </div>
 
           <div style={{ marginBottom: 16 }}>

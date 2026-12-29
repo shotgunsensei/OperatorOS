@@ -219,3 +219,26 @@ export async function readOfflineCashRecovery(s:Scope){
   }
   return {...base,state:'reconciled' as const,reconciledAt:new Date(row.reconciledAt).toISOString(),sourceDigest:row.digest,sales:evidence.data.sales};
 }
+
+
+// Advertise historical recovery only to the original currently assigned cashier
+// in the exact enabled disposable pilot, never to a generic manager or reader.
+// This is discovery only; readOfflineCashRecovery re-verifies every receipt.
+export async function findClosedOfflineRecoveryDrawers(s:Omit<Scope,'drawer'>,station:string,drawers:string[]):Promise<Set<string>>{
+  const expected=disposablePilotDatabase(s.tenant);
+  if(!expected||!drawers.length||drawers.length>25)return new Set();
+  const access=await resolveTenantModuleAccess(s.actor,s.tenant,'food-truck-ops');
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))return new Set();
+  const {rows}=await databasePool.query<{drawerId:string}>(`
+    SELECT DISTINCT d.id AS "drawerId" FROM food_register_offline_grants g
+    JOIN food_register_drawers d ON d.tenant_id=g.tenant_id AND d.id=g.drawer_id AND d.station_id=g.station_id
+    JOIN food_register_stations st ON st.tenant_id=g.tenant_id AND st.id=g.station_id AND st.cashier_id=g.actor_id
+    JOIN tenant_users m ON m.tenant_id=g.tenant_id AND m.user_id=g.actor_id AND m.role IN ('owner','admin','member')
+    JOIN users u ON u.id=g.actor_id AND u.status='active'
+    JOIN food_register_offline_cash_batches b ON b.tenant_id=g.tenant_id AND b.drawer_id=g.drawer_id AND b.grant_id=g.id
+    WHERE g.tenant_id=$1 AND g.station_id=$2 AND g.actor_id=$3 AND d.cashier_id=$3 AND d.closed_at IS NOT NULL
+      AND g.reconciled_at IS NOT NULL AND d.id::text=ANY($4::text[]) AND current_database()=$5
+      AND (inet_server_addr()<<='127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet)
+    LIMIT 25`,[s.tenant,station,s.actor,drawers,expected]);
+  return new Set(rows.map(r=>r.drawerId));
+}

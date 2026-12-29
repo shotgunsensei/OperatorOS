@@ -6,15 +6,15 @@ import type {IndustryRecord as Row} from './useIndustryRecords';
 
 const base='/api/modules/hoa-property-management/industry-operations/internal-maintenance';
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9-]{36}$/i.test(value);
-type Action='bind'|'acknowledge'|'submit'|'return'|'withdraw'|'accept';
+type Action='bind'|'acknowledge'|'submit'|'return'|'withdraw'|'accept'|'reschedule';
 type Task={id:string;version:number;status:string;ownerUserId:string;sourceCurrent:boolean;canAcknowledge:boolean;canSubmit:boolean;canReview:boolean;canWithdraw:boolean;acceptance:{receiptId:string;recordedAt:string}|null;ownerName?:string|null;ownerCurrent?:boolean};
 type View={tenantId:string;workId:string;unitId:string;unitVersion:number;workVersion:number;workStatus:string;manager:boolean;canBind:boolean;task:Task|null};
 type Owner={id:string;membershipId:string;name:string};
-type Command={action:Action;unitId:string;unitVersion:number;workVersion:number;requestId:string;confirmed:true;taskId?:string;taskVersion?:number;ownerUserId?:string;ownerMembershipId?:string;internalStaffOnlyConfirmed?:true;resolution?:string};
-type Receipt={id:string;workId:string;unitId:string;unitVersion:number;workVersion:number;requestId:string;taskId:string;taskVersion:number;action:Action;taskStatus:string;nativeWorkVersion:number;nativeStatus:string;recordedAt:string};
-const labels:Record<Action,string>={bind:'Bind exact internal staff',acknowledge:'Acknowledge scheduled work',submit:'Submit operational completion',return:'Return for additional internal work',withdraw:'Withdraw assignment without acceptance',accept:'Independently accept exact native work'};
-const expectedStatus:Record<Action,string>={bind:'bound',acknowledge:'acknowledged',submit:'submitted',return:'bound',withdraw:'withdrawn',accept:'accepted'};
-const expectedNative:Record<Action,string>={bind:'scheduled',acknowledge:'scheduled',submit:'awaiting_acceptance',return:'scheduled',withdraw:'scheduled',accept:'accepted'};
+type Command={action:Action;unitId:string;unitVersion:number;workVersion:number;requestId:string;confirmed:true;taskId?:string;taskVersion?:number;ownerUserId?:string;ownerMembershipId?:string;internalStaffOnlyConfirmed?:true;resolution?:string;previousScheduledDate?:string;newScheduledDate?:string};
+type Receipt={id:string;workId:string;unitId:string;unitVersion:number;workVersion:number;requestId:string;taskId:string;taskVersion:number;action:Action;taskStatus:string;nativeWorkVersion:number;nativeStatus:string;recordedAt:string;previousScheduledDate?:string;newScheduledDate?:string};
+const labels:Record<Action,string>={bind:'Bind exact internal staff',acknowledge:'Acknowledge scheduled work',submit:'Submit operational completion',return:'Return for additional internal work',withdraw:'Withdraw assignment without acceptance',accept:'Independently accept exact native work',reschedule:'Change internal work date'};
+const expectedStatus:Record<Action,string>={bind:'bound',acknowledge:'acknowledged',submit:'submitted',return:'bound',withdraw:'withdrawn',accept:'accepted',reschedule:'bound'};
+const expectedNative:Record<Action,string>={bind:'scheduled',acknowledge:'scheduled',submit:'awaiting_acceptance',return:'scheduled',withdraw:'scheduled',accept:'accepted',reschedule:'scheduled'};
 const active=(task:Task|null|undefined)=>!!task&&['bound','acknowledged','submitted'].includes(task.status);
 const buttonStyle={minHeight:44,width:'100%',whiteSpace:'normal' as const};
 async function api(tenant:string,path:string,signal:AbortSignal,body?:object){
@@ -32,11 +32,11 @@ export default function PropertyInternalMaintenance({unit,work,canManage,disable
  const [view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [email,setEmail]=useState(''),[owner,setOwner]=useState<Owner|null>(null),[review,setReview]=useState<Command|null>(null),[checked,setChecked]=useState(false),[sent,setSent]=useState(false);
  const [receipt,setReceipt]=useState<Receipt|null>(null);
- const [resolution,setResolution]=useState('');
+ const [resolution,setResolution]=useState(''),[newDate,setNewDate]=useState('');
  const source={unitId:unit.id,unitVersion:unit.version,workVersion:work.version};
  const path='/'+work.id,query='?'+new URLSearchParams({unitId:source.unitId,unitVersion:String(source.unitVersion),workVersion:String(source.workVersion)});
  useEffect(()=>{
-  const clear=()=>{running.current?.abort();running.current=null;setView(null);setOwner(null);setEmail('');setResolution('');setReview(null);setChecked(false);setSent(false);setReceipt(null);setMessage('');setBusy(false);};
+  const clear=()=>{running.current?.abort();running.current=null;setView(null);setOwner(null);setEmail('');setResolution('');setNewDate('');setReview(null);setChecked(false);setSent(false);setReceipt(null);setMessage('');setBusy(false);};
   clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);
   document.addEventListener('visibilitychange',hidden);
   return()=>{running.current?.abort();running.current=null;window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hidden);};
@@ -61,7 +61,7 @@ export default function PropertyInternalMaintenance({unit,work,canManage,disable
   if(!view||busy||review)return;
   const common={...source,requestId:crypto.randomUUID(),confirmed:true as const,action};
   if(action==='bind'){if(!owner||active(view.task)||!view.canBind||!canManage)return;setReview({...common,ownerUserId:owner.id,ownerMembershipId:owner.membershipId,internalStaffOnlyConfirmed:true});}
-  else{if(!active(view.task))return;setReview({...common,taskId:view.task!.id,taskVersion:view.task!.version,...(action==='submit'?{resolution:resolution.trim()}:{})});}
+  else{if(!active(view.task))return;setReview({...common,taskId:view.task!.id,taskVersion:view.task!.version,...(action==='submit'?{resolution:resolution.trim()}:{}),...(action==='reschedule'?{previousScheduledDate:String(work.data.scheduledDate),newScheduledDate:newDate}:{})});}
   setChecked(false);setSent(false);setReceipt(null);
  }
  function perform(write:boolean){
@@ -72,12 +72,13 @@ export default function PropertyInternalMaintenance({unit,work,canManage,disable
    const {receipt:r}=await api(tenant,path+'/receipt/'+command.requestId,signal) as {receipt:Receipt};
    if(!r||!uuid(r.id)||!uuid(r.taskId)||r.workId!==work.id||r.unitId!==unit.id||r.unitVersion!==unit.version||r.workVersion!==work.version||
      r.requestId!==command.requestId||r.action!==command.action||r.taskStatus!==expectedStatus[command.action]||
-     r.nativeStatus!==expectedNative[command.action]||r.nativeWorkVersion!==work.version+(['bind','submit','return','accept'].includes(command.action)||command.action==='withdraw'&&work.status==='awaiting_acceptance'?1:0)||
+     r.nativeStatus!==expectedNative[command.action]||r.nativeWorkVersion!==work.version+(['bind','submit','return','accept','reschedule'].includes(command.action)||command.action==='withdraw'&&work.status==='awaiting_acceptance'?1:0)||
+     (command.action==='reschedule'&&(r.previousScheduledDate!==command.previousScheduledDate||r.newScheduledDate!==command.newScheduledDate))||
      (command.action==='bind'?r.taskVersion!==1:r.taskId!==command.taskId||r.taskVersion!==command.taskVersion!+1))throw Error();
    if(!current())return;
-   setReview(null);setReceipt(r);setChecked(false);setSent(false);setOwner(null);setEmail('');setResolution('');
+   setReview(null);setReceipt(r);setChecked(false);setSent(false);setOwner(null);setEmail('');setResolution('');setNewDate('');
    setMessage(command.action==='accept'?'Exact native order accepted by a different manager. Nothing was dispatched or sent.':
-     command.action==='submit'?'Exact operational completion submitted; manager acceptance is still required.':'Exact internal work action recorded.');
+     command.action==='submit'?'Exact operational completion submitted; manager acceptance is still required.':command.action==='reschedule'?'Native work date changed; assigned staff must acknowledge again. Nothing was sent.':'Exact internal work action recorded.');
    if(r.nativeWorkVersion!==work.version){onChanged(r.id);return;}
    try{await read(signal,current);}catch{if(current())setMessage('Original internal action recorded. Reload current work order before another action.');}
   });
@@ -109,10 +110,14 @@ export default function PropertyInternalMaintenance({unit,work,canManage,disable
     <button type="button" style={buttonStyle} disabled={disabled||busy||resolution.trim().length<8} onClick={()=>prepare('submit')}>{labels.submit}</button></>}
    {task.canReview&&<><button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('accept')}>{labels.accept}</button>
     <button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('return')}>{labels.return}</button></>}
+   {canManage&&task.ownerCurrent&&task.sourceCurrent&&work.status==='scheduled'&&['bound','acknowledged'].includes(task.status)&&
+    <div style={{display:'grid',gap:6}}><label>Change scheduled internal work date (currently {String(work.data.scheduledDate)})<input type="date" value={newDate} min={new Date().toISOString().slice(0,10)} max="2099-12-31" style={{width:'100%'}} onChange={e=>setNewDate(e.target.value)}/></label>
+    <p>Keep the same verified internal staff account; any previous acknowledgment ends and must be recorded again for the new date. No notice or external booking.</p>
+    <button type="button" style={buttonStyle} disabled={disabled||busy||!newDate||newDate===work.data.scheduledDate} onClick={()=>prepare('reschedule')}>{labels.reschedule}</button></div>}
    {task.canWithdraw&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>prepare('withdraw')}>{labels.withdraw}</button>}
   </>}
   {review&&<div style={{display:'grid',gap:8}}><strong>{labels[review.action]}</strong>
-   {!sent&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> {review.action==='bind'?'I verified this exact scheduled order is internal staff work, not a vendor or private resident concern.':review.action==='submit'?'I performed the listed work and confirm the exact operational completion.':review.action==='accept'?'I independently reviewed the exact submitted native resolution.':'I reviewed this exact order, unit and action.'}</label>
+   {!sent&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> {review.action==='reschedule'?'I confirm the new date '+review.newScheduledDate+' and fresh acknowledgment requirement.':review.action==='bind'?'I verified this exact scheduled order is internal staff work, not a vendor or private resident concern.':review.action==='submit'?'I performed the listed work and confirm the exact operational completion.':review.action==='accept'?'I independently reviewed the exact submitted native resolution.':'I reviewed this exact order, unit and action.'}</label>
     <button type="button" style={buttonStyle} disabled={!checked||busy||disabled} onClick={()=>perform(true)}>Confirm internal work action</button></>}
    {sent&&<button type="button" style={buttonStyle} disabled={disabled||busy} onClick={()=>perform(false)}>Check original internal work receipt</button>}
    <button type="button" style={buttonStyle} disabled={busy} onClick={()=>{setReview(null);setChecked(false);setSent(false);setView(null);}}>Close review</button>

@@ -8,7 +8,7 @@ type ProposalReceipt=Receipt&Pick<Source,'offerHash'|'holdHash'|'zoneHash'>&{pri
 type Ack={proposalHash:string;receiptHash:string;recordedAt:string};
 type Cancel={requestId:string;proposalHash:string;revision:number;reason:string;internalOnlyConfirmed:true};
 type Cancellation={jobId:string;requestId:string;proposalHash:string;revision:number;reason:string;actorId:string};
-type Desk={cancellationHistory?:{proposalHash:string;revision:number;reason:string;vendorDeclined?:true}[];busyWindows?:{startAt:string;endAt:string;localStart:string;localEnd:string;zone:string}[];busyWindowsTruncated?:boolean;acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
+type Desk={unitWindows?:{startAt:string;endAt:string;localStart:string;localEnd:string;zone:string}[];unitWindowsTruncated?:boolean;cancellationHistory?:{proposalHash:string;revision:number;reason:string;vendorDeclined?:true}[];busyWindows?:{startAt:string;endAt:string;localStart:string;localEnd:string;zone:string}[];busyWindowsTruncated?:boolean;acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
 type Props={tenantId:string;jobId:string};
 export default function PropertyVendorVisitProposal(props:Props){
  return <DeskBody key={props.tenantId+'/'+props.jobId} {...props}/>;
@@ -29,7 +29,7 @@ function DeskBody({tenantId,jobId}:Props){
    method:body?recover?'POST':'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},
    ...(body?{body:JSON.stringify(body)}:{})});
   if(getActiveTenantId()!==tenantId)throw 403;
-  if(!response.ok){if(response.status===409){const detail=await response.json().catch(()=>null);if(detail?.code==='HOA_VISIT_WINDOW_OVERLAP')throw 'overlap';}throw response.status;}
+  if(!response.ok){if(response.status===409){const detail=await response.json().catch(()=>null);if(detail?.code==='HOA_VISIT_WINDOW_OVERLAP')throw 'overlap';if(detail?.code==='HOA_VISIT_UNIT_WINDOW_OVERLAP')throw 'unit-overlap';}throw response.status;}
   return await response.json() as T;
  }
  function begin(){
@@ -39,7 +39,7 @@ function DeskBody({tenantId,jobId}:Props){
  }
  function fail(status:unknown){
   if(status===401||status===403||status===404){setDesk(null);setRecorded(null);}
-  setError(status==='overlap'?'This overlaps another current internal window for the assigned vendor. Choose a different time or refresh the schedule.':status===409?'The assignment or time zone changed, or a local time was ambiguous or invalid. Refresh and verify the window.':
+  setError(status==='unit-overlap'?'This overlaps another current internal window at the exact managed unit. Choose a separate coordination window.':status==='overlap'?'This overlaps another current internal window for the assigned vendor. Choose a different time or refresh the schedule.':status===409?'The assignment or time zone changed, or a local time was ambiguous or invalid. Refresh and verify the window.':
    status===401||status===403?'Current HOA manager access is required.':'Could not confirm the proposal. No visit was booked.');
  }
  async function refresh(){
@@ -102,6 +102,7 @@ function DeskBody({tenantId,jobId}:Props){
   {desk&&!desk.source&&<p>No current accepted offer, scheduling hold and verified unit time zone are available together.</p>}
   {desk?.source&&<form onSubmit={event=>void submit(event)} style={{display:'grid',gap:10}}>
    <p>Use the unit's declared time zone: {desk.source.zone}.</p>
+   {!!desk.unitWindows?.length&&<aside aria-label="Other current managed unit windows"><h3>Other active internal windows at this managed unit</h3><p>Coordinate separate access windows even when vendors differ. No vendor, job, resident or instructions are exposed here. These are proposals, not bookings.</p><ul>{desk.unitWindows.map((window,index)=><li key={window.startAt+'/'+window.endAt+'/'+index}>{window.localStart} to {window.localEnd} ({window.zone}) · UTC {window.startAt} to {window.endAt}</li>)}</ul>{desk.unitWindowsTruncated&&<p>More windows exist. All current overlaps are checked when saving.</p>}</aside>}
    {!!desk.busyWindows?.length&&<aside aria-label="Other current vendor windows"><h3>Other internal windows for this vendor</h3><p>Choose a non-overlapping time. These are coordination windows, not confirmed bookings.</p><ul>{desk.busyWindows.map((window,index)=><li key={window.startAt+'/'+window.endAt+'/'+index}>{window.localStart} to {window.localEnd} ({window.zone}) Â· UTC {window.startAt} to {window.endAt}</li>)}</ul>{desk.busyWindowsTruncated&&<p>More windows exist. All current overlaps are checked when saving.</p>}</aside>}
 
    <label>Local start <input name="localStart" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>

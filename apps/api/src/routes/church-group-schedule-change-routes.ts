@@ -1,5 +1,5 @@
 import type {FastifyInstance,FastifyReply} from 'fastify';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {and,desc,eq,inArray,isNull,ne,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
@@ -99,17 +99,15 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
    });
   }catch(e){return fail(reply,e);}
  });
- app.post(base+'/leader/request',opts,async(request,reply)=>{
-  try{
-   const actor=await auth(request),input=proposal.parse(request.body);
-   return await db.transaction(async tx=>{
-    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor),{group,meeting}=await exact(tx,actor,input.groupId,input.meetingId);
+ async function saveProposal(tx:Tx,actor:Actor,memberId:string,input:z.infer<typeof proposal>,batch?:{id:string;digest:string}){
+    const {group,meeting}=await exact(tx,actor,input.groupId,input.meetingId);
     if(group.data.leaderUserId!==actor.userId)throw missing();
     const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.createdByUserId,actor.userId),
       eq(field('requestId'),input.requestId))).limit(2);
     if(known.length){
       if(known.length!==1||known[0].data.leaderMembershipId!==memberId||Object.entries(input).some(([key,value])=>known[0].data[key]!==value))throw stale();
-      return {change:summary(known[0])};
+      if(batch && (known[0].data.batchId!==batch.id||known[0].data.batchDigest!==batch.digest))throw stale();
+      return summary(known[0]);
     }
     if(group.version!==input.groupVersion||meeting.version!==input.meetingVersion)throw stale();
     if(input.cancelReason){
@@ -120,8 +118,59 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
     if(pending.length)throw new Refusal(409,'This exact meeting already has a proposed change.');
     const [row]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
       itemType:'industry_v1:'+kind,title:'Private group schedule proposal',status:'pending',
-      data:{...input,leaderMembershipId:memberId,oldDate:meeting.data.date,oldTime:meeting.data.time}}).returning();
-    return {change:summary(row)};
+      data:{...input,leaderMembershipId:memberId,oldDate:meeting.data.date,oldTime:meeting.data.time,...(batch?{batchId:batch.id,batchDigest:batch.digest}:{})}}).returning();
+    return summary(row);
+ }
+ app.post(base+'/leader/request',opts,async(request,reply)=>{
+  try{
+   const actor=await auth(request),input=proposal.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor);
+    return {change:await saveProposal(tx,actor,memberId,input)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ const batchCancellation=z.object({groupId:id,groupVersion:version,batchId:id,entries:z.array(z.object({
+   meetingId:id,meetingVersion:version,date:day,time:clock,requestId:id,cancelReason:cancellationReason,confirmed:z.literal(true)
+ }).strict()).min(2).max(12)}).strict().refine(v=>new Set(v.entries.map(x=>x.meetingId)).size===v.entries.length&&new Set(v.entries.map(x=>x.requestId)).size===v.entries.length);
+ app.get(base+'/leader/cancellation-candidates/:groupId',opts,async(request,reply)=>{
+  try{
+   const actor=await auth(request),{groupId}=z.object({groupId:id}).strict().parse(request.params);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await membership(tx,actor);
+    const group=await find(tx,actor,'church_small_group',groupId);
+    if(!group||group.status!=='active'||group.data.leaderUserId!==actor.userId)throw missing();
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
+      eq(field('groupId'),group.id),eq(items.status,'planned'),sql`${field('date')} >= ${new Date().toISOString().slice(0,10)}`))
+      .orderBy(field('date'),field('time'),items.id).limit(101);
+    if(rows.length>100)throw new Refusal(409,'Too many planned meetings for cancellation review.');
+    const candidates=[];
+    for(const meeting of rows){
+      if(!await canChange(tx,actor,meeting))continue;
+      const pending=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.status,'pending'),
+        eq(field('meetingId'),meeting.id),eq(field('meetingVersion'),String(meeting.version)))).limit(1);
+      if(!pending.length)candidates.push({meetingId:meeting.id,meetingVersion:meeting.version,title:meeting.title,date:meeting.data.date,time:meeting.data.time});
+    }
+    return {groupId:group.id,groupVersion:group.version,candidates};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/leader/cancellation-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{
+   const actor=await auth(request),input=batchCancellation.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor);
+    const group=await find(tx,actor,'church_small_group',input.groupId);
+    if(!group||group.status!=='active'||group.data.leaderUserId!==actor.userId)throw missing();
+    const entries=[...input.entries].sort((a,b)=>a.meetingId.localeCompare(b.meetingId));
+    const digest=createHash('sha256').update(JSON.stringify({groupId:input.groupId,groupVersion:input.groupVersion,entries})).digest('hex');
+    const batch={id:input.batchId,digest};
+    const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,kind),eq(items.createdByUserId,actor.userId),eq(field('batchId'),input.batchId))).limit(13);
+    if(known.length&&(known.length!==entries.length||known.some(r=>r.data.batchDigest!==digest||r.data.leaderMembershipId!==memberId)))throw stale();
+    if(!known.length&&group.version!==input.groupVersion)throw stale();
+    const changes=[];
+    for(const entry of entries)changes.push(await saveProposal(tx,actor,memberId,{groupId:input.groupId,groupVersion:input.groupVersion,...entry},batch));
+    return {groupId:input.groupId,groupVersion:input.groupVersion,batchId:input.batchId,changes};
    });
   }catch(e){return fail(reply,e);}
  });

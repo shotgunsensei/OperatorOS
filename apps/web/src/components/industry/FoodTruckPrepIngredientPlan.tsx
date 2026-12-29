@@ -4,6 +4,7 @@ import {foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,typ
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import FoodTruckPrepCostSources from './FoodTruckPrepCostSources';
 import FoodTruckPrepRun from './FoodTruckPrepRun';
+import {prepAvailabilityCandidates,type FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const control={width:'100%',boxSizing:'border-box',minHeight:44,padding:8,borderRadius:6,background:semantic.bg,color:semantic.text,border:'1px solid '+semantic.border} satisfies CSSProperties;
@@ -29,7 +30,7 @@ function validPlan(result:FoodPrepIngredientPlan,station:string,menu:string,line
   return (result.status==='balance_unknown')===result.ingredients.some(i=>i.onHand===null);
 }
 
-export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{tenant:string;station:string;disabled:boolean}){
+export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void}){
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null),[pick,setPick]=useState(''),[amount,setAmount]=useState('');
   const [lines,setLines]=useState<FoodPrepPlanLine[]>([]),[result,setResult]=useState<FoodPrepIngredientPlan|null>(null);
   const [chosen,setChosen]=useState<string[]>([]),[noOptions,setNoOptions]=useState(false);
@@ -60,6 +61,7 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{t
     if(signal.aborted||getActiveTenantId()!==tenant)return;
     if(!validPlan(data,station,menu.id,lines))throw new Error('Unverified prep plan');setResult(data);
   });};
+  const candidates=result?prepAvailabilityCandidates(result):null;
   return <section aria-label="Ingredient prep plan" style={panel}>
     <h3 style={{margin:0}}>Plan ingredients for prep</h3>
     <p style={{margin:0}}>Combine planned portions across up to 12 menu configurations, including separately published exact modifier choices. This is an internal estimate against the latest recorded balances, not physical availability, stock reservation, purchase or deduction. Recheck after any delivery, count, sale or recipe change.</p>
@@ -102,6 +104,11 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{t
           {item.shortage===null?<span>Shortage unknown · physical count needed</span>:item.shortage>0?<strong>Recorded shortfall {item.shortage} {item.unit}</strong>:<span>No shortfall on recorded balance</span>}
         </article>)}
       </>}
+    </section>}
+    {candidates&&onAvailabilityReview&&<section aria-label="Prep shortfall service decision" style={panel}>
+      <h4 style={{margin:0}}>Review menu service after the recorded shortage</h4><p>These planned configurations used an ingredient with a combined recorded shortfall. It does not prove that any item or size is physically sold out. Check remaining portions, other sizes and choices before deciding.</p>
+      {candidates.items.map(i=><p key={i.itemId} style={{margin:0}}>{i.name}: {i.ingredients.join(', ')}</p>)}
+      <button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onAvailabilityReview({...candidates,requestId:crypto.randomUUID()});}}>Review affected items in register availability</button>
     </section>}
     {result?.basis&&result.status!=='coverage_unknown'&&<FoodTruckPrepCostSources key={tenant+':'+station+':'+result.basis+':'+result.observedAt} tenant={tenant} station={station} plan={result} lines={lines} disabled={disabled||busy}/>}
     <FoodTruckPrepRun key={tenant+':'+station} tenant={tenant} station={station} result={result} disabled={disabled||busy}/>

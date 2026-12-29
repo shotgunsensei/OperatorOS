@@ -69,6 +69,14 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{empty.parse(request.query);return await service.readRequest(actor(request),requestPath.parse(request.params).requestId);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.post(base+'/board-preparation-packet',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const input=z.object({entries:z.array(z.object({requestId:uuid,expectedVersion:revision,
+        documentDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid}).strict()).min(2).max(5)}).strict().parse(request.body);
+      return await service.boardPreparationPacket(actor(request),input.entries);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/requests/:requestId/preparation-receipt',read,async(request,reply)=>{
     try{
       const {expectedVersion}=receiptQuery.parse(request.query);

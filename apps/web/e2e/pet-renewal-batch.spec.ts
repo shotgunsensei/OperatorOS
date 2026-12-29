@@ -8,7 +8,7 @@ test('390px manager reviews exact recurring draft balances and pauses selected p
  const origin='http://127.0.0.1:42685',endpoint='/api/modules/pet-service-manager/industry-operations/renewal-batch',date='2026-12-28';
  const pins=[{renewalId:r1,renewalVersion:1,packageId:pack1,packageVersion:1,sourceDigest:'a'.repeat(64)},{renewalId:r2,renewalVersion:1,packageId:pack2,packageVersion:1,sourceDigest:'b'.repeat(64)}];
  const entries=pins.map((p,i)=>({...p,packageExpires:date,petLabel:i?'Fern':'Moss',packageLabel:'Existing visits',service:'walking',draftLabel:i?'Four next visits':'Six next visits',proposedCredits:i?4:6,validFrom:'2026-12-29',validThrough:'2027-01-29',
-  renewalStatus:'draft',petStatus:'active',householdStatus:'active',verifiedBalance:i?null:{issued:6,unallocated:5,reserved:1,consumed:0,released:0}}));
+  resumeEligible:false,renewalStatus:'draft',petStatus:'active',householdStatus:'active',verifiedBalance:i?null:{issued:6,unallocated:5,reserved:1,consumed:0,released:0}}));
  let writes=0,commandId='';
  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {PetRenewalBatch} from './src/components/industry/PetRenewalBatch';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<PetRenewalBatch tenantId="+JSON.stringify(tenant)+" ready defaultDay="+JSON.stringify(date)+" reload={()=>{}}/>);"},
   bundle:true,write:false,outfile:'pet-renewal-batch-fixture.js',format:'iife',platform:'browser',jsx:'automatic',

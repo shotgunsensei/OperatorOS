@@ -1,11 +1,12 @@
 import {registerTradeFlowKitExecutionHandoff} from './tradeflowkit-execution-handoff.js';
-import {registerTradeFlowKitJobRevenueDesk} from './tradeflowkit-job-revenue-desk.js';
+import {isFieldOfficeDraft,registerTradeFlowKitJobRevenueDesk} from './tradeflowkit-job-revenue-desk.js';
 import {registerTradeFlowKitMyWork} from './tradeflowkit-my-work-routes.js';
 import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
 import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup-outcome-routes.js';
 import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
 import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
 import {registerTradeFlowKitFieldStart} from './tradeflowkit-field-start.js';
+import {registerTradeFlowKitFieldBlocker} from './tradeflowkit-field-blocker.js';
 import {registerTradeFlowKitDispatchRoutes} from './tradeflowkit-dispatch-routes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -490,6 +491,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
   registerTradeFlowKitDispatchDay(app);
   registerTradeFlowKitCloseoutRoutes(app);
   registerTradeFlowKitFieldStart(app);
+  registerTradeFlowKitFieldBlocker(app);
   registerTradeFlowKitQuoteFollowupRoutes(app);
   registerTradeFlowKitFollowupOutcomeRoutes(app);
   registerTradeFlowKitMyWork(app);
@@ -807,6 +809,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
         status: tradeflowkitInvoices.status,
         totalCents: tradeflowkitInvoices.totalCents,
         balanceCents: tradeflowkitInvoices.balanceCents,
+        fieldReviewed:sql<boolean>`coalesce(left(${tradeflowkitInvoices.sourceId},length('tfk_field_closeout_invoice_v1:'))='tfk_field_closeout_invoice_v1:',false)`,
         version: tradeflowkitInvoices.version,
         deletedAt: tradeflowkitInvoices.deletedAt,
       }).from(tradeflowkitInvoices).where(and(
@@ -946,6 +949,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
           isNotNull(tradeflowkitInvoices.deletedAt),
         )).limit(1);
         if (!current) return { kind: 'not_found' as const };
+        if(isFieldOfficeDraft(current.sourceId)) return {kind:'field_withdrawn' as const};
         if (current.version !== expectedVersion) return { kind: 'version_conflict' as const, currentVersion: current.version };
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`tradeflowkit:customer:${tenant}:${current.customerId}`}))`);
         if (current.jobId) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`tradeflowkit:job:${tenant}:${current.jobId}`}))`);
@@ -977,6 +981,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
         await audit(tx, { tenantId: tenant, userId: actor, action: 'restored', entityType: 'invoice', entityId: id, metadata: { customerId: current.customerId, jobId: current.jobId } });
         return { kind: 'restored' as const, record: restored };
       });
+      if(outcome.kind==='field_withdrawn')return reply.code(409).send({error:'A withdrawn field-reviewed invoice remains historical. Prepare a fresh reviewed draft.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
       if (outcome.kind === 'not_found') return reply.code(404).send({ error: 'Archived invoice not found', code: 'INVOICE_NOT_FOUND' });
       if (outcome.kind === 'customer_archived') return reply.code(409).send({ error: 'Restore the customer before restoring this invoice', code: 'INVOICE_CUSTOMER_ARCHIVED' });
       if (outcome.kind === 'job_archived') return reply.code(409).send({ error: 'Restore the job before restoring this invoice', code: 'INVOICE_JOB_ARCHIVED' });
@@ -2223,7 +2228,11 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
     const issued = issueToken();
     let found = false;
     if (documentType === 'quotes') found = !!(await db.update(tradeflowkitQuotes).set({ publicTokenHash: issued.hash, updatedAt: new Date() }).where(and(eq(tradeflowkitQuotes.id, id), eq(tradeflowkitQuotes.tenantId, tenant), isNull(tradeflowkitQuotes.deletedAt))).returning())[0];
-    if (documentType === 'invoices') found = !!(await db.update(tradeflowkitInvoices).set({ publicTokenHash: issued.hash, updatedAt: new Date() }).where(and(eq(tradeflowkitInvoices.id, id), eq(tradeflowkitInvoices.tenantId, tenant), isNull(tradeflowkitInvoices.deletedAt))).returning())[0];
+    if (documentType === 'invoices') {
+      const [invoice]=await db.select({sourceId:tradeflowkitInvoices.sourceId,status:tradeflowkitInvoices.status}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.id,id),eq(tradeflowkitInvoices.tenantId,tenant),isNull(tradeflowkitInvoices.deletedAt))).limit(1);
+      if(invoice&&isFieldOfficeDraft(invoice.sourceId)&&!['sent','processing','paid'].includes(invoice.status))return reply.code(409).send({error:'Field-reviewed invoices must complete the existing authorized mark-sent handoff before creating a customer link.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
+      found=!!(await db.update(tradeflowkitInvoices).set({ publicTokenHash:issued.hash,updatedAt:new Date() }).where(and(eq(tradeflowkitInvoices.id,id),eq(tradeflowkitInvoices.tenantId,tenant),isNull(tradeflowkitInvoices.deletedAt),sql`(coalesce(left(${tradeflowkitInvoices.sourceId},length('tfk_field_closeout_invoice_v1:'))<>'tfk_field_closeout_invoice_v1:',true) OR ${tradeflowkitInvoices.status} IN ('sent','processing','paid'))`)).returning())[0];
+    }
     if (documentType === 'customers') found = !!(await db.update(tradeflowkitCustomers).set({ portalTokenHash: issued.hash, updatedAt: new Date() }).where(and(eq(tradeflowkitCustomers.id, id), eq(tradeflowkitCustomers.tenantId, tenant), isNull(tradeflowkitCustomers.deletedAt))).returning())[0];
     if (!found) return reply.code(404).send({ error: 'Document not found', code: 'DOCUMENT_NOT_FOUND' });
     return { token: issued.token, path: `/public/tradeflowkit/${documentType}/${issued.token}` };
@@ -2277,7 +2286,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
       totalCents: tradeflowkitInvoices.totalCents, paidCents: tradeflowkitInvoices.paidCents,
       balanceCents: tradeflowkitInvoices.balanceCents, notes: tradeflowkitInvoices.notes,
       dueDate: tradeflowkitInvoices.dueDate,
-    }).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.publicTokenHash, hashToken(token)), isNull(tradeflowkitInvoices.deletedAt))).limit(1);
+    }).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.publicTokenHash, hashToken(token)), isNull(tradeflowkitInvoices.deletedAt),sql`(coalesce(left(${tradeflowkitInvoices.sourceId},length('tfk_field_closeout_invoice_v1:'))<>'tfk_field_closeout_invoice_v1:',true) OR ${tradeflowkitInvoices.status} IN ('sent','processing','paid'))`)).limit(1);
     if (!invoice) return reply.code(404).send({ error: 'Invoice not found', code: 'INVOICE_NOT_FOUND' });
     return invoice;
   });
@@ -2290,7 +2299,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
     const [jobs, quotes, invoices] = await Promise.all([
       db.select({ id: tradeflowkitJobs.id, number: tradeflowkitJobs.number, title: tradeflowkitJobs.title, status: tradeflowkitJobs.status, scheduledStart: tradeflowkitJobs.scheduledStart }).from(tradeflowkitJobs).where(and(eq(tradeflowkitJobs.tenantId, customer.tenantId), eq(tradeflowkitJobs.customerId, customer.id), isNull(tradeflowkitJobs.deletedAt))).orderBy(desc(tradeflowkitJobs.updatedAt)),
       db.select({ id: tradeflowkitQuotes.id, number: tradeflowkitQuotes.number, status: tradeflowkitQuotes.status, totalCents: tradeflowkitQuotes.totalCents, expiresAt: tradeflowkitQuotes.expiresAt }).from(tradeflowkitQuotes).where(and(eq(tradeflowkitQuotes.tenantId, customer.tenantId), eq(tradeflowkitQuotes.customerId, customer.id), isNull(tradeflowkitQuotes.deletedAt))).orderBy(desc(tradeflowkitQuotes.updatedAt)),
-      db.select({ id: tradeflowkitInvoices.id, number: tradeflowkitInvoices.number, status: tradeflowkitInvoices.status, totalCents: tradeflowkitInvoices.totalCents, balanceCents: tradeflowkitInvoices.balanceCents, dueDate: tradeflowkitInvoices.dueDate }).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId, customer.tenantId), eq(tradeflowkitInvoices.customerId, customer.id), isNull(tradeflowkitInvoices.deletedAt))).orderBy(desc(tradeflowkitInvoices.updatedAt)),
+      db.select({ id: tradeflowkitInvoices.id, number: tradeflowkitInvoices.number, status: tradeflowkitInvoices.status, totalCents: tradeflowkitInvoices.totalCents, balanceCents: tradeflowkitInvoices.balanceCents, dueDate: tradeflowkitInvoices.dueDate }).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId, customer.tenantId), eq(tradeflowkitInvoices.customerId, customer.id), isNull(tradeflowkitInvoices.deletedAt),sql`(coalesce(left(${tradeflowkitInvoices.sourceId},length('tfk_field_closeout_invoice_v1:'))<>'tfk_field_closeout_invoice_v1:',true) OR ${tradeflowkitInvoices.status} IN ('sent','processing','paid'))`)).orderBy(desc(tradeflowkitInvoices.updatedAt)),
     ]);
     return { customer: { id: customer.id, name: customer.name }, jobs, quotes, invoices };
   });

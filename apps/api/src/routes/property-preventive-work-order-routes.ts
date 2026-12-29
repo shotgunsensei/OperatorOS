@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -65,6 +65,31 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
  });
  app.get(base+'/:planId/history',read,async(request,reply)=>{
   try{empty.parse(request.query);return await service.history(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ if(environment.OPERATOROS_HOA_PREVENTIVE_AUTO_ORDER_ENABLED==='1'){
+  const autoPath=base+'/:planId/auto-order';
+  app.get(autoPath,read,async(request,reply)=>{
+   try{empty.parse(request.query);return await service.autoConfiguration(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+   catch(error){return sendError(reply,request,error);}
+  });
+  app.put(autoPath,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+   try{empty.parse(request.query);return await service.configureAutomatic(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveAutoConfigInput.parse(request.body));}
+   catch(error){return sendError(reply,request,error);}
+  });
+  let timer:ReturnType<typeof setInterval>|undefined,running=false;
+  app.addHook('onReady',async()=>{timer=setInterval(()=>{
+   if(running)return;running=true;void service.runAutomaticCycle().catch(()=>app.log.warn('HOA preventive auto-order cycle could not complete.')).finally(()=>{running=false;});
+  },60_000);timer.unref?.();});
+  app.addHook('onClose',async()=>{if(timer)clearInterval(timer);});
+ }
+ const bindingPath=base+'/:planId/asset-binding';
+ app.get(bindingPath,read,async(request,reply)=>{
+  try{empty.parse(request.query);return await service.assetBinding(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(bindingPath,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{empty.parse(request.query);const result=await service.bindAsset(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveAssetBindingInput.parse(request.body));return reply.code(result.created?201:200).send(result.binding);}
   catch(error){return sendError(reply,request,error);}
  });
  const exact=base+'/:planId/occurrences/:dueOn';

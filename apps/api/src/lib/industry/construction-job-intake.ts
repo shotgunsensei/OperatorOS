@@ -47,15 +47,19 @@ async function findLead(tx:Tx,s:Scope,id:string) {
   return lead;
 }
 async function matches(tx:Tx,s:Scope,lead:Lead) {
-  const contact=str(lead.data,'contact'), site=str(lead.data,'site');
+  const result=await matchFields(tx,s,str(lead.data,'site'),str(lead.data,'contact'),lead.id);
+  if(result.rows.length>25)return {reviewToken:null,matches:[],matchLimitExceeded:true};
+  return {reviewToken:digest({leadId:lead.id,version:lead.version,matches:result.rows}),matches:result.rows,matchLimitExceeded:false};
+}
+async function matchFields(tx:Tx,s:Scope,site:string,contact:string,exclude?:string){
   // Deliberately exact after case/whitespace normalization. Similar-looking addresses remain separate.
-  const result=await tx.execute<Match>(sql`
+  return tx.execute<Match>(sql`
     WITH candidates AS (
       SELECT id,title,status,version,
         CASE WHEN item_type=${jobType} THEN 'job' ELSE 'lead' END AS kind,data->>'site' AS site,
         CASE WHEN item_type=${jobType} THEN data->>'owner' ELSE data->>'contact' END AS contact
       FROM module_workflow_items
-      WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND deleted_at IS NULL AND id<>${lead.id}
+      WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND deleted_at IS NULL ${exclude?sql`AND id<>${exclude}`:sql``}
         AND (item_type=${jobType} OR (item_type=${leadType} AND status='pending'))
     ), comparable AS (
       SELECT *,
@@ -64,18 +68,15 @@ async function matches(tx:Tx,s:Scope,lead:Lead) {
       FROM candidates
     )
     SELECT * FROM comparable WHERE "sameSite" OR "sameContact" ORDER BY id LIMIT 26`);
-  if(result.rows.length>25)return {reviewToken:null,matches:[],matchLimitExceeded:true};
-  return {reviewToken:digest({leadId:lead.id,version:lead.version,matches:result.rows}),matches:result.rows,matchLimitExceeded:false};
 }
 export async function listIntake(s:Scope){
   const rows=await db.select().from(items).where(privateLeads(s)).orderBy(sql`(${items.status}='pending') DESC`,sql`CASE WHEN ${items.status}='pending' AND ${items.data}->>'followupState'='planned' THEN ${items.data}->>'followupDue' ELSE NULL END ASC NULLS LAST`,sql`${items.createdAt} DESC`,items.id).limit(101);
   return {leads:rows.slice(0,100).map(represent),hasMore:rows.length>100};
 }
-export async function createIntake(s:Scope,input:Intake){
+export async function createIntake(s:Scope,input:Intake){return db.transaction(async tx=>{await locked(tx,s);return createIntakeLocked(tx,s,input);});}
+async function createIntakeLocked(tx:Tx,s:Scope,input:Intake,groupBinding?:string){
   const {requestId,title,...form}=input;
-  const formDigest=digest({title,...form});
-  return db.transaction(async tx=>{
-    await locked(tx,s);
+  const formDigest=groupBinding?digest({title,...form,groupBinding}):digest({title,...form});
     const [prior]=await tx.select().from(items).where(and(privateLeads(s),sql`${items.data}->>'intakeRequestId'=${requestId}`)).limit(1);
     if(prior){
       if(prior.data.intakeDigest!==formDigest||prior.createdByUserId!==s.userId)throw conflict('That intake request was already used.');
@@ -86,7 +87,6 @@ export async function createIntake(s:Scope,input:Intake){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadType,entityId:created.id,
       action:'permit_job_lead_received',metadata:{version:created.version}});
     return {lead:represent(created),replayed:false};
-  });
 }
 export async function reviewIntake(s:Scope,id:string){
   return db.transaction(async tx=>{
@@ -288,3 +288,33 @@ export async function recordIntakeFollowup(s:Scope,id:string,c:LeadFollowup){
   return {receipt:receipt(event),lead:represent(saved),replayed:false};
  });
 }
+
+// Capture several actual inbound requests as pending leads, never as accepted jobs.
+const intakeBatchType='construction_job_intake_capture_batch_v1';
+type IntakeCaptureBatch={requestId:string;leads:Intake[]};
+const intakeCaptureRows=(s:Scope,requestId:string)=>and(scoped(s),eq(items.itemType,intakeBatchType),sql`${items.data}->>'requestId'=${requestId}`);
+const normal=(value:string)=>value.trim().toLowerCase().replace(/\s+/g,' ');
+async function captureReview(tx:Tx,s:Scope,input:IntakeCaptureBatch){
+ if(input.leads.length<2||input.leads.length>12||new Set(input.leads.map(x=>x.requestId)).size!==input.leads.length||new Set(input.leads.map(x=>digest([x.title,x.site,x.contact,x.targetDate,x.scopeNote].map(normal)))).size!==input.leads.length)throw conflict('Enter two to twelve distinct actual inbound requests.');
+ const facts=[];
+ for(const [i,row] of input.leads.entries()){
+  const found=await matchFields(tx,s,row.site,row.contact);if(found.rows.length>25)throw conflict('One lead has too many current potential matches. Use the single intake desk for that request.');
+  const groupMatches=input.leads.flatMap((other,j)=>i!==j&&(normal(other.site)===normal(row.site)||normal(other.contact)===normal(row.contact))?[{requestId:other.requestId,title:other.title,site:other.site,contact:other.contact,sameSite:normal(other.site)===normal(row.site),sameContact:normal(other.contact)===normal(row.contact)}]:[]);
+  facts.push({requestId:row.requestId,matches:found.rows,groupMatches});
+ }
+ return {facts,sha256:digest({input,facts})};
+}
+export async function reviewIntakeCaptureBatch(s:Scope,input:IntakeCaptureBatch){return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);return captureReview(tx,s,input);});}
+function intakeBatchReceipt(row:Lead,s:Scope,requestId:string,binding?:string){
+ const payload=row.data.payload;if(row.createdByUserId!==s.userId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==row.data.sha256)throw unknown();
+ let r;try{r=JSON.parse(payload);}catch{throw unknown();}if(r.requestId!==requestId||r.binding!==row.data.binding||!Array.isArray(r.leads))throw unknown();return {...r,id:row.id};
+}
+export async function readIntakeCaptureBatch(s:Scope,requestId:string){return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);const rows=await tx.select().from(items).where(intakeCaptureRows(s,requestId)).limit(2);if(rows.length!==1)throw unknown();return {receipt:intakeBatchReceipt(rows[0],s,requestId)};});}
+export async function applyIntakeCaptureBatch(s:Scope,input:IntakeCaptureBatch,expectedSha256:string){return db.transaction(async tx=>{
+ await locked(tx,s);await verifyDispositionManager(tx,s);const binding=digest({input,expectedSha256}),prior=await tx.select().from(items).where(intakeCaptureRows(s,input.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw unknown();return {receipt:intakeBatchReceipt(prior[0],s,input.requestId,binding),replayed:true};}
+ const review=await captureReview(tx,s,input);if(review.sha256!==expectedSha256)throw conflict('Current potential matches changed. Review the whole intake group again.');
+ const leads=[];for(const c of input.leads){const saved=await createIntakeLocked(tx,s,c,binding);if(saved.replayed)throw conflict('An existing lead request cannot be reused by another group.');leads.push({requestId:c.requestId,id:saved.lead.id,version:saved.lead.version,status:saved.lead.status,title:saved.lead.title,site:saved.lead.site,contact:saved.lead.contact,targetDate:saved.lead.targetDate,scopeNote:saved.lead.scopeNote});}
+ const receipt={requestId:input.requestId,binding,expectedSha256,leads},payload=JSON.stringify(receipt);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:intakeBatchType,title:'Actual pending lead intake group',status:'recorded',createdByUserId:s.userId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:saved.id},replayed:false};
+});}

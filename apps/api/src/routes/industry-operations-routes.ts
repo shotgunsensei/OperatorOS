@@ -19,7 +19,9 @@ import {registerPetMultipetBooking} from './pet-multipet-booking-routes.js';
 import {registerConsignmentPickupFollowupBatch} from '../lib/industry/consignment-pickup-followup-batch.js';
 import {registerConsignmentBinBatch} from '../lib/industry/consignment-bin-batch.js';
 import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agreement-batch.js';
+import {registerConsignmentAgreementDocument} from '../lib/industry/consignment-agreement-document.js';
 import {registerPetDayMove} from './pet-day-move-routes.js';
+import {registerPetTerminalRebook} from './pet-terminal-rebook-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
@@ -390,6 +392,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentBinBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentFutureTermsCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentAgreementDocument(app,hasManagerAccess);
   registerConsignmentLocationCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosSourceReplacement(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerPosReconciliation(app,hasManagerAccess);
@@ -479,16 +482,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.package_renewal;
-            if(!contract.transitions[current.status]?.includes(next.status)||!['paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
+            if(!contract.transitions[current.status]?.includes(next.status)||!['draft','paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
             contract.validateState?.(next,current);
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerAbsence(app,path+'/worker-absence',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
-        async(tx,tenantId,actorId,next)=>{
+        async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.worker_time_off;
-            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,undefined,true);
+            if(current){if(!contract.transitions[current.status]?.includes(next.status)||next.status!=='withdrawn')throw badState('Exact time-off release changed.');contract.validateState?.(next,current);}
+            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetProspectIntake(app,path+'/prospect-intake',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
@@ -575,6 +579,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
         });
       registerPetMultipetBooking(app,path+'/household-booking',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetTerminalRebook(app,path+'/terminal-rebook',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next)=>{
           try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
@@ -1148,6 +1157,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
           if(slug==='consignment'&&(kind==='markdown_batch_application'||kind==='markdown_batch_plan'||kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
             throw badState('Markdown plans, withdrawals and applications cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&
+            ((input.title!==undefined&&input.title!==current.title)||
+             (input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)))
+            throw badState('Use the reviewed manager receiving catalog correction to change the original title or asking price.');
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
@@ -1198,6 +1211,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record an already completed settlement.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))

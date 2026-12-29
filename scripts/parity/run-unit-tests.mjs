@@ -10,8 +10,10 @@ const files = [
   'scripts/parity/industry-acceptance-ledger.test.mjs',
   'scripts/parity/industry-native-proof.test.mjs',
   'scripts/phase22-shared-equivalent-contract.test.mjs',
+  'apps/web/test/consignment-pos-header-mapping.test.ts',
+  'apps/web/test/consignment-thermal-label.test.ts',
 ];
-const result = await runCaptured(process.execPath, ['--test', ...files], {
+const result = await runCaptured(process.execPath, ['--import', 'tsx', '--test', ...files], {
   cwd: REPOSITORY_ROOT,
   env: { ...process.env, APP_ENV: 'test', NODE_ENV: 'test' },
 });

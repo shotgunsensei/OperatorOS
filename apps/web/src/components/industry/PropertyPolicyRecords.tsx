@@ -68,6 +68,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [batchSelection,setBatchSelection]=useState<Doc[]>([]);
   const [batchFormKey,setBatchFormKey]=useState(0);
   const [closureSelection,setClosureSelection]=useState<Detail[]>([]);
+  const [packetSelection,setPacketSelection]=useState<Detail[]>([]);
   const [pendingClosure,setPendingClosure]=useState<ClosureCommand|null>(null);
   const [drafting,setDrafting]=useState<'new'|'supersede'|null>(null);
   const [error,setError]=useState('');
@@ -86,7 +87,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof RecordError&&[401,403].includes(cause.status)){
-          setOverview(null);setDoc(null);setDetail(null);setDrafting(null);setBatchSelection([]);setClosureSelection([]);setPendingClosure(null);pending.current=null;setRetry(null);
+          setPacketSelection([]);setOverview(null);setDoc(null);setDetail(null);setDrafting(null);setBatchSelection([]);setClosureSelection([]);setPendingClosure(null);pending.current=null;setRetry(null);
         }
         setError(cause instanceof RecordError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -96,6 +97,7 @@ function Desk({tenantId}:{tenantId:string}){
     const next=await request<Overview>(tenantId,'',signal);
     if(!signal.aborted){
       setOverview(next);
+      setPacketSelection(prior=>prior.filter(d=>next.requests.some(r=>r.id===d.request.id&&r.version===d.request.version&&r.state==='closed'&&r.requestedDigest===d.request.requestedDigest)));
       setClosureSelection(prior=>prior.filter(d=>next.preparationQueue?.some(row=>row.id===d.request.id&&row.version===d.request.version&&row.requestedDigest===d.request.requestedDigest&&row.state==='working')));
       setDetail(prior=>prior&&next.requests.some(row=>row.id===prior.request.id&&row.version===prior.request.version)?prior:null);
     }
@@ -166,6 +168,27 @@ function Desk({tenantId}:{tenantId:string}){
              r.version!==entry.expectedVersion+1||!Number.isFinite(Date.parse(r.closedAt));}))throw Error('Unconfirmed exact closure');
         setPendingClosure(null);setClosureSelection([]);await load(signal);setNote('Separate internal preparations closed and verified. Nothing was released or sent.');
       }catch(e){if(!recover&&e instanceof RecordError&&[400,401,403,404,409].includes(e.status)){setPendingClosure(null);setClosureSelection([]);}throw e;}
+    });
+  }
+  function downloadBoardPacket(){
+    if(active.current||pending.current||packetSelection.length<2||packetSelection.length>5)return;
+    const reviewed=[...packetSelection].sort((a,b)=>a.request.id.localeCompare(b.request.id));
+    const entries=reviewed.map(d=>({requestId:d.request.id,expectedVersion:d.request.version,documentDigest:d.request.requestedDigest,closedEventId:d.events.find(e=>e.state==='closed')!.id}));
+    void run(async signal=>{
+      const packet=await request<{schemaVersion:1;state:string;packetDigest:string;records:Omit<PreparationReceipt,'schemaVersion'|'state'>[]}>(tenantId,'/board-preparation-packet',signal,{entries},'POST');
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(packet.schemaVersion!==1||packet.state!=='internal-board-preparation-index'||!Array.isArray(packet.records)||packet.records.length!==reviewed.length||!/^[a-f0-9]{64}$/.test(packet.packetDigest))throw new RecordError(409);
+      const records=packet.records.map((r,i)=>{
+        const d=reviewed[i],e=entries[i],closed=d.events.find(ev=>ev.state==='closed');
+        if(r.requestId!==e.requestId||r.requestVersion!==e.expectedVersion||r.documentId!==d.document.id||
+          r.documentRevision!==d.document.revision||r.documentDigest!==e.documentDigest||r.closedEventId!==e.closedEventId||
+          Date.parse(r.closedAt)!==Date.parse(closed?.occurredAt??''))throw new RecordError(409);
+        return {requestId:r.requestId,requestVersion:r.requestVersion,documentId:r.documentId,documentRevision:r.documentRevision,
+          documentDigest:r.documentDigest,closedEventId:r.closedEventId,closedAt:r.closedAt};
+      });
+      const blob=new Blob([JSON.stringify({schemaVersion:1,state:packet.state,packetDigest:packet.packetDigest,records},null,2)+'\n'],{type:'application/json'});
+      const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download='hoa-private-board-preparation-index.json';anchor.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);setNote('Private redacted preparation index downloaded. No source records were released.');
     });
   }
   function downloadPreparationReceipt(){
@@ -489,6 +512,13 @@ function Desk({tenantId}:{tenantId:string}){
         {overview.documents.find(d=>d.id===item.documentId)?.title??item.id} · v{item.requestedRevision} · {statuses[item.state]}
       </option>)}
     </select></label>
+    {!!packetSelection.length&&<section style={card} aria-label="Private board preparation index">
+      <h3>Assemble redacted board preparation index</h3>
+      <p>Choose two to five different documents from your closed requests. This verifies the exact internal preparation evidence, not the actual documents, financial statements, delivery or legal records.</p>
+      {packetSelection.map(d=><div key={d.request.id} style={field}><span style={wrap}>{d.document.title} · revision {d.document.revision} · closed {d.events.find(e=>e.state==='closed')?.occurredAt}</span>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setPacketSelection(p=>p.filter(x=>x.request.id!==d.request.id))}>Remove from index</button></div>)}
+      <button type="button" style={buttonStyles.primary} disabled={locked||packetSelection.length<2} onClick={downloadBoardPacket}>Verify and download {packetSelection.length}-record index</button>
+    </section>}
     {drafting&&<form style={card} key={drafting+String(latest?.revision??'')} onSubmit={write}>
       {drafting==='new'&&<label style={field}>Record title<input name="title" required minLength={4} maxLength={120} disabled={locked}/></label>}
       <label style={field}>Internal source reference<input name="source" required minLength={4} maxLength={100} disabled={locked}/></label>
@@ -550,6 +580,8 @@ function Desk({tenantId}:{tenantId:string}){
         <label style={field}>Reason for fresh internal preparation<textarea name="reason" minLength={8} maxLength={600} rows={3} required disabled={locked}/></label><label><input type="checkbox" name="confirm" required disabled={locked}/> I authorize recall and a fresh internal preparation only, not release of a document.</label>
         <button style={buttonStyles.primary} disabled={locked||!overview?.officers.some(o=>o.id!==detail.transferCurrentOfficerId)}>Recall and assign fresh preparation</button>
       </form>}
+      {detail.canRecallPrepared&&detail.request.state==='closed'&&detail.events.filter(e=>e.state==='closed').length===1&&
+        <button type="button" style={buttonStyles.secondary} disabled={locked||packetSelection.length>=5||packetSelection.some(d=>d.document.id===detail.document.id)} onClick={()=>setPacketSelection(p=>[...p,detail])}>Add exact preparation to private board index</button>}
       {detail.canDownloadRecallReceipt&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={downloadRecallReceipt}>Download redacted recall receipt</button>}
       {detail.request.state==='closed'&&detail.events.filter(event=>event.state==='closed').length===1&&
         <div><button type="button" style={buttonStyles.secondary} disabled={locked}

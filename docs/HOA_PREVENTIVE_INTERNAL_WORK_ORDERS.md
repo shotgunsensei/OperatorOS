@@ -13,3 +13,28 @@ In the existing, gated manager-only preventive work desk an exact recorded obser
 An accepted original due-occurrence work order is not itself an inspection. A currently authorized manager distinct from the authenticated actor who submitted the native work can inspect its exact native accepted version, original receipt, current due occurrence and two consecutive audit transitions (submitted by one actor, accepted by another), then attest and record the actual observed inspection. A repurposed, corrective, changed, missing, self-reviewed or already completed work order cannot supply this basis. The original plan lock and existing industry lock serialize ordinary and linked completion. One transaction inserts the normal preventive completion, advances the same original fixed cadence once, and records a private immutable linkage containing version, source digest, actor evidence and observation digest. Original native work, its resolution, acceptance, and all prior records stay unchanged. An exact original same-actor read-only recovery checks both source and ordinary native completion, even after the plan has advanced; it never creates or adopts a completion. A failed or ambiguous response cannot confirm success without the exact receipt. Older code still sees a genuine ordinary native completed inspection and correctly advanced cadence. No new database release step, automatic work generation, notice, dispatch or payment.
 
 Focused signed test: `apps/web/test/pilots/hoa-preventive-accepted-inspection-signed.test.ts`; existing signed regression `apps/api/test/disposable/property-preventive-work-order-http.test.ts`. Browser proof is a local native component with signed disposable PG, not hosted acceptance.
+
+## Optional scheduled physical-asset generation (not activated)
+
+The existing preventive work-order opt-in and a second server flag
+`OPERATOROS_HOA_PREVENTIVE_AUTO_ORDER_ENABLED=1` are both required. With either
+off, the worker does not run. With both enabled, the hosted process checks its
+bounded due queue every minute; it creates only an ordinary unassigned native
+work order per genuine current due occurrence. Enablement also requires a
+signed tenant owner/admin with an explicit existing write-capable module grant
+and enabled tenant module record. No grants are created. Each participating
+physical-asset plan requires deliberate separate authorization, pinned to the
+current asset revision and immutable binding. Changing the asset version,
+withdrawing the grant, tenant/module suspension, private portal restriction,
+retirement, or a current hold prevents future generation. Reauthorization
+requires fresh exact review. Disable retains prior history. Existing native
+receipt and transaction locks prevent duplicate orders across workers.
+
+No inspection completion, cadence advance, assignment, vendor dispatch,
+provider notification or payment occurs automatically. The actual completed
+inspection remains the only native cadence advance. Physical replacement
+does not silently transfer the existing plan to a new asset. The exact signed
+disposable PG16 test at 3048a6af78b24e736156b6e387adcff0a841f7d8 passed 1/1
+(33.8 seconds), including two parallel cycles, stale asset revision, revoked
+write grant, explicit disable and preserved historical receipts. This is not
+live worker activation or hosted acceptance.

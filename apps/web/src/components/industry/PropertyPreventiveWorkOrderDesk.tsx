@@ -10,8 +10,92 @@ const workId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digestId=/^[a-f0-9]{64}$/;
 const nativeStates=['reported','assigned','scheduled','awaiting_acceptance','accepted'];
 const labels:Record<string,string>={eligible:'Exact occurrence is due','unit-unavailable':'Managed unit no longer available',
- 'occurrence-changed':'The schedule moved to another occurrence','not-due':'This occurrence is not due yet',
+ 'asset-unavailable':'Linked physical asset unavailable; no new work may be recorded','occurrence-changed':'The schedule moved to another occurrence','not-due':'This occurrence is not due yet',
  'internal-review-hold':'A future internal review hold is still active'};
+type BoundAsset={id:string;version:number;title:string;assetTag:string};
+type Binding={planId:string;unitId:string;assetId:string;assetVersion:number;planDigest:string};
+type BindingReview={planId:string;unitId:string;planDigest:string;binding:Binding|null;currentAsset:BoundAsset|null;canBind:boolean;assets:BoundAsset[];more:boolean};
+type ScheduledAuthorization={version:number;assetId:string;assetVersion:number;enabled:boolean};
+type ScheduledConfig={planId:string;unitId:string;planDigest:string;assetId:string|null;assetVersion:number|null;config:ScheduledAuthorization|null;canAuthorize:boolean;nextDue:string};
+function ScheduledGeneration({tenantId,planId,unitId,onChanged}:{tenantId:string;planId:string;unitId:string|null;onChanged:()=>void}){
+ const [snapshot,setSnapshot]=useState<ScheduledConfig|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[note,setNote]=useState('');
+ const [pending,setPending]=useState<{version:number;enabled:boolean;assetId:string;assetVersion:number}|null>(null);
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ async function request<T>(signal:AbortSignal,data?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw 403;
+  const r=await fetch('/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId)+'/auto-order',{method:data?'PUT':'GET',
+   credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'X-Tenant-Id':tenantId,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});
+  if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||getActiveTenantId()!==tenantId)throw r.status;
+  return await r.json() as T;
+ }
+ async function review(enabled?:boolean){
+  if(active.current||!unitId)return;
+  const c=new AbortController();active.current=c;setBusy(true);setError('');setNote('');
+  try{
+   let expected=pending;
+   if(enabled!==undefined){
+    if(!snapshot?.assetId||(!snapshot.canAuthorize&&enabled))throw 409;
+    const assetVersion=enabled?snapshot.assetVersion:snapshot.config?.assetVersion;
+    if(!assetVersion)throw 409;
+    expected={version:(snapshot.config?.version??0)+1,enabled,assetId:snapshot.assetId,assetVersion};
+    setPending(expected);
+    await request(c.signal,{expectedVersion:expected.version-1,planDigest:snapshot.planDigest,assetVersion,enabled,confirmed:true});
+   }
+   const next=await request<ScheduledConfig>(c.signal);
+   if(c.signal.aborted||getActiveTenantId()!==tenantId)return;
+   if(next.planId!==planId||next.unitId!==unitId||!digestId.test(next.planDigest))throw 409;
+   if(expected&&(!next.config||Object.entries(expected).some(([key,value])=>next.config![key as keyof ScheduledAuthorization]!==value)))throw 409;
+   setSnapshot(next);if(expected){setPending(null);setNote('Exact scheduled generation authorization confirmed. No inspection is completed or dispatched.');onChanged();}
+  }catch(status){if(!c.signal.aborted){setSnapshot(null);setError(status===404?'Automatic order generation is not available in this workspace.':'The exact setting was not confirmed. Check its current saved state before another change.');}}
+  finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ return <section aria-label="Scheduled preventive generation" style={{display:'grid',gap:7,minWidth:0}}>
+  <h4>Automatic internal work-order generation</h4><p>Explicitly authorize actual recurring due work for the bound physical asset. It never assigns, dispatches, sends a notice, or completes an inspection.</p>
+  <button type="button" disabled={busy||!unitId} onClick={()=>void review()}>{pending?'Check exact saved setting':'Review automatic generation setting'}</button>
+  {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
+  {snapshot&&!pending&&<><p>{snapshot.config?.enabled?'Enabled authorization':'Not enabled'}. Next native due date: {snapshot.nextDue}.</p>
+   {snapshot.config?.enabled&&snapshot.config.assetVersion!==snapshot.assetVersion&&<p>The asset revision changed. New automatic orders are withheld until reviewed again.</p>}
+   {snapshot.canAuthorize&&<form onSubmit={e=>{e.preventDefault();if(new FormData(e.currentTarget).get('confirm')==='on')void review(true);}}><label><input type="checkbox" name="confirm" required/> Authorize one unassigned order per exact due occurrence, while this asset revision and my current authority remain valid.</label><div><button disabled={busy}>{snapshot.config?.enabled?'Renew exact reviewed authorization':'Enable reviewed scheduled generation'}</button></div></form>}
+   {!snapshot.canAuthorize&&<p>Requires an active bound asset and an existing explicit tenant owner/admin write grant.</p>}
+   {snapshot.config?.enabled&&<form onSubmit={e=>{e.preventDefault();if(new FormData(e.currentTarget).get('confirm')==='on')void review(false);}}><label><input type="checkbox" name="confirm" required/> Disable future automatic orders. Existing work stays intact.</label><div><button disabled={busy}>Disable future automatic generation</button></div></form>}
+  </>}
+  {pending&&<button type="button" disabled={busy} onClick={()=>{setPending(null);setSnapshot(null);setError('Previous operation remains unconfirmed. Review current saved setting.');}}>Discard unconfirmed selection</button>}
+ </section>;
+}
+function PhysicalAssetBinding({tenantId,planId,unitId,onChanged}:{tenantId:string;planId:string;unitId:string|null;onChanged:()=>void}){
+ const [view,setView]=useState<BindingReview|null>(null),[choice,setChoice]=useState(''),[pending,setPending]=useState<Binding|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
+ async function request<T>(signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw 403;
+  const r=await fetch('/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId)+'/asset-binding',{method:body?'PUT':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||getActiveTenantId()!==tenantId)throw r.status;
+  return await r.json() as T;
+ }
+ async function review(command?:Binding){
+  if(active.current||!unitId)return;const c=new AbortController();active.current=c;setBusy(true);setError('');setNotice('');
+  if(command)setPending(command);
+  try{
+   if(command)await request<Binding>(c.signal,{planDigest:command.planDigest,assetId:command.assetId,assetVersion:command.assetVersion,confirmed:true});
+   const data=await request<BindingReview>(c.signal);
+   if(c.signal.aborted||getActiveTenantId()!==tenantId)return;
+   if(data.planId!==planId||data.unitId!==unitId||!digestId.test(data.planDigest)||!Array.isArray(data.assets))throw 409;
+   const expected=command??pending;
+   if(expected&&(!data.binding||Object.keys(expected).some(key=>expected[key as keyof Binding]!==data.binding![key as keyof Binding])))throw 409;
+   setView(data);setChoice('');if(expected){setPending(null);setNotice('Exact physical asset binding confirmed. Future due occurrences use this identity.');onChanged();}
+  }catch{if(!c.signal.aborted){setView(null);setError('The exact asset binding was not confirmed. Check saved binding before changing any work.');}}
+  finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ const selected=view?.assets.find(asset=>asset.id===choice);
+ return <section aria-label="Preventive physical asset binding" style={{display:'grid',gap:7,minWidth:0,overflowWrap:'anywhere'}}>
+ <h4>Link the physical asset to this recurring plan</h4><p>Available only before the first recorded occurrence. A retired or replaced asset will block new linked work; this does not silently transfer the plan to replacement equipment.</p>
+ <button type="button" disabled={busy||!unitId} onClick={()=>void review()}>{pending?'Check exact saved binding':'Review current physical assets'}</button>
+ {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+ {view?.binding?<p>Bound asset: {view.currentAsset?view.currentAsset.title+' / '+view.currentAsset.assetTag:'Original asset not currently active'}. Original binding revision {view.binding.assetVersion}.</p>:view&&!view.canBind?<p>Plan already has history. Physical binding cannot change its prior occurrences.</p>:view?.canBind&&!pending&&<form onSubmit={e=>{e.preventDefault();if(!selected||!unitId||new FormData(e.currentTarget).get('confirm')!=='on')return;void review({planId,unitId,assetId:selected.id,assetVersion:selected.version,planDigest:view.planDigest});}}>
+ <label>Active physical asset<select required value={choice} onChange={e=>setChoice(e.target.value)} disabled={busy} style={{display:'block',maxWidth:'100%'}}><option value="">Choose an asset</option>{view.assets.map(asset=><option key={asset.id} value={asset.id}>{asset.title} / {asset.assetTag} / v{asset.version}</option>)}</select></label>
+ {view.more&&<p>First 50 assets only; unavailable assets are not inferred.</p>}
+ <label><input type="checkbox" name="confirm" required/> Confirm this permanent exact plan-to-asset identity.</label><div><button type="submit" disabled={busy||!selected}>Bind physical asset</button></div></form>}
+ </section>;
+}
 export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder,onInspectionRecorded}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void;onInspectionRecorded?:(nextDue:string)=>void}){
  const root='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId);
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
@@ -123,6 +207,8 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,u
  }
  return <section aria-label="Preventive occurrence work order" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>Internal work order for {dueOn}</h3>
+  <PhysicalAssetBinding key={archiveScope} tenantId={tenantId} planId={planId} unitId={unitId} onChanged={()=>void run()}/>
+  <ScheduledGeneration key={archiveScope+"auto"} tenantId={tenantId} planId={planId} unitId={unitId} onChanged={()=>void run()}/>
   <p>Creates an unassigned native work order. It does not complete the inspection, dispatch a vendor, or notify anyone.</p>
   <div><button type="button" disabled={busy||archiveBusy} onClick={()=>void run()}>Refresh work order evidence</button></div>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}

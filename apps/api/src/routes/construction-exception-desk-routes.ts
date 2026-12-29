@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listPermitExceptions,permitExceptionUrgency,recheckPermitFollowup,recordExceptionTriage,readExceptionTriage,listExceptionFollowthrough,takeExceptionFollowthrough,finishExceptionFollowthrough} from '../lib/industry/construction-exception-desk.js';
+import {listPermitExceptions,permitExceptionUrgency,recheckPermitFollowup,recordExceptionTriage,readExceptionTriage,listExceptionFollowthrough,takeExceptionFollowthrough,finishExceptionFollowthrough,reviseExceptionFollowthrough,readExceptionFollowthroughRevision} from '../lib/industry/construction-exception-desk.js';
 
 const slug='permit-warranty';
 const day=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>{
@@ -38,6 +38,21 @@ export function registerConstructionExceptionRoutes(app:FastifyInstance,manager:
   const noQuery=z.object({}).strict();
   app.get(follow,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});if(!noQuery.safeParse(r.query).success)return denied(reply);return listExceptionFollowthrough(scope(r));});
   app.post(follow,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});const c=take.safeParse(r.body);if(!c.success||!noQuery.safeParse(r.query).success)return denied(reply);const result=await takeExceptionFollowthrough(scope(r),c.data);return result.state==='saved'?reply.code(result.replayed?200:201).send(result.task):reply.code(409).send({error:'The exact source changed or another manager owns its current follow-through.'});});
+  const revise=z.object({requestId:uuid,expectedVersion:z.number().int().positive(),expectedFollowDue:day,expectedNote:z.string().trim().min(6).max(750),followDue:day,note:z.string().trim().min(6).max(750),reason:z.string().trim().min(6).max(400)}).strict();
+  app.post(follow+'/:id/revisions',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});
+    const p=z.object({id:uuid}).strict().safeParse(r.params),c=revise.safeParse(r.body);
+    if(!p.success||!c.success||!noQuery.safeParse(r.query).success)return denied(reply);
+    const result=await reviseExceptionFollowthrough(scope(r),p.data.id,c.data);
+    return result.state==='saved'?reply.code(result.replayed?200:201).send({receipt:result.receipt}):reply.code(result.state==='missing'?404:409).send({error:'Review the exact owned open plan and unchanged underlying exception before revising it.'});
+  });
+  app.get(follow+'/:id/revisions/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});
+    const p=z.object({id:uuid,requestId:uuid}).strict().safeParse(r.params);
+    if(!p.success||!noQuery.safeParse(r.query).success)return denied(reply);
+    const receipt=await readExceptionFollowthroughRevision(scope(r),p.data.id,p.data.requestId);
+    return receipt?reply.send({receipt}):reply.code(404).send({error:'Original plan revision receipt unavailable.'});
+  });
   app.patch(follow+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});const id=z.object({id:uuid}).strict().safeParse(r.params),c=finish.safeParse(r.body);if(!id.success||!c.success||!noQuery.safeParse(r.query).success)return denied(reply);const result=await finishExceptionFollowthrough(scope(r),id.data.id,c.data);return result.state==='saved'?reply.send(result.task):reply.code(result.state==='missing'?404:409).send({error:'The exact owned follow-through is no longer available.'});});
   app.get('/v1/modules/'+slug+'/exception-desk/triage',{onRequest:noStore,preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
     if(!manager(request))return reply.code(404).send({error:'Exception triage not found.'});

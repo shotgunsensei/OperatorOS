@@ -220,6 +220,26 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'GET',url:receiptUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
 
 
+  const remediationUrl=`/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts/${quizReceipt.json().attempt.id}/remediation`;
+  const remediation=await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(remediation.statusCode,200,remediation.body);assert.equal(remediation.json().session,null);
+  assert.equal(remediation.json().missedCount,quizReceipt.json().attempt.totalCount-quizReceipt.json().attempt.correctCount);
+  assert.equal((await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PUT',url:remediationUrl,headers:headers(viewer,ownerA.currentTenantId),payload:{confirmed:true,scheduledFor:'2028-01-20'}})).statusCode,403);
+  const remediationCommand={confirmed:true,scheduledFor:'2028-01-20'};
+  const createPractice=()=>app.inject({method:'PUT',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:remediationCommand});
+  const plannedPractice=await Promise.all([createPractice(),createPractice()]);
+  assert.deepEqual(plannedPractice.map(r=>r.statusCode).sort(),[200,201],plannedPractice.map(r=>r.body).join(' '));
+  assert.equal(plannedPractice[0].json().session.id,plannedPractice[1].json().session.id);
+  assert.equal(plannedPractice[0].json().session.completedAt,null);
+  const readPractice=await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.deepEqual(readPractice.json().session,plannedPractice[0].json().session);
+  assert.match(readPractice.json().session.focus,/Recall and explain the missed questions/);
+  const retryOtherDate=await app.inject({method:'PUT',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:{...remediationCommand,scheduledFor:'2028-02-01'}});
+  assert.equal(retryOtherDate.statusCode,200);assert.deepEqual(retryOtherDate.json().session,readPractice.json().session);
+  const countRemediation=await db.execute(sql`SELECT count(*)::int AS n FROM studyforge_plan_sessions WHERE tenant_id=${ownerA.currentTenantId} AND id=${readPractice.json().sessionId}`);
+  assert.equal(Number(countRemediation.rows[0].n),1);
+
   const started = await app.inject({ method: 'POST', url: `/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions`, headers: headers(ownerA, ownerA.currentTenantId), payload: { idempotencyKey: 'phase33-flash-session-0001' } });
   assert.equal(started.statusCode, 201, started.body);
   const sessionId = started.json().id;
@@ -240,6 +260,14 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
 
+  const openSessionUrl=`/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions/open`;
+  const remoteResume=await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(remoteResume.statusCode,200,remoteResume.body);assert.equal(remoteResume.headers['cache-control'],'no-store');
+  assert.equal(remoteResume.json().studySetId,setId);assert.equal(remoteResume.json().sessions.length,1);
+  assert.equal(remoteResume.json().sessions[0].id,sessionId);assert.equal(remoteResume.json().sessions[0].cardsSeen,1);
+  assert.equal(remoteResume.json().sessions[0].tenantId,ownerA.currentTenantId);assert.equal(remoteResume.json().sessions[0].userId,ownerA.id);
+  assert.equal((await app.inject({method:'GET',url:openSessionUrl,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
   for (let replay = 0; replay < 2; replay += 1) {
     const completed = await app.inject({ method: 'PATCH', url: `/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}/complete`, headers: headers(ownerA, ownerA.currentTenantId), payload: { durationSeconds: 120 } });
     assert.equal(completed.statusCode, 200, completed.body);
@@ -250,6 +278,7 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   }
   const closedSession=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerA,ownerA.currentTenantId)});
   assert.equal(closedSession.statusCode,200,closedSession.body);assert.ok(closedSession.json().session.completedAt);assert.equal(closedSession.json().session.durationSeconds,120);assert.equal(closedSession.json().reviews.length,1);
+  assert.deepEqual((await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerA,ownerA.currentTenantId)})).json().sessions,[]);
   const daily = await db.execute(sql`SELECT study_seconds,cards_reviewed,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(daily.rows.length, 1);
   assert.equal(Number(daily.rows[0].cards_reviewed), 1);
@@ -286,6 +315,25 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal})).statusCode,409);
   assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(viewer,ownerA.currentTenantId),payload:planned})).statusCode,403);
   assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(ownerB,ownerB.currentTenantId),payload:planned})).statusCode,404);
+  const batchBase=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions`,batchPath=batchBase+'/reschedule-batch';
+  const added=[];
+  for(const n of [1,2]){
+    const id=randomUUID(),res=await app.inject({method:'PUT',url:batchBase+'/'+id+'/planned',headers:own,payload:{...planned,title:'Synthetic cohort '+n,scheduledFor:'2028-01-1'+n}});
+    assert.equal(res.statusCode,201,res.body);added.push(res.json().session);
+  }
+  const entries=added.map((r:any,i:number)=>({sessionId:r.id,expectedVersion:r.version,originalDate:String(r.scheduledFor).slice(0,10),nextDate:'2028-01-2'+(i+1)}));
+  const payload={confirmed:true,entries};
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:headers(viewer,ownerA.currentTenantId),payload})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:headers(ownerB,ownerB.currentTenantId),payload})).statusCode,404);
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:own,payload:{...payload,entries:[entries[0],{...entries[1],expectedVersion:99}]}})).statusCode,409);
+  const unchangedBatch=await app.inject({method:'GET',url:batchBase+'/'+entries[0].sessionId,headers:own});assert.equal(unchangedBatch.json().session.version,entries[0].expectedVersion);
+  const shifted=await app.inject({method:'PUT',url:batchPath,headers:own,payload});assert.equal(shifted.statusCode,200,shifted.body);
+  for(const [i,row] of shifted.json().sessions.entries()){
+    assert.equal(row.scheduledFor,entries[i].nextDate);assert.equal(row.version,entries[i].expectedVersion+1);
+    assert.equal(row.title,added[i].title);assert.equal(row.focus,added[i].focus);assert.equal(row.estimatedMinutes,added[i].estimatedMinutes);assert.equal(row.position,added[i].position);
+  }
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:own,payload})).statusCode,409);
+  const verifiedBatch=await app.inject({method:'POST',url:batchPath+'/verify',headers:own,payload});assert.equal(verifiedBatch.statusCode,200,verifiedBatch.body);assert.deepEqual(verifiedBatch.json().sessions,shifted.json().sessions);assert.equal(verifiedBatch.json().verifiedCurrentDates,true);
   const unchangedActivity=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(unchangedActivity.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(unchangedActivity.rows[0].sessions_completed),3);
   assert.equal((await app.inject({method:'PATCH',url:planPath+'/schedule',headers:own,payload:{...planned,expectedVersion:reclosed.json().version}})).statusCode,409);
@@ -294,6 +342,54 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   const afterPractice=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(afterPractice.rows[0].study_seconds),Number(daily.rows[0].study_seconds)+35*60);assert.equal(Number(afterPractice.rows[0].sessions_completed),4);
   assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:{...revisedPersonal,expectedVersion:3}})).statusCode,409);
+  const progressUrl=remediationUrl+'/progress';
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:own})).json().state,'practice-not-completed');
+  const roundBase=`/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions`;
+  const nextRound=await app.inject({method:'POST',url:roundBase,headers:own,payload:{idempotencyKey:'phase33-flashcard-review-round-0001'}});
+  assert.equal(nextRound.statusCode,201,nextRound.body);const roundId=nextRound.json().id;
+  const reviewPlan=roundBase+'/'+roundId+'/review-plan',roundApi=`/v1/modules/studyforge-ai/flashcard-sessions/${roundId}`;
+  assert.equal((await app.inject({method:'GET',url:reviewPlan,headers:own})).statusCode,409);
+  for(const [i,state] of ['learning','known'].entries()){
+    const rating=await app.inject({method:'POST',url:roundApi+'/cards/'+detail.cards[0].id,headers:own,payload:{state,clientMutationId:'phase33-flash-review-plan-'+i+'-0001'}});
+    assert.equal(rating.statusCode,200,rating.body);
+  }
+  const completedRound=await app.inject({method:'PATCH',url:roundApi+'/complete',headers:own,payload:{durationSeconds:25}});
+  assert.equal(completedRound.statusCode,200,completedRound.body);
+  const completedList=await app.inject({method:'GET',url:roundBase+'/completed',headers:own});assert.equal(completedList.statusCode,200,completedList.body);
+  assert.ok(completedList.json().sessions.some((r:any)=>r.id===roundId&&r.cardsLearning===1&&r.cardsKnown===1));
+  const activityBeforePlan=await db.execute(sql`SELECT study_seconds,cards_reviewed,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  const preview=await app.inject({method:'GET',url:reviewPlan,headers:own});assert.equal(preview.statusCode,200,preview.body);
+  assert.equal(preview.json().cards.length,1);assert.equal(preview.json().cards[0].id,detail.cards[0].id);assert.equal(preview.json().cards[0].alsoMarkedKnown,true);assert.equal(preview.json().session,null);
+  assert.equal((await app.inject({method:'GET',url:reviewPlan,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  const createFollowup={confirmed:true,expectedDigest:preview.json().digest,scheduledFor:'2028-04-01'};
+  assert.equal((await app.inject({method:'PUT',url:reviewPlan,headers:headers(viewer,ownerA.currentTenantId),payload:createFollowup})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:reviewPlan,headers:own,payload:{...createFollowup,expectedDigest:'0'.repeat(64)}})).statusCode,409);
+  const reviewPlanned=await Promise.all([0,1].map(()=>app.inject({method:'PUT',url:reviewPlan,headers:own,payload:createFollowup})));
+  assert.ok(reviewPlanned.every(r=>r.statusCode===200),reviewPlanned.map(r=>r.body).join('\n'));
+  assert.deepEqual(reviewPlanned[0].json().session,reviewPlanned[1].json().session);assert.equal(reviewPlanned[0].json().session.completedAt,null);assert.match(reviewPlanned[0].json().session.focus,/marked learning at least once/);
+  assert.deepEqual((await app.inject({method:'GET',url:reviewPlan,headers:own})).json().session,reviewPlanned[0].json().session);
+  assert.deepEqual((await db.execute(sql`SELECT study_seconds,cards_reviewed,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`)).rows,activityBeforePlan.rows);
+
+  const remediationCompletion=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${readPractice.json().sessionId}/complete`;
+  const recordedPractice=await app.inject({method:'PATCH',url:remediationCompletion,headers:own,payload:{completed:true,expectedVersion:1}});
+  assert.equal(recordedPractice.statusCode,200,recordedPractice.body);
+  const awaiting=await app.inject({method:'GET',url:progressUrl,headers:own});assert.equal(awaiting.statusCode,200,awaiting.body);assert.equal(awaiting.json().state,'awaiting-reassessment');
+  const laterAnswers=quizReceipt.json().attempt.reviewJson.map((r:any)=>({questionId:r.questionId,selectedIndex:r.correctIndex}));
+  const subsequent=await app.inject({method:'POST',url:`/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts`,headers:own,payload:{answers:laterAnswers,idempotencyKey:'phase33-reassessment-0001'}});
+  assert.equal(subsequent.statusCode,201,subsequent.body);
+  const activityBeforeComparison=await db.execute(sql`SELECT study_seconds,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  const progress=await app.inject({method:'GET',url:progressUrl,headers:own});assert.equal(progress.statusCode,200,progress.body);
+  const comparison=progress.json();assert.equal(comparison.state,'reassessment-recorded');
+  assert.equal(comparison.assessments[0].attemptId,subsequent.json().attempt.id);
+  assert.equal(comparison.assessments[0].scorePercent,100);assert.equal(comparison.assessments[0].recoveredQuestionNumbers.length,comparison.originalMissedCount);assert.deepEqual(comparison.assessments[0].remainingQuestionNumbers,[]);
+  assert.equal(comparison.originalScorePercent,quizReceipt.json().attempt.scorePercent);
+  assert.deepEqual((await app.inject({method:'GET',url:receiptUrl,headers:own})).json().attempt,quizReceipt.json().attempt);
+  const activityAfterComparison=await db.execute(sql`SELECT study_seconds,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.deepEqual(activityAfterComparison.rows,activityBeforeComparison.rows);
+  assert.equal((await app.inject({method:'PATCH',url:remediationCompletion,headers:own,payload:{completed:false,expectedVersion:2}})).statusCode,200);
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:own})).json().state,'practice-not-completed');
+
 
 
 });
@@ -458,6 +554,22 @@ test('archive/restore and soft-delete cascade remove active generated outcomes w
   const afterMove=(await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${setId}`,headers:own})).json();
   for(const key of ['cards','questions','shortAnswers','studyPlan','progress','attempts','generationProvenance'])assert.deepEqual(afterMove[key],original.json()[key]);
   assert.equal(Number((await db.execute(sql`SELECT count(*)::int AS n FROM shared_usage_events WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`)).rows[0].n),Number(noUsageBefore.rows[0].n));
+  const retirement=folderPath+'/empty-retirement';
+  const retirePayload={expectedVersion:revised.json().version,confirmEmptyRetirement:true};
+  assert.equal((await app.inject({method:'POST',url:retirement,headers:own,payload:retirePayload})).statusCode,409);
+  const vacant=await app.inject({method:'POST',url:folderRoot,headers:own,payload:{name:'Vacant synthetic folder'}});
+  assert.equal(vacant.statusCode,201);
+  const path=folderRoot+'/'+vacant.json().id+'/empty-retirement';
+  const commandEmpty={expectedVersion:vacant.json().version,confirmEmptyRetirement:true};
+  assert.equal((await app.inject({method:'POST',url:path,headers:own,payload:{...commandEmpty,expectedVersion:commandEmpty.expectedVersion+1}})).statusCode,409);
+  assert.equal((await app.inject({method:'POST',url:path,headers:headers(ownerB,ownerB.currentTenantId),payload:commandEmpty})).statusCode,409);
+  const retired=await app.inject({method:'POST',url:path,headers:own,payload:commandEmpty});
+  assert.equal(retired.statusCode,200,retired.body);
+  assert.equal(retired.json().version,commandEmpty.expectedVersion+1);
+  assert.equal(retired.json().retiredEmpty,true);
+  assert.equal((await app.inject({method:'POST',url:path,headers:own,payload:commandEmpty})).statusCode,409);
+  assert.deepEqual((await app.inject({method:'GET',url:path,headers:own})).json(),retired.json());
+  assert.equal((await app.inject({method:'GET',url:path,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
   assert.equal((await app.inject({method:'DELETE',url:folderRoot+'/'+folder.json().id,headers:own})).statusCode,204);
   assert.equal((await app.inject({method:'POST',url:organize+'/verify',headers:own,payload:command})).statusCode,409);
   const removed = await app.inject({ method: 'DELETE', url: `/v1/modules/studyforge-ai/study-sets/${setId}`, headers: headers(ownerA, ownerA.currentTenantId) });

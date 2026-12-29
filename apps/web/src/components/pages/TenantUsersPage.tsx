@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { UserPlus, Trash2, Mail, ShieldAlert, ChevronDown, ChevronRight, Boxes, Send, Link as LinkIcon } from 'lucide-react';
+import { UserPlus, Trash2, Mail, ShieldAlert, ChevronDown, ChevronRight, Boxes, Send, Link as LinkIcon, UsersRound, Building2, RefreshCw } from 'lucide-react';
 import { colors } from '@/lib/design-tokens';
 import { tenantApi, meApi } from '@/lib/auth';
+import AppLogo from '@/components/AppLogo';
+import styles from './TenantWorkdesk.module.css';
 
 interface Member {
   membershipId: string;
@@ -32,6 +34,12 @@ const ACCESS_LEVELS: AccessRow['accessLevel'][] = ['none', 'user', 'manager'];
 
 export default function TenantUsersPage() {
   const [tenantId, setTenantId] = useState<string | null>(null);
+  const [organization,setOrganization]=useState<string>('');
+  const [loading,setLoading]=useState(true);
+  const [tenantReadFailed,setTenantReadFailed]=useState(false);
+  const [membersFailed,setMembersFailed]=useState(false);
+  const [invitesFailed,setInvitesFailed]=useState(false);
+  const [accessFailed,setAccessFailed]=useState<Record<string,boolean>>({});
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [email, setEmail] = useState('');
@@ -45,27 +53,24 @@ export default function TenantUsersPage() {
   const [accessByUser, setAccessByUser] = useState<Record<string, AccessRow[]>>({});
   const [accessLoading, setAccessLoading] = useState<string | null>(null);
 
-  const reload = async (id: string) => {
-    const [u, i] = await Promise.all([
-      tenantApi.listUsers(id).catch(() => ({ users: [] })),
-      tenantApi.listInvites(id).catch(() => ({ invites: [] })),
-    ]);
-    setMembers(u.users ?? []);
-    setInvites(i.invites ?? []);
+  const reload = async (id:string) => {
+    setLoading(true);
+    const [u,i]=await Promise.allSettled([tenantApi.listUsers(id),tenantApi.listInvites(id)]);
+    const membersOk=u.status==='fulfilled'&&Array.isArray(u.value.users),invitesOk=i.status==='fulfilled'&&Array.isArray(i.value.invites);
+    setMembers(membersOk&&u.status==='fulfilled'?u.value.users:[]);setMembersFailed(!membersOk);
+    setInvites(invitesOk&&i.status==='fulfilled'?i.value.invites:[]);setInvitesFailed(!invitesOk);
+    setLoading(false);
   };
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      const me = await meApi.tenants();
-      const current = me.current ?? me.tenants?.[0]?.id ?? null;
-      if (!alive) return;
-      setTenantId(current);
-      if (current) await reload(current);
-    })();
-    return () => { alive = false; };
-  }, []);
+  useEffect(()=>{let alive=true;
+    void (async()=>{try{const me=await meApi.tenants();const current=me.current??me.tenants?.[0]?.id??null;if(!alive)return;
+      setTenantId(current);setOrganization(me.tenants?.find((row:{id:string;name?:string})=>row.id===current)?.name??'');
+      if(current)await reload(current);else setLoading(false);
+    }catch{if(alive){setTenantReadFailed(true);setLoading(false);}}})();
+    return()=>{alive=false;};
+  },[]);
 
+  function focusPanel(id:string){const section=document.getElementById(id);section?.focus({preventScroll:true});section?.scrollIntoView({block:'start',behavior:'auto'});}
   const submitInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tenantId) return;
@@ -168,13 +173,15 @@ export default function TenantUsersPage() {
     if (!tenantId) return;
     if (expanded === userId) { setExpanded(null); return; }
     setExpanded(userId);
-    if (!accessByUser[userId]) {
-      setAccessLoading(userId);
+    if (!accessByUser[userId]||accessFailed[userId]) {
+      setAccessLoading(userId);setAccessFailed(prev=>({...prev,[userId]:false}));
       try {
         const r = await tenantApi.getUserModuleAccess(tenantId, userId);
-        setAccessByUser(prev => ({ ...prev, [userId]: r.grid ?? [] }));
+        if(!Array.isArray(r.grid))throw Error('Tool access unavailable');
+        setAccessByUser(prev => ({ ...prev, [userId]: r.grid }));
       } catch {
-        setAccessByUser(prev => ({ ...prev, [userId]: [] }));
+        setAccessFailed(prev=>({...prev,[userId]:true}));
+        setAccessByUser(prev=>{const next={...prev};delete next[userId];return next;});
       } finally {
         setAccessLoading(null);
       }
@@ -186,30 +193,31 @@ export default function TenantUsersPage() {
     try {
       await tenantApi.setUserModuleAccess(tenantId, userId, slug, level);
       const r = await tenantApi.getUserModuleAccess(tenantId, userId);
-      setAccessByUser(prev => ({ ...prev, [userId]: r.grid ?? [] }));
+      if(!Array.isArray(r.grid))throw Error('Tool access unavailable');
+      setAccessByUser(prev => ({ ...prev, [userId]: r.grid }));
+      setAccessFailed(prev=>({...prev,[userId]:false}));
     } catch (e: any) {
-      window.alert('We could not change tool access. Existing access is unchanged. Refresh and try again.');
+      setAccessFailed(prev=>({...prev,[userId]:true}));
+      setAccessByUser(prev=>{const next={...prev};delete next[userId];return next;});
+      window.alert('We could not confirm the current tool access. Close and reopen the access panel before trying again.');
     }
   };
 
   return (
-    <div style={{ padding: 32, maxWidth: 1100, margin: '0 auto' }} data-testid="page-tenant-users">
-      <header style={{ marginBottom: 24 }}>
-        <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: '#fff' }}>Team members</h1>
-        <p style={{ color: colors.textMuted, margin: '4px 0 0', fontSize: 13 }}>
-          Invite people, choose their responsibility level, and control which tools they can open.
-        </p>
-      </header>
-
+    <div className={styles.workdesk} data-testid="page-tenant-users">
+      <header className={styles.hero}><div className={styles.heroCopy}><div className={styles.brandLine}><AppLogo slug="operatoros" name="OperatorOS" size={42}/><span>Organization administration</span></div><h1>Team members</h1><p>Invite people, review exact membership responsibility and manage each person's existing tool access.</p><span className={styles.organization}><Building2 size={15} aria-hidden="true"/>{organization|| (loading?'Checking organization…':'Organization not confirmed')}</span></div><img src="/app-brand/operatoros-thumbnail.webp" alt="" width={384} height={216} className={styles.heroArt}/></header>
+      <section aria-label="Loaded membership and invitation counts" className={styles.metrics}>
+        <article><UsersRound size={19} aria-hidden="true"/><span>Team records returned</span><strong>{loading?'Checking…':tenantReadFailed||membersFailed||!tenantId?'Unavailable':members.length}</strong></article>
+        <article><Mail size={19} aria-hidden="true"/><span>Pending invitations returned</span><strong>{loading?'Checking…':tenantReadFailed||invitesFailed||!tenantId?'Unavailable':invites.length}</strong></article>
+      </section>
+      <nav aria-label="Team administration panels" className={styles.nav}><button type="button" onClick={()=>focusPanel('team-invite-panel')}><UserPlus size={16} aria-hidden="true"/> Invite</button><button type="button" onClick={()=>focusPanel('team-current-panel')}><UsersRound size={16} aria-hidden="true"/> Current team</button><button type="button" onClick={()=>focusPanel('team-pending-panel')}><Mail size={16} aria-hidden="true"/> Pending invites</button>{tenantId&&<button type="button" disabled={loading||busy} onClick={()=>void reload(tenantId)}><RefreshCw size={16} aria-hidden="true"/> Refresh records</button>}</nav>
+      {(tenantReadFailed||!tenantId&&!loading)&&<p className={styles.warning} role="alert">The current organization is not available. Return to your authorized organization and reopen this desk.</p>}
       {/* Invite form */}
-      <section style={{
-        background: colors.bgSecondary, border: `1px solid ${colors.border}`,
-        borderRadius: 12, padding: 20, marginBottom: 24,
-      }}>
-        <h2 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 12px', color: '#fff', display: 'flex', alignItems: 'center', gap: 8 }}>
+      <section id="team-invite-panel" tabIndex={-1} className={styles.panel} aria-labelledby="team-invite-heading">
+        <h2 id="team-invite-heading" style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px', color: '#fff', display: 'flex', alignItems: 'center', gap: 8 }}>
           <UserPlus size={16} color={colors.accent} /> Invite a member
         </h2>
-        <form onSubmit={submitInvite} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <p className={styles.hint}>Choose an email and responsibility. Sending an invitation does not by itself create an active team membership.</p><form onSubmit={submitInvite} className={styles.inviteForm}>
           <label className="ops-visually-hidden" htmlFor="team-invite-email">Email address</label>
           <input
             id="team-invite-email"
@@ -220,7 +228,7 @@ export default function TenantUsersPage() {
             value={email}
             onChange={e => setEmail(e.target.value)}
             style={{
-              flex: '1 1 240px', minHeight: 40, padding: '8px 12px', borderRadius: 6,
+              flex: '1 1 240px', minHeight: 44, padding: '8px 12px', borderRadius: 6,
               border: `1px solid ${colors.border}`, background: colors.bg,
               color: colors.text, fontSize: 13,
             }}
@@ -231,7 +239,7 @@ export default function TenantUsersPage() {
             value={role}
             onChange={e => setRole(e.target.value as any)}
             style={{
-              minHeight: 40, padding: '8px 12px', borderRadius: 6,
+              minHeight: 44, padding: '8px 12px', borderRadius: 6,
               border: `1px solid ${colors.border}`, background: colors.bg,
               color: colors.text, fontSize: 13,
             }}
@@ -243,9 +251,9 @@ export default function TenantUsersPage() {
           <button
             data-testid="button-send-invite"
             type="submit"
-            disabled={busy}
+            disabled={busy||!tenantId||loading}
             style={{
-              minHeight: 40, padding: '8px 16px', borderRadius: 6, border: 'none',
+              minHeight: 44, padding: '8px 16px', borderRadius: 6, border: 'none',
               background: colors.accent, color: '#fff', cursor: busy ? 'wait' : 'pointer',
               fontSize: 13, fontWeight: 600,
             }}
@@ -268,10 +276,10 @@ export default function TenantUsersPage() {
       </section>
 
       {/* Members */}
-      <section style={{ marginBottom: 24 }}>
-          <h2 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 12px', color: '#fff' }}>Current team</h2>
+      <section id="team-current-panel" tabIndex={-1} className={styles.panel} aria-labelledby="team-current-heading">
+          <h2 id="team-current-heading">Current team</h2><p className={styles.hint}>Open a member’s tool access to review their exact assignments separately from their organization role.</p>
         <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
-          {members.length === 0 ? (
+          {loading?<p role="status" className={styles.hint}>Loading team records…</p>:membersFailed||tenantReadFailed||!tenantId?<p role="alert" className={styles.warning}>Team records unavailable. Refresh before reviewing membership.</p>:members.length === 0 ? (
             <div style={{ padding: 16, color: colors.textMuted, fontSize: 13 }} data-testid="members-empty">No members yet.</div>
           ) : members.map(m => {
             const isOpen = expanded === m.userId;
@@ -280,34 +288,28 @@ export default function TenantUsersPage() {
               <div key={m.userId} style={{ borderTop: `1px solid ${colors.border}` }}>
                 <div
                   data-testid={`row-member-${m.userId}`}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: 12,
-                    padding: '12px 16px', flexWrap: 'wrap',
-                  }}
+                  className={styles.memberRow}
                 >
                   <button
                     data-testid={`button-expand-access-${m.userId}`}
                     onClick={() => toggleExpand(m.userId)}
                     title="Show tool access"
-                    aria-label={`${isOpen ? 'Hide' : 'Show'} tool access for ${m.name || m.email}`}
+                    aria-label={`${isOpen ? 'Hide' : 'Show'} tool access for ${m.name || m.email}`} aria-expanded={isOpen}
                     style={{
                       background: 'none', border: 'none', cursor: 'pointer',
-                      color: isOpen ? colors.accent : colors.textMuted, padding: 0,
+                      color: isOpen ? colors.accent : colors.textMuted, padding: 7,minWidth:44,minHeight:44,justifyContent:'center',
                       display: 'flex', alignItems: 'center',
                     }}
                   >
                     {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   </button>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 13, color: '#fff' }}>{m.name}</div>
-                    <div style={{ fontSize: 11, color: colors.textMuted }}>{m.email}</div>
-                  </div>
+                  <div className={styles.person}><strong>{m.name||m.email}</strong><small>{m.email}</small><span className={styles.badge} data-tone={m.status==='active'?'good':'neutral'}>Account: {m.status||'Unconfirmed'}</span></div>
                   <select
-                    data-testid={`select-role-${m.userId}`}
+                    data-testid={`select-role-${m.userId}`} aria-label={`Responsibility level for ${m.name||m.email}`}
                     value={m.role}
                     onChange={e => changeRole(m.userId, e.target.value as any)}
                     style={{
-                      padding: '6px 10px', borderRadius: 6,
+                      padding: '6px 10px', borderRadius: 6,minHeight:44, minWidth:0,
                       border: `1px solid ${colors.border}`, background: colors.bg,
                       color: colors.text, fontSize: 12,
                     }}
@@ -321,7 +323,7 @@ export default function TenantUsersPage() {
                     onClick={() => removeMember(m.userId)}
                     aria-label={`Remove ${m.name || m.email} from this organization`}
                     style={{
-                      padding: 6, borderRadius: 6, border: `1px solid ${colors.border}`,
+                      padding: 6,minHeight:44,minWidth:44,justifyContent:'center',borderRadius: 6, border: `1px solid ${colors.border}`,
                       background: 'transparent', color: colors.accentRed, cursor: 'pointer',
                       display: 'flex', alignItems: 'center',
                     }}
@@ -331,14 +333,14 @@ export default function TenantUsersPage() {
                 {isOpen && (
                   <div
                     data-testid={`access-matrix-${m.userId}`}
-                    style={{ background: colors.bg, padding: '8px 16px 16px 40px' }}
+                    className={styles.accessMatrix}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: colors.textMuted, fontSize: 12, margin: '4px 0 8px' }}>
                       <Boxes size={12} /> Tool access
                     </div>
                     {accessLoading === m.userId && !grid ? (
                       <div style={{ color: colors.textMuted, fontSize: 12 }}>Loading\u2026</div>
-                    ) : !grid || grid.length === 0 ? (
+                    ) : accessFailed[m.userId]?<p role="alert" className={styles.warning}>Tool access unavailable. Close and reopen this member before trying again.</p>: !grid || grid.length === 0 ? (
                       <div style={{ color: colors.textMuted, fontSize: 12 }} data-testid={`access-empty-${m.userId}`}>
                         No tools are enabled for this organization.
                       </div>
@@ -348,14 +350,9 @@ export default function TenantUsersPage() {
                           <div
                             key={g.moduleId}
                             data-testid={`access-row-${m.userId}-${g.moduleSlug}`}
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 12,
-                              padding: '8px 12px', borderRadius: 8,
-                              background: colors.bgSecondary, border: `1px solid ${colors.border}`,
-                            }}
+                            className={styles.toolRow}
                           >
-                            <div style={{ flex: 1, fontSize: 12, color: colors.text }}>
-                              {g.moduleName ?? g.moduleSlug ?? g.moduleId}
+                            <AppLogo slug={g.moduleSlug??g.moduleId} name={g.moduleName??g.moduleSlug??'Tool'} size={34}/><div className={styles.person}><strong>{g.moduleName??g.moduleSlug??g.moduleId}</strong><small>Organization tool: {g.tenantModuleStatus||'Unconfirmed'}</small>
                               {g.allowAllMembers && (
                                 <span style={{ marginLeft: 8, fontSize: 10, color: colors.accent }}>
                                   available to everyone
@@ -369,7 +366,7 @@ export default function TenantUsersPage() {
                               onChange={e => g.moduleSlug && setAccess(m.userId, g.moduleSlug, e.target.value as AccessRow['accessLevel'])}
                               disabled={!g.moduleSlug}
                               style={{
-                                padding: '4px 8px', borderRadius: 6,
+                                padding: '4px 8px',minHeight:44,minWidth:0,borderRadius: 6,
                                 border: `1px solid ${colors.border}`,
                                 background: colors.bg, color: colors.text, fontSize: 11,
                               }}
@@ -391,10 +388,10 @@ export default function TenantUsersPage() {
       </section>
 
       {/* Pending invites */}
-      <section>
-        <h2 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 12px', color: '#fff' }}>Pending invites</h2>
+      <section id="team-pending-panel" tabIndex={-1} className={styles.panel} aria-labelledby="team-pending-heading">
+        <h2 id="team-pending-heading">Pending invites</h2><p className={styles.hint}>Review the recorded invitations, role and expiry. Copy links only for the intended recipient.</p>
         <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
-          {invites.length === 0 ? (
+          {loading?<p role="status" className={styles.hint}>Loading invitations…</p>:invitesFailed||tenantReadFailed||!tenantId?<p role="alert" className={styles.warning}>Invitation records unavailable. Refresh before reviewing.</p>:invites.length === 0 ? (
             <div style={{ padding: 16, color: colors.textMuted, fontSize: 13 }} data-testid="invites-empty">
               No pending invites.
             </div>
@@ -402,13 +399,10 @@ export default function TenantUsersPage() {
             <div
               key={i.id}
               data-testid={`row-invite-${i.id}`}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 12,
-                padding: '12px 16px', borderTop: `1px solid ${colors.border}`,
-              }}
+              className={styles.inviteRow}
             >
               <Mail size={14} color={colors.textMuted} />
-              <div style={{ flex: 1, fontSize: 13, color: colors.text }}>{i.email}</div>
+              <div className={styles.person}><strong>{i.email}</strong><small>Expires {i.expiresAt&&Number.isFinite(Date.parse(i.expiresAt))?new Date(i.expiresAt).toLocaleString():'not confirmed'}</small></div>
               <span style={{
                 fontSize: 11, padding: '2px 8px', borderRadius: 999,
                 border: `1px solid ${colors.border}`, color: colors.textMuted,
@@ -428,7 +422,7 @@ export default function TenantUsersPage() {
                 disabled={copyingId === i.id}
                 title="Copy invite link to clipboard"
                 style={{
-                  padding: '4px 10px', borderRadius: 6, border: `1px solid ${colors.border}`,
+                  padding: '4px 10px',minHeight:44,borderRadius: 6, border: `1px solid ${colors.border}`,
                   background: 'transparent', color: colors.text,
                   cursor: copyingId === i.id ? 'wait' : 'pointer', fontSize: 12,
                   display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -443,7 +437,7 @@ export default function TenantUsersPage() {
                 disabled={resendingId === i.id}
                 title="Resend invite email"
                 style={{
-                  padding: '4px 10px', borderRadius: 6, border: `1px solid ${colors.border}`,
+                  padding: '4px 10px',minHeight:44,borderRadius: 6, border: `1px solid ${colors.border}`,
                   background: 'transparent', color: colors.accent,
                   cursor: resendingId === i.id ? 'wait' : 'pointer', fontSize: 12,
                   display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -456,7 +450,7 @@ export default function TenantUsersPage() {
                 data-testid={`button-revoke-${i.id}`}
                 onClick={() => revokeInvite(i.id)}
                 style={{
-                  padding: '4px 8px', borderRadius: 6, border: `1px solid ${colors.border}`,
+                  padding: '4px 8px',minHeight:44,minWidth:0,borderRadius: 6, border: `1px solid ${colors.border}`,
                   background: 'transparent', color: colors.accentRed, cursor: 'pointer', fontSize: 12,
                 }}
               >Revoke</button>

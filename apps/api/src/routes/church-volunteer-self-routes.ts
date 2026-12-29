@@ -521,7 +521,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   }catch(e){return failure(reply,e);}});
   // Publish shared fixed checklist to individually selected, currently accepted
   // adult roles. No group disclosure, new access, guide attachments or notices.
-  const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version,materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);
+  const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version,steps:materialSteps.optional(),materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);
   const batchConfirm=z.object({plan:batchBrief,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
   type BriefPlan=z.infer<typeof batchBrief>;
   async function batchBriefReview(tx:Tx,actor:Actor,plan:BriefPlan){
@@ -533,9 +533,9 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       if(prior&&applies(prior,coverage.version,service.version))throw badState('One selected role already has a current brief. Keep it and choose other roles.');
       const material=role.materialPackId?churchRoleMaterialPack(role.materialPackId):null;
       if(role.materialPackId&&!material)throw notFound();
-      checked.push({coverage,prior,binding,material});
+      checked.push({coverage,prior,binding,material,steps:role.steps??plan.steps,overrideSteps:role.steps});
     }
-    const facts=checked.map(({coverage,prior,material})=>({coverageId:coverage.id,coverageVersion:coverage.version,title:coverage.title,basis:prior?.id??null,...(material?{materialPackId:material.id,materialPack:material}:{})}));
+    const facts=checked.map(({coverage,prior,material,overrideSteps})=>({coverageId:coverage.id,coverageVersion:coverage.version,title:coverage.title,basis:prior?.id??null,...(overrideSteps?{steps:overrideSteps}:{}),...(material?{materialPackId:material.id,materialPack:material}:{})}));
     const digest=createHash('sha256').update(JSON.stringify([actor.tenantId,actor.userId,plan,facts,checked.map(row=>row.binding)])).digest('hex');
     return {checked,facts,digest};
   }
@@ -556,12 +556,12 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     return await db.transaction(async tx=>{
       await lock(tx,actor.tenantId);const v=await batchBriefReview(tx,actor,plan);
       if(v.digest!==digest)throw badState('The exact accepted roles or brief history changed. Review again.');
-      const rows=await tx.insert(items).values(v.checked.map(({coverage,prior,binding,material})=>({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+      const rows=await tx.insert(items).values(v.checked.map(({coverage,prior,binding,material,steps})=>({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
         itemType:'industry_v1:'+materialKind,title:'Adult role brief',status:'recorded',version:(prior?.version??0)+1,
-        data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:plan.serviceVersion,steps:plan.steps.join(','),adultRoleAttested:true,
+        data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:plan.serviceVersion,steps:steps.join(','),adultRoleAttested:true,
           ...(material?{materialPackId:material.id,materialPackSnapshot:JSON.stringify(material),...binding}:{})}}))).returning();
       if(rows.length!==v.checked.length)throw badState('No exact publication was confirmed.');
-      return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:rows.map(row=>({coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion,briefId:row.id,...(row.data.materialPackId?{materialPackId:row.data.materialPackId}:{})})),steps:plan.steps};
+      return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:rows.map(row=>({coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion,briefId:row.id,...(plan.roles.find(r=>r.coverageId===row.data.coverageId)?.steps?{steps:materialSteps.parse(String(row.data.steps).split(','))}:{}),...(row.data.materialPackId?{materialPackId:row.data.materialPackId}:{})})),steps:plan.steps};
     });
   }catch(e){return failure(reply,e);}});
   app.get(base+'/brief-admin/:coverageId',manager,async(request,reply)=>{
@@ -604,6 +604,10 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   const prepState=z.enum(['ready','needs-help','not-ready','assistance-ready']);
   const prepInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,step:prepStep,
     previousId:uuid.nullable(),requestId:uuid,state:prepState,confirmed:z.literal(true)}).strict();
+  const batchPrepInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,batchId:uuid,
+    steps:z.array(z.object({step:prepStep,previousId:uuid.nullable(),requestId:uuid,state:prepState}).strict()).min(2).max(4),
+    confirmed:z.literal(true)}).strict().refine(v=>new Set(v.steps.map(s=>s.step)).size===v.steps.length&&new Set(v.steps.map(s=>s.requestId)).size===v.steps.length,
+      'Select distinct published steps with distinct request references.');
   async function preparationDesk(tx:Tx,actor:Actor,coverageId:string,expected:{coverageVersion:number;serviceVersion:number},managerView:boolean){
     const {coverage,service}=await currentRole(tx,actor,coverageId);
     if(coverage.version!==expected.coverageVersion||service.version!==expected.serviceVersion)throw badState('The exact assignment changed.');
@@ -651,24 +655,39 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     app.post(path,options,async(request,reply)=>{
       try{
         if(managerView&&!hasManagerAccess(request))throw notFound();
-        const actor=preparationActor(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params),input=prepInput.parse(request.body);
+        const actor=preparationActor(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params),
+          input=z.union([prepInput,batchPrepInput]).parse(request.body);
         if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
         return await db.transaction(async tx=>{
           await lock(tx,actor.tenantId);const actorMembershipId=await member(tx,actor),d=await preparationDesk(tx,actor,coverageId,input,managerView);
-          if(d.brief.id!==input.briefId||!d.steps.includes(input.step)||managerView&&(input.state!=='assistance-ready'||d.binding.packRecipientId===actor.userId)||
-             !managerView&&input.state==='assistance-ready')throw notFound();
-          const existing=d.rows.filter(r=>r.createdByUserId===actor.userId&&r.data.requestId===input.requestId);
-          if(existing.length){
-            if(existing.length!==1||existing[0].data.actorMembershipId!==actorMembershipId||Object.entries(input).some(([key,value])=>existing[0].data[key]!==value))throw badState('This preparation reference already has a different outcome.');
-            return {progress:prepView(existing[0])};
+          const batch='batchId' in input?input:null;
+          const commands=batch?batch.steps.map(step=>({coverageVersion:input.coverageVersion,serviceVersion:input.serviceVersion,
+            briefId:input.briefId,confirmed:true as const,...step})): [input as z.infer<typeof prepInput>];
+          if(d.brief.id!==input.briefId||commands.some(command=>!d.steps.includes(command.step)||
+             managerView&&(command.state!=='assistance-ready'||d.binding.packRecipientId===actor.userId)||
+             !managerView&&command.state==='assistance-ready'))throw notFound();
+          const rowsForBatch=batch?d.rows.filter(r=>r.data.batchId===batch.batchId):[];
+          const existing=commands.map(command=>d.rows.filter(r=>r.createdByUserId===actor.userId&&r.data.requestId===command.requestId));
+          if(existing.some(rows=>rows.length)||rowsForBatch.length){
+            if(batch&&rowsForBatch.length!==commands.length||existing.some((rows,index)=>rows.length!==1||
+               rows[0].data.actorMembershipId!==actorMembershipId||rows[0].data.batchId!==(batch?.batchId??undefined)||
+               Object.entries(commands[index]).some(([key,value])=>rows[0].data[key]!==value)))
+              throw badState('This preparation reference already has a different outcome.');
+            const progresses=existing.map(rows=>prepView(rows[0]));
+            return batch?{batchId:batch.batchId,progresses}:{progress:progresses[0]};
           }
-          const prior=d.latest.get(input.step);
-          if((prior?.id??null)!==input.previousId||input.state===prior?.data.state||managerView&&prior?.data.state!=='needs-help'||
-            d.rows.length>=128)throw badState('The exact step preparation status changed. Reload before acting.');
-          const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+          // Every selected step is independently reviewed against its current
+          // exact previous state. One stale/conflicting row rejects the group.
+          if(d.rows.length+commands.length>128||commands.some(command=>{
+            const prior=d.latest.get(command.step);
+            return (prior?.id??null)!==command.previousId||command.state===prior?.data.state||managerView&&prior?.data.state!=='needs-help';
+          }))throw badState('An exact step preparation status changed. Reload before acting.');
+          const saved=await tx.insert(items).values(commands.map(command=>({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
             itemType:'industry_v1:'+preparationKind,title:'Private role preparation step',status:'recorded',
-            data:{coverageId,...input,actorMembershipId,...d.binding,ackId:d.ack.id,sequence:Number(prior?.data.sequence??0)+1}}).returning();
-          return {progress:prepView(saved)};
+            data:{coverageId,...command,...(batch?{batchId:batch.batchId}:{}),actorMembershipId,...d.binding,ackId:d.ack.id,
+              sequence:Number(d.latest.get(command.step)?.data.sequence??0)+1}}))).returning();
+          const progresses=commands.map(command=>{const row=saved.find(r=>r.data.requestId===command.requestId);if(!row)throw badState('Exact preparation outcome unavailable.');return prepView(row);});
+          return batch?{batchId:batch.batchId,progresses}:{progress:progresses[0]};
         });
       }catch(e){return failure(reply,e);}
     });

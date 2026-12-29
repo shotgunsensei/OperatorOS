@@ -4,13 +4,13 @@ import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('phone manager reviews every exact seat, confirms atomic closeout and recovers without a second post',async({page})=>{
+for(const classKind of ['series','standalone'] as const)test('phone manager reviews every exact seat, confirms atomic closeout and recovers without a second post ('+classKind+')',async({page})=>{
  const origin='http://127.0.0.1:42643',path='/api/modules/pet-service-manager/industry-operations/class-closeout';
  const ids=Array.from({length:10},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
  const [tenant,manager,classId,seriesId,first,second,pet1,pet2,house,receiptId]=ids;
  const recordedAt=new Date().toISOString(),reviewDigest='b'.repeat(64);
  const base={tenantId:tenant,version:1,updatedAt:recordedAt};
- const session={...base,id:classId,kind:'group_class',status:'open',title:'Synthetic class',data:{classLabel:'Synthetic class',seriesId,date:'2026-01-01',startTime:'09:00',duration:45,capacity:2,timeZone:'UTC',startsAtUtc:'2026-01-01T09:00:00.000Z'}};
+ const session={...base,id:classId,kind:'group_class',status:'open',title:'Synthetic class',data:{classLabel:'Synthetic class',...(classKind==='series'?{seriesId}:{}),date:'2026-01-01',startTime:'09:00',duration:45,capacity:2,timeZone:'UTC',startsAtUtc:'2026-01-01T09:00:00.000Z'}};
  const pets=[{...base,id:pet1,kind:'pet_profile',status:'active',title:'First pet',data:{householdId:house}},{...base,id:pet2,kind:'pet_profile',status:'active',title:'Second pet',data:{householdId:house}}];
  const household={...base,id:house,kind:'household',status:'active',title:'Household A',data:{}};
  const seats=[{...base,id:first,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet1}},{...base,id:second,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet2}}];
@@ -54,4 +54,5 @@ test('phone manager reviews every exact seat, confirms atomic closeout and recov
  await expect(desk.getByRole('article')).toContainText('2 exact outcomes recorded; class completed.');
  await expect(desk.getByRole('article')).toContainText(receiptId);
  expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.screenshot({path:test.info().outputPath('pet09-'+classKind+'-390px.png')});
 });

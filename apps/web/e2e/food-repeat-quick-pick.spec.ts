@@ -81,7 +81,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(quick).toHaveValue('cookie');
   await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
   await marks.click();
-  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
+  const counterUrl=page.url();
+  await page.getByRole('group',{name:'Current drawer shortcuts'}).getByRole('button',{name:'Go to quick picks'}).tap();
+  expect(page.url()).toBe(counterUrl);
   const pad=page.getByRole('group',{name:'Touch quick picks'});
   await expect(pad.getByRole('button')).toHaveText([/Sweet tea/,/Wrap/,/Chips/,/Café frío/]);
   const teaKey=pad.getByRole('button',{name:'Add quick pick 7 · Sweet tea',exact:true});

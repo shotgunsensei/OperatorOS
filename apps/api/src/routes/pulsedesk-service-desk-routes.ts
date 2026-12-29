@@ -549,6 +549,16 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
     const text = pulseDeskText(body.body, 'body', 10_000, { required: true, min: 2 })!;
     if(source){const prefix=`Internal procedure: ${source.title} (version ${source.articleVersion})\nOutcome: ${source.outcome}\nObserved work: `;if(!text.startsWith(prefix)||!text.slice(prefix.length).trim())throw new PulseDeskServiceDeskError('The procedure note does not match its exact source','PULSEDESK_FIELD_INVALID','knowledgeSource');}
     const key = pulseDeskIdempotencyKey(request.headers['idempotency-key']);
+    const response=body.respondTo===undefined?null:handoffRevisionSource.safeParse(body.respondTo);
+    if(response&&(!response.success||!key?.startsWith('pulsedesk:handoff:')||forcedVisibility!=='internal'||body.expectedVersion===undefined))throw new PulseDeskServiceDeskError('Choose the exact internal handoff clarification','PULSEDESK_FIELD_INVALID','respondTo');
+    const respondTo=response?.success?response.data:null;
+    const outcomeInput=body.handoffOutcome===undefined?null:handoffOutcomeSource.safeParse(body.handoffOutcome);
+    if(Boolean(outcomeInput)!==!!key?.startsWith('pulsedesk:handoff-outcome:')||outcomeInput&&(!outcomeInput.success||forcedVisibility!=='internal'||body.expectedVersion===undefined||source||respondTo))throw new PulseDeskServiceDeskError('Choose exact acknowledged handoff follow-through','PULSEDESK_FIELD_INVALID','handoffOutcome');
+    const handoffOutcome=outcomeInput?.success?outcomeInput.data:null;
+    if(handoffOutcome&&!validHandoffOutcomeBody(text,handoffOutcome.outcome))throw new PulseDeskServiceDeskError('Record observed work for the exact handoff outcome','PULSEDESK_FIELD_INVALID','body');
+    if(key?.startsWith('pulsedesk:handoff:')&&(forcedVisibility!=='internal'||body.expectedVersion===undefined||source))
+      throw new PulseDeskServiceDeskError('Use the exact versioned internal handoff format','PULSEDESK_FIELD_INVALID','body');
+
     const { id } = request.params as { id: string };
     const tenantId = tenant(request);
     const actorId = user(request);
@@ -565,17 +575,21 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
           if(existing.visibility!=='internal'||existing.authorUserId!==actorId||existing.body!==text||existing.deletedAt)throw new PulseDeskServiceDeskError('Internal handoff key conflicts with existing work','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           const [event]=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${existing.id}`)).limit(1);
           const priorSource=event?.metadata?.knowledgeSource as Record<string,unknown>|undefined;
-          if(!event||event.metadata?.expectedVersion!==expectedVersion||Boolean(priorSource)!==Boolean(source)||source&&(!priorSource||!Object.entries(source).every(([k,v])=>priorSource[k]===v)))throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          if(!event||event.metadata?.expectedVersion!==expectedVersion||Boolean(event.metadata?.handoffOutcome)!==Boolean(handoffOutcome)||handoffOutcome&&(!handoffOutcomeSource.safeParse(event.metadata?.handoffOutcome).success||!Object.entries(handoffOutcome).every(([k,v])=>(event.metadata?.handoffOutcome as Record<string,unknown>)[k]===v))||Boolean(event.metadata?.respondTo)!==Boolean(respondTo)||respondTo&&(!handoffRevisionSource.safeParse(event.metadata?.respondTo).success||!Object.entries(respondTo).every(([k,v])=>(event.metadata?.respondTo as Record<string,unknown>)[k]===v))||Boolean(priorSource)!==Boolean(source)||source&&(!priorSource||!Object.entries(source).every(([k,v])=>priorSource[k]===v)))throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           return {message:existing,duplicate:true,notification:null};
         }
         if(current.version!==expectedVersion)throw new PulseDeskServiceDeskError('Ticket changed; review current work before recording handoff','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+        if(key?.startsWith('pulsedesk:handoff:')&&(!text.startsWith('Internal operational handoff\n\nWork actually performed:\n')||!text.includes('\n\nCurrent observed state:\n')||!text.includes('\n\nRemaining next action:\n')))
+          throw new PulseDeskServiceDeskError('Use the exact versioned internal handoff format','PULSEDESK_FIELD_INVALID','body');
+        if(key?.startsWith('pulsedesk:handoff:'))await validateHandoffRevision(tx,current,actorId,capabilities(request).canManage,text,respondTo);
+        if(handoffOutcome)await validateHandoffOutcome(tx,current,actorId,handoffOutcome);
         if(source){
           if(['resolved','closed'].includes(current.status))throw new PulseDeskServiceDeskError('Open work is required to record a procedure outcome','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           const [article]=await tx.select({id:pulsedeskKnowledgeArticles.id,title:pulsedeskKnowledgeArticles.title}).from(pulsedeskKnowledgeArticles).where(and(eq(pulsedeskKnowledgeArticles.tenantId,tenantId),eq(pulsedeskKnowledgeArticles.id,source.articleId),eq(pulsedeskKnowledgeArticles.version,source.articleVersion),eq(pulsedeskKnowledgeArticles.status,'published'),eq(pulsedeskKnowledgeArticles.visibility,'internal'),isNull(pulsedeskKnowledgeArticles.archivedAt))).limit(1).for('share');
           if(!article||article.title!==source.title)throw new PulseDeskServiceDeskError('Internal procedure changed or unavailable; review current guidance','PULSEDESK_VERSION_CONFLICT','knowledgeSource',409);
         }
         const [message]=await tx.insert(pulsedeskTicketMessages).values({id:randomUUID(),tenantId,ticketId:id,authorUserId:actorId,visibility:'internal',body:text,idempotencyKey:key}).returning();
-        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion,...(source?{knowledgeSource:source}:{})}});
+        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion,...(source?{knowledgeSource:source}:{}),...(respondTo?{respondTo}:{}),...(handoffOutcome?{handoffOutcome}:{})}});
         await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion,...(source?{knowledgeSource:source}:{})}});
         return {message,duplicate:false,notification:null};
       });
@@ -622,6 +636,113 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
   }
 }
 
+const handoffAcknowledgementAction='exact_handoff_acknowledgement';
+const handoffClarificationReason=z.enum(['missing_next_action','unclear_observed_state','missing_work_evidence']);
+const handoffRevisionSource=z.object({receiptId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const handoffAcknowledgementCommand=z.object({commandId:z.string().uuid(),messageId:z.string().uuid(),expectedVersion:z.number().int().positive(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['acknowledged','clarification_required']).optional(),reason:handoffClarificationReason.optional(),confirmedRead:z.literal(true)}).strict();
+const handoffAcknowledgementReceipt=handoffAcknowledgementCommand.extend({action:z.literal(handoffAcknowledgementAction),sourceVersion:z.number().int().positive()}).strict();
+const validHandoffDecision=(x:{decision?:string;reason?:string})=>(x.decision==='clarification_required')===!!x.reason;
+type HandoffTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+const handoffOutcomeSource=z.object({acknowledgementId:z.string().uuid(),messageId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['completed','partially_done','blocked'])}).strict();
+type HandoffOutcome=z.infer<typeof handoffOutcomeSource>;
+function validHandoffOutcomeBody(text:string,outcome:HandoffOutcome['outcome']){
+ const prefix=`Internal handoff follow-through\n\nOutcome: ${outcome}\n\nObserved work: `;
+ return text.startsWith(prefix)&&text.slice(prefix.length).trim().length>=2&&text.length<=2000;
+}
+const handoffOutcomeChanged=()=>new PulseDeskServiceDeskError('Exact acknowledged handoff or outcome changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+async function readHandoffOutcome(tx:HandoffTx,ticket:typeof pulsedeskRequests.$inferSelect,acknowledgementId:string,sourceMessageId:string,sourceDigest:string,actorId:string){
+ const events=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,ticket.tenantId),eq(pulsedeskRequestEvents.requestId,ticket.id),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->'handoffOutcome'->>'acknowledgementId'=${acknowledgementId}`)).limit(2);
+ if(!events.length)return null;
+ const event=events[0],data=handoffOutcomeSource.safeParse(event.metadata?.handoffOutcome),messageId=z.string().uuid().safeParse(event.metadata?.messageId),version=z.number().int().positive().safeParse(event.metadata?.expectedVersion);
+ if(events.length!==1||!data.success||!messageId.success||!version.success||version.data>ticket.version||event.actorUserId!==actorId||data.data.messageId!==sourceMessageId||data.data.sourceDigest!==sourceDigest)throw handoffOutcomeChanged();
+ const [note]=await tx.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,ticket.tenantId),eq(pulsedeskTicketMessages.ticketId,ticket.id),eq(pulsedeskTicketMessages.id,messageId.data),eq(pulsedeskTicketMessages.visibility,'internal'),eq(pulsedeskTicketMessages.authorUserId,actorId),isNull(pulsedeskTicketMessages.deletedAt))).limit(1);
+ if(!note||!note.idempotencyKey?.startsWith('pulsedesk:handoff-outcome:')||!validHandoffOutcomeBody(note.body,data.data.outcome))throw handoffOutcomeChanged();
+ return {messageId:note.id,outcome:data.data.outcome,body:note.body,recordedAt:note.createdAt,expectedVersion:version.data};
+}
+async function validateHandoffOutcome(tx:HandoffTx,ticket:typeof pulsedeskRequests.$inferSelect,actor:string,input:HandoffOutcome){
+ if(ticket.assignedToUserId!==actor||['resolved','closed'].includes(ticket.status))throw handoffOutcomeChanged();
+ const t=ticket.tenantId,id=ticket.id;
+ const [latest]=await tx.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.visibility,'internal'),isNull(pulsedeskTicketMessages.deletedAt),sql`${pulsedeskTicketMessages.idempotencyKey} like 'pulsedesk:handoff:%'`)).orderBy(desc(pulsedeskTicketMessages.createdAt),desc(pulsedeskTicketMessages.id)).limit(1);
+ if(!latest||latest.id!==input.messageId||!latest.authorUserId||latest.authorUserId===actor)throw handoffOutcomeChanged();
+ const events=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'updated'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${handoffAcknowledgementAction} and ${pulsedeskRequestEvents.metadata}->>'messageId'=${latest.id}`)).limit(2);
+ const ack=handoffAcknowledgementReceipt.safeParse(events[0]?.metadata);
+ if(events.length!==1||events[0].id!==input.acknowledgementId||!ack.success||!validHandoffDecision(ack.data)||ack.data.decision==='clarification_required'||ack.data.sourceDigest!==input.sourceDigest||ack.data.expectedVersion>ticket.version||ack.data.expectedVersion<ack.data.sourceVersion)throw handoffOutcomeChanged();
+ const source=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,latest.authorUserId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'messageId'=${latest.id}`)).limit(2);
+ const version=z.number().int().positive().safeParse(source[0]?.metadata?.expectedVersion);
+ if(source.length!==1||!version.success||version.data!==ack.data.sourceVersion||createHash('sha256').update(JSON.stringify([t,id,latest.id,latest.authorUserId,latest.body,source[0].id,version.data])).digest('hex')!==input.sourceDigest||await readHandoffOutcome(tx,ticket,input.acknowledgementId,input.messageId,input.sourceDigest,actor))throw handoffOutcomeChanged();
+}
+async function validateHandoffRevision(tx:HandoffTx,ticket:typeof pulsedeskRequests.$inferSelect,actor:string,manager:boolean,text:string,response:z.infer<typeof handoffRevisionSource>|null){
+ const changed=()=>new PulseDeskServiceDeskError('Review and explicitly respond to the exact current handoff clarification','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+ if(!ticket.assignedToUserId){if(response)throw changed();return;}
+ const t=ticket.tenantId,id=ticket.id;
+ const [latest]=await tx.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.visibility,'internal'),isNull(pulsedeskTicketMessages.deletedAt),sql`${pulsedeskTicketMessages.idempotencyKey} like 'pulsedesk:handoff:%'`)).orderBy(desc(pulsedeskTicketMessages.createdAt),desc(pulsedeskTicketMessages.id)).limit(1);
+ if(!latest){if(response)throw changed();return;}
+ const decisions=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,ticket.assignedToUserId),eq(pulsedeskRequestEvents.eventType,'updated'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${handoffAcknowledgementAction} and ${pulsedeskRequestEvents.metadata}->>'messageId'=${latest.id}`)).limit(2);
+ if(decisions.length>1)throw changed();
+ const event=decisions[0];if(!event){if(response)throw changed();return;}
+ const decision=handoffAcknowledgementReceipt.safeParse(event.metadata);
+ if(!decision.success||!validHandoffDecision(decision.data))throw changed();
+ if(decision.data.decision!=='clarification_required'){if(response)throw changed();return;}
+ if(!response||response.receiptId!==event.id||response.sourceDigest!==decision.data.sourceDigest||actor===ticket.assignedToUserId||(!manager&&actor!==latest.authorUserId)||text===latest.body||['resolved','closed'].includes(ticket.status))throw changed();
+ const sources=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,latest.authorUserId!),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'messageId'=${latest.id}`)).limit(2);
+ const version=z.number().int().positive().safeParse(sources[0]?.metadata?.expectedVersion);
+ if(!latest.authorUserId||latest.authorUserId===event.actorUserId||sources.length!==1||!version.success||version.data!==decision.data.sourceVersion||decision.data.expectedVersion<version.data||decision.data.expectedVersion>ticket.version||createHash('sha256').update(JSON.stringify([t,id,latest.id,latest.authorUserId,latest.body,sources[0].id,version.data])).digest('hex')!==response.sourceDigest)throw changed();
+}
+async function exactHandoffAcknowledgement(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+ const input=write?handoffAcknowledgementCommand.safeParse(request.body):z.object({commandId:z.string().uuid().optional()}).strict().safeParse(request.query);
+ if(!z.string().uuid().safeParse(id).success||!input.success||write&&Object.keys(request.query as object).length)return reply.code(400).send({error:'Review the exact assigned handoff first.'});
+ const changed=()=>new PulseDeskServiceDeskError('Exact handoff or current assignment changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+ const out=await db.transaction(async tx=>{
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+  if(!ticket)return null;
+  const notes=and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.visibility,'internal'),isNull(pulsedeskTicketMessages.deletedAt),sql`${pulsedeskTicketMessages.idempotencyKey} like 'pulsedesk:handoff:%'`);
+  const acknowledgements=and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'updated'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${handoffAcknowledgementAction}`);
+  async function source(messageId?:string){
+   const [m]=await tx.select().from(pulsedeskTicketMessages).where(and(notes,...(messageId?[eq(pulsedeskTicketMessages.id,messageId)]:[]))).orderBy(desc(pulsedeskTicketMessages.createdAt),desc(pulsedeskTicketMessages.id)).limit(1);
+   if(!m)return null;
+   const prefix='Internal operational handoff\n\nWork actually performed:\n';
+   if(!m.authorUserId||!m.body.startsWith(prefix)||!m.body.includes('\n\nCurrent observed state:\n')||!m.body.includes('\n\nRemaining next action:\n'))throw changed();
+   const events=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,m.authorUserId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'messageId'=${m.id}`)).limit(2);
+   const v=z.number().int().positive().safeParse(events[0]?.metadata?.expectedVersion);
+   if(events.length!==1||!v.success||v.data>ticket!.version)throw changed();
+   const sourceDigest=createHash('sha256').update(JSON.stringify([t,id,m.id,m.authorUserId,m.body,events[0].id,v.data])).digest('hex');
+   return {messageId:m.id,authorUserId:m.authorUserId,body:m.body,sourceVersion:v.data,sourceDigest};
+  }
+  type Receipt=typeof pulsedeskRequestEvents.$inferSelect;
+  const render=(event:Receipt,s:NonNullable<Awaited<ReturnType<typeof source>>>)=>{
+   const r=handoffAcknowledgementReceipt.safeParse(event.metadata);if(!r.success||!validHandoffDecision(r.data)||!event.actorUserId||event.actorUserId===s.authorUserId||r.data.messageId!==s.messageId||r.data.sourceVersion!==s.sourceVersion||r.data.sourceDigest!==s.sourceDigest||r.data.expectedVersion<s.sourceVersion||r.data.expectedVersion>ticket!.version)throw changed();
+   return {id:event.id,...r.data,commandId:event.actorUserId===actor?r.data.commandId:null,acknowledgedBy:event.actorUserId,recordedAt:event.createdAt};
+  };
+  const output=(s:Awaited<ReturnType<typeof source>>,receipt:ReturnType<typeof render>|null,canAcknowledge=false,allowResponse=false)=>({tenantId:t,ticketId:id,currentVersion:ticket.version,currentStatus:ticket.status,handoff:s,receipt,canAcknowledge,canRespond:allowResponse&&!!s&&receipt?.decision==='clarification_required'&&ticket.assignedToUserId===receipt.acknowledgedBy&&actor!==receipt.acknowledgedBy&&!['resolved','closed'].includes(ticket.status)&&(actor===s.authorUserId||capabilities(request).canManage)});
+  if(input.data.commandId){
+   const matches=await tx.select().from(pulsedeskRequestEvents).where(and(acknowledgements,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${input.data.commandId}`)).limit(2);
+   if(matches.length){if(matches.length!==1)throw changed();if(matches[0].actorUserId!==actor)return null;
+    const meta=handoffAcknowledgementReceipt.safeParse(matches[0].metadata);if(!meta.success)throw changed();const s=await source(meta.data.messageId);if(!s)throw changed();const receipt=render(matches[0],s);
+    if(write){const p=handoffAcknowledgementCommand.parse(input.data);if(receipt.messageId!==p.messageId||receipt.expectedVersion!==p.expectedVersion||receipt.sourceDigest!==p.sourceDigest||(receipt.decision??'acknowledged')!==(p.decision??'acknowledged')||receipt.reason!==p.reason)throw changed();}
+    return output(s,receipt);
+   }
+   if(!write)return null;
+  }
+  const s=await source();if(!s)return write?null:output(null,null);
+  const eligible=!!ticket.assignedToUserId&&ticket.assignedToUserId===actor&&actor!==s.authorUserId&&!['resolved','closed'].includes(ticket.status);
+  const previous=ticket.assignedToUserId?await tx.select().from(pulsedeskRequestEvents).where(and(acknowledgements,eq(pulsedeskRequestEvents.actorUserId,ticket.assignedToUserId),sql`${pulsedeskRequestEvents.metadata}->>'messageId'=${s.messageId}`)).limit(2):[];
+  if(previous.length>1)throw changed();
+  const receipt=previous[0]?render(previous[0],s):null;
+  if(!write){
+   const outcome=receipt&&receipt.decision!=='clarification_required'?await readHandoffOutcome(tx,ticket,receipt.id,s.messageId,s.sourceDigest,receipt.acknowledgedBy):null;
+   return {...output(s,receipt,eligible&&!receipt,true),outcome,canRecordOutcome:eligible&&!!receipt&&receipt.decision!=='clarification_required'&&!outcome};
+  }
+  const cmd=handoffAcknowledgementCommand.parse(input.data);
+  if(!validHandoffDecision(cmd)||!eligible||receipt||ticket.version!==cmd.expectedVersion||cmd.messageId!==s.messageId||cmd.sourceDigest!==s.sourceDigest)throw changed();
+  const metadata=handoffAcknowledgementReceipt.parse({...cmd,action:handoffAcknowledgementAction,sourceVersion:s.sourceVersion});
+  const [recorded]=await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'updated',visibility:'internal',metadata}).returning();
+  return output(s,render(recorded,s));
+ });
+ return out?reply.send(out):notFound(reply,'handoff acknowledgement');
+}
+
 async function readOwnInternalHandoff(request:FastifyRequest,reply:FastifyReply){
  reply.header('Cache-Control','private, no-store');
  try{
@@ -632,7 +753,7 @@ async function readOwnInternalHandoff(request:FastifyRequest,reply:FastifyReply)
   const [message]=await db.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.authorUserId,actor),eq(pulsedeskTicketMessages.visibility,'internal'),eq(pulsedeskTicketMessages.idempotencyKey,key),isNull(pulsedeskTicketMessages.deletedAt))).limit(1);
   if(!message)return notFound(reply,'internal handoff');
   const [event]=await db.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${message.id}`)).limit(1);
-  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion,...(event.metadata.knowledgeSource?{knowledgeSource:event.metadata.knowledgeSource}:{})}:notFound(reply,'internal handoff');
+  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion,...(event.metadata.knowledgeSource?{knowledgeSource:event.metadata.knowledgeSource}:{}),...(event.metadata.respondTo?{respondTo:event.metadata.respondTo}:{}),...(event.metadata.handoffOutcome?{handoffOutcome:event.metadata.handoffOutcome}:{})}:notFound(reply,'internal handoff');
  }catch(e){if(handleError(reply,e))return;throw e;}
 }
 
@@ -1404,15 +1525,97 @@ async function createSupplyRequest(request: FastifyRequest, reply: FastifyReply)
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+const supplyCancelCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),confirmedUnordered:z.literal(true)}).strict();
+const supplyCancelReceipt=supplyCancelCommand.extend({savedVersion:z.number().int().positive(),priorStatus:z.enum(['requested','approved']),quantity:z.number().int().positive()}).strict();
+async function exactSupplyCancellation(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+ const input=write?supplyCancelCommand.safeParse(request.body):z.object({commandId:z.string().uuid()}).strict().safeParse(request.query);
+ if(!z.string().uuid().safeParse(id).success||!input.success||write&&Object.keys(request.query as object).length)return reply.code(400).send({error:'Confirm the exact current unordered supply request.'});
+ const out=await db.transaction(async tx=>{
+  const [row]=await tx.select().from(pulsedeskSupplyRequests).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),isNull(pulsedeskSupplyRequests.archivedAt))).limit(1).for('update');
+  if(!row)return null;
+  const existing=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_supply_request'),eq(activityFeed.entityId,id),eq(activityFeed.action,'exact_supply_cancellation'),sql`${activityFeed.metadata}->>'commandId'=${input.data.commandId}`)).limit(2);
+  const result=(event:typeof activityFeed.$inferSelect,current:typeof row)=>{
+   const r=supplyCancelReceipt.safeParse(event.metadata);
+   if(!r.success||event.userId!==actor||r.data.savedVersion!==r.data.expectedVersion+1||current.status!=='cancelled'||current.version!==r.data.savedVersion||current.quantity!==r.data.quantity)throw new PulseDeskServiceDeskError('Exact cancellation evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   if(write&&r.data.expectedVersion!==(input.data as z.infer<typeof supplyCancelCommand>).expectedVersion)throw new PulseDeskServiceDeskError('Exact cancellation command changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   return {tenantId:t,request:current,receipt:{id:event.id,...r.data,recordedAt:event.createdAt}};
+  };
+  if(existing.length===1)return result(existing[0],row);
+  if(existing.length>1)throw new PulseDeskServiceDeskError('Exact cancellation evidence ambiguous','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  if(!write)return null;
+  const cmd=supplyCancelCommand.parse(input.data);
+  if(row.version!==cmd.expectedVersion||(row.status!=='requested'&&row.status!=='approved'))throw new PulseDeskServiceDeskError('Only the exact unordered supply request can be cancelled','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  const [saved]=await tx.update(pulsedeskSupplyRequests).set({status:'cancelled',version:row.version+1,updatedByUserId:actor,updatedAt:new Date()}).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),eq(pulsedeskSupplyRequests.version,row.version),isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+  if(!saved)throw new PulseDeskServiceDeskError('Supply request changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+  const data=supplyCancelReceipt.parse({...cmd,priorStatus:row.status,savedVersion:saved.version,quantity:row.quantity});
+  const [event]=await tx.insert(activityFeed).values({tenantId:t,userId:actor,action:'exact_supply_cancellation',entityType:'pulsedesk_supply_request',entityId:id,metadata:data}).returning();
+  return result(event,saved);
+ });
+ return out?reply.send(out):notFound(reply,'supply cancellation');
+}
+const supplyDeliveryAction='exact_supply_delivery';
+const supplyDeliveryCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),priorReceived:z.number().int().min(0).max(100000),units:z.number().int().positive().max(100000),confirmedObserved:z.literal(true)}).strict();
+const supplyDeliveryReceipt=supplyDeliveryCommand.extend({savedVersion:z.number().int().positive(),totalRequested:z.number().int().positive().max(100000),totalReceived:z.number().int().positive().max(100000)}).strict();
+async function exactSupplyDelivery(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+ const input=write?supplyDeliveryCommand.safeParse(request.body):z.object({commandId:z.string().uuid().optional()}).strict().safeParse(request.query);
+ if(!z.string().uuid().safeParse(id).success||!input.success||write&&Object.keys(request.query as object).length)return reply.code(400).send({error:'Confirm the exact observed delivery quantity.'});
+ const conflict=()=>new PulseDeskServiceDeskError('Supply delivery history or quantity changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+ const out=await db.transaction(async tx=>{
+  const [row]=await tx.select().from(pulsedeskSupplyRequests).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),isNull(pulsedeskSupplyRequests.archivedAt))).limit(1).for('update');
+  if(!row)return null;
+  const where=and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_supply_request'),eq(activityFeed.entityId,id),eq(activityFeed.action,supplyDeliveryAction));
+  const events=await tx.select().from(activityFeed).where(where).limit(201);
+  if(events.length>200)throw conflict();
+  const history=events.map(event=>{const d=supplyDeliveryReceipt.safeParse(event.metadata);if(!d.success||!event.userId)throw conflict();return {event,d:d.data};}).sort((a,b)=>a.d.savedVersion-b.d.savedVersion);
+  let received=0,last:number|null=null;const seen=new Set<string>();
+  for(const {d} of history){
+   if(seen.has(d.commandId)||d.totalRequested!==row.quantity||d.savedVersion!==d.expectedVersion+1||last!==null&&d.expectedVersion!==last||
+    d.priorReceived!==received||d.totalReceived!==received+d.units||d.totalReceived>row.quantity)throw conflict();
+   received=d.totalReceived;last=d.savedVersion;seen.add(d.commandId);
+  }
+  if(history.length&&(row.version!==last||row.status!==(received===row.quantity?'received':'ordered')))throw conflict();
+  const summary=(current:typeof row,total:number,receipt:object|null)=>{
+   const countVerified=current.status!=='received'||history.length>0||receipt!==null;
+   return {tenantId:t,request:current,received:countVerified?total:null,remaining:countVerified?current.quantity-total:null,countVerified,receipt};
+  };
+  const render=(event:typeof activityFeed.$inferSelect,d:z.infer<typeof supplyDeliveryReceipt>)=>({id:event.id,...d,recordedAt:event.createdAt});
+  const existing=history.find(h=>h.d.commandId===input.data.commandId);
+  if(existing){
+   if(existing.event.userId!==actor)return null;
+   if(write){const p=supplyDeliveryCommand.parse(input.data);if(existing.d.expectedVersion!==p.expectedVersion||existing.d.units!==p.units||existing.d.priorReceived!==p.priorReceived)throw conflict();}
+   return summary(row,received,render(existing.event,existing.d));
+  }
+  if(!write)return input.data.commandId?null:summary(row,received,null);
+  const p=supplyDeliveryCommand.parse(input.data);
+  if(history.length>=200||row.status!=='ordered'||row.version!==p.expectedVersion||received!==p.priorReceived||received+p.units>row.quantity)throw conflict();
+  const total=received+p.units,status=total===row.quantity?'received':'ordered';
+  const [saved]=await tx.update(pulsedeskSupplyRequests).set({status,version:row.version+1,updatedByUserId:actor,updatedAt:new Date()}).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),eq(pulsedeskSupplyRequests.version,row.version),isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+  if(!saved)throw conflict();
+  const data=supplyDeliveryReceipt.parse({...p,savedVersion:saved.version,totalRequested:row.quantity,totalReceived:total});
+  const [event]=await tx.insert(activityFeed).values({tenantId:t,userId:actor,action:supplyDeliveryAction,entityType:'pulsedesk_supply_request',entityId:id,metadata:data}).returning();
+  return summary(saved,total,render(event,data));
+ });
+ return out?reply.send(out):notFound(reply,'supply delivery');
+}
+
 async function updateSupplyRequest(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body); const { id } = request.params as { id: string };
+    if(body.status==='cancelled')throw new PulseDeskServiceDeskError('Use exact supply cancellation','PULSEDESK_VERSION_CONFLICT','status',409);
+    const status=body.status===undefined?null:pulseDeskEnum(body.status,'status',['requested','approved','ordered','received'] as const);
+    const previous=status==='approved'?'requested':status==='ordered'?'approved':status==='received'?'ordered':null;
+    const allowed:Array<'requested'|'approved'|'ordered'|'received'>=status?(previous?[status,previous]:[status]):['requested','approved','ordered'];
+
     const [row] = await db.update(pulsedeskSupplyRequests).set({
-      ...(body.status !== undefined ? { status: pulseDeskEnum(body.status, 'status', ['requested', 'approved', 'ordered', 'received', 'cancelled'] as const) } : {}),
+      ...(status ? { status } : {}),
       ...(body.quantity !== undefined ? { quantity: pulseDeskInteger(body.quantity, 'quantity', 1, 100000) } : {}),
       ...(body.urgency !== undefined ? { urgency: pulseDeskEnum(body.urgency, 'urgency', PULSEDESK_TICKET_PRIORITIES) } : {}),
       updatedByUserId: user(request), updatedAt: new Date(), version: sql`${pulsedeskSupplyRequests.version} + 1`,
-    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), sql`${pulsedeskSupplyRequests.status} not in ('received','cancelled')`, inArray(pulsedeskSupplyRequests.status,allowed), sql`not exists (select 1 from activity_feed e where e.tenant_id=${tenant(request)} and e.entity_type='pulsedesk_supply_request' and e.entity_id=${id} and e.action=${supplyDeliveryAction})`, ...(body.quantity!==undefined?[eq(pulsedeskSupplyRequests.status,'requested')]:[]), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
     if (!row) throw new PulseDeskServiceDeskError('Supply request changed or was not found', 'PULSEDESK_VERSION_CONFLICT', 'expectedVersion', 409);
     await audit(db, { tenantId: tenant(request), userId: user(request), action: 'updated', entityType: 'supply_request', entityId: id, metadata: { status: row.status, version: row.version } });
     return row;
@@ -1888,6 +2091,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets/:id/replies', { preHandler: writeGuards }, (request, reply) => addMessage(request, reply, 'requester'));
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
   app.get('/v1/modules/pulsedesk/tickets/:id/internal-notes/by-key',{preHandler:internalGuards},readOwnInternalHandoff);
+  app.get('/v1/modules/pulsedesk/tickets/:id/handoff-acknowledgement',{preHandler:internalGuards},async(req,reply)=>{try{return await exactHandoffAcknowledgement(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/:id/handoff-acknowledgement',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactHandoffAcknowledgement(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/notes', { preHandler: writeGuards }, addMessage);
   app.get('/v1/modules/pulsedesk/tickets/:id/time-entries/by-key',{preHandler:internalGuards},readOwnTimeEntry);
   app.post('/v1/modules/pulsedesk/tickets/:id/time-entries', { preHandler: internalGuards }, addTimeEntry);
@@ -1932,6 +2137,10 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/supply-requests', { preHandler: readGuards }, listSupplyRequests);
   app.post('/v1/modules/pulsedesk/supply-requests', { preHandler: writeGuards }, createSupplyRequest);
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
+  app.get('/v1/modules/pulsedesk/supply-requests/:id/delivery',{preHandler:internalGuards},async(req,reply)=>{try{return await exactSupplyDelivery(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/supply-requests/:id/delivery',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactSupplyDelivery(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.get('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
   app.post('/v1/modules/pulsedesk/facility-requests', { preHandler: writeGuards }, createFacilityRequest);
   app.get('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply));

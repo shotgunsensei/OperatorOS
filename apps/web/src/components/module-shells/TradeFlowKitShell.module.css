@@ -802,3 +802,39 @@
   border: 1px solid var(--tfk-border);
   font-weight: 600;
 }
+
+/* Workdesk-first hierarchy: native workflow surfaces retain their own
+ * controls; art and help remain supplemental rather than obstructing work. */
+.messengerSlot { display:flex; align-items:center; flex:0 0 auto; padding:5px 3px; }
+.messengerSlot :global([data-testid="tenant-messenger-toggle"]) { min-height:44px; white-space:nowrap; padding-inline:12px; }
+.workdeskRoutes { display:grid; gap:14px; border:1px solid var(--tfk-border); border-radius:12px; padding:16px; background:var(--tfk-panel); }
+.workdeskRouteHead { display:flex; gap:12px; align-items:center; min-width:0; }
+.workdeskThumbnail { flex:0 0 54px; width:54px; height:54px; object-fit:cover; border-radius:9px; border:1px solid var(--tfk-border); }
+.workdeskRouteHead div { display:grid; gap:4px; min-width:0; }
+.workdeskRouteHead strong { font-size:17px; color:var(--tfk-navy); }
+.workdeskRouteHead small,.workdeskRouteList small { color:var(--tfk-muted-foreground); font-size:12px; line-height:1.35; }
+.workdeskRouteList { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+.workdeskRouteList a { display:flex; align-items:center; gap:9px; min-width:0; min-height:64px; padding:10px; border:1px solid var(--tfk-border); border-radius:8px; background:var(--tfk-panel-soft); color:var(--tfk-navy); text-decoration:none; }
+.workdeskRouteList a svg { flex:none; color:var(--tfk-primary); }
+.workdeskRouteList a span { display:grid; gap:4px; min-width:0; }
+.workdeskRouteList a strong { font-size:14px; }
+.workdeskRouteList a:hover,.workdeskRouteList a:focus-visible { border-color:var(--tfk-primary); background:var(--tfk-primary-soft); }
+.shell[data-tradeflowkit-screen="dashboard"] .quickLink { min-height:88px; padding:12px; gap:5px; box-shadow:none; }
+.shell[data-tradeflowkit-screen="dashboard"] .quickIcon { width:29px;height:29px; }
+.shell :global([aria-label="Office revenue workdesk"]) :is(button,select,input,textarea) { min-width:0; max-width:100%; }
+.shell :global([aria-label="Office revenue workdesk"]) :global(button) { min-height:44px; }
+.shell :global([aria-label="Office revenue workdesk"]) :global(a) { overflow-wrap:anywhere; }
+@media(max-width:1024px) { .workdeskRouteList {grid-template-columns:repeat(2,minmax(0,1fr));} }
+@media(max-width:760px) {
+  .topActions { flex-wrap:nowrap; gap:6px; padding:3px 2px 7px; }
+  .topActions > * { flex:0 0 auto; }
+  .messengerSlot { order:-1; }
+  .mobileNav { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .mobileNav a { min-width:44px; }
+  .workdeskRoutes { padding:12px; }
+  .workdeskRouteList { gap:6px; }
+  .workdeskRouteList a { min-height:66px; padding:8px; }
+  .workdeskRouteList a strong { font-size:13px; }
+  .workdeskRouteList small { font-size:11px; }
+}
+@media(max-width:340px) { .workdeskRouteList {grid-template-columns:1fr;} }

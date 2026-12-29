@@ -6,7 +6,8 @@ import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const money=(v:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(v/100);
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} as const;
-export default function FoodTruckOfflineRecovery({tenant,drawer,actor,station}:{tenant:string;drawer:string;actor:string;station:string}){
+export type OfflineRecoveredSale=Extract<OfflineRecoveryEvidence,{state:'reconciled'}>['sales'][number];
+export default function FoodTruckOfflineRecovery({tenant,drawer,actor,station,onReceipt}:{tenant:string;drawer:string;actor:string;station:string;onReceipt?:(sale:OfflineRecoveredSale)=>void}){
   const [evidence,setEvidence]=useState<OfflineRecoveryEvidence|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[checked,setChecked]=useState(false);
   const locked=useRef(false);
   async function read(download=false,file?:File){
@@ -35,6 +36,17 @@ export default function FoodTruckOfflineRecovery({tenant,drawer,actor,station}:{
     }catch(e){setEvidence(null);setError(e instanceof Error?e.message:'Could not verify the original offline batch. Do not collect again.');}
     finally{locked.current=false;setBusy(false);}
   }
+  async function openReceipt(sale:OfflineRecoveredSale){
+    if(locked.current||!onReceipt||getActiveTenantId()!==tenant||evidence?.state!=='reconciled')return;
+    locked.current=true;setBusy(true);setError('');
+    try{
+      const current=await readWorkspaceOfflineRecovery(tenant,drawer,actor,station);
+      if(getActiveTenantId()!==tenant||current.state!=='reconciled'||JSON.stringify(current)!==JSON.stringify(evidence)||
+        !current.sales.some(r=>JSON.stringify(r)===JSON.stringify(sale)))throw Error('Original reconciled sale changed. Review the current batch before opening a receipt.');
+      onReceipt(sale);
+    }catch(e){setEvidence(null);setError(e instanceof Error?e.message:'Original sale not verified. Do not collect again.');}
+    finally{locked.current=false;setBusy(false);}
+  }
   return <section aria-label="Original offline test receipt recovery" style={{...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
     <p style={{margin:0}}>Read-only recovery on a signed browser, including if the original browser data was lost. It does not restore signing keys, replay cash, or release an unresolved hold.</p>
     <button type="button" style={button} disabled={busy} onClick={()=>void read()}>Review original offline batch</button>
@@ -48,7 +60,7 @@ export default function FoodTruckOfflineRecovery({tenant,drawer,actor,station}:{
           <p role="status">Original test batch reconciled. No cash was posted by this check.</p>
           <small>Reconciled {evidence.reconciledAt.replace('T',' ').replace('Z',' UTC')}</small>
           <p>{evidence.sales.length} original receipt(s) | Recorded test cash {money(evidence.sales.reduce((sum,r)=>sum+r.appliedCents,0))}</p>
-          {evidence.sales.map(r=><div key={r.receiptId}><strong>Receipt {r.receiptId}</strong><p style={{margin:0}}>Order {r.orderId} | Applied {money(r.appliedCents)} | Change {money(r.changeCents)}</p></div>)}
+          {evidence.sales.map(r=><div key={r.receiptId}><strong>Receipt {r.receiptId}</strong><p style={{margin:0}}>Order {r.orderId} | Applied {money(r.appliedCents)} | Change {money(r.changeCents)}</p>{onReceipt&&<button type="button" style={button} disabled={busy} onClick={()=>void openReceipt(r)}>Open original offline receipt {r.receiptId.slice(-6)}</button>}</div>)}
           <button type="button" style={button} disabled={busy} onClick={()=>void read(true)}>Download verified offline receipt index</button>
         </article>}
     </>}

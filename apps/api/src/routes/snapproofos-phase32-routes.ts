@@ -10,6 +10,7 @@ import {
 } from '../lib/shared-attachments.js';
 import { appendActivityEvent, listActivityEvents } from '../lib/shared-usage-activity.js';
 import { buildSnapProofExport, validateSnapProofArtifact } from '../lib/snapproofos-exports.js';
+import { createDeterministicZip } from '../lib/techdeck-compliance-export.js';
 import { findSnapProofStarterTemplate, snapProofStarterTemplates } from '../lib/snapproof-starter-templates.js';
 import { stripJpegExif } from '../lib/snapproofos-media.js';
 import { snapProofCaptureIdentityStatus } from '../lib/snapproof-capture-identity.js';
@@ -283,7 +284,10 @@ async function buildReportSnapshot(tenantId: string, jobId: string) {
   const laborRows = list(labor.rows);
   const partsPriceCents = partRows.reduce((sum, row) => sum + Number(row.totalPriceCents || 0), 0);
   const laborCents = laborRows.reduce((sum, row) => sum + Number(row.totalCents || 0), 0);
-  return {
+  // Hash the exact JSON representation that will be stored in PostgreSQL.
+  // The prior in-memory object included undefined redacted fields and Dates.
+  return JSON.parse(JSON.stringify({
+    fingerprintEncoding:'canonical-json-v1',
     schema: 'operatoros.snapproof.report.v2',
     generatedAt: new Date().toISOString(),
     job: {
@@ -302,7 +306,7 @@ async function buildReportSnapshot(tenantId: string, jobId: string) {
     evidence: list(evidence.rows),
     totals: { partsPriceCents, laborCents, totalCents: partsPriceCents + laborCents },
     branding: branding.rows[0] ? camel(branding.rows[0]) : {},
-  };
+  }));
 }
 
 function publicReportContent(value: unknown) {
@@ -1588,10 +1592,13 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           tenant(request),
           String((current.rows[0] as Row).case_id),
         );
-      const hash = sha256Json(content);
+      // A metadata-only edit preserves the existing content witness. Regeneration
+      // creates a new canonical JSON snapshot and a new fingerprint.
+      const hash = input.regenerate === true ? sha256Json(content) : String((current.rows[0] as Row).content_hash);
       const result = await db.execute(
-        sql`UPDATE snapproof_reports SET title=COALESCE(${text(input.title, 'title', 200)},title),report_type=COALESCE(${text(input.reportType, 'reportType', 40)},report_type),tone=COALESCE(${text(input.tone, 'tone', 32)},tone),content=${JSON.stringify(content)}::jsonb,content_hash=${hash},status='draft',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${reportId} AND status IN ('draft','rejected') RETURNING *`,
+        sql`UPDATE snapproof_reports SET title=COALESCE(${text(input.title, 'title', 200)},title),report_type=COALESCE(${text(input.reportType, 'reportType', 40)},report_type),tone=COALESCE(${text(input.tone, 'tone', 32)},tone),content=${JSON.stringify(content)}::jsonb,content_hash=${hash},status='draft',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${reportId} AND version=${(current.rows[0] as Row).version} AND status IN ('draft','rejected') RETURNING *`,
       );
+      if(!result.rows[0])return reply.code(409).send({error:'The saved draft changed; reload before editing.',code:'SNAPPROOF_REPORT_IMMUTABLE'});
       return { report: camel(result.rows[0]) };
     } catch (error) {
       return fail(reply, error);
@@ -1611,6 +1618,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           error: 'Approved report not found',
           code: 'SNAPPROOF_APPROVED_REPORT_NOT_FOUND',
         });
+      if(report.content?.fingerprintEncoding==='canonical-json-v1'&&sha256Json(report.content)!==report.content_hash)throw new InputError('Approved report snapshot integrity failed.','SNAPPROOF_REPORT_INTEGRITY_FAILED',409);
       const artifact = buildSnapProofExport(report, format);
       if (!validateSnapProofArtifact(format, artifact.content))
         throw new InputError(
@@ -1655,6 +1663,39 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       if(!report)return reply.code(404).send({error:'Exact approved report not found.',code:'SNAPPROOF_APPROVED_REPORT_NOT_FOUND'});
       const records=await db.execute(sql`SELECT id,case_id,report_id,format,export_hash,content_type,filename,byte_length,created_at FROM snapproof_exports WHERE tenant_id=${tenant(request)} AND case_id=${report.case_id} AND report_id=${reportId} AND format IN ('pdf','docx') AND content IS NOT NULL AND provenance->>'reportContentHash'=${report.content_hash} ORDER BY created_at DESC,id DESC LIMIT 101`);
       return {reportId,jobId:report.case_id,reportVersion:report.version,exports:list(records.rows.slice(0,100)),truncated:records.rows.length>100};
+    }catch(error){return fail(reply,error);}
+  });
+  // Package exact stored artifacts without creating new exports, recipients or shares.
+  app.get(`${base}/reports/:id/delivery-package`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    try{
+      const reportId=identifier(request),q=request.query as Row;
+      const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+      const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+      const withDocx=q.docxId!==undefined||q.docxHash!==undefined;
+      if(Object.keys(q).length!==(withDocx?6:4)||!uuid(reportId)||typeof q.expectedVersion!=='string'||!/^[1-9]\d{0,9}$/.test(q.expectedVersion)||Number(q.expectedVersion)>2147483647||!hash(q.expectedContentHash)||!uuid(q.pdfId)||!hash(q.pdfHash)||(withDocx&&(!uuid(q.docxId)||!hash(q.docxHash)||q.docxId===q.pdfId)))
+        throw new InputError('Select exact approved report and stored artifact editions.');
+      const version=Number(q.expectedVersion),selection=[{id:q.pdfId,hash:q.pdfHash,format:'pdf' as const,name:'approved-report.pdf'},...(withDocx?[{id:q.docxId,hash:q.docxHash,format:'docx' as const,name:'approved-report-editable.docx'}]:[])];
+      const packageData=await db.transaction(async tx=>{
+        const reportResult=await tx.execute(sql`SELECT r.id,r.case_id,r.version,r.content_hash,r.title,r.content FROM snapproof_reports r JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id AND c.deleted_at IS NULL WHERE r.tenant_id=${tenant(request)} AND r.id=${reportId} AND r.version=${version} AND r.status='approved' AND r.content_hash=${q.expectedContentHash} LIMIT 1`);
+        const report=reportResult.rows[0] as Row|undefined;
+        if(!report)throw new InputError('Exact approved report not found.','SNAPPROOF_APPROVED_REPORT_NOT_FOUND',404);
+        if(report.content?.fingerprintEncoding==='canonical-json-v1'&&sha256Json(report.content)!==report.content_hash)throw new InputError('Approved report snapshot integrity failed.','SNAPPROOF_REPORT_INTEGRITY_FAILED',409);
+        const entries:{name:string;content:Buffer}[]=[],files:{name:string;format:string;exportId:string;sha256:string;bytes:number}[]=[];
+        for(const selected of selection){
+          const result=await tx.execute(sql`SELECT id,format,export_hash,content_type,byte_length,content FROM snapproof_exports WHERE tenant_id=${tenant(request)} AND case_id=${report.case_id} AND report_id=${reportId} AND id=${selected.id} AND format=${selected.format} AND export_hash=${selected.hash} AND provenance->>'reportContentHash'=${report.content_hash} AND content IS NOT NULL AND byte_length BETWEEN 1 AND 8388608 AND octet_length(content)=byte_length LIMIT 1`);
+          const row=result.rows[0] as Row|undefined,expectedType=selected.format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+          if(!row||row.content_type!==expectedType)throw new InputError('Exact selected export not found or exceeds the private package limit.','SNAPPROOF_PACKAGE_EXPORT_UNAVAILABLE',404);
+          const content=Buffer.isBuffer(row.content)?row.content:Buffer.from(row.content);
+          if(content.length!==Number(row.byte_length)||createHash('sha256').update(content).digest('hex')!==selected.hash||!validateSnapProofArtifact(selected.format,content))throw new InputError('Stored export integrity failed; no package was created.','SNAPPROOF_EXPORT_INTEGRITY_FAILED',409);
+          entries.push({name:selected.name,content});files.push({name:selected.name,format:selected.format,exportId:selected.id,sha256:selected.hash,bytes:content.length});
+        }
+        const manifest={schema:'operatoros.snapproof.private-delivery-package.v1',reportId,reportVersion:version,reportContentHash:report.content_hash,reportTitle:report.title,status:'approved',files};
+        entries.push({name:'manifest.json',content:Buffer.from(JSON.stringify(manifest,null,2)+'\n','utf8')},
+          {name:'READ-ME.txt',content:Buffer.from('PRIVATE APPROVED REPORT PACKAGE - NOT SENT\n\nThe PDF is the saved approved report. An editable DOCX, if present, is a separate stored export of the same approved revision. Editing it does not preserve the approval. Verify recipient, attachments and authorization before any external use. No original evidence bytes, share link or recipient are included. The manifest records exact stored artifact checksums.\n','utf8')});
+        return createDeterministicZip(entries);
+      });
+      return reply.type('application/zip').header('Content-Disposition',`attachment; filename="snapproof-${reportId}-r${version}-private-package.zip"`).header('X-SnapProof-Report-Id',reportId).header('X-SnapProof-Report-Version',String(version)).header('X-SnapProof-Report-SHA256',q.expectedContentHash).header('X-SnapProof-Pdf-SHA256',q.pdfHash).header('X-SnapProof-Pdf-Id',q.pdfId).header('X-SnapProof-Docx-SHA256',withDocx?q.docxHash:'none').header('X-SnapProof-Docx-Id',withDocx?q.docxId:'none').header('X-SnapProof-Package-SHA256',createHash('sha256').update(packageData).digest('hex')).send(packageData);
     }catch(error){return fail(reply,error);}
   });
   app.get(`${base}/exports`, { preHandler: readGuards }, async (request) => {

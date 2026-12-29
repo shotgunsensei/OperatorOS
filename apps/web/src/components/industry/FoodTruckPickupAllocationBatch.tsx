@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodPickupAllocationBatchEntry,type FoodPickupAllocationDesk} from '@/lib/auth';
+import {currentPickupOccupancy} from './food-pickup-window-availability';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 type Marker={id:string;entries:FoodPickupAllocationBatchEntry[]};
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal' as const},field={width:'100%',minHeight:44,boxSizing:'border-box' as const,background:semantic.bg,color:semantic.text};
@@ -17,6 +18,7 @@ export default function FoodTruckPickupAllocationBatch({tenant,stop,station,desk
   const blocked=busy||!!pending||storageBlocked||Object.values(selection).some(Boolean);
   useEffect(()=>{onBlocked(blocked);return()=>onBlocked(false);},[blocked,onBlocked]);
   const selectedCount=Object.values(selection).filter(Boolean).length;
+  const occupancy=desk?currentPickupOccupancy(desk):null;
   function prepare():Marker|null{
     if(!desk||!reviewed||selectedCount<2||selectedCount>12)return null;
     const entries:FoodPickupAllocationBatchEntry[]=[];
@@ -25,7 +27,7 @@ export default function FoodTruckPickupAllocationBatch({tenant,stop,station,desk
       if(!t||t.stockClaimPending||t.assignedElsewhere)return null;
       const base={revision:t.revision,orderVersion:t.version};
       if(v==='release'){if(!t.allocation)return null;entries.push({drawerId:t.drawerId,orderId:t.orderId,operationId:crypto.randomUUID(),input:{...base,action:'release'}});}
-      else{const slot=v.slice('allocate:'.length);if(!v.startsWith('allocate:')||!desk.canAllocate||!t.availableForMenu||!desk.choices.some(c=>c.start===slot))return null;
+      else{const slot=v.slice('allocate:'.length);if(!v.startsWith('allocate:')||!desk.canAllocate||!t.availableForMenu||!desk.choices.some(c=>c.start===slot)||occupancy?.find(c=>c.start===slot)?.future===false)return null;
         entries.push({drawerId:t.drawerId,orderId:t.orderId,operationId:crypto.randomUUID(),input:{...base,action:'allocate',planRevision:desk.planRevision,slotStart:slot}});}
     }
     return {id:crypto.randomUUID(),entries};
@@ -58,7 +60,7 @@ export default function FoodTruckPickupAllocationBatch({tenant,stop,station,desk
         <select aria-label={'Batch action for ticket '+t.orderId.slice(-6).toUpperCase()} style={field} value={selection[key(t)]??''} disabled={busy||disabled||storageBlocked||(!selection[key(t)]&&selectedCount>=12)}
           onChange={e=>{const value=e.target.value;setSelection(prev=>({...prev,[key(t)]:value}));setReviewed(false);}}>
           <option value="">No change</option>{t.allocation&&<option value="release">Release current slot</option>}
-          {desk.canAllocate&&t.availableForMenu&&desk.choices.filter(c=>c.start!==t.allocation?.localStart).map(c=><option key={c.start} value={'allocate:'+c.start}>{t.allocation?'Move to':'Assign'} {c.start}-{c.end}</option>)}
+          {desk.canAllocate&&t.availableForMenu&&desk.choices.filter(c=>c.start!==t.allocation?.localStart).map(c=>{const row=occupancy?.find(r=>r.start===c.start);return <option key={c.start} value={'allocate:'+c.start} disabled={row?.future===false}>{t.allocation?'Move to':'Assign'} {c.start}-{c.end}{row?' · '+(row.future?row.remaining+' open before batch':'Elapsed'):''}</option>;})}
         </select></label>)}
       {selectedCount>0&&<><p>{selectedCount} selected changes</p><label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)} disabled={busy||disabled||storageBlocked}/> I reviewed every selected ticket and slot change.</label>
         <button type="button" style={button} disabled={busy||disabled||storageBlocked||!reviewed||selectedCount<2} onClick={()=>void record()}>Record reviewed pickup slot batch</button>

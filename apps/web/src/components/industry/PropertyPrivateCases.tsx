@@ -1,5 +1,6 @@
 'use client';
 import PropertyCaseClarification from './PropertyCaseClarification';
+import PropertyCaseDuplicateReview, {PropertyCaseClosedDuplicate} from './PropertyCaseDuplicateReview';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
@@ -70,6 +71,7 @@ class CaseError extends Error {
 const root='/api/modules/hoa-property-management/private-cases';
 const statuses={received:'Received',under_review:'Under review',closed:'Closed'};
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const dailyHero={...card,padding:'clamp(14px,3vw,24px)',background:'linear-gradient(100deg,#0b292cf7,#113a40de),url(/app-brand/hoa-property-management-hero.webp) center/cover #15373b',border:'1px solid #4d948a',color:'#f0fdfa',overflowWrap:'anywhere'} as const;
 const split={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,20rem),1fr))',gap:space.md} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const label={display:'grid',gap:4} as const;
@@ -671,6 +673,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         <p style={wrap}>{selected.description}</p>
         {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
+        {followups&&selected.status==='closed'&&selected.update==='Duplicate report reviewed and closed. The related concern remains under review.'&&<PropertyCaseClosedDuplicate key={selected.id+':closed:'+selected.version} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} disabled={busy} onOpen={openReview}/>}
+        {selected.status==='under_review'&&thread?.caseId===selected.id&&thread.closureRequests?.some(row=>row.reason==='duplicate')&&<PropertyCaseDuplicateReview key={selected.id+':duplicate'} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} closureDigest={reviewedThread(selected,thread)?thread.closureBasis?.digest??null:null} disabled={busy} onChanged={()=>openReview(selected.id)}/>}
         {selected.status==='under_review'&&thread?.caseId===selected.id&&reviewedThread(selected,thread)&&!!thread.closureRequests?.length&&<form style={card} aria-label="Decide resident closure request" key={selected.id+':closure:'+selected.version} onSubmit={event=>decideClosure(event,selected)}>
           <h3 style={{margin:0}}>Decide resident closure request</h3>
           <p style={{margin:0}}>Review the full current thread and the original report. Decide whether work is complete or needs further attention; private board notes remain unchanged. This is not an external notice or legal release.</p>
@@ -815,7 +819,11 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
     {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" className="hoa-workspaces">
       <style>{`
-        .hoa-workspaces {display:flex;gap:8px;flex-wrap:wrap;align-items:start}
+        .hoa-workspaces {display:flex;gap:8px;flex-wrap:wrap;align-items:start;min-width:0;padding:12px;border:1px solid #4b7b75;border-radius:10px;background:rgba(10,39,42,.42)}
+        .hoa-workspaces button {min-height:44px;max-width:100%;white-space:normal;text-align:left}
+        .hoa-workspaces button[aria-pressed='true'] {box-shadow:inset 0 -3px #5eead4;outline:1px solid #5eead4}
+        .hoa-workspaces .hoa-workspace-label {flex-basis:100%;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.11em;color:#99f6e4}
+        .hoa-workspaces .hoa-secondary-label {flex-basis:100%;font-size:.8rem;color:#99f6e4;margin-top:6px}
         .hoa-workspaces .hoa-more-button,.hoa-workspaces .hoa-secondary-current {display:none}
         .hoa-workspaces .hoa-secondary-actions {display:contents}
         @media(max-width:600px) {
@@ -825,6 +833,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
           .hoa-workspaces .hoa-secondary-actions[data-expanded='true'] {display:flex;flex-basis:100%;gap:8px;flex-wrap:wrap}
         }
       `}</style>
+      <div className="hoa-workspace-label">Property workday</div>
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='daily'} onClick={()=>setView('daily')}>Daily property work</button>}
       <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');}}>Property operations</button>
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
@@ -832,6 +841,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
         aria-expanded={moreOpen} aria-controls={secondaryId} onClick={()=>setMoreOpen(open=>!open)}>More property tools</button>
       {!moreOpen&&secondaryLabel&&<span className="hoa-secondary-current">Current: {secondaryLabel}</span>}
       <div id={secondaryId} className="hoa-secondary-actions" data-expanded={moreOpen}>
+        <div className="hoa-secondary-label">Private review, governance and supporting property tools</div>
         {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
         {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
         {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='assessment'} onClick={()=>setView('assessment')}>Assessment review</button>}
@@ -920,14 +930,17 @@ function PropertyDailyWork({tenantId,canWrite,access,onOpen}:{tenantId:string;ca
  if(access.canDispatchVendorWork)items.push({title:'Vendor proof review',description:'Inspect submitted proof from current, non-revoked assignments.',result:vendor,view:'dispatch',action:'Open vendor proof desk'});
  const visible=!hidden&&getActiveTenantId()===tenantId;
  return <section aria-label="Daily property work desk" style={{...card,gap:space.md}}>
-  <header><small>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0'}}>What needs attention?</h1><p>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
-  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
-  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:<div style={split}>{items.map(item=><article key={item.title} style={{...card,borderInlineStart:'3px solid #0f766e'}}>
-   <h2 style={{fontSize:'1rem',margin:0}}>{item.title}</h2>
-   <strong style={{fontSize:'1.5rem'}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
+  <header style={dailyHero}><div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}><img src="/app-brand/hoa-property-management-mark.svg" alt="" width={44} height={44}/><div style={{minWidth:0}}><small style={{color:'#a7f3d0',letterSpacing:'.12em',fontWeight:800}}>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0',fontSize:'clamp(23px,4vw,34px)'}}>What needs attention?</h1></div></div><p style={{margin:0,color:'#d1fae5'}}>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
+  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start',minHeight:44}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
+  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:([
+   {title:'Maintenance and acceptance',detail:'Assign and schedule the open repair work, then review completed jobs.',views:['assign','schedule','accept']},
+   {title:'Private reports and vendor proof',detail:'Route and review only the queues available to your current property role.',views:['routing','review','dispatch']},
+  ]).map(group=><section key={group.title} aria-label={group.title} style={{display:'grid',gap:8,minWidth:0}}><div><h2 style={{margin:'4px 0'}}>{group.title}</h2><p style={{color:semantic.textMuted,margin:0}}>{group.detail}</p></div><div style={split}>{items.filter(item=>group.views.includes(item.view)).map(item=><article key={item.title} style={{...card,alignContent:'start',borderInlineStart:'4px solid '+(item.result.state==='ready'&&(item.result.count??0)>0?'#2dd4bf':'#64748b')}}>
+   <h3 style={{fontSize:'1rem',margin:0}}>{item.title}</h3>
+   <strong style={{fontSize:'1.4rem',lineHeight:1.3}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
    <p style={{margin:0,color:semantic.textMuted}}>{item.description}</p>
-   <button type="button" style={buttonStyles.secondary} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
-  </article>)}</div>}
+   <button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
+  </article>)}</div></section>)}
   {visible&&canWrite&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen('preventive');}}>Open preventive scheduling</button>}
  </section>;
 }

@@ -13,8 +13,8 @@ const normalized=(sku:string)=>sku.trim().toUpperCase();
 export function parseFloorPrintBatch(raw:unknown):Choice[]|null{
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||![2,3].includes(Object.keys(raw).length))return null;
   const {selection,reviewed,format}=raw as Record<string,unknown>;
-  if(Object.keys(raw).length===3&&(!Object.hasOwn(raw,'format')||format!=='standard'))return null;
-  if(reviewed!==true||!Array.isArray(selection)||selection.length<2||selection.length>8)return null;
+  if(Object.keys(raw).length===3&&(!Object.hasOwn(raw,'format')||(format!=='standard'&&format!=='letter')))return null;
+  if(reviewed!==true||!Array.isArray(selection)||selection.length<2||selection.length>(format==='letter'?12:8))return null;
   const chosen:Choice[]=[],keys=new Set<string>(),ids=new Set<string>();
   for(const line of selection){
     if(!line||typeof line!=='object'||Array.isArray(line))return null;
@@ -28,7 +28,7 @@ export function parseFloorPrintBatch(raw:unknown):Choice[]|null{
     ids.add(item.id);keys.add(normalized(item.sku));chosen.push(cents(askingCents)?{...item,askingCents}:item);
   }
   // Old UI can still send its legacy all-tag selection during rollout; never accept a partial price review.
-  return chosen.every(line=>line.askingCents===undefined)||chosen.every(line=>line.askingCents!==undefined)?chosen:null;
+  return chosen.every(line=>line.askingCents!==undefined)||(format!=='letter'&&chosen.every(line=>line.askingCents===undefined))?chosen:null;
 }
 export function floorPrintBatch(selection:Choice[],rows:ReadonlyArray<Stock>){
   if(rows.length!==selection.length)return null;
@@ -50,7 +50,7 @@ export function registerConsignmentTagPrintBatch(app:FastifyInstance,hasManagerA
     reply.header('Cache-Control','no-store');
     if(!hasManagerAccess(request))return reply.code(403).send({error:'A manager must review this floor tag batch.'});
     const selected=parseFloorPrintBatch(request.body);
-    if(!selected)return reply.code(400).send({error:'Review two to eight distinct exact floor tags that fit 4 × 2-inch stock.'});
+    if(!selected)return reply.code(400).send({error:'Review two to eight distinct exact floor tags (up to twelve for Letter cut-sheets) that fit the selected format.'});
     const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
     const key=sql<string>`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))`;
     // A single SELECT produces one tenant-scoped snapshot. Include retained

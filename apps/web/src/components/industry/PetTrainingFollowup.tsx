@@ -11,7 +11,7 @@ const field={width:'100%',maxWidth:'100%',minHeight:44,boxSizing:'border-box'} a
 const button={...buttonStyles.secondary,minHeight:44};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const hex=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-const actions={repeat_goal:'Repeat measured goal',refine_practice:'Refine using approved practice',prepare_achievement_review:'Prepare achievement review'} as const;
+const actions={baseline_measurement:'Plan baseline measurement (no prior recorded evidence)',repeat_goal:'Repeat measured goal',refine_practice:'Refine using approved practice',prepare_achievement_review:'Prepare achievement review'} as const;
 type Action=keyof typeof actions;
 const returnReasons={practice_material_unavailable:'Practice material unavailable',goal_needs_clarification:'Goal needs clarification',assignment_needs_review:'Assignment needs review'} as const;
 type ReturnReason=keyof typeof returnReasons;
@@ -22,7 +22,7 @@ type Preview={tenantId:string;content:Content;sourceDigest:string;reviewDigest:s
 type Current={tenantId:string;content:Content;planId:string;requestId:string;reviewDigest:string;revision:number;recordedAt:string;acknowledgedAt:string|null;returned?:{at:string;reason:ReturnReason}|null;canAcknowledge:boolean};
 function checkedContent(c:Content,visit:IndustryRecord,source?:Selection){
  if(!c||c.visitId!==visit.id||c.visitVersion!==visit.version||c.petId!==visit.data.petId||c.visitDate!==visit.data.date||!uuid(c.goalId)||
-  !Object.hasOwn(actions,c.action)||!Array.isArray(c.measurements)||!c.measurements.length||c.measurements.length>100||
+  !Object.hasOwn(actions,c.action)||!Array.isArray(c.measurements)||c.measurements.length>100||(c.action==='baseline_measurement'?c.measurements.length!==0||c.excluded!==0:!c.measurements.length)||
   c.measurements.some(m=>!uuid(m.id)||!Number.isInteger(m.version)||!Number.isInteger(m.successes)||!Number.isInteger(m.attempts)||m.successes<0||m.attempts<1||m.successes>m.attempts)||
   c.successes!==c.measurements.reduce((n,m)=>n+m.successes,0)||c.attempts!==c.measurements.reduce((n,m)=>n+m.attempts,0)||
   source&&(source.goalId!==c.goalId||source.goalVersion!==c.goalVersion||source.action!==c.action||source.homeworkId!==(c.homework?.id??null)||source.homeworkVersion!==(c.homework?.version??null)))throw Error('Training plan did not match exact current selection.');
@@ -31,7 +31,7 @@ function checkedContent(c:Content,visit:IndustryRecord,source?:Selection){
 function Plan({content:c}:{content:Content}){
  return <section style={box} aria-label="Reviewed training follow-up details">
   <strong>{c.petName} — {c.goalLabel}</strong><p>Next visit: {c.visitDate} | {actions[c.action]}</p>
-  <p>{c.successes}/{c.attempts} observed successes across {c.measurements.length} completed training visits; target {c.target}% with at least {c.minimum} attempts in one visit. {c.excluded} unverified measurements excluded.</p>
+  {c.action==='baseline_measurement'?<p>No prior completed measurement is recorded for this working goal. The assigned worker will record actual observed attempts and successes at visit completion. Target {c.target}% with at least {c.minimum} attempts.</p>:<p>{c.successes}/{c.attempts} observed successes across {c.measurements.length} completed training visits; target {c.target}% with at least {c.minimum} attempts in one visit. {c.excluded} unverified measurements excluded.</p>}
   <ul>{c.measurements.map(m=><li key={m.id}>{m.date}: {m.successes}/{m.attempts}</li>)}</ul>
   {c.homework&&<article style={box}><strong>{c.homework.label} — approved edition {c.homework.edition}</strong><p style={{whiteSpace:'pre-wrap'}}>{c.homework.instructions}</p>{c.homework.video&&<p>{c.homework.video}</p>}</article>}
   <p>Internal training follow-up only. No attendance, achievement, credits, owner disclosure, or visit status is recorded by this plan.</p>

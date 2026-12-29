@@ -88,6 +88,22 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     });
     // A reporter's closure request is durable private follow-up evidence, not a
     // case state transition. Only a separately assigned reviewer may close.
+    app.get(base+'/:caseId/duplicate-options',read,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;return await service.duplicateOptions(actor(request),caseId,level==='user'||level==='manager');}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/duplicate-link',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const {expectedVersion,targetId,targetVersion,requestId}=z.object({expectedVersion:version,targetId:uuid,targetVersion:version,requestId:uuid,reviewConfirmed:z.literal(true)}).strict().parse(request.body);
+       return await service.linkDuplicate(actor(request),caseId,expectedVersion,targetId,targetVersion,requestId);}
+      catch(error){return respond(reply,request,error);}
+    });
+    app.get(base+'/:caseId/duplicate-closure',read,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;return await service.readDuplicateClosure(actor(request),caseId,level==='user'||level==='manager');}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/duplicate-close',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const {expectedVersion,targetId,targetVersion,digest,requestId}=z.object({expectedVersion:version,targetId:uuid,targetVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,reviewConfirmed:z.literal(true)}).strict().parse(request.body);
+       return await service.closeReviewedDuplicate(actor(request),caseId,expectedVersion,targetId,targetVersion,digest,requestId);}
+      catch(error){return respond(reply,request,error);}
+    });
     app.put(base+'/:caseId/closure-decision',write,async(request,reply)=>{
       try{
         empty.parse(request.query);const {caseId}=casePath.parse(request.params);

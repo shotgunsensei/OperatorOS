@@ -56,6 +56,7 @@ function Editor({tenant,lineScope}:{tenant:string;lineScope?:LineScope}){
     <button style={button} type="button" disabled={busy||!!revoke} onClick={()=>{setVisible(false);setDraft({...draft,code:randomSupportCode()});}}>Generate random six-digit code</button>
     <button style={button} type="button" disabled={busy||!draft.code} onClick={()=>setVisible(v=>!v)}>{visible?'Hide prepared code':'Reveal prepared code'}</button>
     </div>{edit&&<p role="status">Editing {edit.name} at {edit.company}. The current code will stop matching after a successful replacement; previously matched call identity may no longer resolve.</p>}<div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button style={{...button,background:'#126a58'}} type="button" disabled={buttonDisabled||!!revoke} onClick={()=>void run('/associations'+(edit?'/'+encodeURIComponent(edit.id):''),edit?'PUT':'POST',{name:draft.name.trim(),email:draft.email.trim(),company:draft.company.trim(),code:draft.code,expectedRevision:edit?.revision??0})}>{edit?'Rotate code and update association':'Save caller association'}</button>{edit&&<button style={button} type="button" onClick={()=>{setEdit(null);setDraft(empty);setVisible(false);}}>Cancel edit</button>}</div>
+    <CallerEnrollmentBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations}/>
     <div style={{display:'grid',gap:6}}><p style={{margin:0}}>{activeCount} active / {data.associations.length} total caller associations</p>
     <label>Find a caller by name, company or email<input style={field} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
     <label>Association status<select style={field} value={statusFilter} onChange={e=>setStatusFilter(e.target.value as typeof statusFilter)}><option value="all">All associations</option><option value="active">Active codes</option><option value="revoked">Revoked codes</option></select></label>
@@ -65,4 +66,67 @@ function Editor({tenant,lineScope}:{tenant:string;lineScope?:LineScope}){
       <button style={button} type="button" disabled={busy||revoke.revision!==a.revision||a.status!=='active'} onClick={()=>void run('/associations/'+encodeURIComponent(a.id)+'/revoke','POST',{expectedRevision:revoke.revision})}>Confirm code revocation</button>
       <button style={button} type="button" disabled={busy} onClick={()=>setRevoke(null)}>Keep code active</button>
     </div>}</div>)}{data.associations.length>0&&!filtered.length&&<p>No associations match this search.</p>}{data.associations.length===0&&<small>No caller associations yet.</small>}</>}{note&&<p role="status">{note}</p>}</div>;
+}
+
+
+type EnrollmentDraft={id:string;name:string;email:string;code:string};
+type EnrollmentReceipt={requestId:string;associations:Association[]};
+function CallerEnrollmentBatch({tenant,disabled,onSaved,existing}:{tenant:string;disabled:boolean;onSaved:()=>void;existing:Association[]}){
+  const [open,setOpen]=useState(false),[company,setCompany]=useState(''),[rows,setRows]=useState<EnrollmentDraft[]>([]);
+  const [visible,setVisible]=useState<string|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+  const [pending,setPending]=useState<{id:string;identities:{name:string;email:string;company:string}[]}|null>(null);
+  const inflight=useRef<AbortController|null>(null);
+  function clearCodes(){setVisible(null);setConfirmed(false);setRows(v=>v.map(r=>({...r,code:''})));}
+  useEffect(()=>{
+    const hide=()=>{if(document.visibilityState!=='visible')clearCodes();};
+    window.addEventListener('blur',clearCodes);document.addEventListener('visibilitychange',hide);
+    return()=>{inflight.current?.abort();window.removeEventListener('blur',clearCodes);document.removeEventListener('visibilitychange',hide);};
+  },[]);
+  const blocked=disabled||busy||!!pending;
+  function add(){if(rows.length>=12)return;setRows(v=>[...v,{id:crypto.randomUUID(),name:'',email:'',code:''}]);setConfirmed(false);}
+  function update(id:string,patch:Partial<EnrollmentDraft>){setRows(v=>v.map(r=>r.id===id?{...r,...patch}:r));setConfirmed(false);}
+  const codes=rows.map(r=>r.code),emails=rows.map(r=>r.email.trim().toLowerCase());
+  const ready=company.trim()&&rows.length>=2&&rows.every(r=>r.name.trim()&&r.email.includes('@')&&/^\d{6}$/.test(r.code))&&new Set(codes).size===codes.length&&new Set(emails).size===emails.length&&!emails.some(email=>existing.some(a=>a.status==='active'&&a.email.toLowerCase()===email));
+  async function request(method:'POST'|'GET',basis:NonNullable<typeof pending>,body?:object){
+    if(inflight.current||disabled||getActiveTenantId()!==tenant)return;
+    const controller=new AbortController();inflight.current=controller;setBusy(true);setNote('');clearCodes();
+    try{
+      const r=await fetch(root+'/associations/enroll'+(method==='GET'?'/'+basis.id:''),{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,
+        headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+      if(controller.signal.aborted||getActiveTenantId()!==tenant)return;
+      const v=await r.json() as EnrollmentReceipt&{error?:string};
+      if(!r.ok)throw Error(v.error??'Enrollment outcome unconfirmed.');
+      if(v.requestId!==basis.id||!Array.isArray(v.associations)||v.associations.length!==basis.identities.length||new Set(v.associations.map(a=>a.id)).size!==basis.identities.length||
+        basis.identities.some(i=>!v.associations.some(a=>a.id&&a.name===i.name&&a.email===i.email&&a.company===i.company&&a.status==='active'&&a.revision===1)))throw Error('Exact enrollment not verified.');
+      setPending(null);setRows([]);setCompany('');setNote('Saved '+v.associations.length+' caller associations. Codes are never returned; distribute your privately retained codes only to the corresponding callers.');onSaved();
+    }catch(e){if(!controller.signal.aborted)setNote('Original enrollment is unconfirmed. Check its receipt before sharing any code. '+(e instanceof Error?e.message:''));}
+    finally{if(inflight.current===controller){inflight.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  }
+  function submit(){
+    if(blocked||!confirmed||!ready)return;
+    const associations=rows.map(r=>({name:r.name.trim(),email:r.email.trim().toLowerCase(),company:company.trim(),code:r.code,expectedRevision:0}));
+    const basis={id:crypto.randomUUID(),identities:associations.map(({name,email,company})=>({name,email,company}))};
+    setPending(basis);void request('POST',basis,{requestId:basis.id,associations});
+  }
+  return <section aria-label="Enroll a company caller directory" style={{...cardStyle,display:'grid',gap:8}}>
+    <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>{setOpen(v=>!v);clearCodes();}}>{open?'Close company enrollment':'Enroll several callers from one company'}</button>
+    {open&&<><p>Prepare 2 to 12 distinct callers for one company. Each has their own six-digit code. Save codes in your approved private credential channel before submitting. No message, account or permission is created.</p>
+    {!pending&&<><label>Company name<input style={field} value={company} maxLength={160} disabled={blocked} onChange={e=>{setCompany(e.target.value);setConfirmed(false);}}/></label>
+      {rows.map((r,i)=><article key={r.id} style={{...cardStyle,display:'grid',gap:6}}>
+        <strong>Caller {i+1}</strong><label>Caller name<input style={field} value={r.name} maxLength={120} disabled={blocked} onChange={e=>update(r.id,{name:e.target.value})}/></label>
+        <label>Email address<input style={field} type="email" value={r.email} maxLength={254} disabled={blocked} onChange={e=>update(r.id,{email:e.target.value})}/></label>
+        <label>Six-digit code<input style={field} type={visible===r.id?'text':'password'} autoComplete="new-password" inputMode="numeric" maxLength={6} value={r.code} disabled={blocked} onChange={e=>update(r.id,{code:e.target.value.replace(/\D/g,'').slice(0,6)})}/></label>
+        <div style={{display:'flex',gap:6,flexWrap:'wrap'}}><button style={button} type="button" disabled={blocked} onClick={()=>{setVisible(null);update(r.id,{code:randomSupportCode()});}}>Generate code</button>
+          <button style={button} type="button" disabled={blocked||!r.code} onClick={()=>setVisible(v=>v===r.id?null:r.id)}>{visible===r.id?'Hide this code':'Reveal this code'}</button>
+          <button style={button} type="button" disabled={blocked} onClick={()=>{setRows(v=>v.filter(x=>x.id!==r.id));setVisible(null);setConfirmed(false);}}>Remove draft caller</button></div>
+      </article>)}
+      <button type="button" style={button} disabled={blocked||rows.length>=12} onClick={add}>Add another caller</button>
+      {rows.length>=2&&!ready&&<small>Complete each row with a different email and code, not an existing active caller email.</small>}
+      <label><input type="checkbox" checked={confirmed} disabled={blocked||!ready} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed every association and will share each code privately only after successful enrollment.</label>
+      <button type="button" style={{...button,background:'#126a58'}} disabled={blocked||!ready||!confirmed} onClick={submit}>Save {rows.length} reviewed caller associations</button></>}
+      {pending&&<><p>Enrollment reference: {pending.id}. No raw code is retained here. If receipt remains unavailable, inspect your refreshed caller directory before preparing new codes.</p>
+        <button style={button} type="button" disabled={disabled||busy} onClick={()=>void request('GET',pending)}>Check original enrollment receipt</button>
+        <button style={button} type="button" disabled={disabled||busy} onClick={()=>{setPending(null);setRows([]);setCompany('');setNote('Original result not assumed. Review the caller directory.');onSaved();}}>Clear unconfirmed drafts and refresh directory</button></>}
+    </>}{note&&<p role="status">{note}</p>}
+  </section>;
 }

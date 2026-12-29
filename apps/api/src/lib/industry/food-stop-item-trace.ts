@@ -1,6 +1,7 @@
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {canShowItemContribution,traceReceiptItems,type ItemTraceReceipt} from './food-stop-item-trace-math.js';
+import {authorizeFoodStockManager,RegisterStockError} from './food-register-stock.js';
 import {exactStopRefundCategories} from './food-stop-refund-evidence.js';
 import {readStopLedgerInTransaction,RegisterStopLedgerError,type FoodStopTraceTransaction as Tx,type FoodStopTraceScope as Scope} from './food-register-stop-ledger.js';
 
@@ -13,19 +14,20 @@ type Row={stationId:string;stationLabel:string;menuId:string;itemId:string;varia
   quantity:number;receipts:number;missingPrice:number;missingCost:number;revenue:bigint;cost:bigint};
 const countMax=200;
 
-async function traceReceipts(tx:Tx,s:Scope,ids:string,receiptId?:string){
+async function traceReceipts(tx:Tx,s:Pick<Scope,'tenant'>,ids:string,receiptId?:string,openStation?:string){
   return (await tx.execute<Receipt>(sql`
       WITH scoped AS (
         SELECT p.tenant_id,p.drawer_id,p.order_id,p.receipt_id,p.posted_at,p.receipt_quote,
           o.station_id,o.menu_id,o.total_cents,st.label,o.create_request->>'channel' AS channel,
-          (o.quote=p.receipt_quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND d.closed_at=c.closed_at)::boolean AS exact
+          (o.quote=p.receipt_quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND (${openStation??null}::varchar IS NOT NULL OR d.closed_at=c.closed_at))::boolean AS exact
         FROM food_register_cash_postings p
         JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
         JOIN food_register_stations st ON st.tenant_id=o.tenant_id AND st.id=o.station_id
         JOIN food_register_drawers d ON d.tenant_id=p.tenant_id AND d.id=p.drawer_id AND d.station_id=o.station_id
-        JOIN food_register_closes c ON c.tenant_id=d.tenant_id AND c.drawer_id=d.id
+        LEFT JOIN food_register_closes c ON c.tenant_id=d.tenant_id AND c.drawer_id=d.id
         WHERE p.tenant_id=${s.tenant} AND p.drawer_id IN (SELECT jsonb_array_elements_text(${ids}::jsonb)) AND p.receipt_id IS NOT NULL
           AND (${receiptId??null}::varchar IS NULL OR p.receipt_id=${receiptId??null})
+          AND ((${openStation??null}::varchar IS NULL AND c.drawer_id IS NOT NULL) OR o.station_id=${openStation??null})
         ORDER BY p.drawer_id,p.receipt_id LIMIT ${countMax+1}
       )
       SELECT p.station_id AS "stationId",p.menu_id AS "menuId",p.label AS "stationLabel",p.receipt_id AS "receiptId",
@@ -68,6 +70,19 @@ async function traceReceipts(tx:Tx,s:Scope,ids:string,receiptId?:string){
     `)).rows;
 }
 
+/** Exact paid configuration cost, independent of stop review. No refund or margin attribution. */
+export async function readReceiptConfigurationCost(s:{tenant:string;station:string;drawer:string;receipt:string;actor:string}){
+ return db.transaction(async tx=>{
+  await authorizeFoodStockManager(tx,s,false);const source=await traceReceipts(tx,s,JSON.stringify([s.drawer]),s.receipt,s.station);
+  if(source.length!==1)throw new RegisterStockError('REGISTER_STOCK_NOT_FOUND');const raw=source[0];
+  const common={stationId:s.station,drawerId:s.drawer,receiptId:s.receipt};
+  if(!raw.exact)return {...common,status:'unavailable' as const,estimatedCents:null,configurations:[]};
+  const report=traceReceiptItems(raw,true);if(!report||raw.coverage!=='deducted')return {...common,status:'unavailable' as const,estimatedCents:null,configurations:[]};
+  const complete=report.groups.length>0&&report.groups.every(g=>g.cost!==null&&g.costComponents!==null&&Number.isSafeInteger(g.quantity)&&g.quantity>0);
+  const configurations=report.groups.map(g=>({itemId:g.itemId,variantId:g.variantId,name:g.name,variantName:g.variantName,modifierIds:g.modifierIds??[],quantity:g.quantity,estimatedCents:complete?g.cost!.toString():null,averagePortionCents:complete?((2n*g.cost!+BigInt(g.quantity))/(2n*BigInt(g.quantity))).toString():null}));
+  return {...common,status:complete?'complete' as const:'missing_evidence' as const,estimatedCents:complete?report.groups.reduce((n,g)=>n+g.cost!,0n).toString():null,configurations};
+ },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
 export async function readStopItemTrace(s:Scope,detail?:StopItemTraceKey){
   return db.transaction(async tx=>{
     const stop=await readStopLedgerInTransaction(tx,s);

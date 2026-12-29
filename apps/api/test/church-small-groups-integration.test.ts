@@ -156,6 +156,27 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.notEqual(replacementMeeting.id,approved.meetingId);
     assert.equal(check(await api(a,'/'+primary.id+'/'+approved.meetingId),200).meeting.status,'cancelled');
 
+    const candidatesPath='/leader/cancellation-candidates/'+primary.id;
+    check(await schedule(b,candidatesPath),404);
+    const candidates=check(await schedule(a,candidatesPath),200);
+    assert.equal(candidates.candidates.some((r:any)=>r.meetingId===duplicate.id),false);
+    assert.equal(candidates.candidates.some((r:any)=>r.meetingId===approved.meetingId),false);
+    const first=candidates.candidates.find((r:any)=>r.meetingId===changing.id),second=candidates.candidates.find((r:any)=>r.meetingId===replacementMeeting.id);
+    assert.ok(first);assert.ok(second);
+    const cancellationBatch={groupId:primary.id,groupVersion:candidates.groupVersion,batchId:randomUUID(),entries:[first,second].map(({meetingId,meetingVersion,date,time}:any)=>({meetingId,meetingVersion,date,time,requestId:randomUUID(),cancelReason:'venue-unavailable',confirmed:true}))};
+    check(await schedule(b,'/leader/cancellation-batch',cancellationBatch),404);
+    check(await schedule(a,'/leader/cancellation-batch',{...cancellationBatch,entries:[cancellationBatch.entries[0],{...cancellationBatch.entries[1],meetingVersion:cancellationBatch.entries[1].meetingVersion+1}]}),409);
+    assert.equal(check(await schedule(a,leaderView),200).requests.filter((r:any)=>r.status==='pending').length,0);
+    const batchResults=await Promise.all([schedule(a,'/leader/cancellation-batch',cancellationBatch),schedule(a,'/leader/cancellation-batch',cancellationBatch)]);
+    assert.deepEqual(batchResults.map(r=>r.statusCode),[200,200]);
+    const savedBatch=check(batchResults[0],200);assert.deepEqual(check(batchResults[1],200),savedBatch);
+    assert.equal(savedBatch.changes.length,2);
+    check(await schedule(a,'/leader/cancellation-batch',{...cancellationBatch,entries:[cancellationBatch.entries[0],{...cancellationBatch.entries[1],cancelReason:'leader-unavailable'}]}),409);
+    for(const entry of savedBatch.changes){
+      assert.equal(check(await api(a,'/'+primary.id+'/'+entry.meetingId),200).meeting.status,'planned');
+      assert.equal(check(await schedule(owner,'/manager'),200).changes.find((r:any)=>r.id===entry.id).canApprove,true);
+    }
+
     const path='/'+primary.id+'/'+meeting.id;
     assert.deepEqual(check(await api(a,path),200).members,[{id:aMember.id,name:'Synthetic A Member'}]);
     const keys={groupId:primary.id,meetingId:meeting.id,meetingVersion:meeting.version};
@@ -214,6 +235,25 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.ok(finalRoll.history.some((r:any)=>r.id===oldMark.id));
     assert.ok(finalRoll.history.some((r:any)=>r.memberId===cMember.id&&r.state==='absent'));
     assert.ok(!finalRoll.history.some((r:any)=>r.memberId===dMember.id));
+    assert.deepEqual(finalRoll.lateObservationEligibleIds,[dMember.id]);
+    const late={groupId:primary.id,meetingId:duplicate.id,meetingVersion:finalRoll.meeting.version,requestId:randomUUID(),action:'late-mark',memberId:dMember.id,state:'present',reason:'observed-outcome-omitted',confirmed:true};
+    check(await api(b,'/record',late),404);
+    check(await api(a,'/record',{...late,memberId:aMember.id}),409);
+    check(await api(a,'/record',{...late,meetingVersion:duplicate.version}),409);
+    // An adult enrolled only after close cannot receive retrospective attendance.
+    const newAdult=check(await post('volunteer','Synthetic later enrollee',{team:'Fixture',roleNotes:''}),201);
+    const newMember=check(await enroll(primary.id,newAdult.id),201);
+    check(await api(a,'/record',{...late,memberId:newMember.id,requestId:randomUUID()}),409);
+    const lateRace=await Promise.all([api(a,'/record',late),api(a,'/record',{...late,requestId:randomUUID()})]);
+    assert.deepEqual(lateRace.map(r=>r.statusCode).sort(),[200,409]);
+    const final=check(await api(a,rollPath),200);
+    assert.equal(final.meeting.status,'closed');assert.deepEqual(final.lateObservationEligibleIds,[]);
+    const observation=final.history.find((r:any)=>r.memberId===dMember.id);
+    assert.equal(observation.state,'present');assert.equal(observation.lateObservation,true);
+    assert.equal(observation.previousId,null);assert.equal(observation.reason,'observed-outcome-omitted');
+    assert.deepEqual(check(await api(a,'/close-roll-call',roll),200),close); // immutable original totals.
+    check(await patch(newMember,'removed'),200);
+
     check(await patch(cMember,'removed'),200);
     check(await patch(dMember,'removed'),200);
     check(await patch(aMember,'removed'),200);

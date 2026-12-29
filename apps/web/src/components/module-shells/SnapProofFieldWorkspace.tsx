@@ -18,6 +18,7 @@ import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
 import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
 import {SnapProofReportReview} from './SnapProofReportReview';
+import {SnapProofReportReviewWork} from './SnapProofReportReviewWork';
 import {SnapProofShareReview} from './SnapProofShareReview';
 import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
@@ -486,6 +487,7 @@ export default function SnapProofFieldWorkspace({
           />
         </div>
       )}
+      {tab==='reports'&&canManage&&canWrite&&<SnapProofReportReviewWork key={JSON.stringify(captureScope)} canManage={canManage} canWrite={canWrite} saving={saving} onRecorded={()=>void loadDetail()}/>}
       {['reports', 'share', 'exports'].includes(tab) && !selected && (
         <State>{canWrite ? 'Create or select a job before generating a report, export, or secure share.' : 'Select a job to review its reports, exports, and secure shares.'}</State>
       )}
@@ -631,7 +633,14 @@ function Status({ value }: { value: string }) {
         fontWeight: 900,
         textTransform: 'uppercase',
         letterSpacing: 0.6,
-        color: value === 'completed' || value === 'approved' ? colors.green : '#fca5a5',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifySelf: 'start',
+        borderRadius: 99,
+        padding: '4px 8px',
+        border: '1px solid '+(['completed','approved','clean'].includes(value)?'#467b65':['in_review','pending','submitted'].includes(value)?'#8d7448':value==='rejected'||value==='infected'?'#a75259':'#52616a'),
+        background: ['completed','approved','clean'].includes(value)?'#173b30':['in_review','pending','submitted'].includes(value)?'#382e1f':value==='rejected'||value==='infected'?'#431d25':'#27353c',
+        color: ['completed','approved','clean'].includes(value)?'#9de6bb':['in_review','pending','submitted'].includes(value)?'#ffd58a':value==='rejected'||value==='infected'?'#ffb5ba':'#d2dfe6',
       }}
     >
       {value.replaceAll('_', ' ')}
@@ -1141,6 +1150,7 @@ function Capture({
       title="Mobile capture"
       description="Capture photos, documents, and voice notes from the job. Files are checked before upload, photo location metadata is removed, and offline captures safely resume when the connection returns."
     >
+      <div className="snapproof-capture-tip"><div><strong>Choose the job. Capture the actual record.</strong><p>Review the exact guide step and your original file before saving. Local device captures, clean scans and independent approval are separate states.</p></div><img src="/app-brand/snapproofos-thumbnail.webp" alt="" loading="lazy" width={112} height={72}/></div>
       {captureError && <div role="alert">{captureError}</div>}
       {selectedJobId && !captureJobId && <p role="status">This job is unavailable. Choose a job from this workspace before capturing.</p>}
       {coverage.length>0&&<section aria-label="Exact guide capture coverage" style={{...card,display:'grid',gap:12,marginBottom:16,minWidth:0}}>
@@ -1923,20 +1933,50 @@ function Branding({
 
 function ReportExportRecovery({jobId,report,bindDownload,downloadStored,blocked,onSeparate,busy}:{jobId:string;report:Row;bindDownload:(jobId:string)=>()=>boolean;downloadStored:(row:Row)=>Promise<boolean>;blocked:ExportFormat[];onSeparate:(format:ExportFormat)=>void;busy:boolean}){
  const [rows,setRows]=useState<Row[]>(),[truncated,setTruncated]=useState(false),[working,setWorking]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const [pdfId,setPdfId]=useState(''),[docxId,setDocxId]=useState(''),[packageChecked,setPackageChecked]=useState(false);
  const active=useRef<AbortController>();useEffect(()=>()=>active.current?.abort(),[jobId,report.id,report.version]);
  async function find(){if(active.current||busy||!Number.isSafeInteger(report.version)||report.version<1)return;const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
-  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');
+  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');setPdfId('');setDocxId('');setPackageChecked(false);
   try{const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/exports?expectedVersion='+report.version,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenant}});const result=await response.json();
    if(c.signal.aborted||!owns())return;
    if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')||result.reportId!==report.id||result.jobId!==jobId||result.reportVersion!==report.version||!Array.isArray(result.exports)||result.exports.length>100||typeof result.truncated!=='boolean'||result.exports.some((r:Row)=>r.caseId!==jobId||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||!exactExportReceipt(r,report.id,r.format)))throw Error('Exact saved report exports could not be confirmed. No new file was created.');
    setRows(result.exports);setTruncated(result.truncated);setNotice('Existing stored exports checked. Nothing new was created.');
   }catch(e){if(!c.signal.aborted&&owns())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
  }
+ const chosenPdf=rows?.find(r=>r.id===pdfId&&r.format==='pdf'),chosenDocx=rows?.find(r=>r.id===docxId&&r.format==='docx');
+ const reportFingerprint=typeof report.contentHash==='string'&&/^[a-f0-9]{64}$/.test(report.contentHash)?report.contentHash:'';
+ const packageEligible=!!chosenPdf&&chosenPdf.byteLength<=8*1024*1024&&(!docxId||!!chosenDocx&&chosenDocx.byteLength<=8*1024*1024)&&!!reportFingerprint&&report.status==='approved';
+ async function packageReport(){
+  if(!packageEligible||!chosenPdf||!packageChecked||active.current||busy||working)return;
+  const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
+  const c=new AbortController();active.current=c;setWorking(true);setNotice('');setError('');
+  const current=()=>!c.signal.aborted&&owns()&&getActiveTenantId()===tenant;
+  try{
+   const params=new URLSearchParams({expectedVersion:String(report.version),expectedContentHash:reportFingerprint,pdfId:chosenPdf.id,pdfHash:chosenPdf.exportHash,...(chosenDocx?{docxId:chosenDocx.id,docxHash:chosenDocx.exportHash}:{})});
+   const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/delivery-package?'+params,{signal:c.signal,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenant}});
+   if(!current())return;
+   const h=response.headers,expected=h.get('x-snapproof-package-sha256');
+   if(!response.ok||!h.get('cache-control')?.includes('no-store')||h.get('content-type')!=='application/zip'||h.get('x-snapproof-report-id')!==report.id||h.get('x-snapproof-report-version')!==String(report.version)||h.get('x-snapproof-report-sha256')!==reportFingerprint||h.get('x-snapproof-pdf-id')!==pdfId||h.get('x-snapproof-pdf-sha256')!==chosenPdf.exportHash||h.get('x-snapproof-docx-id')!==(chosenDocx?.id??'none')||h.get('x-snapproof-docx-sha256')!==(chosenDocx?.exportHash??'none')||!expected||!/^[a-f0-9]{64}$/.test(expected))throw Error('The exact approved package could not be verified. No file was saved.');
+   const blob=await response.blob();if(!current())return;
+   if(blob.size<22||blob.size>16*1024*1024+8192)throw Error('Unexpected package size. No file was saved.');
+   const bytes=new Uint8Array(await blob.arrayBuffer());const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+   if(!current())return;if(digest!==expected||bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4)throw Error('The package integrity check failed. No file was saved.');
+   saveBlob(blob,'snapproof-'+report.id+'-r'+report.version+'-private-package.zip');setNotice('Exact approved package downloaded with verified SHA-256. Nothing was sent or shared.');setPackageChecked(false);
+  }catch(e){if(current())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
+ }
  return <section aria-label="Recover stored approved report exports" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',marginTop:12}}>
   <strong>Recover an existing approved PDF or DOCX</strong><p style={{margin:0,color:colors.muted,fontSize:13}}>Read only, exact report revision. If generation was interrupted, choose an already saved file by its recorded time and fingerprint instead of creating a duplicate.</p>
   {!!blocked.length&&<p style={{color:'#fcd34d'}}>A prior {blocked.join(' or ').toUpperCase()} request was not confirmed. Check stored exports before generating another.</p>}
   <button type="button" style={quiet} disabled={busy||working} onClick={()=>void find()}>Find stored files for this report</button>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {rows&&<><p>{rows.length} exact stored exports.{truncated?' First 100 shown.':''}</p>{rows.map(r=><div key={r.id} style={{...card,display:'grid',gap:6,minWidth:0}}><strong>{r.filename}</strong><span>{new Date(r.createdAt).toLocaleString()} / {r.byteLength} bytes</span><small style={{fontFamily:'monospace'}}>SHA-256: {r.exportHash}</small><button type="button" style={quiet} disabled={busy||working} onClick={()=>void downloadStored(r)}>Recover stored {r.format.toUpperCase()} file</button></div>)}
+  {rows&&reportFingerprint&&<section aria-label="Private approved report package" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+   <strong>Prepare a private delivery package</strong><p style={{margin:0,color:colors.muted}}>Choose an exact stored PDF, plus an optional editable DOCX from the same approved revision. A ZIP contains those files, their checksum manifest and a private handoff note. No raw evidence, recipient or share link is included.</p>
+   <label>Approved PDF<select style={input} value={pdfId} disabled={busy||working} onChange={e=>{setPdfId(e.target.value);setPackageChecked(false);}}><option value="">Choose existing PDF</option>{rows.filter(r=>r.format==='pdf'&&r.byteLength<=8*1024*1024).map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString()} / {r.exportHash.slice(0,12)}</option>)}</select></label>
+   <label>Optional editable DOCX<select style={input} value={docxId} disabled={busy||working} onChange={e=>{setDocxId(e.target.value);setPackageChecked(false);}}><option value="">Do not include editable copy</option>{rows.filter(r=>r.format==='docx'&&r.byteLength<=8*1024*1024).map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString()} / {r.exportHash.slice(0,12)}</option>)}</select></label>
+   {!rows.some(r=>r.format==='pdf'&&r.byteLength<=8*1024*1024)&&<p>No suitable saved PDF. Generate an approved PDF first, then find stored files again. Package limit: 8 MiB per file.</p>}
+   <label><input type="checkbox" checked={packageChecked} disabled={!packageEligible||busy||working} onChange={e=>setPackageChecked(e.target.checked)}/> I selected these exact approved files for private local use. I will separately verify any intended recipient and delivery permissions.</label>
+   <button type="button" style={button} disabled={!packageEligible||!packageChecked||busy||working} onClick={()=>void packageReport()}><Download size={14}/>Download verified private ZIP</button>
+  </section>}
   {blocked.map(format=><button key={format} type="button" style={quiet} disabled={busy||working} onClick={()=>onSeparate(format)}>Allow a separate new {format.toUpperCase()} export</button>)}
   </>}
  </section>;
@@ -2037,7 +2077,11 @@ function Reports({
         title="Reports, exports, and secure shares"
         description="Move each customer report from draft to approval, download a checked PDF or DOCX file, and create a share link that expires and can be revoked."
       >
-        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+        {job&&<div className="snapproof-review-desk-header" style={{...card,marginBottom:12}}>
+          <span className="snapproof-review-desk-icon" aria-hidden="true"><ClipboardCheck size={25}/></span>
+          <div><span className="snapproof-hero-kicker">Selected job report workspace</span><h3>{job.reference} · {job.title}</h3><p style={{color:colors.muted,margin:'5px 0 0'}}>Draft composition and approved exports belong to this job. Cross-job manager review is separate above.</p></div>
+        </div>}
+        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere',borderColor:'#4b686e'}}>
           <strong>Compose your field report</strong><p style={{margin:0,color:colors.muted}}>Job {job.reference}: {job.title}. Choose the report identity and tone. The saved draft captures current server records; the type and tone labels do not remove records or verify evidence. Approval remains separate.</p>
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,130px),1fr))',gap:8}}>
             {[['Findings',detail?.findings],['Evidence records',detail?.files],['Customer-visible notes',Array.isArray(detail?.notes)?detail.notes.filter((n:Row)=>n.customerVisible||n.noteType==='customer_facing'):undefined],['Parts',detail?.parts],['Labor',detail?.labor]].map(([name,rows])=><div key={String(name)} style={{background:colors.panel,padding:10,borderRadius:6}}><strong>{Array.isArray(rows)?rows.length:'Unknown'}</strong><div style={{color:colors.muted,fontSize:12}}>{String(name)}</div></div>)}
@@ -2077,19 +2121,8 @@ function Reports({
                       : 'Report draft saved · no verified export yet'}
                 </div>
               )}
-              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
+              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} canSubmit={canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
               <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 12 }}>
-                {canWrite && ['draft', 'rejected'].includes(item.status) && (
-                  <button
-                    style={quiet}
-                    disabled={saving}
-                    onClick={() =>
-                      void mutate(() => moduleShellApi.snapproofos.submitReport(item.id))
-                    }
-                  >
-                    Submit for review
-                  </button>
-                )}
                 {canWrite && item.status === 'approved' && (
                   <>
                     <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('pdf')} onClick={() => exportReport(item.id, 'pdf')}>

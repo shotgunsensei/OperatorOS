@@ -11,7 +11,8 @@ const vendorKind='private_hoa_native_vendor_closeout_v1';
 const activeStatuses=['bound','acknowledged','submitted'];
 const id=z.string().uuid(),ver=z.number().int().positive().max(2_147_483_646),wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const source=z.object({unitId:id,unitVersion:ver,workVersion:ver}).strict();
-const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept']);
+const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept','reschedule']);
+const staffWorkday=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const d=new Date(value+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===value&&value>='2000-01-01'&&value<='2099-12-31';});
 const common=source.extend({requestId:id,confirmed:z.literal(true)}).strict();
 const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('bind'),ownerUserId:id,ownerMembershipId:id,internalStaffOnlyConfirmed:z.literal(true)}).strict(),
@@ -20,11 +21,12 @@ const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('return'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('withdraw'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('accept'),taskId:id,taskVersion:ver}).strict(),
+ common.extend({action:z.literal('reschedule'),taskId:id,taskVersion:ver,previousScheduledDate:staffWorkday,newScheduledDate:staffWorkday}).strict(),
 ]);
 const taskData=source.extend({workId:id,ownerUserId:id,ownerMembershipId:id}).strict();
 const receiptData=z.object({workId:id,unitId:id,unitVersion:ver,workVersion:ver,requestId:id,taskId:id,taskVersion:ver,
  actorMembershipId:id,action,taskStatus:z.enum(['bound','acknowledged','submitted','withdrawn','accepted']),nativeWorkVersion:ver,nativeStatus:z.enum(['scheduled','awaiting_acceptance','accepted']),
- commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime()}).strict();
+ commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),previousScheduledDate:staffWorkday.optional(),newScheduledDate:staffWorkday.optional()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string;manager:boolean};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -397,7 +399,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
   try{const {workId}=z.object({workId:id}).parse(request.params),p=command.parse(request.body);
    const result=await db.transaction(async tx=>{
     const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
-    const coordinator=['bind','return','withdraw','accept'].includes(p.action);if(coordinator&&!a.manager)throw missing();
+    const coordinator=['bind','return','withdraw','accept','reschedule'].includes(p.action);if(coordinator&&!a.manager)throw missing();
     const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),
       sql`(${items.data}->>'requestId')=${p.requestId}`)).limit(1);
     if(prior){
@@ -426,6 +428,16 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
        native=await nativeUpdate(tx,a,native,'accepted',{reviewNote:'Independently reviewed the exact internal staff completion.'});
       }else native=await nativeUpdate(tx,a,native,'scheduled',{resolution:null,reviewNote:'Returned for additional internal operational work.'});
      }
+     if(p.action==='reschedule'){
+      // Keep the exact verified staff binding, but require fresh staff acknowledgment of the changed date.
+      if(!v.sourceCurrent||native.status!=='scheduled'||!['bound','acknowledged'].includes(current.status)||
+        native.data.scheduledDate!==p.previousScheduledDate||p.newScheduledDate===p.previousScheduledDate)throw stale();
+      const today=(await tx.execute<{today:string}>(sql`select ((now() at time zone 'UTC')::date)::text as today`)).rows[0].today;
+      if(p.newScheduledDate<today)throw stale();
+      const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});
+      if(owner.membershipId!==d.ownerMembershipId)throw missing();
+      native=await nativeUpdate(tx,a,native,'scheduled',{scheduledDate:p.newScheduledDate});
+     }
      if(p.action==='submit')native=await nativeUpdate(tx,a,native,'awaiting_acceptance',{resolution:p.resolution});
      if(p.action==='withdraw'){
       if(!v.canWithdraw)throw stale();
@@ -433,14 +445,15 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
       // accepting it, even if staff is unavailable; legacy reassignment restored.
       if(native.status==='awaiting_acceptance')native=await nativeUpdate(tx,a,native,'scheduled',{resolution:null,reviewNote:'Internal binding withdrawn; submitted work was not accepted.'});
      }
-     const status=p.action==='acknowledge'?'acknowledged':p.action==='submit'?'submitted':p.action==='return'?'bound':p.action==='accept'?'accepted':'withdrawn';
+     const status=p.action==='acknowledge'?'acknowledged':p.action==='submit'?'submitted':(p.action==='return'||p.action==='reschedule')?'bound':p.action==='accept'?'accepted':'withdrawn';
      [saved]=await tx.update(items).set({status,data:{...d,unitVersion:p.unitVersion,workVersion:native.version},version:current.version+1,updatedAt:new Date()})
       .where(and(...taskScope(a.tenantId,workId),eq(items.id,current.id),eq(items.version,current.version))).returning();
      if(!saved)throw stale();
     }
     const receipt=receiptData.parse({workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:p.workVersion,requestId:p.requestId,
      taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:p.action,taskStatus:saved.status,
-     nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(p),recordedAt:new Date().toISOString()});
+     nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(p),recordedAt:new Date().toISOString(),
+     ...(p.action==='reschedule'?{previousScheduledDate:p.previousScheduledDate,newScheduledDate:p.newScheduledDate}:{})});
     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',
       data:receipt,createdByUserId:a.userId}).returning();
     return {created:true,body:projection(event,a)};

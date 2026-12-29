@@ -19,6 +19,11 @@ test('only exact signed provider paths reach the canonical CallCommand ingress w
     method:'POST',headers:{host:'127.0.0.1:5000','x-forwarded-host':host+', proxy.example','x-forwarded-proto':'https'},
   }));
   assert.equal(forwarded.headers.get('x-middleware-next'),'1');
+  const callbackChoice='/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice';
+  assert.ok(paths.includes(callbackChoice));
+  assert.equal((await middleware(new NextRequest(canonical+callbackChoice,{headers:{host}}))).status,405);
+  assert.equal((await middleware(new NextRequest(canonical+callbackChoice+'/private',{method:'POST',headers:{host}}))).status,307);
+  assert.equal((await middleware(new NextRequest('https://techdeck.operatoros.net'+callbackChoice,{method:'POST',headers:{host:'techdeck.operatoros.net','x-forwarded-host':host}}))).status,307);
   const get = await middleware(new NextRequest(canonical+incoming,{headers:{host}}));
   assert.equal(get.status,405); assert.equal(get.headers.get('allow'),'POST');
   for (const path of [incoming+'/private','/v1/modules/callcommand-ai/product/commercial/setup','/v1/modules/callcommand-ai/openai/realtime/incoming']) {

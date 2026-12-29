@@ -51,12 +51,66 @@ export async function saveSecurityAssociation(tenant:string,actor:string,id:stri
     return publicAssociation(saved);
   });
 }
+const enrollmentKind='security_confirmation_enrollment_batch_v1';
+export function parseSecurityEnrollment(raw:unknown){
+  if(!exact(raw,['requestId','associations'])||!securityUuid(raw.requestId)||!Array.isArray(raw.associations)||raw.associations.length<2||raw.associations.length>12)return null;
+  const associations=[];
+  for(const value of raw.associations){const parsed=parseSecurityAssociation(value);if(!parsed||parsed.expectedRevision!==0)return null;associations.push(parsed);}
+  if(new Set(associations.map(a=>a.code)).size!==associations.length||new Set(associations.map(a=>a.email)).size!==associations.length)return null;
+  return {requestId:raw.requestId,associations};
+}
+export async function enrollSecurityAssociations(tenant:string,actor:string,input:NonNullable<ReturnType<typeof parseSecurityEnrollment>>){
+  const candidates=input.associations.map(({code,expectedRevision:_,...identity})=>({...identity,codeDigest:securityCodeDigest(tenant,code)}));
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    // A lost response is recovered only by reading the original actor-bound
+    // receipt. Never resend/recover a raw PIN or persist a request payload.
+    if(await one(tx,tenant,enrollmentKind,'requestId',input.requestId))return null;
+    const rows=await tx.select().from(items).where(and(...scope(tenant,assocKind))).limit(500);
+    if(rows.length+candidates.length>500||candidates.some(candidate=>rows.some(row=>row.status==='active'&&
+      (row.data.codeDigest===candidate.codeDigest||String(row.data.email).toLowerCase()===candidate.email))))return null;
+    const saved=await tx.insert(items).values(candidates.map(data=>({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:assocKind,status:'active',title:'Caller association',data}))).returning();
+    if(saved.length!==candidates.length)throw new Error('Security enrollment incomplete.');
+    await tx.insert(activityFeed).values(saved.map(a=>({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_saved',entityType:assocKind,entityId:a.id,metadata:{revision:a.version}})));
+    const refs=saved.map(a=>({id:a.id,revision:a.version}));
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:enrollmentKind,status:'recorded',title:'Caller enrollment receipt',data:{requestId:input.requestId,refsJson:JSON.stringify(refs)}});
+    return {requestId:input.requestId,associations:saved.map(publicAssociation)};
+  });
+}
+export async function securityEnrollmentReceipt(tenant:string,actor:string,requestId:string){
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    const row=await one(tx,tenant,enrollmentKind,'requestId',requestId);
+    if(!row||row.createdByUserId!==actor||typeof row.data.refsJson!=='string')return null;
+    const refs:unknown=JSON.parse(row.data.refsJson);
+    if(!Array.isArray(refs)||refs.length<2||refs.length>12)return null;
+    const associations=[];
+    for(const ref of refs){
+      if(!ref||typeof ref!=='object'||!securityUuid(ref.id)||!Number.isSafeInteger(ref.revision))return null;
+      const [found]=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.id,ref.id),eq(items.version,Number(ref.revision)),eq(items.status,'active'))).limit(1);
+      if(!found)return null;
+      associations.push(publicAssociation(found));
+    }
+    return {requestId,associations};
+  });
+}
 export async function revokeSecurityAssociation(tenant:string,actor:string,id:string,revision:number){return db.transaction(async tx=>{await lock(tx,tenant);
   const [row]=await tx.update(items).set({status:'revoked',data:sql`${items.data}-'codeDigest'`,version:revision+1,updatedAt:new Date()}).where(and(...scope(tenant,assocKind),eq(items.id,id),eq(items.version,revision),eq(items.status,'active'))).returning();
   if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);
 });}
 
 export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
+// Redacted current policy evidence: no caller association, digest, PIN, or historical identity is returned.
+export async function securityLineReadiness(tenant:string,id:string,flowId:string|null,flowVersion:number|null){
+  const rows=await db.select({revision:items.version,data:items.data}).from(items).where(and(...scope(tenant,configKind),sql`${items.data}->>'channelId'=${id}`)).limit(2);
+  if(rows.length>1)return {state:'ambiguous',revision:null};
+  const config=rows[0];
+  if(!config)return {state:'not-configured',revision:null};
+  if(config.data.enabled!==true)return {state:'disabled',revision:config.revision};
+  if(!flowId||!flowVersion||config.data.flowId!==flowId||config.data.flowVersion!==flowVersion)return {state:'workflow-changed',revision:config.revision};
+  const active=await db.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(1);
+  return {state:active.length?'enabled':'enabled-no-active-codes',revision:config.revision};
+}
 export async function setSecurityLine(tenant:string,actor:string,id:string,raw:unknown){
   if(!exact(raw,['enabled','expectedRevision','flowId','flowVersion'])||typeof raw.enabled!=='boolean'||!Number.isSafeInteger(raw.expectedRevision)||!securityUuid(raw.flowId)||!Number.isSafeInteger(raw.flowVersion))return null;
   return db.transaction(async tx=>{await lock(tx,tenant);

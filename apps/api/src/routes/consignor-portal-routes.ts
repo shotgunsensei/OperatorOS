@@ -528,6 +528,28 @@ export function registerConsignorArchivePortal(app:FastifyInstance,canManage:(r:
    return {grantId:row.id,state:'released'};
   });}catch(e){return archiveFailure(reply,r,e);}
  });
+ // Own-only intersection of two independent existing releases, never a new
+ // grant or a same-month guess. Both native source proofs and current binding
+ // must still succeed under the same lock. No current balance is calculated.
+ app.get(endpoint+'/history-crosswalk',viewer,async(r,reply)=>{
+  try{const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
+   const a=archiveActor(r,false),p=payoutActor(r,false);if(a.tenantId!==p.tenantId||a.userId!==p.userId)throw missing();z.object({}).strict().parse(r.query);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);const who=await recipient(tx,a.tenantId,a.userId),at=await now(tx);
+    const archives=await tx.select().from(items).where(and(archiveLane(a.tenantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(51);
+    const payouts=await tx.select().from(items).where(and(payoutLane(a.tenantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(51);
+    if(archives.length>50||payouts.length>50)throw archiveChanged();const eligiblePayouts=payouts.map(row=>({row,data:payoutGrant(row)})),pairs=[];
+    for(const row of archives){const d=archiveGrant(row);if(Date.parse(d.expiresAt)<=at||!sameIdentity(d,who))continue;
+     const matches=eligiblePayouts.filter(x=>x.data.statementId===d.statementId&&x.data.statementVersion===d.statementVersion&&x.data.consignorId===d.consignorId&&x.data.consignorVersion===d.consignorVersion&&sameIdentity(x.data,who)&&payoutActive(x,at));if(matches.length!==1)continue;const other=matches[0];
+     try{if((await archiveLatest(tx,a.tenantId,d.statementId))?.row.id!==row.id||(await payoutLatest(tx,a.tenantId,d.statementId))?.row.id!==other.row.id)continue;
+      const archive=await archiveSource(tx,a.tenantId,d),payout=await payoutSource(tx,a.tenantId,other.data);if(!archiveSame(d,archive)||!payout||!payoutSame(other.data,payout)||archive.document.month!==payout.document.month)continue;
+      await noConflictingPayoutParty(tx,a.tenantId,d.consignorId,a.userId,at);await noConflictingDocumentParty(tx,a.tenantId,d.consignorId,a.userId,at);
+      pairs.push({archiveGrantId:row.id,payoutGrantId:other.row.id,expiresAt:d.expiresAt<other.data.expiresAt?d.expiresAt:other.data.expiresAt,statement:archive.document,payout:payout.document});
+     }catch(e){if(!(e instanceof Refusal))throw e;}
+    }
+    if(pairs.length>12)throw archiveChanged();return {tenantId:a.tenantId,recipientId:a.userId,pairs:pairs.sort((x,y)=>y.statement.month.localeCompare(x.statement.month)||x.archiveGrantId.localeCompare(y.archiveGrantId))};
+   });
+  }catch(e){return archiveFailure(reply,r,e);}
+ });
  app.get(archiveEndpoint,viewer,async(r,reply)=>{
   try{const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
    const a=archiveActor(r,false),q=z.object({entry:z.literal('1').optional()}).strict().parse(r.query);
@@ -558,7 +580,47 @@ type DeclineScope=z.infer<typeof declineScope>;
 const selfWithdrawalEnabled=()=>process.env.OPERATOROS_CONSIGNOR_SELF_WITHDRAW_ENABLED==='1';
 function declineActor(r:FastifyRequest,s:DeclineScope){return s==='document'?actor(r,false):s==='archive'?archiveActor(r,false):payoutActor(r,false);}
 async function exactOwnGrant(tx:Tx,t:string,u:string,s:DeclineScope,grantId:string){const who=await recipient(tx,t,u),l=s==='document'?lane(t):s==='archive'?archiveLane(t):payoutLane(t);const [row]=await tx.select().from(items).where(and(l,eq(items.id,grantId),sql`${items.data}->>'recipientId'=${u}`)).limit(1);if(!row)throw missing();const data=s==='document'?parse(row):s==='archive'?archiveGrant(row):payoutGrant(row);if(!sameIdentity(data,who))throw missing();if(row.status==='active'){const current=s==='document'?await latest(tx,t,u):s==='archive'?await archiveLatest(tx,t,data.statementId):await payoutLatest(tx,t,data.statementId);if(!current||current.row.id!==grantId)throw missing();}return {row,data,l};}
-export function registerConsignorSelfWithdrawal(app:FastifyInstance){const path=endpoint+'/self-withdrawal',viewer={onRequest:async(_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');},preHandler:[authenticate],bodyLimit:1024};
+const pairWithdrawalLane='consignor-self-withdrawal-private',pairWithdrawalKind='paired_history_withdrawal_v1';
+const pairWithdrawalQuery=z.object({archiveGrantId:id,payoutGrantId:id}).strict().refine(v=>v.archiveGrantId!==v.payoutGrantId);
+const pairWithdrawalCommand=z.object({archiveGrantId:id,payoutGrantId:id,commandId:id,expectedVersion:z.literal(1),confirmed:z.literal(true)}).strict().refine(v=>v.archiveGrantId!==v.payoutGrantId);
+const pairWithdrawalScope=(t:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,pairWithdrawalLane),eq(items.itemType,pairWithdrawalKind));
+async function ownHistoryPair(tx:Tx,t:string,u:string,archiveGrantId:string,payoutGrantId:string){
+ const archive=await exactOwnGrant(tx,t,u,'archive',archiveGrantId),payout=await exactOwnGrant(tx,t,u,'payout',payoutGrantId);
+ if(!samePair(archive.data,payout.data)||archive.data.consignorId!==payout.data.consignorId||archive.data.consignorVersion!==payout.data.consignorVersion)throw changed();
+ return {archive,payout};
+}
+async function ownPairReceipt(tx:Tx,t:string,u:string,commandId:string,expected?:{archiveGrantId:string;payoutGrantId:string}){
+ const rows=await tx.select().from(items).where(and(pairWithdrawalScope(t),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+ if(!rows.length)return null;const row=rows[0];
+ if(rows.length!==1||row.createdByUserId!==u||row.deletedAt||row.status!=='recorded'||row.version!==1)throw missing();
+ const d=z.object({commandId:id,archiveGrantId:id,payoutGrantId:id,revokedAt:clock,digest}).strict().parse(row.data);
+ if(d.commandId!==commandId||d.digest!==sha(['own-history-pair-withdrawal-v1',t,u,commandId,d.archiveGrantId,d.payoutGrantId])||expected&&(expected.archiveGrantId!==d.archiveGrantId||expected.payoutGrantId!==d.payoutGrantId))throw changed();
+ const p=await ownHistoryPair(tx,t,u,d.archiveGrantId,d.payoutGrantId);
+ if([p.archive,p.payout].some(g=>g.row.status!=='revoked'||g.row.version!==2||g.data.revokedBy!==u||g.data.revokedAt!==d.revokedAt))throw changed();
+ return {tenantId:t,recipientId:u,receiptId:row.id,commandId,archiveGrantId:d.archiveGrantId,payoutGrantId:d.payoutGrantId,state:'revoked',version:2};
+}
+function registerOwnPairWithdrawal(app:FastifyInstance){
+ const path=endpoint+'/self-withdrawal/pair',viewer={onRequest:async(_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');},preHandler:[authenticate],bodyLimit:1024};
+ async function resolved(r:FastifyRequest){const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;const a=archiveActor(r,false),p=payoutActor(r,false);if(a.tenantId!==p.tenantId||a.userId!==p.userId)throw missing();return a;}
+ app.get(path,viewer,async(r,reply)=>{try{const a=await resolved(r),q=r.query as Record<string,unknown>;
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);
+   if(Object.hasOwn(q,'commandId')){const {commandId}=z.object({commandId:id}).strict().parse(q);const found=await ownPairReceipt(tx,a.tenantId,a.userId,commandId);if(!found)throw missing();return found;}
+   const i=pairWithdrawalQuery.parse(q),p=await ownHistoryPair(tx,a.tenantId,a.userId,i.archiveGrantId,i.payoutGrantId);
+   const at=await now(tx);if([p.archive,p.payout].some(g=>g.row.status!=='active'||g.row.version!==1||Date.parse(g.data.expiresAt)<=at))throw changed();
+   return {tenantId:a.tenantId,recipientId:a.userId,...i,state:'active',version:1,writeEnabled:selfWithdrawalEnabled()};
+  });
+ }catch(e){return failure(reply,r,e);}});
+ app.post(path,viewer,async(r,reply)=>{try{const i=pairWithdrawalCommand.parse(r.body),a=await resolved(r);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);const prior=await ownPairReceipt(tx,a.tenantId,a.userId,i.commandId,i);if(prior)return prior;
+  const p=await ownHistoryPair(tx,a.tenantId,a.userId,i.archiveGrantId,i.payoutGrantId),at=await now(tx);
+  if(!selfWithdrawalEnabled()||[p.archive,p.payout].some(g=>g.row.status!=='active'||g.row.version!==1||Date.parse(g.data.expiresAt)<=at))throw changed();
+  const iso=new Date(at).toISOString();
+  for(const g of [p.archive,p.payout]){const [saved]=await tx.update(items).set({status:'revoked',version:2,updatedAt:new Date(at),data:{...g.row.data,revokedAt:iso,revokedBy:a.userId}}).where(and(g.l,eq(items.id,g.row.id),eq(items.status,'active'),eq(items.version,1))).returning({id:items.id});if(!saved)throw changed();}
+  await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:pairWithdrawalLane,itemType:pairWithdrawalKind,title:'Viewer withdrew exact historical statement and payout pair',status:'recorded',data:{commandId:i.commandId,archiveGrantId:i.archiveGrantId,payoutGrantId:i.payoutGrantId,revokedAt:iso,digest:sha(['own-history-pair-withdrawal-v1',a.tenantId,a.userId,i.commandId,i.archiveGrantId,i.payoutGrantId])}});
+  const result=await ownPairReceipt(tx,a.tenantId,a.userId,i.commandId,i);if(!result)throw changed();return result;
+ });}catch(e){return failure(reply,r,e);}});
+}
+export function registerConsignorSelfWithdrawal(app:FastifyInstance){registerOwnPairWithdrawal(app);const path=endpoint+'/self-withdrawal',viewer={onRequest:async(_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');},preHandler:[authenticate],bodyLimit:1024};
  async function resolved(r:FastifyRequest,s:DeclineScope){const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;return declineActor(r,s);}
  app.get(path,viewer,async(r,reply)=>{try{const q=declineQuery.parse(r.query),a=await resolved(r,q.scope);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const g=await exactOwnGrant(tx,a.tenantId,a.userId,q.scope,q.grantId);return {tenantId:a.tenantId,recipientId:a.userId,scope:q.scope,grantId:g.row.id,state:g.row.status,version:g.row.version,writeEnabled:selfWithdrawalEnabled()};});}catch(e){return failure(reply,r,e);}});
  app.post(path,viewer,async(r,reply)=>{try{const i=declineCommand.parse(r.body),a=await resolved(r,i.scope);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const g=await exactOwnGrant(tx,a.tenantId,a.userId,i.scope,i.grantId);if(g.row.status==='revoked'&&g.row.version===2&&g.data.revokedBy===a.userId)return {tenantId:a.tenantId,recipientId:a.userId,scope:i.scope,grantId:g.row.id,state:'revoked',version:2};if(!selfWithdrawalEnabled()||g.row.status!=='active'||g.row.version!==i.expectedVersion)throw changed();const at=await now(tx),iso=new Date(at).toISOString();const [saved]=await tx.update(items).set({status:'revoked',version:2,updatedAt:new Date(at),data:{...g.row.data,revokedAt:iso,revokedBy:a.userId}}).where(and(g.l,eq(items.id,g.row.id),eq(items.status,'active'),eq(items.version,1))).returning({id:items.id});if(!saved)throw changed();return {tenantId:a.tenantId,recipientId:a.userId,scope:i.scope,grantId:g.row.id,state:'revoked',version:2};});}catch(e){return failure(reply,r,e);}});

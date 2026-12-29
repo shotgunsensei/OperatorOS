@@ -4,7 +4,7 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import { ChurchGroupAvailabilityLeader } from './ChurchGroupAvailability';
-import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager,ChurchNewMeetingLeader,ChurchNewMeetingManager} from './ChurchGroupScheduleChange';
+import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager,ChurchNewMeetingLeader,ChurchNewMeetingManager,ChurchGroupCancellationBatch} from './ChurchGroupScheduleChange';
 import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
@@ -13,12 +13,12 @@ const base='/api/modules/church-ops/industry-operations/small-groups';
 type Group={id:string;title:string};
 type Meeting=Group&{date:string;time:string;status:string;version:number};
 type Member={id:string;name:string};
-type Evidence={id:string;memberId:string;state:'present'|'absent';previousId:string|null;reason:string;sequence:number};
-type View={meeting:Meeting;members:Member[];history:Evidence[];releasedHistory?:Array<Omit<Evidence,'reason'>>};
+type Evidence={id:string;memberId:string;state:'present'|'absent';previousId:string|null;reason:string;sequence:number;lateObservation?:boolean};
+type View={meeting:Meeting;members:Member[];history:Evidence[];lateObservationEligibleIds?:string[];releasedHistory?:Array<Omit<Evidence,'reason'>>};
 type RollCallEntry={memberId:string;previousId:string|null;state:'present'|'absent'|'unmarked'};
 type Command={groupId:string;meetingId:string;meetingVersion:number;requestId:string}&(
   {action:'close'}|{action:'roll-call'|'save-roll-call';entries:RollCallEntry[];confirmed:true}|{action:'mark';memberId:string;state:'present'|'absent'}|
-  {action:'correct';memberId:string;state:'present'|'absent';previousId:string;reason:string}
+  {action:'correct';memberId:string;state:'present'|'absent';previousId:string;reason:string}|{action:'late-mark';memberId:string;state:'present'|'absent';reason:'observed-outcome-omitted'|'subsequently-confirmed-outcome';confirmed:true}
 );
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T> {
@@ -352,12 +352,12 @@ export default function ChurchSmallGroupLeader() {
     if(!pending)return;
     const {action,...body}=pending;
     const rollAction=action==='roll-call'||action==='save-roll-call';
-    const result=await api<{receiptId:string;groupId?:string;meetingId?:string;requestId?:string;meetingVersion?:number;resultVersion?:number;present?:number;absent?:number;unmarked?:number}>(
+    const result=await api<{receiptId:string;groupId?:string;meetingId?:string;requestId?:string;meetingVersion?:number;resultVersion?:number;present?:number;absent?:number;unmarked?:number;memberId?:string;state?:string;reason?:string}>(
       tenant,rollAction?(action==='roll-call'?'/close-roll-call':'/save-roll-call'):'/record',rollAction?body:pending).catch(e=>{
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);throw e;}
       throw new Error('Could not verify the result. Retry this exact action before taking another.');
     });
-    if(!result.receiptId||(pending.action==='roll-call'||pending.action==='save-roll-call')&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||
+    if(!result.receiptId||pending.action==='late-mark'&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||result.meetingVersion!==pending.meetingVersion||result.requestId!==pending.requestId||result.memberId!==pending.memberId||result.state!==pending.state||result.reason!==pending.reason)||(pending.action==='roll-call'||pending.action==='save-roll-call')&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||
       result.requestId!==pending.requestId||result.meetingVersion!==pending.meetingVersion||result.resultVersion!==pending.meetingVersion+(pending.action==='roll-call'?1:0)||
       (['present','absent','unmarked'] as const).some(state=>result[state]!==pending.entries.filter(entry=>entry.state===state).length)))
       throw new Error('Receipt not verified. Retry this exact action.');
@@ -391,6 +391,7 @@ export default function ChurchSmallGroupLeader() {
     {groups?.map(group=><button key={group.id} type="button" disabled={working||releasing||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
     {selected&&<section aria-label="Assigned group meetings">
       <h2>{selected.title}</h2>
+      <ChurchGroupCancellationBatch key={tenant+selected.id+':cancel-batch'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <ChurchNewMeetingLeader key={tenant+selected.id+':new-meeting'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending} onRefresh={()=>void run(()=>openGroup(selected))}/>
         <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>
@@ -435,7 +436,7 @@ export default function ChurchSmallGroupLeader() {
       {displayed.map(({member,history,last})=>{
         return <article key={member.id} aria-label={member.name}>
           <h3>{member.name}</h3><p>{last?.state??'Not marked'}</p>
-          {last?<><details><summary>Attendance changes</summary><ol>{history.map(row=><li key={row.id}>{row.state}{row.reason?' · '+row.reason:''}</li>)}</ol></details>
+          {last?<><details><summary>Attendance changes</summary><ol>{history.map(row=><li key={row.id}>{row.state}{row.lateObservation?' · Late observation after original close':''}{row.reason?' · '+row.reason:''}</li>)}</ol></details>
             <form aria-label="Correct attendance" onSubmit={e=>{
               e.preventDefault();const values=new FormData(e.currentTarget);
               issue({...keys,requestId:crypto.randomUUID(),action:'correct',memberId:member.id,previousId:last.id,
@@ -446,6 +447,17 @@ export default function ChurchSmallGroupLeader() {
             </form></>:view.meeting.status==='planned'&&(['present','absent'] as const).map(state=>
               <button key={state} type="button" disabled={working||releasing||!!pending} onClick={()=>issue({...keys,requestId:crypto.randomUUID(),
                 action:'mark',memberId:member.id,state})}>Mark {state}</button>)}
+          {!last&&view.meeting.status==='closed'&&view.lateObservationEligibleIds?.includes(member.id)&&<form aria-label={'Record late observation for '+member.name} onSubmit={e=>{
+            e.preventDefault();const values=new FormData(e.currentTarget);const state=values.get('state'),reason=values.get('reason');
+            if((state==='present'||state==='absent')&&(reason==='observed-outcome-omitted'||reason==='subsequently-confirmed-outcome')&&values.get('confirmed'))
+              issue({...keys,requestId:crypto.randomUUID(),action:'late-mark',memberId:member.id,state,reason,confirmed:true});
+          }}>
+            <p>Explicitly unmarked at the original roll call. Record a verified late observation only; original closure totals remain unchanged.</p>
+            <label>Observed outcome <select name="state" required><option value="">Choose</option><option value="present">Observed present</option><option value="absent">Confirmed absent</option></select></label>
+            <label>Reason <select name="reason" required><option value="">Choose</option><option value="observed-outcome-omitted">Observed outcome omitted</option><option value="subsequently-confirmed-outcome">Outcome subsequently confirmed</option></select></label>
+            <label><input type="checkbox" name="confirmed" required/> I verified this adult's actual outcome for the original meeting.</label>
+            <button type="submit" disabled={working||releasing||!!pending}>Review late attendance observation</button>
+          </form>}
         </article>;
       })}
       {!!view.releasedHistory?.length&&<details>
@@ -457,7 +469,8 @@ export default function ChurchSmallGroupLeader() {
         onClick={()=>issue({...keys,requestId:crypto.randomUUID(),action:'close'})}>Review meeting closure</button>}
     </section>}
     {pending&&<section aria-label="Review small group action">
-      <p>{pending.action==='close'?'Unmarked attendance stays unmarked. Closing locks new marks.':pending.action==='correct'?'The original entry will remain in the correction history.':'Record attendance for the selected adult roster entry.'}</p>
+      <p>{pending.action==='close'?'Unmarked attendance stays unmarked. Simple closure locks new marks.':pending.action==='correct'?'The original entry will remain in the correction history.':'Record attendance for the selected adult roster entry.'}</p>
+      {pending.action==='late-mark'&&<p>Record a verified late observation for {roster.find(r=>r.member.id===pending.memberId)?.member.name??'the exact adult'} as {pending.state}. The original roll-call totals and original closure receipt remain unchanged.</p>}
       {pending.action==='roll-call'&&<p>{pending.entries.filter(e=>e.state==='present').length} present, {pending.entries.filter(e=>e.state==='absent').length} absent, {pending.entries.filter(e=>e.state==='unmarked').length} deliberately unmarked. Confirm to save new attendance and close this exact meeting together.</p>}
       {pending.action==='save-roll-call'&&<p>{pending.entries.filter(e=>e.state==='present').length} observed present, {pending.entries.filter(e=>e.state==='absent').length} confirmed absent. Save only those selected adults. The meeting remains open and unobserved adults stay unmarked.</p>}
       {pending.action==='close'&&view&&<p>{unmarked} of {roster.length} roster {roster.length===1?'entry':'entries'} {unmarked===1?'is':'are'} still unmarked.</p>}

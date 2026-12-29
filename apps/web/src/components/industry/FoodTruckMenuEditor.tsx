@@ -8,6 +8,7 @@ import {foodQuickPickIcons} from './FoodTruckQuickPick';
 import {copyFoodMenuItem} from './food-menu-copy';
 import FoodTruckComboBuilder from './FoodTruckComboBuilder';
 import FoodTruckQuickPickLayout from './FoodTruckQuickPickLayout';
+import FoodTruckMenuBatch,{applyFoodMenuBatch} from './FoodTruckMenuBatch';
 import {applyFoodQuickPick} from './food-quick-pick-layout';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
@@ -209,6 +210,11 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
         setItems(current=>applyFoodQuickPick(current,item,expected,badge,owner));
         setError('');
       }}/>}
+      <FoodTruckMenuBatch key={'menu-batch:'+nonce} items={items} disabled={loading||busy||!!pending||!!inspected} onApply={command=>{
+        if(locked.current||loading||busy||pending||inspected)return false;
+        try{const next=applyFoodMenuBatch(items,command,id);if(!next)return false;setItems(next);setError('');setStatus('Reviewed batch applied to the draft only. Publish the exact menu revision when ready.');return true;}
+        catch{setError('The batch could not be applied safely. Review the selected items again.');return false;}
+      }}/>
       <FoodTruckComboBuilder items={items} disabled={loading||busy||!!pending||!!inspected||items.length>=60} add={(combo,pin)=>{
         if(locked.current||loading||busy||pending||inspected||items.length>=60)return;
         focusCopy.current=combo.id;setItems(values=>[...values,combo]);

@@ -10,7 +10,7 @@ const path='/v1/modules/consignment/industry-operations';
 test('signed manager records exact shop-owned acquisition without consignor liability and defends cross-lane SKUs',async()=>{
   await ensureSchemaReady();
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;
-  const old=process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;
+  const old=process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE,oldInspection=process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION;
   try{
     for(let i=0;i<3;i++)people.push(await createTestUser());
     const [owner,clerk,other]=people,tenant=owner.currentTenantId;moduleId=(await createTestModule('consignment')).id;
@@ -47,6 +47,9 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',409,'',owned('COLLISION',[line('OWN-WOULD-BE-NEW'),line('CONSIGNED-A')]));
     assert.equal((await call('GET',200)).records.filter((r:{kind:string})=>r.kind.startsWith('owned_')).length,0);
     const created=await call('POST',201,'',owned('OWN-REF-1'));
+    const receiptPath='/owned-intake-receipt/'+created.id+'?version=1',document=await call('GET',200,receiptPath);
+    assert.equal(document.receiptId,created.id);assert.equal(document.reference,'OWN-REF-1');assert.equal(document.itemCount,2);assert.deepEqual(document.items.map(({id,...line}:any)=>line),[line('OWN-A'),line('OWN-B')]);
+    await call('GET',403,receiptPath,undefined,clerk);await call('GET',404,receiptPath,undefined,other,other.currentTenantId);await call('GET',400,receiptPath.replace('version=1','version=2'));
     const list=await call('GET',200);assert.equal(list.capabilities.consignmentOwnedIntake,true);
     const items=list.records.filter((r:{kind:string})=>r.kind==='owned_stock_item');assert.equal(items.length,2);
     for(const r of items){assert.equal(r.status,'received');assert.equal(r.data.ownership,'shop_owned');assert.equal(r.data.ownedIntakeId,created.id);assert.equal(r.data.binCode,'RECV/A1');assert.equal(r.data.consignorId,undefined);assert.equal(r.data.consignorShareBps,undefined);}
@@ -71,7 +74,7 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicate[0].id));
     const [originalAcquisition]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,created.id));
     await db.update(moduleWorkflowItems).set({data:{...originalAcquisition.data,receiptRows:'[]'}}).where(eq(moduleWorkflowItems.id,created.id));
-    await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
+    await call('GET',409,receiptPath);await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
 
     const movement=(reference:string,action:string,version:number,status:string,bin:string,condition:string,destination:string,nextCondition:string)=>post('owned_stock_movement',{stockId:first.id,intakeId:created.id,expectedVersion:version,expectedStatus:status,expectedBin:bin,expectedCondition:condition,action,destination,condition:nextCondition,reference,reason:'Physically verified synthetic stock action',verified:true});
     const move=movement('MOVE-OWN-1','move',1,'received','RECV/A1','good','SHOP/B2','good');
@@ -82,6 +85,16 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');await call('POST',409,tagPath,tag(first,3));
     const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');assert.equal((await call('POST',200,tagPath,tag(first,4))).condition,'fair');
     const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');await call('POST',409,tagPath,tag(first,5));
+    const custodyPath='/owned-custody-document/'+first.id+'?version=5';
+    const custody=await call('GET',200,custodyPath);assert.equal(custody.status,'retired');assert.deepEqual(custody.history.map((h:any)=>h.id),[moved.id,quarantined.id,released.id,retired.id]);assert.equal(custody.originalBin,'RECV/A1');assert.equal(custody.bin,'SHOP/B4');
+    await call('GET',409,custodyPath.replace('version=5','version=4'));await call('GET',403,custodyPath,undefined,clerk);await call('GET',404,custodyPath,undefined,other,other.currentTenantId);
+    const [older]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,moved.id));
+    await db.update(moduleWorkflowItems).set({data:{...older.data,destination:'SHOP/WRONG'}}).where(eq(moduleWorkflowItems.id,moved.id));await call('GET',409,custodyPath);
+    await db.update(moduleWorkflowItems).set({data:older.data}).where(eq(moduleWorkflowItems.id,moved.id));assert.deepEqual(await call('GET',200,custodyPath),custody);
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;assert.deepEqual(await call('GET',200,custodyPath),custody);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
+    // Historical acquisition remains exact even after real custody changes;
+    // disabling new writes does not erase original ownership evidence.
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;assert.deepEqual(await call('GET',200,receiptPath),document);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
     await call('PATCH',409,'/'+moved.id,{expectedVersion:1,title:'Rewrite'});
     const final=(await call('GET',200)).records.find((r:{id:string})=>r.id===first.id);assert.equal(final.status,'retired');assert.equal(final.data.intakeBinCode,'RECV/A1');assert.equal(final.data.intakeCondition,'good');assert.equal(final.data.acquisitionCostCents,400);assert.equal(final.data.askingPriceCents,2000);
     await call('POST',409,'',movement('RETIRED-MOVE','move',5,'received','SHOP/B4','fair','SHOP/B5','fair'));
@@ -126,6 +139,17 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     assert.equal((await call('GET',200,missingPath)).rows.some((r:any)=>r.countId===count.requestId&&r.stockId===find.stockId),false);
     assert.deepEqual(await call('GET',200,countPath+'?requestId='+count.requestId),counted);
     const foundStock=(await call('GET',200)).records.find((r:any)=>r.id===find.stockId);assert.equal(foundStock.status,'quarantined');assert.equal(foundStock.data.condition,'needs_review');assert.equal(foundStock.data.binCode,'HOLD/FOUND');assert.equal(foundStock.data.acquisitionCostCents,400);
+    const releaseRows=(await call('GET',200)).records.filter((r:any)=>currentOwned.some((o:any)=>o.id===r.id));
+    const releaseBatch={...batch,reference:'OWN-BULK-RELEASE',action:'release',destination:'RECV/READY',reason:'Actual manager condition review after quarantine.',selection:releaseRows.map((r:any,i:number)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition,sku:r.data.sku,condition:i===0?'fair':'good',finding:'Physically inspected original tag and confirmed acceptable condition.'}))};
+    await call('POST',403,'/owned-movement-batch',releaseBatch,clerk);await call('POST',409,'/owned-movement-batch',releaseBatch,other,other.currentTenantId);
+    await call('POST',400,'/owned-movement-batch',{...releaseBatch,selection:[releaseBatch.selection[0],{...releaseBatch.selection[1],condition:'needs_review'}]});
+    await call('POST',409,'/owned-movement-batch',{...releaseBatch,selection:[releaseBatch.selection[0],{...releaseBatch.selection[1],expectedVersion:99}]});
+    assert.equal((await call('GET',200)).records.filter((r:any)=>releaseRows.some((o:any)=>o.id===r.id)&&r.status==='quarantined').length,releaseRows.length);
+    const bulkRelease=await call('POST',201,'/owned-movement-batch',releaseBatch);assert.equal(bulkRelease.records.length,releaseRows.length);
+    assert.deepEqual((await call('POST',200,'/owned-movement-batch',releaseBatch)).records,bulkRelease.records);
+    await call('POST',409,'/owned-movement-batch',{...releaseBatch,selection:releaseBatch.selection.slice(0,2)});
+    const releasedStock=(await call('GET',200)).records.filter((r:any)=>releaseRows.some((o:any)=>o.id===r.id));
+    for(const r of releasedStock){const old=releaseRows.find((o:any)=>o.id===r.id),selected=releaseBatch.selection.find((o:any)=>o.stockId===r.id);assert.equal(r.status,'received');assert.equal(r.version,old.version+1);assert.equal(r.data.binCode,'RECV/READY');assert.equal(r.data.condition,selected.condition);assert.equal(r.data.acquisitionCostCents,old.data.acquisitionCostCents);assert.equal(r.data.askingPriceCents,old.data.askingPriceCents);}
     const manualLines=[];for(const [i,tag] of ['MANUAL-BATCH-A','MANUAL-BATCH-B'].entries()){
       const received=await call('POST',201,'',stock(tag)),move=await call('POST',201,'',post('bin_transfer',{stockId:received.id,expectedVersion:received.version,expectedFrom:null,destination:'RECV/BATCH',sku:tag,reference:'MANUAL-BATCH-RECV-'+i,reason:'Physically received item and verified named bin.',reviewed:true}));
       const current=(await call('GET',200)).records.find((r:any)=>r.id===received.id);manualLines.push({requestId:randomUUID(),stockId:current.id,version:current.version,sku:tag,title:current.title,askingCents:1500,consignorId:party.id,movementId:move.id,binCode:'RECV/BATCH',condition:'good',observation:'Observed original physical item tag and current acceptable condition.',reviewed:true});
@@ -137,10 +161,25 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const manualDone=await call('POST',201,manualBatchPath,manualBatch);assert.equal(manualDone.lines.length,2);assert.deepEqual(await call('POST',200,manualBatchPath,manualBatch),manualDone);assert.deepEqual(await call('GET',200,manualBatchPath+'?requestId='+manualBatch.requestId),manualDone);
     await call('GET',404,manualBatchPath+'?requestId='+manualBatch.requestId,undefined,other,other.currentTenantId);
     const afterManual=(await call('GET',200)).records.filter((r:any)=>manualLines.some(l=>l.stockId===r.id));for(const r of afterManual){const old=priorManual.find((p:any)=>p.id===r.id);assert.equal(r.status,'on_floor');assert.equal(r.version,old.version+1);assert.deepEqual(r.data,old.data);}
+    const inspectedIntake=await call('POST',201,'',owned('OWN-INSPECT-ACQ',[line('INSPECT-A'),line('INSPECT-B')]));
+    const inspectedItems=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===inspectedIntake.id);
+    const inspectionPath='/owned-receiving-inspection',inspection={requestId:randomUUID(),reviewed:true,lines:inspectedItems.map((r:any,i:number)=>({stockId:r.id,intakeId:inspectedIntake.id,sku:r.data.sku,expectedVersion:r.version,expectedBin:r.data.binCode,expectedCondition:r.data.condition,condition:i===0?'fair':'good',reason:'Physically inspected original tag in receiving.'}))};
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION;assert.equal((await call('GET',200,inspectionPath)).enabled,false);await call('POST',409,inspectionPath,inspection);
+    process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION='1';assert.equal((await call('GET',200,inspectionPath)).enabled,true);
+    await call('POST',403,inspectionPath,inspection,clerk);await call('POST',409,inspectionPath,inspection,other,other.currentTenantId);
+    await call('POST',409,inspectionPath,{...inspection,lines:[inspection.lines[0],{...inspection.lines[1],expectedVersion:9}]});
+    assert.deepEqual(await call('GET',200,inspectionPath+'?requestId='+inspection.requestId),{requestId:inspection.requestId,status:'not_recorded'});
+    assert.ok((await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===inspectedIntake.id).every((r:any)=>r.version===1&&r.data.condition==='good'));
+    const checked=await call('POST',201,inspectionPath,inspection);assert.equal(checked.lines.length,2);assert.deepEqual(checked.lines.map((l:any)=>l.condition),['fair','good']);assert.deepEqual(await call('POST',200,inspectionPath,inspection),checked);
+    const stockAfter=(await call('GET',200)).records.filter((r:any)=>r.kind==='owned_stock_item'&&r.data.ownedIntakeId===inspectedIntake.id);assert.ok(stockAfter.every((r:any)=>r.version===2&&r.status==='received'&&r.data.binCode==='RECV/A1'&&r.data.acquisitionCostCents===400&&r.data.askingPriceCents===2000&&r.data.intakeCondition==='good'));
+    const custodyInspection=await call('GET',200,'/owned-custody-document/'+inspectedItems[0].id+'?version=2');assert.equal(custodyInspection.history[0].action,'inspect');assert.equal(custodyInspection.condition,'fair');
+    delete process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION;assert.deepEqual(await call('GET',200,inspectionPath+'?requestId='+inspection.requestId),checked);assert.deepEqual(await call('POST',200,inspectionPath,inspection),checked);
+    await call('GET',403,inspectionPath+'?requestId='+inspection.requestId,undefined,clerk);
     assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
 
   }finally{
     if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;else process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE=old;
+    if(oldInspection===undefined)delete process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION;else process.env.OPERATOROS_CONSIGNMENT_OWNED_CONDITION_INSPECTION=oldInspection;
     await app?.close();for(const p of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,p.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,p.currentTenantId));await cleanupUser(p.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();
   }
 });

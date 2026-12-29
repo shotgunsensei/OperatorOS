@@ -445,6 +445,27 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     const replacementHistory=await databasePool.query<{data:any}>("SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2 AND data->>'followId'=$3",[tenant,'private_hoa_board_action_completion_v1',replacementFollow]);
     assert.equal(replacementHistory.rows[0].data.reviewerReplacement.prior.evidenceDigest,priorProof.json().evidenceDigest);
     assert.equal(replacementHistory.rows[0].data.reviewerReplacement.prior.evidenceReference,originalInput.evidenceReference);
+    const recoveryMeeting=randomUUID(),recoveryItem={...handoffItems[0],id:randomUUID(),action:{...handoffItems[0].action,ownerId:reviewer.id}},recoveryBase='/v1/modules/'+slug+'/board-minutes/'+recoveryMeeting;
+    const recoveryDraft=await api.inject({method:'PUT',url:recoveryBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,items:[recoveryItem]}});
+    assert.equal(recoveryDraft.statusCode,201,recoveryDraft.body);
+    assert.equal((await api.inject({method:'PUT',url:recoveryBase+'/revisions/1/sign',headers:signed(observer),payload:{digest:recoveryDraft.json().digest,historicalRecordConfirmed:true}})).statusCode,200);
+    const recoverySource=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting),recoveryFollow=randomUUID();
+    assert.equal((await call('PUT','/'+recoveryFollow,manager,{meetingId:recoveryMeeting,revision:1,itemId:recoveryItem.id,sourceDigest:recoverySource.sourceDigest,officerId:reviewer.id,dueOn:recoveryItem.action.dueOn,directive:recoveryItem.action.description})).statusCode,201);
+    const transferPath='/'+recoveryFollow+'/officer-transfer';assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    const transferReview=await call('GET',transferPath,manager);assert.equal(transferReview.statusCode,200,transferReview.body);
+    assert.equal((await call('GET',transferPath,observer)).statusCode,404);
+    const transferCommand={sourceDigest:recoverySource.sourceDigest,basis:transferReview.json().basis,previousOfficerId:reviewer.id,officerId:observer.id,requestId:randomUUID(),reason:'Original tracking officer no longer has an eligible role.',confirmed:true};
+    assert.equal((await call('PUT',transferPath,manager,{...transferCommand,basis:'0'.repeat(64)})).statusCode,409);
+    const transferred=await call('PUT',transferPath,manager,transferCommand);assert.equal(transferred.statusCode,200,transferred.body);
+    assert.deepEqual((await call('GET',transferPath+'/'+transferCommand.requestId,manager)).json(),transferred.json());
+    assert.deepEqual((await call('PUT',transferPath,manager,transferCommand)).json(),transferred.json());
+    assert.equal((await call('PUT',transferPath,manager,{...transferCommand,reason:'A different transfer reason.'})).statusCode,409);
+    const transferredQueue=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal(transferredQueue.sourceOwnerId,reviewer.id);assert.equal(transferredQueue.followthrough.officerId,observer.id);assert.equal(transferredQueue.followthrough.dueOn,recoveryItem.action.dueOn);assert.equal(transferredQueue.followthrough.acknowledgedAt,null);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Prior officer cannot acknowledge.'})).statusCode,404);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'New officer acknowledges exact follow-through.'})).statusCode,200);
     const correctionDraft=await api.inject({method:'PUT',url:handoffBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,expectedRevision:1,
       correctionReason:'Correct the signed action due date.',items:[{...handoffItems[0],action:{...handoffItems[0].action,dueOn:'2027-01-12'}},...handoffItems.slice(1)]}});
     assert.equal(correctionDraft.statusCode,201,correctionDraft.body);
