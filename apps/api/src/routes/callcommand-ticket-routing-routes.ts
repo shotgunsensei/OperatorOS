@@ -121,9 +121,35 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    const rows=prior?await tx.update(items).set({data,version:prior.version+1,updatedAt:new Date()}).where(and(...scope(tenant,configKind),eq(items.id,prior.id),eq(items.version,prior.version))).returning():await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:configKind,status:'recorded',title:'Preferred reviewed ticket route',data}).returning();
    if(!rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.configured',entityType:configKind,entityId:rows[0].id,metadata:{flowId:params.id,flowVersion:v,destination:dest}});return configView(rows[0]);});
   return result?{flowId:params.id,flowVersion:v,configuration:result}:reply.code(409).send({error:'Workflow, destination or configuration changed. Refresh and review again.'});});
- app.get(root+'/calls/:id',{preHandler:read},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params,admin:canAdmin}=authority(req);const found=uuid(params.id)?await routeForCall(db,tenant,params.id):null;if(!found)return reply.code(404).send({error:'Exact live call unavailable.'});return {callId:params.id,flowId:found.c.flow_id,flowVersion:found.c.flow_version,sourceVersion:found.sourceVersion,destination:configView(found.route).destination,callerIdentity:await securityIdentityForCall(db,tenant,params.id),canExternalReview:canAdmin&&found.c.status==='completed'&&!!found.c.analyzed_at&&external(found.route?.data.destination)};});
+ app.get(root+'/calls/:id',{preHandler:read},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params,admin:canAdmin}=authority(req);const found=uuid(params.id)?await routeForCall(db,tenant,params.id):null;if(!found)return reply.code(404).send({error:'Exact live call unavailable.'});return {callId:params.id,flowId:found.c.flow_id,flowVersion:found.c.flow_version,sourceVersion:found.sourceVersion,destination:configView(found.route).destination,callerIdentity:await securityIdentityForCall(db,tenant,params.id),canCheckExternalReceipt:canAdmin,canExternalReview:canAdmin&&found.c.status==='completed'&&!!found.c.analyzed_at&&external(found.route?.data.destination)};});
  app.post(root+'/calls/:id/preview',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,false);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Enter a reviewed, redacted ticket summary.'});const p=await preview(db,tenant,actor,params.id,input.text,input.sourceVersion,false,input.includeIdentity===true);return p?{callId:params.id,previewDigest:p.previewDigest,delivery:p.delivery}:reply.code(409).send({error:'Exact live call or configured external destination is unavailable.'});});
  app.get(root+'/calls/:id/receipt',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);const r=rows.length===1?historic(rows[0],actor,params.id):null;return r??reply.code(404).send({error:'Original request receipt is not available.'});});
+ // Reconcile the original reviewed request against its persisted transport row.
+ // Never infer a remote ticket, rerun a send, or reveal the original body/address.
+ app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+  if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});
+  const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);
+  const original=rows.length===1?historic(rows[0],actor,params.id):null;
+  if(!original)return reply.code(404).send({error:'Original request receipt is not available.'});
+  const key='callcommand-human-ticket:'+params.id;
+  const delivery=original.destination==='email'?
+    await db.execute(sql`SELECT o.status,o.attempt_count,o.max_attempts,o.updated_at,o.delivered_at FROM shared_outbox_messages o JOIN modules m ON m.id=o.module_id AND m.slug=${slug}
+      WHERE o.tenant_id=${tenant} AND o.id=${original.deliveryId} AND o.idempotency_key=${key} AND o.requested_by_user_id=${actor} AND o.channel='email' LIMIT 2`):
+    await db.execute(sql`SELECT d.status,d.attempt_count,d.max_attempts,d.updated_at,d.delivered_at FROM shared_webhook_deliveries d JOIN modules m ON m.id=d.module_id AND m.slug=${slug}
+      WHERE d.tenant_id=${tenant} AND d.id=${original.deliveryId} AND d.idempotency_key=${key} AND d.event_type=${eventType} LIMIT 2`);
+  const found=delivery.rows.length===1?delivery.rows[0]:null;
+  const time=(v:unknown)=>{if(!v)return null;const date=new Date(String(v));return Number.isFinite(date.getTime())?date.toISOString():null;};
+  const statuses=['pending','processing','retry','delivered','recorded','disabled','dead_letter','cancelled'];
+  const status=found&&statuses.includes(String(found.status))?String(found.status):'unverified';
+  const accepted=status==='delivered'&&!!time(found?.delivered_at);
+  const consistent=!!found&&Number.isInteger(found.attempt_count)&&Number(found.attempt_count)>=0&&Number.isInteger(found.max_attempts)&&Number(found.max_attempts)>0&&
+     (!found.delivered_at||accepted)&&(status!=='delivered'||accepted)&&!!time(found.updated_at)&&
+     (original.outcome!=='suppressed'||status==='cancelled');
+  return {callId:params.id,receiptId:original.receiptId,deliveryId:original.deliveryId,destination:original.destination,originalOutcome:original.outcome,
+    transportStatus:consistent?status:'unverified',attempts:consistent?Number(found!.attempt_count):null,maxAttempts:consistent?Number(found!.max_attempts):null,
+    updatedAt:consistent?time(found!.updated_at):null,transportAcceptedAt:consistent&&accepted?time(found!.delivered_at):null,remoteTicketConfirmed:false};
+ });
  app.post(root+'/calls/:id/queue',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,true);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Confirm the exact reviewed external ticket request.'});
   const result=await db.transaction(async tx=>{await lock(tx,tenant);const rows=await tx.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);if(rows.length){const r=rows.length===1?historic(rows[0],actor,params.id):null;return r&&r.previewDigest===input.previewDigest&&rows[0].data.inputDigest===digest(input)?{status:200,r}:null;}
    const p=await preview(tx,tenant,actor,params.id,input.text,input.sourceVersion,true,input.includeIdentity===true);if(!p||p.previewDigest!==input.previewDigest)return null;

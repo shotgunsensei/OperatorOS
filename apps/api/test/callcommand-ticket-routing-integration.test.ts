@@ -41,6 +41,8 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',c+'/queue',409,{...data,previewDigest:p.previewDigest,confirmed:true});assert.equal(await count(),before);
   data={...data,sourceVersion:(await call('GET',c,200)).sourceVersion};p=await call('POST',c+'/preview',200,data);
   const input={...data,previewDigest:p.previewDigest,confirmed:true};const saved=await call('POST',c+'/queue',201,input);assert.equal(saved.outcome,'queued');assert.equal(await count(),before+1);assert.deepEqual(await call('POST',c+'/queue',200,input),saved);assert.deepEqual(await call('GET',c+'/receipt',200),saved);await call('GET',c+'/receipt',403,undefined,staff);await call('POST',c+'/queue',409,{...input,text:'Another request'});
+  const pendingState=await call('GET',c+'/delivery-state',200);assert.equal(pendingState.transportStatus,'pending');assert.equal(pendingState.destination,'email');assert.equal(pendingState.remoteTicketConfirmed,false);assert.equal(pendingState.receiptId,saved.receiptId);
+  assert.doesNotMatch(JSON.stringify(pendingState),/intake@example|Redacted|synthetic-only/);await call('GET',c+'/delivery-state',403,undefined,staff);
   const out=(await db.execute(sql`SELECT subject,body,status FROM shared_outbox_messages WHERE tenant_id=${tenant} AND id=${saved.deliveryId}`)).rows[0];assert.equal(out.status,'pending');assert.equal(out.body,p.delivery.body);assert.equal(out.subject,p.delivery.subject);
   const ep=await createOutboundWebhookEndpoint({tenantId:tenant,moduleId:cc.id,actorUserId:owner.id,name:'Synthetic API',endpointUrl:'https://example.invalid/tickets',signingSecret:'synthetic-only-ticket-endpoint-secret',eventTypes:['callcommand.ticket.requested.v1']});
   const endpointId=String(ep.id);await call('PUT',f,200,config(2,'webhook',null,endpointId,1));const wc=route+'/calls/'+webhookCall,wsource=await call('GET',wc,200),wdata={text:'Redacted synthetic API ticket',sourceVersion:wsource.sourceVersion};const wp=await call('POST',wc+'/preview',200,wdata);
@@ -48,12 +50,15 @@ test('signed preferred published workflow route and reviewed external ticket que
   const stable=route+'/calls/'+unchangedWebhookCall,stableData={text:'Redacted intact API request',sourceVersion:(await call('GET',stable,200)).sourceVersion},stablePreview=await call('POST',stable+'/preview',200,stableData),stableReceipt=await call('POST',stable+'/queue',201,{...stableData,previewDigest:stablePreview.previewDigest,confirmed:true});
   await db.execute(sql`UPDATE shared_webhook_deliveries SET status='processing',lease_owner='synthetic-worker' WHERE tenant_id=${tenant} AND id=${stableReceipt.deliveryId}`);
   const stableRow=(await db.execute(sql`SELECT * FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${stableReceipt.deliveryId}`)).rows[0];assert.deepEqual(await processOutboundWebhook(stableRow,db,{APP_ENV:'test',NODE_ENV:'test'}),{status:'recorded',resultState:'recorded_not_delivered',externalDelivery:false});
+  const recordedState=await call('GET',stable+'/delivery-state',200);assert.equal(recordedState.transportStatus,'recorded');assert.equal(recordedState.transportAcceptedAt,null);assert.equal(recordedState.remoteTicketConfirmed,false);
   // A changed destination after queue never reaches even deterministic transport.
   await db.execute(sql`UPDATE shared_webhook_endpoints SET version=version+1 WHERE tenant_id=${tenant} AND id=${endpointId}`);
   await db.execute(sql`UPDATE shared_webhook_deliveries SET status='processing',lease_owner='synthetic-worker' WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`);
   const processed=await processOutboundWebhook({...delivery,status:'processing',lease_owner:'synthetic-worker'},db,{APP_ENV:'test',NODE_ENV:'test'});assert.equal(processed.status,'dead_letter');assert.equal(processed.externalDelivery,false);
   assert.equal((await db.execute(sql`SELECT last_error_code FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0].last_error_code,'WEBHOOK_TICKET_ENDPOINT_CHANGED');
 
+  const failedState=await call('GET',wc+'/delivery-state',200);assert.equal(failedState.transportStatus,'dead_letter');assert.equal(failedState.transportAcceptedAt,null);assert.equal(failedState.remoteTicketConfirmed,false);
+  const oldRouteState=await call('GET',c+'/delivery-state',200);assert.equal(oldRouteState.destination,'email');assert.equal(oldRouteState.transportStatus,'pending');assert.equal(oldRouteState.receiptId,saved.receiptId);
   // Archive only unbound general records; the exact previous call's route and delivery receipt remain intact.
   await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
   const lineEvidence=route+'/lines/'+channel+'/evidence';
