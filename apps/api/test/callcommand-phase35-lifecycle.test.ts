@@ -897,6 +897,25 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   assert.equal((await req('POST',enrollmentBase,{requestId:randomUUID(),associations:[
     {...enrollment.associations[0],email:'fresh-enroll@example.invalid',code:'054123'},enrollment.associations[1]]})).statusCode,409);
   assert.ok(!(await req('GET',base)).json().associations.some((a:Row)=>a.email==='fresh-enroll@example.invalid'));
+  const lineBatchA=await createChannel({phone:'+15550107851'}),lineBatchB=await createChannel({phone:'+15550107852'});
+  await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${f} WHERE tenant_id=${t} AND id IN (${lineBatchA},${lineBatchB})`);
+  const currentDirectory=(await req('GET',base)).json();
+  const lineBatch={requestId:randomUUID(),expectedActiveCount:currentDirectory.associations.filter((row:Row)=>row.status==='active').length,confirmed:true,
+    lines:[lineBatchA,lineBatchB].map(id=>({id,flowId:f,flowVersion:1,expectedRevision:0}))};
+  const lineBatchPath=base+'/lines/enable-batch';
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,expectedActiveCount:lineBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,lines:[lineBatch.lines[0],{...lineBatch.lines[1],flowVersion:2}]})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,lineBatch,ownerB)).statusCode,409);
+  assert.ok((await req('GET',base)).json().lines.filter((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))).every((l:Row)=>!l.enabled&&l.revision===0));
+  const enabledBatch=await req('POST',lineBatchPath,lineBatch);assert.equal(enabledBatch.statusCode,200,enabledBatch.body);
+  const batchReplay=await req('POST',lineBatchPath,lineBatch);assert.equal(batchReplay.statusCode,200,batchReplay.body);assert.deepEqual(batchReplay.json(),enabledBatch.json());
+  assert.ok(enabledBatch.json().lines.every((l:Row)=>l.enabled===true&&l.revision===1));
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,requestId:randomUUID()})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,expectedActiveCount:lineBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('PUT',base+'/lines/'+lineBatchA,{enabled:false,expectedRevision:1,flowId:f,flowVersion:1})).statusCode,200);
+  assert.equal((await req('POST',lineBatchPath,lineBatch)).statusCode,409);
+  await db.execute(sql`UPDATE callcommand_channels SET status='archived' WHERE tenant_id=${t} AND id IN (${lineBatchA},${lineBatchB})`);
+  const afterArchived=(await req('GET',base)).json();assert.ok(!afterArchived.lines.some((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))));
   const revokeBatchPath=base+'/associations/revoke-batch';
   const revokeBatch={requestId:randomUUID(),expectedActiveCount:(await req('GET',base)).json().associations.filter((a:Row)=>a.status==='active').length,confirmed:true,
     selections:enrolled.json().associations.map((a:Row)=>({id:a.id,expectedRevision:a.revision}))};

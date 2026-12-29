@@ -1,6 +1,6 @@
 import type {FastifyInstance} from 'fastify';
 import {requireTenantModuleAccess,requireTenantModuleWriteAccess,requireTenantAdmin} from '../lib/tenant-auth.js';
-import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine,parseSecurityEnrollment,enrollSecurityAssociations,securityEnrollmentReceipt,parseSecurityRetirement,retireSecurityAssociations} from '../lib/callcommand-security-confirmation-service.js';
+import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine,parseSecurityEnrollment,enrollSecurityAssociations,securityEnrollmentReceipt,parseSecurityRetirement,retireSecurityAssociations,parseSecurityLineBatch,enableSecurityLineBatch} from '../lib/callcommand-security-confirmation-service.js';
 
 const base='/v1/modules/callcommand-ai/product/security-confirmation';
 const admins=[requireTenantModuleAccess('callcommand-ai'),requireTenantModuleWriteAccess,requireTenantAdmin];
@@ -30,5 +30,11 @@ export function registerCallCommandSecurityConfirmationRoutes(app:FastifyInstanc
   });
   app.put(base+'/associations/:id',{preHandler:admins,bodyLimit:1500},save);
   app.post(base+'/associations/:id/revoke',{preHandler:admins,bodyLimit:500},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req),raw=req.body as {expectedRevision?:unknown};if(!securityUuid(id)||!raw||Object.keys(raw).length!==1||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<1)return reply.code(400).send({error:'Select the exact association revision.'});return await revokeSecurityAssociation(tenant,actor,id,Number(raw.expectedRevision))??reply.code(409).send({error:'Association changed or unavailable.'});});
+  app.post(base+'/lines/enable-batch',{preHandler:admins,bodyLimit:8192},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenant,actor}=auth(req),input=parseSecurityLineBatch(req.body);
+    if(!input)return reply.code(400).send({error:'Review two to twelve exact current business lines and their published workflow revisions.'});
+    try{return await enableSecurityLineBatch(tenant,actor,input)??reply.code(409).send({error:'Current line, workflow, caller directory or exact original request changed. Refresh before another change.'});}
+    catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing is unavailable.'});return reply.code(409).send({error:'Exact line policy batch unconfirmed. Check the original reviewed request.'});}
+  });
   app.put(base+'/lines/:id',{preHandler:admins,bodyLimit:1000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req);if(!securityUuid(id))return reply.code(400).send({error:'Select a published line.'});try{return await setSecurityLine(tenant,actor,id,req.body)??reply.code(409).send({error:'Line, workflow revision or settings changed, or no active code exists. Refresh and review.'});}catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing is unavailable.'});throw error;}});
 }
