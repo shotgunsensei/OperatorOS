@@ -21,15 +21,18 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   isSavedReady:(number:Row)=>boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;hrefFor:(path:string)=>string;onRefresh?:()=>Promise<unknown>;
 }){
   const tenant=getActiveTenantId()??'',eligible=lines.filter(assignableLine);
-  const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null),[requestedCallId,setRequestedCallId]=useState<string|undefined>(undefined);
+  const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null),[requestedCallId,setRequestedCallId]=useState<string|undefined>(undefined),[requestedAssignment,setRequestedAssignment]=useState<{kind:'profile'|'flow';id:string}|null>(null);
   useEffect(()=>{
     // Deep links select only an existing current line; they cannot change
     // routing, provision a number, or commit an action.
-    const query=new URLSearchParams(window.location.search),lineId=query.get('line')??'',requested=query.get('stage'),call=query.get('call')??'';
+    const query=new URLSearchParams(window.location.search),lineId=query.get('line')??'',requested=query.get('stage'),call=query.get('call')??'',kind=query.get('assignment'),configuration=query.get('configuration')??'';
+    const target:{kind:'profile'|'flow';id:string}|null=requested==='assignment'&&(kind==='profile'||kind==='flow')?{kind,id:configuration}:null;
+    setRequestedAssignment(target);
     setSelection(/^[a-f0-9-]{36}$/i.test(lineId)?lineId:requested==='evidence'&&query.has('call')?'unavailable-original-line':'');
     setRequestedCallId(requested==='evidence'&&query.has('call')?(call||'invalid-call-reference'):undefined);
-    setStage(/^[a-f0-9-]{36}$/i.test(lineId)&&['assignment','receptionist','answering','destination','security','evidence'].includes(requested??'')?requested as Stage:null);
+    setStage(target?'assignment':/^[a-f0-9-]{36}$/i.test(lineId)&&['assignment','receptionist','answering','destination','security','evidence'].includes(requested??'')?requested as Stage:null);
   },[tenant]);
+  const requestedItem=requestedAssignment&&/^[a-f0-9-]{36}$/i.test(requestedAssignment.id)?(requestedAssignment.kind==='profile'?profiles.find(p=>p.id===requestedAssignment.id&&p.status==='active'):flows.find(f=>f.id===requestedAssignment.id&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0)):null;
   const line=eligible.find(l=>String(l.id)===selection)??(!selection&&eligible.length===1?eligible[0]:undefined);
   const profile=line&&profiles.find(p=>p.id===line.profileId&&p.status==='active');
   const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
@@ -43,8 +46,11 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{flexShrink:0,width:44,height:44,background:'center / contain no-repeat url(/app-brand/callcommand-ai-mark.svg)'}}/><div><small style={{color:'#99f6e4',fontWeight:800,letterSpacing:'.08em'}}>EXACT BUSINESS LINE SETUP</small><h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2></div></div>
     <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app and optional caller identity codes, then review actual inbound evidence. No additional number is needed.</p>
-    <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);setRequestedCallId(undefined);}}>
+    <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(requestedAssignment?'assignment':null);setRequestedCallId(undefined);}}>
       <option value="">Choose a saved business number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select></label>
+    {requestedAssignment&&<div style={{...cardStyle,padding:9,display:'grid',gap:6}}><strong>{requestedItem?'Assign requested '+(requestedAssignment.kind==='profile'?'receptionist: ':'workflow: ')+requestedItem.name:'Requested saved configuration is no longer available.'}</strong>
+      <span>{requestedItem?'Choose the intended phone number, review its current assignments, and explicitly save the selected change. Nothing has changed yet.':'Choose a current active configuration instead; this shortcut cannot assign an unavailable or foreign item.'}</span>
+      <button type="button" style={button} onClick={()=>setRequestedAssignment(null)}>Discard requested assignment</button></div>}
     {!line?<p>{requestedCallId?'The selected call’s original line is not available for current configuration. Choose a different number only for a separate review.':'Select a number before editing or reviewing its current settings.'}</p>:<>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><Bot aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Current default receptionist</strong><div>{profile?.name??'No available assigned receptionist'}</div></div>
@@ -73,9 +79,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       </div>
       {!canAdmin&&<p>An organization administrator must change these assignments and review exact line evidence.</p>}
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}><div><small>Preferred ticket destination</small><div><strong>{savedRouting.destination}</strong></div></div><div><small>Caller identity matching</small><div><strong>{savedRouting.callerStatus}</strong></div></div></div>
-      {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId} style={{display:'grid',gap:8}}>
+      {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId+':'+(requestedAssignment?.id??'')} style={{display:'grid',gap:8}}>
         <p style={{margin:0}}>Changing the assigned workflow can require reviewing its existing Security Confirmation policy again before callers can reach the receptionist. After saving, review caller identity codes for this exact number; a prior enabled policy is never silently skipped.</p>
-        <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin} busy={disabled} onSave={onSave} onRefresh={onRefresh}/>
+        <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin&&(!requestedAssignment||!!requestedItem)} busy={disabled} onSave={onSave} onRefresh={onRefresh} requestedProfileId={requestedItem&&requestedAssignment?.kind==='profile'?String(requestedItem.id):undefined} requestedFlowId={requestedItem&&requestedAssignment?.kind==='flow'?String(requestedItem.id):undefined}/>
         {(!line.profileId||!line.activeFlowId)&&<StarterDefaults key={tenant+':'+line.id+':'+line.version+':starter'} tenant={tenant} line={line} disabled={disabled} onRefresh={onRefresh}/>}
 
         {!profiles.some(p=>p.status==='active')&&<a href={hrefFor('/agents')}>Create a receptionist first</a>}

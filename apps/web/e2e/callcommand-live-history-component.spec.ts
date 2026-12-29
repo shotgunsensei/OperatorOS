@@ -299,6 +299,20 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  expect(reads.length).toBe(readsBeforeLink);expect(writes.length).toBe(writesBeforeLink);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ // Direct saved workflow shortcut drafts only the exact selected assignment.
+ await page.goto(origin+'?stage=assignment&assignment=flow&configuration='+fB);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByText('Assign requested workflow: South Workflow')).toBeVisible();
+ await expect(desk.getByLabel('Existing business number')).toHaveValue('');
+ await desk.getByLabel('Existing business number').selectOption(lineB);
+ await expect(desk.getByLabel('Workflow for this number')).toHaveValue(fB);
+ await expect(desk.getByLabel('Receptionist for this number')).toHaveValue(pA);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
+ await desk.getByRole('button',{name:'Save selected phone line assignment'}).click();
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pA,fB]]);
+ await page.goto(origin+'?line='+lineB+'&stage=assignment&assignment=flow&configuration=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByText('Requested saved configuration is no longer available.')).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Save selected phone line assignment'})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
 });
 
 
