@@ -1010,6 +1010,23 @@ function Capture({
   const currentPins=pins?.scope===guideScope?pins.values:[];
   const currentPin=selectedStep?.scope===guideScope?currentPins.find(pin=>pin.stepKey===stepKey):undefined;
   const currentFiles=exactJob&&Array.isArray(detail?.files)?detail!.files:[];
+  // Actual stored evidence, not an approval or a completed inspection claim.
+  const coverage=currentPins.map(pin=>({pin,step:steps.find(step=>step.key===pin.stepKey)!,files:currentFiles.filter((f:Row)=>f.caseId===captureJobId&&f.deletedAt==null&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin))}));
+  const cleanCoverage=coverage.filter(row=>row.files.some((f:Row)=>f.scanStatus==='clean')).length;
+  const nextMissing=coverage.find(row=>row.files.length===0);
+  const [draftPreview,setDraftPreview]=useState<{file:File;jobId:string;url:string}|null>(null);
+  useEffect(()=>{
+    if(!file||!captureJobId||draftJobId!==captureJobId||!exactJob||!['image/jpeg','image/png','image/webp'].includes(file.type)||!bindCapture()?.current()){setDraftPreview(null);return;}
+    const url=URL.createObjectURL(file);setDraftPreview({file,jobId:captureJobId,url});
+    return()=>URL.revokeObjectURL(url);
+  },[file,captureJobId,draftJobId,Boolean(exactJob),bindCapture]);
+  const previewUrl=draftPreview?.file===file&&draftPreview?.jobId===captureJobId&&bindCapture()?.current()?draftPreview?.url:undefined;
+  function chooseStep(step:CaptureStep){
+    if(capturing||saving||!currentPins.some(pin=>pin.stepKey===step.key))return;
+    if(file||caption.trim()||(title.trim()&&selectedStep?.key!==step.key)){setCaptureError('Finish or clear the current capture draft before changing its guide step.');return;}
+    setSelectedStep({scope:guideScope,key:step.key});if(!title.trim())setTitle(step.label);setCaptureError(null);
+    fileInput.current?.focus();fileInput.current?.scrollIntoView({block:'center',behavior:'smooth'});
+  }
   type HeldGuide={id:string;title:string;createdAt:string;filename:string;mime:string;bytes:number;original:CaptureGuidePin;reviewed?:CaptureGuidePin};
   const [heldReview,setHeldReview]=useState<{scope:string;items:HeldGuide[]}|null>(null),[heldSelection,setHeldSelection]=useState(''),[heldConfirm,setHeldConfirm]=useState(false),[heldBusy,setHeldBusy]=useState(false);
   const heldItems=heldReview?.scope===guideScope?heldReview.items:[];
@@ -1084,6 +1101,13 @@ function Capture({
     >
       {captureError && <div role="alert">{captureError}</div>}
       {selectedJobId && !captureJobId && <p role="status">This job is unavailable. Choose a job from this workspace before capturing.</p>}
+      {coverage.length>0&&<section aria-label="Exact guide capture coverage" style={{...card,display:'grid',gap:12,marginBottom:16,minWidth:0}}>
+        <div style={{display:'flex',alignItems:'center',gap:12}}><span aria-hidden="true" style={{display:'grid',placeItems:'center',width:48,height:48,flexShrink:0,borderRadius:10,background:colors.redSoft,color:'#fda4af'}}><Camera size={26}/></span><div style={{minWidth:0}}><strong>{cleanCoverage} of {coverage.length} steps have a linked clean-scanned file</strong><p style={{margin:'4px 0',color:colors.muted,fontSize:13}}>Current attached guide revision {templateVersion}; file coverage, not approval.</p></div></div>
+        <div role="progressbar" aria-label="Clean-scanned guide file coverage" aria-valuemin={0} aria-valuemax={coverage.length} aria-valuenow={cleanCoverage} style={{display:'grid',gridTemplateColumns:`repeat(${coverage.length},minmax(0,1fr))`,gap:3,height:10}}>{coverage.map(row=><span key={row.pin.stepKey} style={{borderRadius:3,background:row.files.some((f:Row)=>f.scanStatus==='clean')?colors.green:row.files.length?'#d97706':colors.line}}/>)}</div>
+        <div style={{display:'flex',flexWrap:'wrap',gap:12,fontSize:13,color:colors.muted}}><span><span aria-hidden="true" style={{color:colors.green}}>●</span> Clean file</span><span><span aria-hidden="true" style={{color:'#f59e0b'}}>●</span> Not clean-scanned</span><span><span aria-hidden="true" style={{color:colors.line}}>●</span> No linked file</span></div>
+        {canWrite&&nextMissing&&<button type="button" style={{...button,minHeight:44,justifyContent:'flex-start',textAlign:'left'}} disabled={capturing||saving||Boolean(file)||Boolean(caption.trim())||Boolean(title.trim()&&selectedStep?.key!==nextMissing.step.key)} onClick={()=>chooseStep(nextMissing.step)}><Camera size={18}/>Capture next missing step: {nextMissing.step.label}</button>}
+        {!nextMissing&&<p style={{margin:0,color:colors.muted}}>Every exact step has a linked file. Confirm scan status and review evidence separately.</p>}
+      </section>}
       {Array.isArray(guide) && (
         <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
           <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
@@ -1094,7 +1118,7 @@ function Capture({
               <strong>{step.label}</strong>
               <span>{linked.length?linked.filter((f:Row)=>f.scanStatus==='clean').length+' clean-scanned, '+linked.filter((f:Row)=>f.scanStatus!=='clean').length+' not clean-scanned':'No linked file for this exact step'}</span>
               {linked.map((f:Row)=><span key={f.id}>{f.title} — {String(f.scanStatus||'not verified')}</span>)}
-              {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>{setSelectedStep({scope:guideScope,key:step.key});if(!title.trim())setTitle(step.label);}}>Capture for {step.label}</button>}
+              {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>chooseStep(step)}>Capture for {step.label}</button>}
             </div>;})}
           </section>}
           {canWrite&&currentPins.length>0&&<section aria-label="Held guide capture recovery" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
@@ -1137,6 +1161,12 @@ function Capture({
             style={input}
           />
         </Label>
+        {file&&draftJobId===captureJobId&&exactJob&&<section aria-label="Review local capture draft" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+          <strong><ClipboardCheck size={16} aria-hidden="true"/> Review your original file</strong>
+          {previewUrl&&<img src={previewUrl} alt="Local draft photo preview" style={{display:'block',maxWidth:'100%',width:'100%',maxHeight:260,objectFit:'contain',background:'#111317',borderRadius:6}}/>}
+          <span>{file.name} / {Math.ceil(file.size/1024)} KB</span><span>{exactJob.title} {currentPin?'/ '+steps.find(step=>step.key===currentPin.stepKey)?.label:'/ No guide step selected'}</span>
+          <small style={{color:colors.muted}}>Original device file only. Not uploaded, scanned, or independently approved yet. Secure capture preserves the original replay identity.</small>
+        </section>}
         <Submit saving={saving || capturing} disabled={!captureJobId||!exactJob||!!stepKey&&!currentPin||!!file&&draftJobId!==captureJobId} label="Secure capture" />
         <button type="button" style={quiet} disabled={capturing} onClick={()=>{setTitle('');setCaption('');setFile(null);setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';setCaptureError(null);}}>Clear capture draft</button>
       </Form>}
