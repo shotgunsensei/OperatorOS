@@ -147,6 +147,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [batchNotice,setBatchNotice]=useState('');
   const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
   const [markdownNotice,setMarkdownNotice]=useState('');
+  const [agedBatch,setAgedBatch]=useState<{tenantId:string;pins:AgedMarkdownPin[]}|null>(null);
   const [agedMarkdown,setAgedMarkdown]=useState<(AgedMarkdownPin&{tenantId:string})|null>(null);
   const [binNotice,setBinNotice]=useState('');
   const [tagPrintBusy,setTagPrintBusy]=useState(false),[tagPrintError,setTagPrintError]=useState('');
@@ -503,7 +504,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const tabDescriptions:Record<Tab,string>={'Inventory':'Scan stock, find the exact item and receive consignments.','Checkout':'Stage held items and record an already accepted tender.','Consignors':'Review parties, agreements and custody terms.','Settlements':'Review retained statement and settlement evidence.','POS review':'Map and reconcile recorded external register exports.','Cycle count':'Verify actual physical inventory and discrepancies.','Markdowns':'Review approved price changes and future schedules.','Stock bins':'Find and record exact physical stock locations.','Stock report':'Review verified stock and aging evidence.','Payable proof':'Review recorded payable sources and statements.','Pickup queue':'Review exact custody and pickup records.','Batch intake':'Receive consigned and shop-owned stock separately.','Drawer reviews':'Review sealed cash drawer evidence.','Period journal':'Review retained period and tender journal evidence.','Store credit':'Review the separate recorded customer credit ledger.','Override reviews':'Review original exceptions and retained approval evidence.','Day desk':'Open current counter and manager follow-up work.'};
   const workTab=(name:Tab,ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
     style={tab===name?buttonStyles.primary:buttonStyles.secondary} disabled={basketCancelling||batchHolding}
-    onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
+    onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);setAgedBatch(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
   const toolGroup=(label:string,names:Tab[],phone=false)=>{const visible=names.filter(name=>availableTabs.includes(name));return visible.length>0?<section className="cs-tool-group" aria-label={label}><strong>{label}</strong><div className="cs-tool-buttons">{visible.map(name=>workTab(name,phone&&name==='Consignors'?phoneTools:undefined,phone))}</div></section>:null;};
   const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working||basketCancelling||batchHolding} style={buttonStyles.secondary}>Refresh records</button>;
   function goCounter(target:'scan'|'receive'){
@@ -600,7 +601,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       if(getActiveTenantId()!==tenantId||basketCancelling)return;
       if(job==='receive'){goCounter('receive');return;}
       if(job!=='checkout'&&!ops.canManage)return;
-      setSelected(null);setFormError('');setAgedMarkdown(null);
+      setSelected(null);setFormError('');setAgedMarkdown(null);setAgedBatch(null);
       setTab(job==='checkout'?'Checkout':job==='batch'?'Batch intake':job==='pickup'?'Pickup queue':job==='markdown'?'Markdowns':'Drawer reviews');
     }} onAction={async(record,action)=>{
       if(!canEdit||getActiveTenantId()!==tenantId||record.tenantId!==tenantId)return false;
@@ -651,10 +652,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         const matches=stock.filter(row=>row.tenantId===tenantId&&String(row.data.sku??'').trim().toUpperCase()===pin.sku.trim().toUpperCase());
         if(matches.length!==1||matches[0].id!==pin.id||matches[0].version!==pin.version||matches[0].status!=='on_floor'||
           matches[0].title!==pin.title||matches[0].data.sku!==pin.sku)return false;
-        setFormError('');setMarkdownNotice('');setAgedMarkdown({...pin,tenantId});setTab('Markdowns');return true;
+        setFormError('');setMarkdownNotice('');setAgedBatch(null);setAgedMarkdown({...pin,tenantId});setTab('Markdowns');return true;
+      }):undefined} onReviewMarkdownBatch={canEdit?(pins=>{
+        if(!ops.canManage||ops.refreshRequired||getActiveTenantId()!==tenantId||pins.length<2||pins.length>8||new Set(pins.map(p=>p.id)).size!==pins.length)return false;
+        if(!pins.every(pin=>{const matches=ops.records.filter(row=>row.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(row.kind)&&String(row.data.sku??'').trim().toUpperCase()===pin.sku.trim().toUpperCase());const r=matches[0];return matches.length===1&&r.kind==='stock_item'&&r.id===pin.id&&r.version===pin.version&&r.status==='on_floor'&&r.title===pin.title&&r.data.sku===pin.sku;}))return false;
+        setFormError('');setMarkdownNotice('');setAgedMarkdown(null);setAgedBatch({tenantId,pins});setTab('Markdowns');return true;
       }):undefined}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={'ConsignmentStockBins:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={'ConsignmentMarkdowns:'+tenantId} initialFloor={agedMarkdown?.tenantId===tenantId?agedMarkdown:undefined} ops={ops} canEdit={canEdit} canReviewBatch={canWrite} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={'ConsignmentMarkdowns:'+tenantId} initialFloor={agedMarkdown?.tenantId===tenantId?agedMarkdown:undefined} initialBatch={agedBatch?.tenantId===tenantId?agedBatch.pins:undefined} ops={ops} canEdit={canEdit} canReviewBatch={canWrite} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
       shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentMixedShelfCount key={'mixed-shelf:'+tenantId} tenantId={tenantId} canEdit={canEdit&&!ops.refreshRequired&&ops.consignmentLocationCount&&ops.consignmentOwnedIntake} onSaved={ops.reload}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentLocationCount key={'ConsignmentLocationCount:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>}
