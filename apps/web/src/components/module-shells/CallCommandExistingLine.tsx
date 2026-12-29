@@ -230,6 +230,46 @@ function ReceptionistBehavior({tenant,line,profileId,disabled,onRefresh}:{tenant
 
 type PublicFaq={id:string;version:number;question:string;answer:string;enabled:boolean;priority:number};
 type PublicFaqView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;affectedLines:{id:string;name:string;version:number}[];faqs:PublicFaq[];knowledgeCount:number;enabledKnowledgeCount:number;digest:string};
+const faqStarterQuestions=['What services does your business provide?','What are your normal business hours?','How can customers schedule an appointment or request service?','Where are you located and where should visitors park?','What should customers prepare before their visit or service?','What public payment or booking policies should customers know?'];
+type FaqStarterCommand={digest:string;requestId:string;faqs:{question:string;answer:string}[];confirmed:true};
+function PublicFaqStarterPack({tenant,view,disabled,onSaved,onReload}:{tenant:string;view:PublicFaqView;disabled:boolean;onSaved:(v:PublicFaqView,count:number)=>void;onReload:()=>void}){
+ const canonical=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
+ const [draft,setDraft]=useState(()=>faqStarterQuestions.filter(q=>!view.faqs.some(f=>f.enabled&&canonical(f.question)===canonical(q))).map(question=>({question,answer:''})));
+ const active=useRef<AbortController|null>(null),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<FaqStarterCommand|null>(null),[note,setNote]=useState('');
+ useEffect(()=>{const cancel=()=>{active.current?.abort();active.current=null;setBusy(false);setConfirmed(false);setPending(null);setDraft([]);setNote('');};
+  window.addEventListener('storage',cancel);const hidden=()=>{if(document.visibilityState!=='visible')cancel();};document.addEventListener('visibilitychange',hidden);
+  return()=>{active.current?.abort();window.removeEventListener('storage',cancel);document.removeEventListener('visibilitychange',hidden);};},[tenant,view.digest]);
+ const populated=draft.filter(r=>r.answer.trim()).map(r=>({question:r.question.trim(),answer:r.answer.trim()}));
+ const valid=confirmed&&populated.length>=2&&populated.length<=8&&view.knowledgeCount+populated.length<=100&&view.enabledKnowledgeCount+populated.length<=50&&
+  populated.every(r=>r.question.length>=3&&r.question.length<=160&&r.answer.length>=3&&r.answer.length<=500&&!/[\x00-\x1f\x7f]/.test(r.question+r.answer))&&new Set(populated.map(r=>canonical(r.question))).size===populated.length&&
+  !populated.some(r=>view.faqs.some(f=>f.enabled&&canonical(f.question)===canonical(r.question)));
+ async function save(command:FaqStarterCommand){
+  if(active.current||disabled||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
+  setPending(command);const c=new AbortController();active.current=c;setBusy(true);setNote('');
+  try{const r=await fetch('/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(view.lineId)+'/public-faq/batch',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(command)}),data=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setPending(null);setConfirmed(false);onReload();}throw Error(data.error??'Exact setup references unavailable.');}
+   const v:PublicFaqView=data.view;
+   if(!v||v.lineId!==view.lineId||v.lineVersion!==view.lineVersion||v.profileId!==view.profileId||v.profileVersion!==view.profileVersion+1||!Array.isArray(v.faqs)||!Array.isArray(data.faqIds)||data.faqIds.length!==command.faqs.length||
+     new Set(data.faqIds).size!==data.faqIds.length||!data.faqIds.every((id:string,i:number)=>v.faqs.some(f=>f.id===id&&f.enabled&&f.question===command.faqs[i].question&&f.answer===command.faqs[i].answer)))throw Error('Exact saved public references unconfirmed. Reload before another save.');
+   setPending(null);setConfirmed(false);onSaved(v,command.faqs.length);
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Public reference setup unconfirmed. Retry only the exact saved request or reload.');}
+  finally{if(active.current===c){active.current=null;setBusy(false);}}
+ }
+ return <details><summary>Build your receptionist's public answers in one pass</summary><section aria-label="Guided public business FAQ setup" style={{display:'grid',gap:8,padding:10,border:'1px solid currentColor',borderRadius:8,minWidth:0}}>
+  <p style={{margin:0}}>Answer the questions your business actually receives. Blank answers are not saved. Edit the questions or skip irrelevant ones; never include private customer, patient, credential or account data. No answer is generated for you.</p>
+  {draft.map((row,i)=><div key={i} style={{display:'grid',gap:5,borderTop:'1px solid currentColor',paddingBlock:6}}>
+    <label>Public question {i+1}<input style={field} maxLength={160} value={row.question} disabled={busy||disabled||!!pending} onChange={e=>{setDraft(d=>d.map((x,j)=>j===i?{...x,question:e.target.value}:x));setConfirmed(false);}}/></label>
+    <label>Your actual public answer (optional)<textarea style={{...field,minHeight:70}} maxLength={500} value={row.answer} disabled={busy||disabled||!!pending} onChange={e=>{setDraft(d=>d.map((x,j)=>j===i?{...x,answer:e.target.value}:x));setConfirmed(false);}}/></label>
+  </div>)}
+  {draft.length<8&&!pending&&<button type="button" style={button} disabled={busy||disabled} onClick={()=>{setDraft(d=>[...d,{question:'',answer:''}]);setConfirmed(false);}}>Add your own public question</button>}
+  <p>{populated.length} filled answers. Applies to all {view.affectedLines.length} listed saved numbers sharing this receptionist. Existing enabled answers are not overwritten.</p>
+  {!pending&&<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I verified these actual public answers and reviewed every affected number.</label>
+    <button type="button" style={button} disabled={busy||disabled||!valid} onClick={()=>void save({digest:view.digest,requestId:crypto.randomUUID(),faqs:populated,confirmed:true})}>Save reviewed public business answer pack</button></>}
+  {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void save(pending)}>Retry exact public answer pack</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);onReload();}}>Reload exact existing references</button></>}
+  {note&&<p role="status">{note}</p>}
+ </section></details>;
+}
 function PublicFaqEditor({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
  const [view,setView]=useState<PublicFaqView|null>(null),[question,setQuestion]=useState(''),[answer,setAnswer]=useState(''),[retire,setRetire]=useState<PublicFaq|null>(null),[replace,setReplace]=useState<PublicFaq|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const request=useRef<AbortController|null>(null);useEffect(()=>()=>request.current?.abort(),[]);
@@ -254,6 +294,7 @@ function PublicFaqEditor({tenant,line,profileId,disabled,onRefresh}:{tenant:stri
   <p>Give the selected receptionist short, public facts such as services, parking or booking policy. Never enter customer, patient, credential or private account information. The saved reference may be used by future AI calls; an answer is not guaranteed.</p>
   <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act('load')}>Load shared receptionist FAQs</button>
   {view&&<><strong>{view.profileName} - revision {view.profileVersion}</strong><p>Affects all listed numbers.</p><ul style={{margin:0,paddingInlineStart:20}}>{view.affectedLines.map(r=><li key={r.id}>{r.name}{r.id===line.id?' (selected number)':''}</li>)}</ul>
+  <PublicFaqStarterPack key={view.digest} tenant={tenant} view={view} disabled={busy||disabled||!!replace||!!retire} onSaved={(next,count)=>{setView(next);setConfirmed(false);setNote('Saved '+count+' reviewed public references. Live AI answer is not verified.');void onRefresh?.();}} onReload={()=>void act('load')}/>
   {view.faqs.map(f=><article key={f.id} style={{borderTop:'1px solid currentColor',paddingBlock:8}}><strong>{f.question}</strong><p>{f.answer}</p><small>{f.enabled?'Enabled reference':'Disabled, retained'}</small>{f.enabled&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setReplace(f);setRetire(null);setQuestion(f.question);setAnswer(f.answer);setConfirmed(false);}}>Review updating FAQ: {f.question}</button><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setRetire(f);setReplace(null);setConfirmed(false);}}>Review disabling FAQ: {f.question}</button></>}</article>)}
   {retire?<div><strong>Disable: {retire.question}</strong><p>The original record is retained. Future live AI sessions no longer receive this enabled FAQ.</p><button type="button" style={button} onClick={()=>{setRetire(null);setConfirmed(false);}}>Keep FAQ enabled</button></div>:<>
   {replace&&<><p>Replacing: {replace.question}. The old reference is retained disabled.</p><button type="button" style={button} onClick={()=>{setReplace(null);setQuestion('');setAnswer('');setConfirmed(false);}}>Cancel FAQ edit</button></>}

@@ -78,6 +78,18 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',faqPath,403,retireFaq,staff);
   const retiredFaq=await call('POST',faqPath,200,retireFaq);assert.ok(retiredFaq.view.faqs.every((f:any)=>!f.enabled));assert.equal(retiredFaq.view.faqs.find((f:any)=>f.id===replacedFaq.faqId).version,2);
   assert.equal((await call('GET',faqPath,200)).faqs.find((f:any)=>f.id===createdFaq.faqId).answer,newFaq.answer);
+  const packPath=faqPath+'/batch';
+  const pack={digest:retiredFaq.view.digest,requestId:randomUUID(),faqs:[{question:'What services do you provide?',answer:'Synthetic public service answer.'},{question:'What are your business hours?',answer:'Synthetic public hours answer.'}],confirmed:true};
+  await call('POST',packPath,403,pack,staff);await call('POST',packPath,409,pack,foreign,foreign.currentTenantId);
+  await call('POST',packPath,400,{...pack,faqs:[pack.faqs[0],pack.faqs[0]]});await call('POST',packPath,400,{...pack,faqs:[pack.faqs[0],{question:pack.faqs[1].question,answer:''}]});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',packPath,409,pack);await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const savedPack=await call('POST',packPath,200,pack);assert.equal(savedPack.faqIds.length,2);assert.equal(savedPack.view.profileVersion,retiredFaq.view.profileVersion+1);
+  assert.equal(savedPack.view.enabledKnowledgeCount,retiredFaq.view.enabledKnowledgeCount+2);
+  assert.deepEqual(savedPack.faqIds.map((id:string)=>savedPack.view.faqs.find((r:any)=>r.id===id)?.answer),pack.faqs.map(r=>r.answer));
+  assert.deepEqual(await call('POST',packPath,200,pack),savedPack);await call('POST',packPath,409,{...pack,faqs:[pack.faqs[0],{...pack.faqs[1],answer:'Changed public answer.'}]});
+  await call('POST',packPath,409,{...pack,digest:savedPack.view.digest,requestId:randomUUID()});
+  assert.deepEqual((await call('GET',faqPath,200)).faqs.filter((r:any)=>r.enabled).map((r:any)=>r.id).sort(),[...savedPack.faqIds].sort());
   const config=(expectedRevision:number,destination:string,email:string|null=null,endpointId:string|null=null,endpointVersion:number|null=null)=>({expectedRevision,destination,email,endpointId,endpointVersion});
   await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
   assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
@@ -94,9 +106,9 @@ test('signed preferred published workflow route and reviewed external ticket que
   const noTicket={reviewDigest:decision.reviewDigest,reason:'information-only',confirmed:true};
   await call('POST',decisionPath,403,noTicket,staff);await call('POST',decisionPath,409,noTicket,foreign,foreign.currentTenantId);
   await call('POST',decisionPath,400,{...noTicket,confirmed:false});await call('POST',decisionPath,409,{...noTicket,reviewDigest:'a'.repeat(64)});
-  const reviewed=await call('POST',decisionPath,200,noTicket);assert.equal(reviewed.recorded.reason,'information-only');assert.equal(reviewed.callId,live);
-  assert.deepEqual(await call('POST',decisionPath,200,noTicket),reviewed);await call('POST',decisionPath,409,{...noTicket,reason:'no-action-needed'});
-  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));assert.deepEqual(await call('GET',decisionPath,200),reviewed);
+  const reviewedNoTicket=await call('POST',decisionPath,200,noTicket);assert.equal(reviewedNoTicket.recorded.reason,'information-only');assert.equal(reviewedNoTicket.callId,live);
+  assert.deepEqual(await call('POST',decisionPath,200,noTicket),reviewedNoTicket);await call('POST',decisionPath,409,{...noTicket,reason:'no-action-needed'});
+  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));assert.deepEqual(await call('GET',decisionPath,200),reviewedNoTicket);
 
   await call('PUT',f,409,config(0,'email','intake@example.invalid'));await call('PUT',f,200,config(1,'email','intake@example.invalid'));
   const changedReview=await call('GET',decisionPath,200);assert.equal(changedReview.destination,'email');assert.equal(changedReview.recorded,null);
