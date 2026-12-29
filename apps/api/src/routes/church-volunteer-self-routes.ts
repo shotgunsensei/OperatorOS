@@ -633,6 +633,32 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       }catch(e){return failure(reply,e);}
     });
   }
+  // Service coordinator's actual unresolved preparation work, using the same
+  // current assignment, signed adult acknowledgment and preparation guards.
+  app.get(base+'/service-preparation/:serviceId',manager,async(req,reply)=>{try{
+    if(!hasManagerAccess(req))throw notFound();
+    const actor=preparationActor(req),{serviceId}=z.object({serviceId:uuid}).strict().parse(req.params),
+      {serviceVersion}=z.object({serviceVersion:briefVersion}).strict().parse(req.query);
+    if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+    return await db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);await member(tx,actor);
+      const [service]=await tx.select().from(items).where(and(...scope(actor.tenantId,'service'),eq(items.id,serviceId),eq(items.status,'planned'))).limit(1);
+      if(!service)throw notFound();if(service.version!==serviceVersion)throw badState('Selected service revision changed.');
+      const scanLimit=100;
+      const roles=await tx.select().from(items).where(and(...scope(actor.tenantId,'coverage'),eq(json('serviceId'),serviceId),eq(items.status,'confirmed'))).orderBy(items.id).limit(scanLimit+1);
+      if(roles.length>scanLimit)throw badState('Select individual role briefs for this larger service.');
+      const work=[];let checked=0,unavailable=0;
+      for(const role of roles){
+        try{
+          const d=await preparationDesk(tx,actor,role.id,{coverageVersion:role.version,serviceVersion},true);checked++;
+          for(const step of d.steps){const row=d.latest.get(step);
+            if(row?.data.state==='needs-help')work.push({coverageId:role.id,coverageVersion:role.version,roleTitle:role.title,briefId:d.brief.id,step,previousId:row.id,recordedAt:row.createdAt.toISOString(),mayAssist:d.binding.packRecipientId!==actor.userId});
+          }
+        }catch(e){if(!(e instanceof Refusal))throw e;unavailable++;}
+      }
+      return {serviceId,serviceVersion,checked,unavailable,work};
+    });
+  }catch(e){return failure(reply,e);}});
   app.get(base+'/calendar/:coverageId',home,async(request,reply)=>{
     try {
       const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params);

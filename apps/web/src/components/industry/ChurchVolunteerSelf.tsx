@@ -222,6 +222,38 @@ export function ChurchServiceRoleBriefs({tenantId,service,slots,disabled}:{tenan
  {note&&<p role="status">{note}</p>}</details>;
 }
 
+type ServiceHelp={coverageId:string;coverageVersion:number;roleTitle:string;briefId:string;step:Step;previousId:string;recordedAt:string;mayAssist:boolean};
+export function ChurchServicePrepWorkday({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
+ const [desk,setDesk]=useState<{checked:number;unavailable:number;work:ServiceHelp[]}|null>(null),[selected,setSelected]=useState<ServiceHelp|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const active=useRef(false);
+ const path='/service-preparation/'+encodeURIComponent(service.id)+'?serviceVersion='+service.version;
+ async function load(){const v=await request<{serviceId:string;serviceVersion:number;checked:number;unavailable:number;work:ServiceHelp[]}>(tenantId,path);
+   if(v.serviceId!==service.id||v.serviceVersion!==service.version||!Number.isSafeInteger(v.checked)||!Number.isSafeInteger(v.unavailable)||!Array.isArray(v.work)||v.work.length>400||v.work.some(r=>!Object.hasOwn(stepLabels,r.step)||typeof r.previousId!=='string'||typeof r.briefId!=='string'||!Number.isSafeInteger(r.coverageVersion)||typeof r.mayAssist!=='boolean'))throw Error('Exact service preparation work unavailable.');
+   setDesk(v);setSelected(null);setConfirmed(false);
+ }
+ async function run(save=false){if(active.current||disabled||save&&(!selected||!confirmed||!selected.mayAssist))return;active.current=true;setBusy(true);setNote('');
+   try{if(!save){await load();return;}
+    const row=selected!,requestId=crypto.randomUUID();
+    const v=await request<{progress:{id:string;requestId:string;previousId:string;state:string;step:Step}}>(tenantId,'/role-preparation-admin/'+encodeURIComponent(row.coverageId),{coverageVersion:row.coverageVersion,serviceVersion:service.version,briefId:row.briefId,step:row.step,previousId:row.previousId,requestId,state:'assistance-ready',confirmed:true});
+    if(v.progress?.requestId!==requestId||v.progress.previousId!==row.previousId||v.progress.step!==row.step||v.progress.state!=='assistance-ready'||typeof v.progress.id!=='string')throw Error('Exact assistance response not verified. Reload workday before another action.');
+    setSelected(null);setConfirmed(false);await load();setNote('Assistance offer recorded. The assigned adult must still confirm readiness.');
+   }catch(e){setDesk(null);setSelected(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Workday unavailable. Reload the exact service before acting.');}
+   finally{active.current=false;setBusy(false);}
+ }
+ return <details style={{marginBlock:10}}><summary>Resolve volunteer preparation help for this service</summary>
+  <p>Review real outstanding requests from currently linked adults who acknowledged their assigned brief. Confirm a resource or assistance is ready only after checking it. This is not volunteer readiness, safety clearance or a message.</p>
+  <button type="button" disabled={busy||disabled} onClick={()=>void run()}>Load actual service preparation requests</button>
+  {desk&&<><p>{desk.checked} verified preparation desks; {desk.unavailable} unavailable or not acknowledged. {desk.work.length} currently need help.</p>
+  {desk.work.map(row=><article key={row.previousId} style={{paddingBlock:8,borderTop:'1px solid currentColor'}}><strong>{row.roleTitle}</strong><p>{stepLabels[row.step]}</p>
+   <button type="button" disabled={busy||disabled||!row.mayAssist} onClick={()=>{setSelected(row);setConfirmed(false);}}>Review assistance for {row.roleTitle}: {stepLabels[row.step]}</button>
+   {!row.mayAssist&&<small>Own assignment requires another coordinator to record assistance.</small>}</article>)}
+  {selected&&<section aria-label="Review exact preparation assistance"><strong>{selected.roleTitle}: {stepLabels[selected.step]}</strong>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I verified assistance is available for this exact step; the assigned adult still determines readiness.</label>
+   <button type="button" disabled={busy||disabled||!confirmed} onClick={()=>void run(true)}>Record assistance ready</button><button type="button" disabled={busy||disabled} onClick={()=>{setSelected(null);setConfirmed(false);}}>Cancel review</button></section>}</>}
+  {note&&<p role="status">{note}</p>}
+ </details>;
+}
+
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');

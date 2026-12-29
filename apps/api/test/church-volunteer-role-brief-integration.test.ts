@@ -133,10 +133,19 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     const savedPrep=check(await request('POST',staff,prepPath,prep),200).progress;
     assert.deepEqual(check(await request('POST',staff,prepPath,prep),200).progress,savedPrep);
     assert.equal(check(await request('GET',owner,prepAdmin+materialQuery),200).steps[0].current.state,'needs-help');
+    const servicePrep='/service-preparation/'+service.id+'?serviceVersion='+service.version;
+    check(await request('GET',staff,servicePrep),403);check(await request('GET',outsider,servicePrep),403);
+    check(await request('GET',owner,'/service-preparation/'+service.id+'?serviceVersion='+(service.version+1)),409);
+    const workday=check(await request('GET',owner,servicePrep),200);
+    assert.equal(workday.checked,1);assert.equal(workday.work.length,1);assert.equal(workday.work[0].coverageId,a.id);
+    assert.equal(workday.work[0].previousId,savedPrep.id);assert.equal(workday.work[0].mayAssist,true);
+    assert.ok(!JSON.stringify(workday).includes('Private crew notes'));
+
     const help={...prep,previousId:savedPrep.id,requestId:randomUUID(),state:'assistance-ready'};
     check(await request('POST',staff,prepPath,help),404);
     check(await request('POST',owner,prepAdmin,{...help,previousId:randomUUID()}),409);
     const helped=check(await request('POST',owner,prepAdmin,help),200).progress;
+    assert.deepEqual(check(await request('GET',owner,servicePrep),200).work,[]);
     assert.equal(check(await request('GET',staff,prepPath+materialQuery),200).steps[0].current.state,'assistance-ready');
     check(await request('POST',owner,prepAdmin,{...help,previousId:helped.id,requestId:randomUUID(),state:'ready'}),404);
     const ready={...prep,previousId:helped.id,state:'ready',requestId:randomUUID()};
