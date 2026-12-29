@@ -260,6 +260,14 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
   assert.equal((await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
 
+  const openSessionUrl=`/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions/open`;
+  const remoteResume=await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(remoteResume.statusCode,200,remoteResume.body);assert.equal(remoteResume.headers['cache-control'],'no-store');
+  assert.equal(remoteResume.json().studySetId,setId);assert.equal(remoteResume.json().sessions.length,1);
+  assert.equal(remoteResume.json().sessions[0].id,sessionId);assert.equal(remoteResume.json().sessions[0].cardsSeen,1);
+  assert.equal(remoteResume.json().sessions[0].tenantId,ownerA.currentTenantId);assert.equal(remoteResume.json().sessions[0].userId,ownerA.id);
+  assert.equal((await app.inject({method:'GET',url:openSessionUrl,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
   for (let replay = 0; replay < 2; replay += 1) {
     const completed = await app.inject({ method: 'PATCH', url: `/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}/complete`, headers: headers(ownerA, ownerA.currentTenantId), payload: { durationSeconds: 120 } });
     assert.equal(completed.statusCode, 200, completed.body);
@@ -270,6 +278,7 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   }
   const closedSession=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/flashcard-sessions/${sessionId}`,headers:headers(ownerA,ownerA.currentTenantId)});
   assert.equal(closedSession.statusCode,200,closedSession.body);assert.ok(closedSession.json().session.completedAt);assert.equal(closedSession.json().session.durationSeconds,120);assert.equal(closedSession.json().reviews.length,1);
+  assert.deepEqual((await app.inject({method:'GET',url:openSessionUrl,headers:headers(ownerA,ownerA.currentTenantId)})).json().sessions,[]);
   const daily = await db.execute(sql`SELECT study_seconds,cards_reviewed,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(daily.rows.length, 1);
   assert.equal(Number(daily.rows[0].cards_reviewed), 1);
