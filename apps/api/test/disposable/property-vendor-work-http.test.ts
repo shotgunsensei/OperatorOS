@@ -215,6 +215,26 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.deepEqual((await apiCall('POST','/correction-cohort/recover',manager,correctionGroup)).json(),correctedGroup[0].json());
     assert.equal((await apiCall('POST','/correction-cohort/recover',manager,{...correctionGroup,reviewedWork:[correctionGroup.reviewedWork[0],{...correctionGroup.reviewedWork[1],instructions:'Different work instructions.'}]})).statusCode,409);
     const mineAfter=(await apiCall('GET','/mine',vendor)).json().work;assert.ok(correctionIds.every(jobId=>!mineAfter.some((w:{id:string})=>w.id===jobId)));
+    const unstarted=[randomUUID(),randomUUID(),randomUUID()];
+    for(const [i,jobId] of unstarted.entries())assert.equal((await apiCall('PUT','/'+jobId,manager,{...details,instructions:'Synthetic unstarted private assignment '+i+'.'})).statusCode,201);
+    const unstartedRows=(await apiCall('GET','/routing',manager)).json().work;
+    const groupRows=unstarted.map(jobId=>({jobId,assignmentDigest:unstartedRows.find((w:{id:string})=>w.id===jobId).assignmentDigest}));
+    const withdrawPath='/revocation-cohorts/'+randomUUID(),withdraw={reviewedWork:groupRows.slice(0,2),confirmed:true};
+    assert.equal((await apiCall('PUT',withdrawPath,vendor,withdraw)).statusCode,403);
+    assert.equal((await apiCall('POST',withdrawPath+'/recover',manager,withdraw)).statusCode,409);
+    assert.equal((await apiCall('PUT',withdrawPath,manager,{...withdraw,reviewedWork:[groupRows[0],{...groupRows[1],assignmentDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+unstarted[2]+'/proof',vendor,{proof:'Synthetic actual submitted proof.'})).statusCode,200);
+    assert.equal((await apiCall('PUT',withdrawPath,manager,{...withdraw,reviewedWork:[groupRows[0],groupRows[2]]})).statusCode,409);
+    const beforeWithdraw=(await apiCall('GET','/routing',manager)).json().work;assert.ok(unstarted.slice(0,2).every(jobId=>beforeWithdraw.find((w:{id:string})=>w.id===jobId).revokedAt===null));
+    const withdrawn=await Promise.all([apiCall('PUT',withdrawPath,manager,withdraw),apiCall('PUT',withdrawPath,manager,withdraw)]);
+    assert.deepEqual(withdrawn.map(r=>r.statusCode).sort(),[200,201]);assert.deepEqual(withdrawn[0].json(),withdrawn[1].json());
+    assert.ok(withdrawn[0].json().work.every((w:any)=>w.revokedAt&&w.proof===null&&w.state==='dispatched'));
+    assert.deepEqual((await apiCall('POST',withdrawPath+'/recover',manager,withdraw)).json(),withdrawn[0].json());
+    assert.equal((await apiCall('POST',withdrawPath+'/recover',manager,{...withdraw,reviewedWork:[groupRows[0],groupRows[2]]})).statusCode,409);
+    const remaining=(await apiCall('GET','/mine',vendor)).json().work;
+    assert.ok(unstarted.slice(0,2).every(jobId=>!remaining.some((w:{id:string})=>w.id===jobId)));
+    assert.ok(remaining.some((w:{id:string;state:string})=>w.id===unstarted[2]&&w.state==='proof_submitted'));
+
 
 
   } finally {

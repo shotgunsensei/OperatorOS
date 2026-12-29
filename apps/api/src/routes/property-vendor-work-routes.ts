@@ -113,6 +113,15 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
       return await service.accept(actor(request),path.parse(request.params).jobId,proofDigest);
     }catch(error){return sendError(reply,request,error);}
   });
+  const revokeCohort=z.object({reviewedWork:z.array(z.object({jobId:uuid,assignmentDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(2).max(10),confirmed:z.literal(true)}).strict();
+  app.put(base+'/revocation-cohorts/:requestId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId}=z.object({requestId:uuid}).strict().parse(request.params),p=revokeCohort.parse(request.body),r=await service.revokeUnstartedCohort(actor(request),requestId,p.reviewedWork);return reply.code(r.created?201:200).send({requestId:r.requestId,work:r.work});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/revocation-cohorts/:requestId/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId}=z.object({requestId:uuid}).strict().parse(request.params),p=revokeCohort.parse(request.body),r=await service.revokeUnstartedCohort(actor(request),requestId,p.reviewedWork,true);return {requestId:r.requestId,work:r.work};}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:jobId/revoke',write,async(request,reply)=>{
     try{
       empty.parse(request.query);empty.parse(request.body);
