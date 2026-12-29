@@ -71,7 +71,7 @@ async function plan(tx:Tx,t:string,p:Pin){
  const window=petClassAttendanceWindow(session.data);
  if(!window||window==='legacy'||window.end>await clock(tx))throw changed('Use this closeout after the exact published zoned class has ended.');
  const series=typeof session.data.seriesId==='string'?await find(tx,t,'industry_v1:class_series',session.data.seriesId):undefined;
- if(!series||series.status!=='published')throw changed();
+ if(Object.hasOwn(session.data,'seriesId')&&(!series||series.status!=='published'))throw changed();
  const roster=await cohort(tx,t,'industry_v1:class_enrollment',session.id,200),queue=await cohort(tx,t,'industry_v1:class_waitlist',session.id,200);
  if(roster.some(r=>!['reserved','attended','no_show','cancelled'].includes(r.status))||queue.some(r=>!['queued','offered','accepted','expired','withdrawn','deferred'].includes(r.status)))throw changed();
  const active=roster.filter(r=>r.status!=='cancelled');
@@ -87,7 +87,7 @@ async function plan(tx:Tx,t:string,p:Pin){
  }
  if(!seats.length||new Set(seats.map(s=>JSON.stringify([s.petLabel.trim().toLowerCase(),s.householdLabel.trim().toLowerCase()]))).size!==seats.length)throw changed('No unresolved seats or ambiguous pet names. Use individual roster actions.');
  const withdrawal=queue.filter(r=>['queued','offered'].includes(r.status));
- const reviewDigest=hash([stable(session),stable(series),roster.map(stable),queue.map(stable),seats,arrival.history]);
+ const reviewDigest=hash([stable(session),series?stable(series):null,roster.map(stable),queue.map(stable),seats,arrival.history]);
  return {session,roster,withdrawal,view:{tenantId:t,...p,reviewDigest,seats:seats.map(({identity:_,...s})=>s),withdrawn:withdrawal.length}};
 }
 async function receipt(tx:Tx,t:string,actor:string,p:Pin&{reviewDigest:string;commandId:string}){

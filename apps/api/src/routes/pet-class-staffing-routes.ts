@@ -8,7 +8,7 @@ import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import {verifyCurrentManager} from './pet-owner-report-routes.js';
 import {activePetWorker} from '../lib/industry/pet-workers.js';
 import {assertPetWorkerNotAbsent} from '../lib/industry/pet-worker-time-off.js';
-import {assertClassTrainerSchedule,exactStaffingClass,petClassScope,petClassStaffingKind,petClassStaffingReleaseKind} from '../lib/industry/pet-class-staffing.js';
+import {assertClassTrainerSchedule,exactStaffingClass,hasCurrentPetClassStaffingLineage,petClassScope,petClassStaffingKind,petClassStaffingReleaseKind} from '../lib/industry/pet-class-staffing.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const id=z.string().uuid(),version=z.number().int().min(1).max(2147483646);
@@ -47,18 +47,16 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
     if(!canManage(request)||!r.tenantContext?.membershipRole||!r.user?.id)return {status:404,body:missing};
     const {tenantId}=r.tenantContext, actorId=r.user.id;
     return db.transaction(async tx=>{
-      await lock(tx,tenantId);
+      await lock(tx,tenantId);await verifyCurrentManager(tx,tenantId,actorId);
       const [cls]=await tx.select({id:rows.id,status:rows.status,data:rows.data,version:rows.version}).from(rows)
         .where(and(petClassScope(tenantId,'industry_v1:group_class'),eq(rows.id,input.classId))).limit(1);
       if(!cls)return {status:404,body:missing};
       if(cls.version!==input.classVersion||cls.status!=='open')return {status:409,body:stale};
       const slot=exactStaffingClass(cls.data),write='action' in input;
       const base={classId:cls.id,classVersion:cls.version};
-      if(!slot)return write?{status:409,body:{error:'Publish a time-zoned class series before confirming its trainer.'}}:
+      if(!slot)return write?{status:409,body:{error:'Schedule a class with a verified time zone before confirming its trainer.'}}:
         {status:200,body:{...base,state:'unverified_time'}};
-      const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(tenantId,'industry_v1:class_series'),
-        eq(rows.id,String(cls.data.seriesId)),eq(rows.status,'published'))).limit(1);
-      if(!series)return {status:409,body:stale};
+      if(!await hasCurrentPetClassStaffingLineage(tx,tenantId,cls.data))return {status:409,body:stale};
       const history=await tx.select({id:rows.id,kind:rows.itemType,status:rows.status,data:rows.data,deletedAt:rows.deletedAt}).from(rows)
         .where(and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'pet-service-manager'),
           inArray(rows.itemType,[petClassStaffingKind,petClassStaffingReleaseKind]),
@@ -171,9 +169,9 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
         const slot=exactStaffingClass(claim.classData);
         const now=Date.now();
         if(!slot||slot.end<=now||write&&slot.start<=now||claim.data.classVersion!==claim.classVersion)continue;
-        const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(t,'industry_v1:class_series'),eq(rows.id,String(claim.classData.seriesId)),eq(rows.status,'published'))).limit(1).for('share');
+        if(!await hasCurrentPetClassStaffingLineage(tx,t,claim.classData))continue;
         const [q]=await tx.select().from(rows).where(and(petClassScope(t,'industry_v1:worker_qualification'),eq(rows.id,String(claim.data.qualificationId)))).limit(1).for('share');
-        if(!series||!q||q.version!==claim.data.qualificationVersion||q.status!=='qualified'||q.data.workerId!==worker||String(q.data.effectiveFrom)>slot.date||String(q.data.validThrough)<slot.date)continue;
+        if(!q||q.version!==claim.data.qualificationVersion||q.status!=='qualified'||q.data.workerId!==worker||String(q.data.effectiveFrom)>slot.date||String(q.data.validThrough)<slot.date)continue;
         const active=await tx.execute<{id:string}>(sql`select claim.id::text from module_workflow_items claim where claim.tenant_id=${t} and claim.module_slug='pet-service-manager' and claim.item_type=${petClassStaffingKind} and claim.status='confirmed' and claim.deleted_at is null and claim.data->>'classId'=${claim.classId} and not exists(select 1 from module_workflow_items rel where rel.tenant_id=claim.tenant_id and rel.module_slug=claim.module_slug and rel.item_type=${petClassStaffingReleaseKind} and rel.status='released' and rel.deleted_at is null and rel.data->>'staffingId'=claim.id::text) limit 2`);
         if(active.rows.length!==1||active.rows[0].id!==claim.id)continue;
         try{await assertPetWorkerNotAbsent(tx,t,worker,slot.date,slot.localTime,slot.duration,conflict);await assertClassTrainerSchedule(tx,t,claim.classId,worker,slot,conflict);}catch(e){if(e instanceof CoverageConflict)continue;throw e;}
@@ -204,8 +202,7 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       await lock(tx,t);if(manager)await verifyCurrentManager(tx,t,actor);
       const [cls]=await tx.select().from(rows).where(and(petClassScope(t,'industry_v1:group_class'),eq(rows.id,input.classId),eq(rows.version,input.classVersion),eq(rows.status,'open'))).limit(1).for('share');
       const slot=cls&&exactStaffingClass(cls.data);if(!cls||!slot)return {status:404,body:missing};
-      const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(t,'industry_v1:class_series'),eq(rows.id,String(cls.data.seriesId)),eq(rows.status,'published'))).limit(1).for('share');
-      if(!series)return {status:409,body:stale};
+      if(!await hasCurrentPetClassStaffingLineage(tx,t,cls.data))return {status:409,body:stale};
       const history=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),inArray(rows.itemType,[petClassStaffingKind,petClassStaffingReleaseKind]),sql`${rows.data}->>'classId'=${cls.id}`)).limit(41).for('share');
       if(history.length>40||history.some(x=>x.deletedAt||x.version!==1||x.data.classVersion!==cls.version))return {status:409,body:stale};
       const claims=history.filter(x=>x.itemType===petClassStaffingKind&&x.status==='confirmed'),released=history.filter(x=>x.itemType===petClassStaffingReleaseKind&&x.status==='released');
