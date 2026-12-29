@@ -309,7 +309,7 @@ test('390px two stations show both reviewed columns or withhold both',async({pag
     if(selected){expect(url.searchParams.get('leftStops')).toBe(leftStop.id);expect(url.searchParams.get('rightStops')).toBe(rightStop.id);}
     const column=(station:typeof left,row:typeof leftStop,bad:boolean)=>({station,truncated:false,candidates:selected?[]:[row],
       rows:selected?[{...row,status:bad?'refunds_unallocated':'reviewed',drawerCount:1}]:[],
-      totals:selected&&!withheld&&!(partialTotals&&station.id===right.id)?{grossCents:'2260',beforeTaxAndTipsCents:'2000',taxCents:'160',tipCents:'100',
+      totals:selected&&!withheld&&!(partialTotals&&station.id===right.id)?{grossCents:'2260',refundCents:'0',netAfterRefundsCents:'2260',beforeTaxAndTipsCents:'2000',taxCents:'160',tipCents:'100',originalItemSalesCents:'2000',originalTaxCents:'160',originalTipCents:'100',refundItemCents:'0',refundTaxCents:'0',refundTipCents:'0',foodCents:station.id===left.id?'200':'350',laborCents:'100',feesCents:'50',
         reviewedContributionCents:station.id===left.id?'1650':'1500'}:null});
     return route.fulfill({json:{window,state:!selected?'choose_stops':withheld?'withheld':'reviewed',identityFailure:null,
       left:column(left,leftStop,false),right:column(right,wrongSelection?leftStop:rightStop,withheld)}});
@@ -364,7 +364,7 @@ test('390px station/date comparison withholds overlapping closeouts and shows on
       rows:rows.map(row=>({...row,status:shouldWithhold?'overlap':'reviewed',drawerCount:1,separatelyRecordedRefundCents:0,
         cash:shouldWithhold?null:cash,reviewedContributionCents:shouldWithhold?null:1650})),
       totals:shouldWithhold?null:{grossCents:'4520',refundCents:'0',netAfterRefundsCents:'4520',
-        beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'200',reviewedContributionCents:'3300'}}});
+        beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'200',reviewedContributionCents:'3300',originalItemSalesCents:'4000',originalTaxCents:'320',originalTipCents:'200',refundItemCents:'0',refundTaxCents:'0',refundTipCents:'0',foodCents:'400',laborCents:'200',feesCents:'100'}}});
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
   await page.getByText('Compare closed stops',{exact:true}).first().click();
@@ -385,8 +385,8 @@ test('390px station/date comparison withholds overlapping closeouts and shows on
   await desk.getByRole('button',{name:'Compare selected stops'}).click();
   const sum=desk.getByRole('region',{name:'Reviewed comparison totals'});
   await expect(sum.getByText('$33.00',{exact:true})).toBeVisible();
-  await expect(sum.getByText('$3.20',{exact:true})).toBeVisible();
-  await expect(sum.getByText('$2.00',{exact:true})).toBeVisible();
+  await expect(sum.locator('dt').filter({hasText:'Original taxes'}).locator('xpath=following-sibling::dd[1]')).toHaveText('$3.20');
+  await expect(sum.locator('dt').filter({hasText:'Original tips'}).locator('xpath=following-sibling::dd[1]')).toHaveText('$2.00');
   expect(compares).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

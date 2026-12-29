@@ -9,7 +9,8 @@ type StopStatus='reviewed'|'other_station'|'refunds_unallocated'|'needs_review'|
 type StopCash=Pick<Awaited<ReturnType<typeof readStopLedgerInTransaction>>['cash'],
   'grossCents'|'refundCents'|'netAfterRefundsCents'|'beforeTaxAndTipsCents'|'taxCents'|'tipCents'>;
 type ResultRow=Candidate&{status:StopStatus;cash:StopCash|null;drawerCount:number;
-  separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null};
+  separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null;costBreakdown:CostBreakdown|null};
+type CostBreakdown={originalItemSalesCents:number;originalTaxCents:number;originalTipCents:number;refundItemCents:number;refundTaxCents:number;refundTipCents:number;foodCents:number;laborCents:number;feesCents:number};
 const iso=(value:string|Date)=>new Date(value).toISOString();
 const unavailable=()=>new RegisterStopLedgerError('REGISTER_STOP_LEDGER_NOT_FOUND');
 const candidateLimit=50;
@@ -51,11 +52,16 @@ async function compareFoodStopsInTransaction(tx:FoodStopTraceTransaction,s:Scope
       `)).rows;
       const allExact=drawers.length>0&&drawers.length===drawIds.length&&drawers.every(d=>d.stationId===station.id);
       const {grossCents,refundCents,netAfterRefundsCents,beforeTaxAndTipsCents,taxCents,tipCents}=report.cash;
-      const ready=report.state==='reviewed'&&!!report.review&&allExact&&refundCents===0&&
-        [grossCents,netAfterRefundsCents,beforeTaxAndTipsCents,taxCents,tipCents,report.contributionCents].every(Number.isSafeInteger);
+      const split=refundCents===0?{itemsCents:0,taxCents:0,tipCents:0}:report.refundCategories??null;
+      const {foodCents,laborCents,feesCents}=report.costs;
+      const numbers=[grossCents,refundCents,netAfterRefundsCents,beforeTaxAndTipsCents,taxCents,tipCents,foodCents,laborCents,feesCents,report.contributionCents];
+      const breakdown:CostBreakdown|null=allExact&&split&&numbers.every(Number.isSafeInteger)&&
+        split.itemsCents+split.taxCents+split.tipCents===refundCents&&beforeTaxAndTipsCents!+taxCents!+tipCents!===netAfterRefundsCents&&grossCents! - refundCents! === netAfterRefundsCents&&beforeTaxAndTipsCents! - foodCents! - laborCents! - feesCents! === report.contributionCents?
+        {originalItemSalesCents:beforeTaxAndTipsCents!+split.itemsCents,originalTaxCents:taxCents!+split.taxCents,originalTipCents:tipCents!+split.tipCents,refundItemCents:split.itemsCents,refundTaxCents:split.taxCents,refundTipCents:split.tipCents,foodCents:foodCents!,laborCents:laborCents!,feesCents:feesCents!}:null;
+      const ready=report.state==='reviewed'&&!!report.review&&breakdown!==null;
       let status:StopStatus='needs_review';
       if(!allExact)status='other_station';
-      else if((refundCents??0)>0)status='refunds_unallocated';
+      else if((refundCents??0)>0&&!split)status='refunds_unallocated';
       else if(ready)status='reviewed';
       if(allExact)bounds.push(...drawers.map(d=>({drawerId:d.id,stopId:choice.id,openedAt:iso(d.openedAt),closedAt:iso(d.closedAt)})));
       // Mixed stations withhold every number: the cash activity and direct costs cannot be attributed to this truck.
@@ -63,13 +69,13 @@ async function compareFoodStopsInTransaction(tx:FoodStopTraceTransaction,s:Scope
         ?{grossCents,refundCents,netAfterRefundsCents,beforeTaxAndTipsCents,taxCents,tipCents}:null;
       rows.push({...choice,status,cash,drawerCount:drawers.length,
         separatelyRecordedRefundCents:allExact&&Number.isSafeInteger(refundCents)?refundCents:null,
-        reviewedContributionCents:ready?report.contributionCents:null});
+        reviewedContributionCents:ready?report.contributionCents:null,costBreakdown:ready?breakdown:null});
     }
     const overlap=withheldOverlaps(bounds);
     for(const row of rows)if(overlap.has(row.id)){
-      row.status='overlap';row.reviewedContributionCents=null;row.cash=null;
+      row.status='overlap';row.reviewedContributionCents=null;row.cash=null;row.costBreakdown=null;
     }
-    const ready=rows.every(row=>row.status==='reviewed'&&row.cash&&row.reviewedContributionCents!==null);
+    const ready=rows.every(row=>row.status==='reviewed'&&row.cash&&row.costBreakdown&&row.reviewedContributionCents!==null);
     const totals=ready?{
       grossCents:compareSum(rows.map(row=>row.cash!.grossCents!)),
       refundCents:compareSum(rows.map(row=>row.cash!.refundCents!)),
@@ -78,6 +84,7 @@ async function compareFoodStopsInTransaction(tx:FoodStopTraceTransaction,s:Scope
       taxCents:compareSum(rows.map(row=>row.cash!.taxCents!)),
       tipCents:compareSum(rows.map(row=>row.cash!.tipCents!)),
       reviewedContributionCents:compareSum(rows.map(row=>row.reviewedContributionCents!)),
+      ...Object.fromEntries((['originalItemSalesCents','originalTaxCents','originalTipCents','refundItemCents','refundTaxCents','refundTipCents','foodCents','laborCents','feesCents'] as const).map(key=>[key,compareSum(rows.map(row=>row.costBreakdown![key]))])) as Record<keyof CostBreakdown,string>,
     }:null;
     return {state:ready?'reviewed' as const:'withheld' as const,station,window,candidates:[],truncated:false,rows,totals};
 }

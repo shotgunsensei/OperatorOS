@@ -3582,11 +3582,12 @@ type FoodStationPairColumn={station:FoodStopComparison['station'];candidates:Foo
   rows:Pick<FoodStopComparison['rows'][number],'id'|'title'|'localDate'|'status'|'drawerCount'>[];totals:FoodStopComparison['totals']};
 export type FoodStopComparisonFilter={stationId:string;from:string;through:string};
 export type FoodStopCompareCandidate={id:string;title:string;localDate:string};
+type FoodStopCompareBreakdown<T>={originalItemSalesCents:T;originalTaxCents:T;originalTipCents:T;refundItemCents:T;refundTaxCents:T;refundTipCents:T;foodCents:T;laborCents:T;feesCents:T};
 type FoodStopCompareCash<T>={grossCents:T;refundCents:T;netAfterRefundsCents:T;beforeTaxAndTipsCents:T;taxCents:T;tipCents:T};
 export type FoodStopComparison={state:'choose_stops'|'reviewed'|'withheld';station:{id:string;label:string};window:{from:string;through:string};
-  candidates:FoodStopCompareCandidate[];truncated:boolean;totals:(FoodStopCompareCash<string>&{reviewedContributionCents:string})|null;
+  candidates:FoodStopCompareCandidate[];truncated:boolean;totals:(FoodStopCompareCash<string>&FoodStopCompareBreakdown<string>&{reviewedContributionCents:string})|null;
   rows:(FoodStopCompareCandidate & {status:'reviewed'|'other_station'|'refunds_unallocated'|'needs_review'|'overlap';
-    cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null})[]};
+    cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null;costBreakdown:FoodStopCompareBreakdown<number>|null})[]};
 export type FoodStopLedgerReport={
   refundCategories?:{itemsCents:number;taxCents:number;tipCents:number;refundCount:number};
   links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
