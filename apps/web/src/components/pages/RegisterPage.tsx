@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, MailCheck, UserRound, LayoutGrid } from 'lucide-react';
 import { useAuth } from '../AuthProvider';
 import { colors } from '../SaasLayout';
 import AccountFlowFrame from './AccountFlowFrame';
@@ -38,7 +38,11 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
   };
 
   return (
-    <AccountFlowFrame title="Create your OperatorOS account" description="Set up one account for your organization and connected apps.">
+    <AccountFlowFrame title="Create your OperatorOS account" description="Create your account first. Review eligible applications and any available evaluation access after signing in. No subscription is purchased by registering.">
+
+        <div aria-label="Account setup steps" style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:6,margin:'0 0 18px'}}>
+          {[{title:'Create account',Icon:UserRound},{title:'Verify email',Icon:MailCheck},{title:'Open My Apps',Icon:LayoutGrid}].map(({title,Icon},index)=><div key={title} style={{display:'grid',justifyItems:'center',alignContent:'start',gap:5,border:'1px solid '+(index===(submitted?1:0)?'#5793be':colors.border),borderRadius:8,background:index===(submitted?1:0)?'#19354a':colors.bg,padding:'9px 4px',color:colors.text,textAlign:'center',fontSize:11,lineHeight:1.25}} aria-current={index===(submitted?1:0)?'step':undefined}><Icon size={18} aria-hidden="true"/><span>{index+1}. {title}</span></div>)}
+        </div>
 
         {submitted ? (
           <div data-testid="register-success" role="status" style={{ textAlign: 'center' }}>
@@ -48,9 +52,11 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
               aria-hidden="true"
               style={{ display: 'block', margin: '0 auto 16px' }}
             />
-            <p style={{ color: colors.text, fontSize: 14, marginBottom: 24 }}>
+            <h2 style={{fontSize:19,margin:'0 0 8px',color:colors.text}}>Check your email</h2>
+            <p style={{ color: colors.text, fontSize: 14, marginBottom: 10 }}>
               If this email is new, your account has been created. Check your inbox for the verification link, then sign in to continue.
             </p>
+            <p style={{color:colors.textMuted,fontSize:12,lineHeight:1.5,margin:'0 0 18px'}}>If you do not see a message, check spam or junk. Signing in lets you check the current account status without starting a purchase or trial.</p>
             <button data-testid="button-go-login" onClick={() => onSwitch('login')}
               style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: colors.accent, color: '#fff', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
               Sign in
