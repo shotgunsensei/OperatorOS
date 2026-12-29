@@ -119,10 +119,6 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const assignBackup=()=>req('POST',ops,manager,{kind:'service_booking',title:'Synthetic backup visit',data:{petId:pet.id,date,startTime:'15:45',
       duration:30,staff:otherWorker.name,workerQualificationId:backup.id,location:'Synthetic location',instruction:'',followUp:''}});
     check(await native(replace,otherWorker),404);
-    const successorView=check(await req('GET',dayQuery,otherWorker),200).assignments.find((x:any)=>x.staffingId===successor.staffingId);
-    assert.ok(successorView);assert.equal(successorView.response,null);
-    check(await req('POST',mine,otherWorker,{...exact(replacementClass),staffingId:successor.staffingId,decision:'acknowledged',confirmed:true}),200);
-    assert.equal(check(await req('GET',url(replacementClass)),200).response.decision,'acknowledged');
     check(await native({...replace,reason:'arbitrary reason'}),400);
     check(await native({...replace,staffingId:receipt.staffingId}),409);
     check(await native({...replace,qualificationId:worker.id,qualificationVersion:worker.version}),409);
@@ -138,6 +134,10 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.notEqual(successor.staffingId,original.staffingId);
     assert.equal(successor.qualificationId,backup.id);
     assert.equal(successor.classId,replacementClass.id);
+    const successorView=check(await req('GET',dayQuery,otherWorker),200).assignments.find((x:any)=>x.staffingId===successor.staffingId);
+    assert.ok(successorView);assert.equal(successorView.response,null);
+    check(await req('POST',mine,otherWorker,{...exact(replacementClass),staffingId:successor.staffingId,decision:'acknowledged',confirmed:true}),200);
+    assert.equal(check(await req('GET',url(replacementClass)),200).response.decision,'acknowledged');
     check(await native({...replace,reason:'schedule_change'}),409);
     check(await req('POST',endpoint,manager,{...exact(replacementClass),action:'release',staffingId:original.staffingId}),409);
     const [unchangedHandoff]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,replacementClass.id));
