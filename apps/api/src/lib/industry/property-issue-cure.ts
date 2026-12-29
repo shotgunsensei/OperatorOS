@@ -24,7 +24,7 @@ const appealMarker=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),
   appealEvidenceId:z.string().uuid(),appealEvidenceDigest:seal,reviewDigest:seal,resolutionHash:seal,
   outcome:z.enum(['cure_recorded','insufficient_evidence'])}).strict();
 type AppealMarker=z.infer<typeof appealMarker>;
-type AppealInput={revision:number;digest:string;appealEvidenceId:string;outcome:NonNullable<Row['outcome']>;reason:string};
+type AppealInput={revision:number;digest:string;appealEvidenceId:string;outcome:NonNullable<Row['outcome']>;reason:string;reviewedMaintenanceDigest?:string};
 const appealKey=(tenant:string,id:string)=>{
   const key=hash([appealKind,tenant,id]);return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 };
@@ -43,6 +43,7 @@ type IssueMaintenanceInput={revision:number;digest:string;title:string;descripti
 const issueMaintenanceMarker=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),workId:z.string().uuid(),revision:z.number().int().positive(),
  sourceDigest:seal,commandDigest:seal,title:z.string(),description:z.string(),category:z.string(),priority:z.string(),dueDate:z.string()}).strict();
 const maintenanceCheckKind='private_hoa_issue_maintenance_check_v1';
+const maintenanceReviewKind='private_hoa_issue_maintenance_review_v1';
 const maintenanceCheckKey=(tenant:string,id:string)=>{const k=hash([maintenanceCheckKind,tenant,id]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);};
 type MaintenanceCheckInput={revision:number;issueDigest:string;workId:string;workVersion:number;workDigest:string;evidenceId:string;notes:string};
 const maintenanceCheckMarker=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),workId:z.string().uuid(),workVersion:z.number().int().positive(),
@@ -261,6 +262,33 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     if(!entry||entry.author_id!==actor.userId||entry.kind!=='cure_check'||entry.source_ref!=='WORK-'+marker.workId||
       hash([entry.notes])!==marker.notesDigest||marker.revision!==marker.fromRevision+1||r.revision<marker.revision)throw conflict();
     return {marker,entry};
+  }
+  async function hasLinkedMaintenanceCheck(db:Query,actor:PropertyActor,r:Row){
+    const result=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND id=$3 AND item_type=$4 FOR SHARE`,
+      [actor.tenantId,propertyModuleSlug,maintenanceCheckKey(actor.tenantId,r.issue_id),maintenanceCheckKind]);
+    return result.rows.length>0;
+  }
+  async function linkedMaintenanceReview(db:Query,actor:PropertyActor,r:Row,records:Evidence[]){
+    if(!await hasLinkedMaintenanceCheck(db,actor,r))return {linked:false as const,basis:null};
+    if(!r.author_id||!r.unit_id)return {linked:true as const,basis:null};
+    const author={...actor,userId:r.author_id};
+    const check=await recordedMaintenanceCheck(db,author,r,records),origin=await maintenanceOrigin(db,author,r);
+    const current=origin?await acceptedMaintenanceBasis(db,author,r,origin):null;
+    if(!check||!current||check.marker.workId!==current.workId||check.marker.workVersion!==current.workVersion||
+      check.marker.workDigest!==current.workDigest)return {linked:true as const,basis:null};
+    const reviewDigest=hash([maintenanceReviewKind,actor.tenantId,actor.userId,r.issue_id,r.unit_id,digest(r,records),check.marker.commandDigest,
+      current.workId,current.workVersion,current.workDigest,check.marker.evidenceId]);
+    return {linked:true as const,basis:{workId:current.workId,workVersion:current.workVersion,evidenceId:check.marker.evidenceId,reviewDigest}};
+  }
+  async function recordLinkedMaintenanceReview(db:Query,actor:PropertyActor,r:Row,records:Evidence[],outcome:NonNullable<Row['outcome']>,supplied?:string){
+    const review=await linkedMaintenanceReview(db,actor,r,records);
+    if(outcome!=='cure_recorded'){if(supplied)throw conflict();return;}
+    if(!review.linked){if(supplied)throw conflict();return;}
+    if(!review.basis||review.basis.reviewDigest!==supplied)throw conflict();
+    const basis=review.basis,data={issueId:r.issue_id,unitId:r.unit_id,revision:r.revision,issueDigest:digest(r,records),...basis};
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+       VALUES($1,$2,$3,$4,$5,'Private independent linked repair review','recorded',$6::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,maintenanceReviewKind,JSON.stringify(data)]);
   }
   async function owner(db:Query,tenant:string,id:string|null,asOf:string){
     if(!id)return null;
@@ -547,7 +575,8 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const maintenanceCheckBasis=maintenance&&!check&&writable&&r.investigator_id&&r.reviewer_id&&evidence&&evidence.length<50&&
           await reviewerEligible(db,actor.tenantId,r,r.reviewer_id)?await acceptedMaintenanceBasis(db,actor,r,maintenance):null;
         const canCreateMaintenance=Boolean(writable&&author&&!maintenance&&r.investigator_id&&r.reviewer_id&&evidence?.some(e=>e.kind==='observation'||e.kind==='cure_check'));
-        const result={...(maintenanceCheckBasis?{maintenanceCheckBasis}:{}),...(check?{maintenanceCheckRecorded:{evidenceId:check.marker.evidenceId,workId:check.marker.workId,workVersion:check.marker.workVersion}}:{}),...(canCreateMaintenance?{canCreateMaintenance:true as const}:{}),
+        const reviewerMaintenance=reviewer&&writable&&evidence?await linkedMaintenanceReview(db,actor,r,evidence):null;
+        const result={...(reviewerMaintenance?.linked?{linkedMaintenanceReview:reviewerMaintenance.basis??{unavailable:true as const}}:{}),...(maintenanceCheckBasis?{maintenanceCheckBasis}:{}),...(check?{maintenanceCheckRecorded:{evidenceId:check.marker.evidenceId,workId:check.marker.workId,workVersion:check.marker.workVersion}}:{}),...(canCreateMaintenance?{canCreateMaintenance:true as const}:{}),
           ...(maintenance?{maintenance:{workId:maintenance.marker.workId,status:maintenance.workStatus}}:{}),...(canReplaceReviewer?{canReplaceReviewer:true as const}:{}),...(changedReviewers.length?{reviewerReplacements:changedReviewers.map(({sourceDigest:_source,...entry})=>entry)}:{}),...(writable&&author&&followUpHistory.length<50?{canRescheduleFollowUp:true as const}:{}),...(followUpHistory.length?{followUpHistory}:{}),...(appealDisposition?{appealDisposition}:{}),...(recusals.length?{recusals}:{}),...(changed.length?{investigatorReplacements:changed.map(({sourceDigest:_source,...d})=>d)}:{}),...(writable&&author&&r.investigator_id&&r.investigator_id!==actor.userId&&r.reviewer_id?{canReplaceInvestigator:true as const}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id,
           ...(r.reviewer_id===actor.userId&&!r.resolved_at&&await officer(db,actor.tenantId,actor.userId)&&await activeUnit(db,actor.tenantId,r.unit_id,false)?{canRecuse:true as const}:{}),
           canAdd:writable&&(author||investigator),...(writable&&investigator&&r.reviewer_id&&!author?{canFieldRound:true as const}:{}),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
@@ -767,6 +796,7 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           if(!prior||hash([prior])!==hash([marker])||r.resolution_reason!==input.reason)throw conflict();
           return {issue:full(r,records),appealDisposition:prior};
         }
+        await recordLinkedMaintenanceReview(db,actor,r,records,input.outcome,input.reviewedMaintenanceDigest);
         const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET outcome=$3,resolution_reason=$4,resolution_hash=$5,resolved_at=now()
           WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.outcome,input.reason,marker.resolutionHash]);
         // Keep the native issue outcome authoritative. The redacted selected-appeal
@@ -793,6 +823,7 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           if(!await reviewerEligible(db,actor.tenantId,r,actor.userId)||digest(r,records)!==entry.digest||
             !records.length||records.some(e=>e.kind==='appeal_record')||
             (entry.outcome==='cure_recorded'&&!records.some(e=>e.kind==='cure_check')))throw conflict();
+          if(!r.resolved_at&&entry.outcome==='cure_recorded'&&await hasLinkedMaintenanceCheck(db,actor,r))throw conflict();
           if(r.resolved_at&&(r.outcome!==entry.outcome||r.resolution_reason!==entry.reason||
             r.resolution_hash!==hash([entry.digest,entry.outcome,entry.reason])))throw conflict();
         }
@@ -813,7 +844,7 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         return {created:true,receipts};
       });
     },
-    resolve(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Row['outcome']>,reason:string){
+    resolve(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Row['outcome']>,reason:string,reviewedMaintenanceDigest?:string){
       return managed(actor,async db=>{
         const r=await issue(db,actor.tenantId,id,'write');
         if(!r||r.reviewer_id!==actor.userId)throw missing();
@@ -826,6 +857,7 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           if(r.outcome!==outcome||r.resolution_reason!==reason)throw conflict();
           return full(r,records);
         }
+        await recordLinkedMaintenanceReview(db,actor,r,records,outcome,reviewedMaintenanceDigest);
         const updated=await db.query<Row>(`
           UPDATE hoa_internal_issues SET outcome=$3,resolution_reason=$4,resolution_hash=$5,resolved_at=now()
           WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}
