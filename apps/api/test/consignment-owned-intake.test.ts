@@ -112,6 +112,13 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const quarantineBatch={...batch,reference:'OWN-BULK-HOLD',action:'quarantine',destination:'HOLD/BULK',selection:groupItems.map((r:any)=>({stockId:r.id,intakeId:batchAcquisition.id,expectedVersion:r.version,expectedStatus:r.status,expectedBin:r.data.binCode,expectedCondition:r.data.condition}))};
     await call('POST',409,'/owned-movement-batch',quarantineBatch);process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE='1';
     const groupHold=await call('POST',201,'/owned-movement-batch',quarantineBatch);assert.ok(groupHold.records.every((r:any)=>r.newStatus==='quarantined'&&r.condition==='needs_review'));await call('POST',409,'/owned-tag-print-batch',custodyBatch(groupItems.map((r:any)=>({...r,version:r.version+1}))));
+    const countPath='/owned-bin-count',located=await call('GET',200,countPath+'?bin=HOLD%2FBULK&stage=quarantined');assert.equal(located.lines.length,3);
+    const observations=located.lines.map((l:any,i:number)=>({id:l.id,version:l.version,sku:l.sku,outcome:i===0?'seen':i===1?'missing':'misplaced',observedBin:i===0?'HOLD/BULK':i===1?null:'HOLD/OTHER'}));
+    const count={requestId:randomUUID(),bin:located.bin,stage:located.stage,digest:located.digest,observations,reason:'Verified actual complete physical owned quarantine cohort.',correctMisplaced:true,reviewed:true};
+    await call('POST',403,countPath,count,clerk);await call('POST',409,countPath,count,other,other.currentTenantId);await call('POST',409,countPath,{...count,observations:observations.slice(0,2)});
+    const counted=await call('POST',201,countPath,count);assert.equal(counted.missingCount,1);assert.equal(counted.correctedCount,1);assert.deepEqual(await call('POST',200,countPath,count),counted);assert.deepEqual(await call('GET',200,countPath+'?requestId='+count.requestId),counted);
+    const currentOwned=(await call('GET',200)).records.filter((r:any)=>observations.some((o:any)=>o.id===r.id));assert.equal(currentOwned.length,3);
+    for(const row of currentOwned){const o=observations.find((o:any)=>o.id===row.id);assert.equal(row.status,'quarantined');assert.equal(row.data.condition,'needs_review');assert.equal(row.data.binCode,o.outcome==='misplaced'?'HOLD/OTHER':'HOLD/BULK');assert.equal(row.version,o.version+(o.outcome==='misplaced'?1:0));assert.equal(row.data.acquisitionCostCents,400);}
     assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
 
   }finally{
