@@ -17,7 +17,7 @@ type Evidence={id:string;memberId:string;state:'present'|'absent';previousId:str
 type View={meeting:Meeting;members:Member[];history:Evidence[];releasedHistory?:Array<Omit<Evidence,'reason'>>};
 type RollCallEntry={memberId:string;previousId:string|null;state:'present'|'absent'|'unmarked'};
 type Command={groupId:string;meetingId:string;meetingVersion:number;requestId:string}&(
-  {action:'close'}|{action:'roll-call';entries:RollCallEntry[];confirmed:true}|{action:'mark';memberId:string;state:'present'|'absent'}|
+  {action:'close'}|{action:'roll-call'|'save-roll-call';entries:RollCallEntry[];confirmed:true}|{action:'mark';memberId:string;state:'present'|'absent'}|
   {action:'correct';memberId:string;state:'present'|'absent';previousId:string;reason:string}
 );
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -351,13 +351,14 @@ export default function ChurchSmallGroupLeader() {
   async function send() {
     if(!pending)return;
     const {action,...body}=pending;
+    const rollAction=action==='roll-call'||action==='save-roll-call';
     const result=await api<{receiptId:string;groupId?:string;meetingId?:string;requestId?:string;meetingVersion?:number;resultVersion?:number;present?:number;absent?:number;unmarked?:number}>(
-      tenant,action==='roll-call'?'/close-roll-call':'/record',action==='roll-call'?body:pending).catch(e=>{
+      tenant,rollAction?(action==='roll-call'?'/close-roll-call':'/save-roll-call'):'/record',rollAction?body:pending).catch(e=>{
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);throw e;}
       throw new Error('Could not verify the result. Retry this exact action before taking another.');
     });
-    if(!result.receiptId||pending.action==='roll-call'&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||
-      result.requestId!==pending.requestId||result.meetingVersion!==pending.meetingVersion||result.resultVersion!==pending.meetingVersion+1||
+    if(!result.receiptId||(pending.action==='roll-call'||pending.action==='save-roll-call')&&(result.groupId!==pending.groupId||result.meetingId!==pending.meetingId||
+      result.requestId!==pending.requestId||result.meetingVersion!==pending.meetingVersion||result.resultVersion!==pending.meetingVersion+(pending.action==='roll-call'?1:0)||
       (['present','absent','unmarked'] as const).some(state=>result[state]!==pending.entries.filter(entry=>entry.state===state).length)))
       throw new Error('Receipt not verified. Retry this exact action.');
     setPending(null);setReceipt('Recorded. Receipt '+result.receiptId);
@@ -376,6 +377,7 @@ export default function ChurchSmallGroupLeader() {
   const rollEntries:RollCallEntry[]=roster.flatMap(({member,last})=>{
     const state=last?.state??rollChoices[member.id];return state?[{memberId:member.id,previousId:last?.id??null,state}]:[];
   });
+  const observedEntries=rollEntries.filter(e=>e.previousId===null&&e.state!=='unmarked');
   const unmarked=roster.filter(row=>!row.last).length;
   const rosterTerms=rosterQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const displayed=roster.filter(({member,last})=>(attendanceFilter==='all'||(last?.state??'unmarked')===attendanceFilter)&&
@@ -402,7 +404,7 @@ export default function ChurchSmallGroupLeader() {
       {view.meeting.status!=='cancelled'&&<ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>}
       {view.meeting.status==='planned'&&<details>
         <summary>Finish meeting roll call</summary>
-        <p>Finish the actual attendance sheet in one operation. Choose each unmarked adult's observed outcome, or explicitly leave it unmarked. Existing entries are retained; correct them individually below first.</p>
+        <p>Record observed adults as they arrive without closing the meeting, or finish the entire attendance sheet. Choose each unmarked adult's observed outcome; unobserved adults remain unmarked. Existing entries are retained; correct them individually below first.</p>
         <div style={{display:'grid',gap:8}}>
           {roster.map(({member,last})=><label key={member.id} style={{display:'grid',gap:4,overflowWrap:'anywhere'}}>
             {member.name} {last?<span>Recorded: {last.state}</span>:<select aria-label={'Roll call for '+member.name} style={{width:'100%',minHeight:44}} value={rollChoices[member.id]??''}
@@ -412,6 +414,8 @@ export default function ChurchSmallGroupLeader() {
             </select>}
           </label>)}
           <p>{rollEntries.length} of {roster.length} adult entries reviewed.</p>
+          <button type="button" style={{minHeight:44}} disabled={working||releasing||!!pending||observedEntries.length<2}
+            onClick={()=>issue({...keys,requestId:crypto.randomUUID(),action:'save-roll-call',entries:observedEntries,confirmed:true})}>Review observed attendance and keep meeting open</button>
           <button type="button" style={{minHeight:44}} disabled={working||releasing||!!pending||rollEntries.length!==roster.length}
             onClick={()=>issue({...keys,requestId:crypto.randomUUID(),action:'roll-call',entries:rollEntries,confirmed:true})}>Review final roll call and close</button>
         </div>
@@ -455,6 +459,7 @@ export default function ChurchSmallGroupLeader() {
     {pending&&<section aria-label="Review small group action">
       <p>{pending.action==='close'?'Unmarked attendance stays unmarked. Closing locks new marks.':pending.action==='correct'?'The original entry will remain in the correction history.':'Record attendance for the selected adult roster entry.'}</p>
       {pending.action==='roll-call'&&<p>{pending.entries.filter(e=>e.state==='present').length} present, {pending.entries.filter(e=>e.state==='absent').length} absent, {pending.entries.filter(e=>e.state==='unmarked').length} deliberately unmarked. Confirm to save new attendance and close this exact meeting together.</p>}
+      {pending.action==='save-roll-call'&&<p>{pending.entries.filter(e=>e.state==='present').length} observed present, {pending.entries.filter(e=>e.state==='absent').length} confirmed absent. Save only those selected adults. The meeting remains open and unobserved adults stay unmarked.</p>}
       {pending.action==='close'&&view&&<p>{unmarked} of {roster.length} roster {roster.length===1?'entry':'entries'} {unmarked===1?'is':'are'} still unmarked.</p>}
       <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry exact action':'Confirm '+pending.action}</button>
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}

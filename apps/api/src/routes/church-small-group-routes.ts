@@ -351,12 +351,14 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
   });
   // Finish the actual meeting roll call in one transaction, never deriving
   // attendance from intent or marking a silent/unobserved member absent.
-  app.post(base+'/close-roll-call',{...opts,bodyLimit:32768},async(request,reply)=>{
+  for(const closing of [true,false])app.post(base+(closing?'/close-roll-call':'/save-roll-call'),{...opts,bodyLimit:32768},async(request,reply)=>{
     try{
       const actor=auth(request),input=rollCall.parse(request.body),digest=rollCallDigest(input);
+      const receiptKind=closing?rollCallKind:'church_group_roll_call_checkpoint';
+      if(!closing&&(input.entries.length<2||input.entries.some(e=>e.previousId!==null||e.state==='unmarked')))throw conflict('Choose at least two new observed adult outcomes.');
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);await member(tx,actor);await assignedGroup(tx,actor,input.groupId);
-        const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,rollCallKind),
+        const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,receiptKind),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         const receipt=(row:typeof items.$inferSelect)=>({receiptId:row.id,groupId:row.data.groupId,meetingId:row.data.meetingId,
           requestId:row.data.requestId,meetingVersion:row.data.meetingVersion,resultVersion:row.data.resultVersion,
@@ -370,7 +372,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
         if(!meeting)throw missing();
         if(meeting.status!=='planned'||meeting.version!==input.meetingVersion)throw conflict('The meeting changed. Review the current roll call.');
         const roster=await groupRoster(tx,actor,input.groupId),selected=new Map(input.entries.map(entry=>[entry.memberId,entry]));
-        if(selected.size!==input.entries.length||selected.size!==roster.length||roster.some(row=>!selected.has(row.id)))
+        if(selected.size!==input.entries.length||input.entries.some(entry=>!roster.some(row=>row.id===entry.memberId))||closing&&(selected.size!==roster.length||roster.some(row=>!selected.has(row.id))))
           throw conflict('The current adult roster changed. Reload and review all entries.');
         const where=[...scope(actor.tenantId,'church_group_attendance'),eq(field('meetingId'),meeting.id),eq(field('groupId'),input.groupId)];
         const history=await tx.select().from(items).where(and(...where))
@@ -391,13 +393,13 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
         }
         if(history.length+additions.length>1000)throw conflict('This meeting is at its attendance audit limit.');
         if(additions.length)await tx.insert(items).values(additions);
-        const [closed]=await tx.update(items).set({status:'closed',version:meeting.version+1,updatedAt:new Date()}).where(and(
-          ...scope(actor.tenantId,'church_group_meeting'),eq(items.id,meeting.id),eq(items.version,meeting.version),eq(items.status,'planned'))).returning({version:items.version});
+        const [closed]=closing?await tx.update(items).set({status:'closed',version:meeting.version+1,updatedAt:new Date()}).where(and(
+          ...scope(actor.tenantId,'church_group_meeting'),eq(items.id,meeting.id),eq(items.version,meeting.version),eq(items.status,'planned'))).returning({version:items.version}):[{version:meeting.version}];
         if(!closed)throw conflict('The exact meeting changed before close.');
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
-          itemType:'industry_v1:'+rollCallKind,title:'Small group roll call closure receipt',status:'recorded',
+          itemType:'industry_v1:'+receiptKind,title:closing?'Small group roll call closure receipt':'Small group observed attendance checkpoint',status:'recorded',
           data:{groupId:input.groupId,meetingId:meeting.id,meetingVersion:meeting.version,resultVersion:closed.version,requestId:input.requestId,digest,...totals}}).returning();
-        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_small_group_close',
+        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:closing?'church_small_group_close':'church_small_group_attendance_checkpoint',
           entityType:meeting.itemType,entityId:meeting.id,metadata:{moduleSlug:slug}});
         return receipt(saved);
       });
