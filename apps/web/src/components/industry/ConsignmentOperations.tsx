@@ -34,6 +34,7 @@ import ConsignmentReturnCounter from './ConsignmentReturnCounter';
 import ConsignmentReceiptCopy from './ConsignmentReceiptCopy';
 import ConsignmentConsignorCounter from './ConsignmentConsignorCounter';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
+import ConsignmentAgreementDocument from './ConsignmentAgreementDocument';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
 import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacementBatch';
@@ -925,6 +926,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Save agreement</button>
       </form>}
       {ops.canManage&&(consignors.length>0||ops.records.some(row=>row.kind==='custody_terms'))&&<ConsignmentCustodyTerms key={'ConsignmentCustodyTerms:'+tenantId} ops={ops} canEdit={canEdit} consignors={consignors} today={shopDate}/>}
+      {ops.canManage&&consignors.length>0&&<ConsignmentAgreementDocument key={"terms-document:"+tenantId} tenantId={tenantId} consignors={consignors} today={shopDate}/>}
       {(consignors.length>0||agreements.length>0)&&<section style={panel} aria-label="Consignment agreement history">
         <h2 style={{margin:0}}>Agreement history</h2>
         {agreements.length===0&&<p>No written split revisions are recorded.</p>}
