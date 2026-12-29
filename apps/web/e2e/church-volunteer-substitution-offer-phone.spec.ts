@@ -61,6 +61,8 @@ test('Phone manager retains the original until ratification, and only the exact 
       if(url.pathname===('/'+actor)&&req.isNavigationRequest()){
         return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
       }
+      if(method==='GET'&&req.resourceType()==='image'&&['/app-brand/church-ops-mark.svg','/app-brand/church-ops-hero.webp'].includes(url.pathname))
+        return route.fulfill({path:resolve(web,'public',url.pathname.slice(1))});
       if(url.pathname===operations&&actor==='manager'&&method==='GET')
         return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
       if(!url.pathname.startsWith(self)){unexpected.push(req.url());return route.abort();}

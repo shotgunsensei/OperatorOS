@@ -71,9 +71,9 @@ test('manager publishes complete exact option recipe on phone; held cash sale de
     expect(rejected.status).toBe(403);
     const foreign=await fetch(fixture.url+recipePath.replace(/^\/api\//,'/v1/')+'?itemId=taco&variantId=regular&modifierIds=beans',{headers:{cookie:fixture.cookieName+'='+fixture.foreignSession,'x-tenant-id':fixture.foreignTenant}});
     expect(foreign.status).toBe(404);
-    await cashier.getByLabel('Opening cash').fill('50.00');await cashier.getByRole('button',{name:'Open drawer'}).click();
+    await cashier.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');await cashier.getByRole('button',{name:'Open drawer'}).click();
     async function hold(option:string,quantity=1){await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Taco combo/}).click();
-      await cashier.getByLabel(new RegExp(option)).check();if(quantity>1)await cashier.getByRole('button',{name:'Set quantity to '+quantity}).click();await cashier.getByRole('button',{name:'Add to ticket'}).click();
+      await cashier.getByLabel(new RegExp(option)).check();if(quantity>1)await cashier.getByRole('button',{name:'Set quantity to '+quantity,exact:true}).click();await cashier.getByRole('button',{name:'Add to ticket'}).click();
       await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();await cashier.getByRole('button',{name:/Resume Taco combo/}).click();}
     await hold('Beans',2);
     await config.getByRole('button',{name:'Copy exact recipe to draft'}).click();

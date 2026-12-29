@@ -75,7 +75,7 @@ test('cashier verifies an interrupted exact pickup disposition after reload with
     const form=page.getByRole('form',{name:'Remove pickup code'});
     const check=form.getByRole('button',{name:'Check saved pickup action'});
     const retry=form.getByRole('button',{name:'Retry saved pickup action'});
-    async function start(code:string){await form.getByLabel('Pickup code').fill(code);await form.getByRole('button',{name:'Record disposition'}).tap();}
+    async function start(code:string){await form.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);await form.getByRole('button',{name:'Record disposition'}).tap();}
     await open();await start(first.code);await expect(check).toBeEnabled();expect(writes).toHaveLength(1);
     const saved=writes[0],readPath=saved.path+'/disposition?'+new URLSearchParams(saved.body);
     const exact=await call('GET',readPath);expect(exact.status).toBe(200);expect(exact.cache).toBe('no-store');
@@ -86,7 +86,7 @@ test('cashier verifies an interrupted exact pickup disposition after reload with
     await open();await expect(retry).toBeDisabled();badRead=true;await check.tap();
     await expect(page.getByRole('alert')).toContainText('Mismatched pickup action evidence');expect(writes).toHaveLength(1);
     await check.tap();await expect(page.getByRole('status')).toContainText('Original disposition verified');expect(writes).toHaveLength(1);
-    await expect(form.getByLabel('Pickup code')).toBeVisible();
+    await expect(form.getByRole('textbox',{name:'Pickup code',exact:true})).toBeVisible();
     loss='absent';await start(second.code);await expect(check).toBeEnabled();expect(writes).toHaveLength(2);
     await open();await check.tap();await expect(retry).toBeEnabled();
     expect((await call('PUT',second.lane,{action:'recall',revision:1,commandId:randomUUID()},f.managerSession)).status).toBe(200);
@@ -97,7 +97,7 @@ test('cashier verifies an interrupted exact pickup disposition after reload with
     expect((await call('GET',desk+'/board')).wire).toEqual({ready:[]});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({width:1280,height:800});
-    await expect(form.getByLabel('Pickup code')).toBeVisible();
+    await expect(form.getByRole('textbox',{name:'Pickup code',exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{
     server.kill();await Promise.race([once(server,'exit'),new Promise(resolve=>setTimeout(resolve,2000))]);

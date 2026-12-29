@@ -72,7 +72,7 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     await expect(page.getByTestId('shell-ninjamation')).toBeVisible();
     await expect(page.getByTestId('notice-ninjamation-no-execution')).toContainText('never executes script source');
     await expect(page.getByText('Script Ops administrator', { exact: true })).toBeVisible({timeout:15_000});
-    const control = page.locator('summary').filter({hasText:/^Control$/});
+    const control = page.locator('summary').filter({hasText:/^Workspace settings$/});
     await expect(control).toBeVisible({timeout:15_000});
     await control.click();
     const settings = page.getByRole('link', { name: 'Administration', exact: true });
@@ -147,7 +147,12 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     });
     expect(provider.status, 'Refusing to generate without a verified disposable AI provider').toBe(200);
     expect(provider.configuration).toMatchObject({name:'test',state:'test'});
-    await page.getByRole('link',{name:'AI drafting',exact:true}).click();
+    const create = page.locator('summary').filter({hasText:/^Create & maintain$/});
+    await expect(create).toBeVisible();
+    await create.click();
+    const draftLink = page.getByRole('link',{name:'AI drafting',exact:true});
+    await expect(draftLink).toBeVisible();
+    await draftLink.click();
     const generatedName = `Generated ${Date.now()}`;
     await page.getByLabel('Generated script name').fill(generatedName);
     await page.getByLabel('AI script format').selectOption('bash');

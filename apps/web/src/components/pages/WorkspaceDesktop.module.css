@@ -17,7 +17,7 @@
 }
 .desktop::before {
   content: ''; position: absolute; z-index: -1; inset: 0; pointer-events: none;
-  background: linear-gradient(105deg,#101825f0 8%,#132338d9 45%,#122337ad 100%), url('/app-brand/operatoros-hero.webp') right center/cover no-repeat;
+  background: linear-gradient(105deg,#101825f0 8%,#132338d9 45%,#122337ad 100%), var(--workspace-hero, none) right center/cover no-repeat;
   opacity:.86;
 }
 .headline { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }

@@ -234,7 +234,7 @@ export default function NinjamationRouteShell({
       pageHeaderTestId="ninjamation-module-header"
       dataAttributes={{'data-scriptops-area':current}}
       primaryContent={tenantId?(
-        <div className={styles.primaryWork}>
+        <div className={`${styles.primaryWork} ${current === 'overview' ? styles.overviewWork : ''}`}>
           <aside data-testid="notice-ninjamation-no-execution" className={styles.safety}>
             <ShieldCheck size={19} aria-hidden="true"/><div><strong>Review &amp; deliver only</strong><span>Script Ops never executes script source in the browser, web server, or API process.</span></div>
           </aside>

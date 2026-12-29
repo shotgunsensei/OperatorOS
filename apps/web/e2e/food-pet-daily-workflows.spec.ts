@@ -183,7 +183,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  });
  await openFixture(page,'food',[]);
  await page.getByRole('button',{name:'Open register'}).click();
- await page.getByLabel('Opening cash').fill('50.00');
+ await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
  await page.getByRole('button',{name:'Open drawer'}).click();
  await page.getByRole('button',{name:/Taco combo/}).click();
  await page.getByLabel(/Beans/).check();

@@ -57,7 +57,7 @@ test('assigned cashier recovers committed installments read-only and retries onl
     });
     const open=async()=>{await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});};
     await open();
-    await page.getByLabel('Opening cash').fill('10.00');await page.getByRole('button',{name:'Open drawer'}).click();
+    await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('10.00');await page.getByRole('button',{name:'Open drawer'}).click();
     const createTicket=async()=>{
       await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Quick pick 7.*Synthetic tea/}).tap();
       await page.getByRole('button',{name:'Hold ticket',exact:true}).click();

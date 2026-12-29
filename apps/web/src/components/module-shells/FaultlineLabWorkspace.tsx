@@ -756,7 +756,7 @@ function FaultlineLabWorkspaceContent({
             {!session ? <div className="fl-card fl-empty">Start a challenge or open a recent attempt to enter the investigation workspace.</div> : (
               <div className="fl-grid">
                 <div className="fl-main">
-                  <header className={workspaceStyles.investigationHero} aria-label="Current simulation mission">
+                  <header className={workspaceStyles.investigationHero} style={{'--faultline-hero':"url(/app-brand/faultlinelab-hero.webp)"} as React.CSSProperties} aria-label="Current simulation mission">
                     <div className={workspaceStyles.missionIdentity}><img src="/app-brand/faultlinelab-mark.svg" width={42} height={42} alt=""/><div><span className={workspaceStyles.eyebrow}>FAULTLINELAB / {session.session.mode} / {session.session.state}</span><h2>{session.session.challengeTitle??'Active investigation'}</h2></div></div>
                     <div className={workspaceStyles.missionStats}><div><small>Case revision</small><strong>v{session.session.challengeVersionNumber}</strong></div><div><small>Recorded actions</small><strong>{session.session.actionCount}</strong></div><div><small>Unlocked evidence</small><strong>{session.evidence.length}</strong></div><div><small>Hints used</small><strong>{session.session.hintsUsed.length}</strong></div></div>
                     <p>Training simulation only. These actions and scores do not authorize work on a live system.</p>

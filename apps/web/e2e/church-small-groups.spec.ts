@@ -54,7 +54,7 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
   expect(actions).toHaveLength(0);
   await page.getByRole('button',{name:'Mark present',exact:true}).click();
   await page.getByRole('button',{name:'Confirm mark',exact:true}).click();
-  await expect(page.getByRole('status')).toContainText('receipt-1');
+  await expect(page.getByRole('status').filter({hasText:'Recorded. Receipt'})).toContainText('receipt-1');
   await expect(roster.getByText('No loaded attendees match these filters.')).toBeVisible();
   await page.getByRole('button',{name:'Review meeting closure',exact:true}).click();
   await expect(page.getByRole('region',{name:'Review small group action'})).toContainText('1 of 2 roster entries is still unmarked.');
@@ -66,7 +66,7 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
   await page.getByLabel('Reason for correction (no sensitive details)',{exact:true}).fill('Roll call error');
   await page.getByRole('button',{name:'Review correction to absent',exact:true}).click();
   await page.getByRole('button',{name:'Confirm correct',exact:true}).click();
-  await expect(page.getByRole('status')).toContainText('receipt-3');
+  await expect(page.getByRole('status').filter({hasText:'Recorded. Receipt'})).toContainText('receipt-3');
   await page.getByText('Attendance changes',{exact:true}).click();
   await expect(page.getByRole('list').getByText('present',{exact:true})).toBeVisible();
   await expect(page.getByRole('list').getByText('absent · Roll call error',{exact:true})).toBeVisible();
@@ -208,7 +208,7 @@ test('Phone leader completes physical roll call without inferring attendance',as
   expect(actions).toHaveLength(0);
   await page.getByRole('button',{name:'Confirm roll-call',exact:true}).click();
   await expect(page.getByText('Meeting closed',{exact:true})).toBeVisible();
-  await expect(page.getByRole('status')).toContainText('roll-close');
+  await expect(page.getByRole('status').filter({hasText:'Recorded. Receipt'})).toContainText('roll-close');
   expect(actions).toHaveLength(1);
   expect(actions[0]).toMatchObject({entries:[{memberId:member.id,previousId:null,state:'present'},{memberId:other.id,previousId:null,state:'unmarked'}],confirmed:true});
   await expect(page.getByRole('article',{name:other.name})).toContainText('Not marked');

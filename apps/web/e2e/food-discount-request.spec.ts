@@ -45,7 +45,7 @@ test('cashier requests, separate manager declines then approves exact discount, 
       await open(page);return page;
     }
     const cashier=await makePage(false,390);
-    await cashier.getByLabel('Opening cash').fill('50.00');
+    await cashier.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
     await cashier.getByRole('button',{name:'Open drawer'}).click();
     await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Quick pick 7.*Synthetic tea/}).click();
     await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();

@@ -94,13 +94,13 @@ test('390px copies a menu item as an independent reviewed draft',async({page})=>
  await page.getByRole('button',{name:'Copy item'}).click();
  const copy=page.locator('details').filter({has:page.locator('summary',{hasText:'Iced tea copy'})});
  await expect(copy.getByLabel('Item name')).toBeFocused();
- await expect(copy.getByLabel('Variant price')).toHaveValue('3.25');
+ await expect(copy.getByRole('textbox',{name:'Variant price',exact:true})).toHaveValue('3.25');
  await expect(copy.getByLabel('Allergy notes')).toHaveValue('Lemon');
  await expect(copy.getByLabel('Pin as favorite')).not.toBeChecked();
  await copy.getByLabel('Item name').fill('Peach tea');
  const renamedCopy=page.locator('details').filter({has:page.locator('summary',{hasText:'Peach tea'})});
- await expect(renamedCopy.getByLabel('Variant price')).toHaveValue('3.25');
- await renamedCopy.getByLabel('Variant price').fill('4.25');
+ await expect(renamedCopy.getByRole('textbox',{name:'Variant price',exact:true})).toHaveValue('3.25');
+ await renamedCopy.getByRole('textbox',{name:'Variant price',exact:true}).fill('4.25');
  await renamedCopy.getByText('Plan size variants from a base price',{exact:true}).click();
  const sizes=renamedCopy.getByRole('region',{name:'Plan size variants for Peach tea'});
  await sizes.getByLabel('Base variant price').selectOption({label:'Cup · $ 4.25'});

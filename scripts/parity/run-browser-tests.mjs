@@ -45,7 +45,7 @@ const browserEnv = {
   E2E_WEB_BASE_URL: 'https://operatoros.net',
   E2E_MESSENGER_ROOT_URL: 'https://app.operatoros.net',
   HELP_CENTER_E2E_URL: 'https://operatoros.net',
-  BRAND_E2E_BASE_URL: 'https://brandforgeos.operatoros.net',
+  BRAND_E2E_BASE_URL: 'https://operatoros.net',
   E2E_BRANDFORGEOS_URL: 'https://brandforgeos.operatoros.net',
   E2E_TORQUESHED_URL: 'https://torqueshed.operatoros.net',
   E2E_SNAPPROOFOS_URL: 'https://snapproofos.operatoros.net',

@@ -177,6 +177,9 @@ test('390px Food Truck lookup withholds a receipt for the wrong station or reque
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    // Decorative same-origin brand assets are not tenant API calls. Their
+    // loading must not prevent evaluation of exact-station receipt evidence.
+    if (req.method()==='GET' && ['/app-brand/food-truck-ops-hero.webp','/app-brand/food-truck-ops-mark.svg'].includes(url.pathname)) return route.abort();
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(req.method()!=='GET')writes.push(req.method());
     if(url.pathname===prefix)return route.fulfill({json:{stations:[{id:station,label:'Lunch truck',assignedToYou:false}]}});

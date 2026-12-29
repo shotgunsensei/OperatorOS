@@ -71,7 +71,7 @@ test('signed assigned cashier holds and takes cash on a 390px counter without se
       return route.fulfill({response:res});
     });
     await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
-    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('10.00');
     await page.getByRole('button',{name:'Open drawer'}).click();
     await expect(page.getByRole('button',{name:'Edit station menu'})).toHaveCount(0);
     const pad=page.getByRole('group',{name:'Menu tiles'}),draft=page.getByRole('region',{name:'Ticket draft'});

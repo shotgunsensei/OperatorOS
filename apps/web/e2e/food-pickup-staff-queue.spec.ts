@@ -55,7 +55,7 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   await expect(queue.getByRole('group',{name:'Ready',exact:true})).toContainText(preparing.code,{timeout:15000});
   expect((await call('PUT',preparing.lane,{action:'recall',revision:1,commandId:randomUUID()},f.managerSession)).status).toBe(200);
   await expect(queue.getByRole('group',{name:'Preparing',exact:true})).toContainText(preparing.code,{timeout:15000});
-  await queue.getByRole('button',{name:'Select '+ready.code+' for handoff'}).click();await expect(form.getByLabel('Pickup code')).toHaveValue(ready.code);expect(terminalWrites).toHaveLength(0);
+  await queue.getByRole('button',{name:'Select '+ready.code+' for handoff'}).click();await expect(form.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue(ready.code);expect(terminalWrites).toHaveLength(0);
   await expect(queue.getByRole('button',{name:'Watch live pickup queue'})).toBeVisible();
   // Fresh native fence refuses a selected ready code that was recalled after queue read.
   expect((await call('PUT',ready.lane,{action:'recall',revision:1,commandId:randomUUID()},f.managerSession)).status).toBe(200);

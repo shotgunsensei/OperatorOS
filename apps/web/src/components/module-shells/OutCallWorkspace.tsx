@@ -348,7 +348,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         </div>
       )}
 
-      {view === 'overview' && <section className={styles.currentStep} aria-label="Your next callback setup step">
+      {view === 'overview' && <section className={styles.currentStep} style={{'--outcall-hero':"url(/app-brand/outcall-hero.webp)"} as React.CSSProperties} aria-label="Your next callback setup step">
         <div><span className={styles.eyebrow}>OUTCALL / Your private callback / Next step</span>
           <h2>{completedChecks===4?'Review your verified callback setup':'Get your private callback ready'}</h2>
           <p>This opens a setup page or checklist. It does not send a code, place a call, or set a schedule.</p>

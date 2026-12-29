@@ -116,7 +116,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
     await page.getByRole('button',{name:'Open register'}).click();
   }
   await openRegister();
-  await page.getByLabel('Opening cash').fill('50.00');
+  await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
   await page.getByRole('button',{name:'Open drawer'}).click();
   await page.getByRole('button',{name:/Taco combo/}).click();
   await page.getByLabel(/Beans/).check();
@@ -126,13 +126,13 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByRole('button',{name:'Edit station menu'}).click();
   const editor=page.getByRole('form',{name:'Station menu editor'});
   await editor.getByLabel('Menu name').fill('Afternoon menu');
-  await editor.getByLabel('Variant price').fill('6.00');
+  await editor.getByRole('textbox',{name:'Variant price',exact:true}).fill('6.00');
   await editor.getByLabel('Marker style').selectOption('letter');
   await editor.getByLabel('Marker letter').selectOption('T');
   await editor.getByRole('button',{name:'Add menu item'}).click();
   await editor.getByText('Item 2',{exact:true}).click();
   const second=editor.locator('details').filter({has:page.getByText('Item 2',{exact:true})});
-  await second.getByLabel('Variant price').fill('2.00');
+  await second.getByRole('textbox',{name:'Variant price',exact:true}).fill('2.00');
   await second.getByLabel('Pin as favorite').check();
   await second.getByLabel('Marker style').selectOption('number');
   await second.getByLabel('Marker number').selectOption('7');
@@ -140,7 +140,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await editor.getByRole('button',{name:'Add menu item'}).click();
   await editor.getByText('Item 3',{exact:true}).click();
   const third=editor.locator('details').filter({has:page.getByText('Item 3',{exact:true})});
-  await third.getByLabel('Variant price').fill('1.00');
+  await third.getByRole('textbox',{name:'Variant price',exact:true}).fill('1.00');
   await third.getByLabel('Marker style').selectOption('icon');
   await third.getByLabel('Marker icon').selectOption('meal');
   await third.getByLabel('Item name').fill('Plain biscuit');

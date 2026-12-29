@@ -440,7 +440,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
     saveTaskbarPins({ setItem: (key, value) => window.localStorage.setItem(key, value) }, pinScope, next);
   } : undefined;
   return (
-    <div data-testid="workspace-desktop" className={desktopStyles.desktop}>
+    <div data-testid="workspace-desktop" className={desktopStyles.desktop} style={{'--workspace-hero':"url(/app-brand/operatoros-hero.webp)"} as React.CSSProperties}>
       <header className={desktopStyles.headline}>
         <div className={desktopStyles.windowCaption}>
           <span className={desktopStyles.eyebrow}><AppLogo slug="operatoros" name="OperatorOS" size={24}/> OperatorOS / Home</span>
@@ -473,7 +473,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
           <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
             {group.native.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked gallery={gallery} onNativeLaunch={onNativeLaunch}/>)}
             {group.items.map(card => (
-              <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
+              <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onLaunch(card); }}
                 data-testid={'button-launch-' + card.registry.slug}
                 aria-label={gallery?card.name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon} style={gallery?undefined:workspaceTileStyle(card.registry.slug, true)}>
                 {gallery?<GalleryTileBody slug={card.registry.slug} name={card.name} category={group.title} description={card.description} status={card.statusLabel}/>:<><AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} /><span>{card.name}</span></>}

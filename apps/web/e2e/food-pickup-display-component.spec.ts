@@ -183,12 +183,12 @@ test('390px disposition reads the exact server-accepted reference after a lost r
       return original.call(this,key,value);
     };
   });
-  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
   await form.getByRole('button',{name:'Record disposition'}).click();
   await expect(page.getByText(/This tab could not save the original pickup action/)).toBeVisible();
   expect(boundary.dispositions).toEqual([]);
   await page.reload();await page.addScriptTag({content:bundle});
-  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
   await form.getByLabel('Disposition').selectOption('collected');
   await form.getByRole('button',{name:'Record disposition'}).click();
   await expect(form.getByRole('button',{name:'Retry saved pickup action'})).toBeVisible();
@@ -291,7 +291,7 @@ test('390px an outstanding pickup status response cannot be shown offline or fil
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await expect(lookup.getByRole('status')).toHaveCount(0);
     const disposition=page.getByRole('form',{name:'Remove pickup code'});
-    await expect(disposition.getByLabel('Pickup code')).toHaveValue('');
+    await expect(disposition.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue('');
     expect(boundary.dispositions).toEqual([]);
   }finally{resume();}
 });
@@ -348,9 +348,9 @@ test('390px checked pickup code transfers only on staff selection and wrong rece
   await lookup.getByRole('button',{name:'Check status'}).click();
   const use=lookup.getByRole('button',{name:'Use checked code for handoff'});
   await expect(use).toBeVisible();
-  await expect(handoff.getByLabel('Pickup code')).toHaveValue('');
+  await expect(handoff.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue('');
   await use.click();
-  await expect(handoff.getByLabel('Pickup code')).toHaveValue(code);
+  await expect(handoff.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue(code);
   await expect(handoff.getByLabel('Disposition')).toHaveValue('collected');
   expect(boundary.dispositions).toEqual([]);
   await handoff.getByRole('button',{name:'Record disposition'}).click();

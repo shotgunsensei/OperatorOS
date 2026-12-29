@@ -33,7 +33,7 @@ test('390px manager corrects pending multi-pet intake without copying acknowledg
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.getByText('Household intake and waiver',{exact:true}).click();await page.getByLabel('Intake household').selectOption(houseId);
- const desk=page.getByLabel('Correct exact pending intake');await desk.getByText('Correct pending intake contact details',{exact:true}).click();
+ const desk=page.getByLabel('Correct exact pending intake');await desk.getByText('Correct pending intake contact details or add omitted pets',{exact:true}).click();
  const form=desk.getByRole('form',{name:'New contact details'});
  await expect(form.getByLabel('Corrected contact name')).toHaveValue('');await expect(form.getByLabel('Corrected contact phone')).toHaveValue('');
  await form.getByLabel('Corrected contact name').fill('Fresh contact');await form.getByLabel('Corrected contact phone').fill('+12025550102');await form.getByLabel('Fresh private intake note (optional)').fill('Fresh private note');

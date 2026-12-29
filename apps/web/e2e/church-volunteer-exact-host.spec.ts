@@ -143,7 +143,7 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByText('Private unrelated roster note',{exact:true})).toHaveCount(0);
     await volunteer.getByRole('button',{name:'Mark present',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm mark',exact:true}).click();
-    await expect(volunteer.getByRole('status')).toContainText(/Receipt [\da-f-]{36}/i);
+    await expect(volunteer.getByRole('status').filter({hasText:'Recorded. Receipt'})).toContainText(/Receipt [\da-f-]{36}/i);
     await volunteer.getByRole('button',{name:'Review meeting closure',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm close',exact:true}).click();
     await expect(volunteer.getByText('Meeting closed',{exact:true})).toBeVisible();

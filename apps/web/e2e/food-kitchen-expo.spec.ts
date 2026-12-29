@@ -81,10 +81,10 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     await expect(card.getByRole('region',{name:'Reviewed packing preference'})).toContainText('Separate bags · Include utensils');
     await expect(card.getByRole('button',{name:'Review exact assembly'})).toHaveCount(0);
     async function ready(l:'hot'|'cold'){
-      await prep.getByLabel('Prep lane').selectOption(f.station+':'+l);const queue=prep.getByRole('region',{name:(l==='hot'?'Hot':'Cold')+' prep queue'});
+      await prep.getByRole('combobox',{name:/^Prep lane/}).selectOption(f.station+':'+l);const queue=prep.getByRole('region',{name:(l==='hot'?'Hot':'Cold')+' prep queue'});
       await queue.getByRole('button',{name:'Mark ready'}).click();await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
     }
-    await prep.getByLabel('Prep lane').selectOption(f.station+':hot');
+    await prep.getByRole('combobox',{name:/^Prep lane/}).selectOption(f.station+':hot');
     const hotQueue=prep.getByRole('region',{name:'Hot prep queue'});
     await hotQueue.getByText('Kitchen prep work slip',{exact:true}).click();
     const slip=hotQueue.getByRole('region',{name:'Kitchen prep slip '+order.slice(-6).toUpperCase()});

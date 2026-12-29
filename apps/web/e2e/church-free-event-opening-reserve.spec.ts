@@ -119,6 +119,8 @@ test('390px signed-in coordinator keeps the capacity receipt after reloading the
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(req.method()==='GET'&&req.resourceType()==='image'&&['/app-brand/church-ops-mark.svg','/app-brand/church-ops-hero.webp'].includes(url.pathname))
+      return route.fulfill({path:resolve(web,'public',url.pathname.slice(1))});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===path&&req.method()==='GET'){
       reads++;

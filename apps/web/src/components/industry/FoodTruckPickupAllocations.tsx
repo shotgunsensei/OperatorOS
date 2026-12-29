@@ -88,13 +88,18 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
         if(r.actorId!==m.actorId)throw Error('Original actor changed');
         if(r.state==='recorded'){
           if(!r.input||!sameInput(r.input,m.input)||!r.value||!exactValue(r.value,m))throw Error('Original slot receipt mismatch');
-          clear(m);setNotice(m.input.action==='allocate'?'Internal slot recorded. Original pickup slot action recovered. No payment or message was sent.':'Internal slot released. Original pickup slot action recovered.');await load();return;
+          clear(m);
+          // Reload lost the local selection. Only restore the verified original
+          // ticket; actions remain absent until the fresh desk includes it.
+          setSelected(m.drawerId+':'+m.orderId);
+          setNotice(m.input.action==='allocate'?'Internal slot recorded. Original pickup slot action recovered. No payment or message was sent.':'Internal slot released. Original pickup slot action recovered.');await load();return;
         }
         if(r.state!=='not_recorded'||r.input!==null||r.value!==null)throw Error('Original slot evidence unavailable');
       }
       const value=await api.recordPickupAllocation(tenant,stop,station,m.drawerId,m.orderId,m.operationId,m.input);
       if(getActiveTenantId()!==tenant||!navigator.onLine||!exactValue(value,m))throw Error('Original slot receipt mismatch');
       clear(m);
+      setSelected(m.drawerId+':'+m.orderId);
       setNotice(m.input.action==='allocate'?'Internal slot recorded. No payment, order, or message was sent.':'Internal slot released.');
       await load();
     }catch(e){

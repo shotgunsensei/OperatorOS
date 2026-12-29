@@ -45,7 +45,7 @@ test('cashier finds frozen paid receipts by item on phone; manager sees original
       await open(page);return page;
     }
     const cashier=await makePage(false,390);
-    await cashier.getByLabel('Opening cash').fill('50.00');
+    await cashier.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
     await cashier.getByRole('button',{name:'Open drawer'}).click();
     await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Taco combo/}).click();
     await cashier.getByLabel(/Beans/).check();

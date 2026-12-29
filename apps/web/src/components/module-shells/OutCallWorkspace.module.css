@@ -49,7 +49,7 @@
 .timeChoices:disabled .quickTimes button { opacity:.5; cursor:not-allowed; }
 
 /* Editorial surface uses the existing OutCall artwork, not a simulated call. */
-.currentStep { background:linear-gradient(100deg,#19132af7 10%,#231b3ce8 60%,#21172fbb),url(/app-brand/outcall-hero.webp) center/cover #21172f; border-color:#927bd1; overflow-wrap:anywhere; }
+.currentStep { background:linear-gradient(100deg,#19132af7 10%,#231b3ce8 60%,#21172fbb),var(--outcall-hero, none) center/cover #21172f; border-color:#927bd1; overflow-wrap:anywhere; }
 .currentStep h2 { font-size:clamp(20px,4vw,29px); letter-spacing:-.025em; line-height:1.2; }
 .policyStrip { display:flex;align-items:flex-start;gap:9px;padding:12px;margin-top:12px;background:#17162b;border:1px solid #51416d;border-radius:10px;min-width:0;color:#e4def7;line-height:1.5;overflow-wrap:anywhere; }
 .policyStrip svg { flex-shrink:0;color:#c4b5fd;margin-top:2px; }

@@ -9,7 +9,7 @@ test.describe('OperatorOS canonical branding', () => {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 
     await expect(page.getByTestId('marketing-navbar').locator('[data-brand-asset="operatoros-lockup"]')).toBeVisible();
-    await expect(page.getByTestId('marketing-hero-title')).toHaveText('You run the business.Choose your lane.');
+    await expect(page.getByTestId('marketing-hero-title')).toHaveText('Run the work.Keep the whole picture.');
     await expect(page.getByTestId('audience-lanes').getByRole('link')).toHaveCount(3);
     await expect(page.locator('[data-brand-asset="operatoros-mark"]').first()).toBeVisible();
     await expect(page.locator('link[rel="icon"][href*="operatoros-mark.png"]')).toHaveCount(1);

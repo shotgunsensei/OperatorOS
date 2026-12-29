@@ -46,7 +46,7 @@ test('cashier recovers partial installments on a fresh signed phone; manager ver
     }
 
     const cashier=await makePage(false,390);
-    await cashier.getByLabel('Opening cash').fill('50.00');await cashier.getByRole('button',{name:'Open drawer'}).click();
+    await cashier.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');await cashier.getByRole('button',{name:'Open drawer'}).click();
     await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Taco combo/}).click();
     await cashier.getByLabel(/Beans/).check();await cashier.getByRole('button',{name:'Add to ticket'}).click();
     await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();await cashier.getByRole('button',{name:/Resume Taco combo/}).click();

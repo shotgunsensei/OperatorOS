@@ -79,7 +79,7 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     expect(saved.definition.favoriteItemIds).toContain(item.id);
     const cashier=await makePage(false,390);
     await expect(cashier.getByRole('button',{name:'Edit station menu'})).toHaveCount(0);
-    await cashier.getByLabel('Opening cash').fill('50.00');
+    await cashier.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
     await cashier.getByRole('button',{name:'Open drawer'}).click();
     await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Lunch special/}).click();
     await expect(cashier.getByRole('button',{name:'Add to ticket'})).toBeDisabled();
@@ -103,7 +103,7 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await draft.getByRole('button',{name:'Remove Lunch special 2',exact:true}).click();
     await draft.getByRole('button',{name:'Edit choices for Lunch special line 1'}).click();
     await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
-    await cashier.getByRole('button',{name:'Set quantity to 2'}).click();
+    await cashier.getByRole('button',{name:'Set quantity to 2',exact:true}).click();
     await cashier.getByRole('button',{name:'Update draft choices'}).click();
     await expect(draft.getByText('2 × Lunch special',{exact:true})).toBeVisible();
     await draft.getByRole('button',{name:'Customize one Lunch special from line 1'}).click();
@@ -125,7 +125,7 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
       return result.status;
     },{tenant:fixture.tenant,url:new URL(response.url()).pathname,body:response.request().postData()!});
     expect(refused).toBe(400);
-    await combo.getByLabel('Variant price').fill('8.00');
+    await combo.getByRole('textbox',{name:'Variant price',exact:true}).fill('8.00');
     await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
     await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
     await open(cashier);
