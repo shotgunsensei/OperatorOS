@@ -126,6 +126,17 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     assert.equal((await call('GET',200,missingPath)).rows.some((r:any)=>r.countId===count.requestId&&r.stockId===find.stockId),false);
     assert.deepEqual(await call('GET',200,countPath+'?requestId='+count.requestId),counted);
     const foundStock=(await call('GET',200)).records.find((r:any)=>r.id===find.stockId);assert.equal(foundStock.status,'quarantined');assert.equal(foundStock.data.condition,'needs_review');assert.equal(foundStock.data.binCode,'HOLD/FOUND');assert.equal(foundStock.data.acquisitionCostCents,400);
+    const manualLines=[];for(const [i,tag] of ['MANUAL-BATCH-A','MANUAL-BATCH-B'].entries()){
+      const received=await call('POST',201,'',stock(tag)),move=await call('POST',201,'',post('bin_transfer',{stockId:received.id,expectedVersion:received.version,expectedFrom:null,destination:'RECV/BATCH',sku:tag,reference:'MANUAL-BATCH-RECV-'+i,reason:'Physically received item and verified named bin.',reviewed:true}));
+      const current=(await call('GET',200)).records.find((r:any)=>r.id===received.id);manualLines.push({requestId:randomUUID(),stockId:current.id,version:current.version,sku:tag,title:current.title,askingCents:1500,consignorId:party.id,movementId:move.id,binCode:'RECV/BATCH',condition:'good',observation:'Observed original physical item tag and current acceptable condition.',reviewed:true});
+    }
+    const manualBatch={requestId:randomUUID(),lines:manualLines,reviewed:true},manualBatchPath=floorPath+'/batch';
+    await call('POST',403,manualBatchPath,manualBatch,clerk);await call('POST',409,manualBatchPath,manualBatch,other,other.currentTenantId);
+    await call('POST',409,manualBatchPath,{...manualBatch,lines:[manualLines[0],{...manualLines[1],askingCents:1501}]});
+    const priorManual=(await call('GET',200)).records.filter((r:any)=>manualLines.some(l=>l.stockId===r.id));assert.ok(priorManual.every((r:any)=>r.status==='received'));
+    const manualDone=await call('POST',201,manualBatchPath,manualBatch);assert.equal(manualDone.lines.length,2);assert.deepEqual(await call('POST',200,manualBatchPath,manualBatch),manualDone);assert.deepEqual(await call('GET',200,manualBatchPath+'?requestId='+manualBatch.requestId),manualDone);
+    await call('GET',404,manualBatchPath+'?requestId='+manualBatch.requestId,undefined,other,other.currentTenantId);
+    const afterManual=(await call('GET',200)).records.filter((r:any)=>manualLines.some(l=>l.stockId===r.id));for(const r of afterManual){const old=priorManual.find((p:any)=>p.id===r.id);assert.equal(r.status,'on_floor');assert.equal(r.version,old.version+1);assert.deepEqual(r.data,old.data);}
     assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
 
   }finally{

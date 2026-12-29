@@ -56,6 +56,7 @@ import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import ConsignmentPrivateIntakePhoto from './ConsignmentPrivateIntakePhoto';
 import ConsignmentManualFloorRelease,{canReviewManualFloor} from './ConsignmentManualFloorRelease';
+import ConsignmentManualFloorBatch from './ConsignmentManualFloorBatch';
 import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
@@ -609,6 +610,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         {ops.canManage&&ops.records.some(r=>r.kind==='owned_stock_item'&&r.status==='received')&&<ConsignmentMixedTagDesk key={'ConsignmentMixedTagDesk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={'ConsignmentFloorTagBatch:'+tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
+        {ops.canManage&&<ConsignmentManualFloorBatch key={'manual-floor-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
         <div role="group" aria-label="Stock queue shortcuts" style={row}>
           {[['all','All stock'],['on_floor','On floor'],['mine','My active holds']].map(([value,label])=>
