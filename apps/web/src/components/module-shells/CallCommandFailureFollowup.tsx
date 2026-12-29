@@ -218,36 +218,38 @@ function CallerSchedule({callId,task,disabled,onSaved}:{callId:string;task:Calle
  </div></details>;
 }
 
-type CallerDispatchView={callId:string;taskId:string;taskVersion:string;currentAssigneeId:string|null;status:string;candidates:{id:string;name:string}[];reviewDigest:string};
+type CallerDispatchView={callId:string;taskId:string;taskVersion:string;currentAssigneeId:string|null;status:string;nativeDestination?:CallerDestination|null;candidates:{id:string;name:string;canRouteCurrentDestination?:boolean|null}[];reviewDigest:string};
 function CallerDispatch({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[view,setView]=useState<CallerDispatchView|null>(null),[assignee,setAssignee]=useState(''),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setBusy(false);setView(null);setAssignee('');setReason('');setConfirmed(false);setNote('');};
   const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
   return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,callId,task.id,task.updatedAt]);
- const valid=!!view&&confirmed&&assignee!==view.currentAssigneeId&&view.candidates.some(m=>m.id===assignee)&&(view.currentAssigneeId===null?reason==='initial-dispatch':['operator-unavailable','responsibility-changed'].includes(reason));
+ const returnToQueue=assignee==='__queue__';
+ const valid=!!view&&confirmed&&assignee!==view.currentAssigneeId&&(returnToQueue?!!view.currentAssigneeId:view.candidates.some(m=>m.id===assignee))&&(view.currentAssigneeId===null?reason==='initial-dispatch':['operator-unavailable','responsibility-changed'].includes(reason));
  async function act(save=false){
   if(active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&!valid)return;
   const c=new AbortController();active.current=c;setBusy(true);setNote('');
   try{const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests/'+encodeURIComponent(task.id)+'/assignment',{method:save?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
-    ...(save?{body:JSON.stringify({reviewDigest:view!.reviewDigest,assigneeId:assignee,reason,confirmed:true})}:{})}),data=await r.json();
+    ...(save?{body:JSON.stringify({reviewDigest:view!.reviewDigest,assigneeId:returnToQueue?null:assignee,reason,confirmed:true})}:{})}),data=await r.json();
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||data.callId!==callId||data.taskId!==task.id)throw Error('Exact caller assignment unavailable. Reload before acting.');
-   if(save){if(data.assignedUserId!==assignee||data.status!=='in_progress'||!Number.isFinite(Date.parse(data.updatedAt)))throw Error('Exact assignment unconfirmed. Reload current task.');
-    setView(null);setAssignee('');setConfirmed(false);setNote('Assigned the original caller request. No contact was sent.');onSaved();}
-   else{const v=data as CallerDispatchView;if(v.taskVersion!==task.updatedAt||v.status!==task.status||!Array.isArray(v.candidates)||v.candidates.length>100||v.candidates.some(m=>!m||!/^[a-f0-9-]{36}$/i.test(m.id)||typeof m.name!=='string')||
+   if(save){if(data.assignedUserId!==(returnToQueue?null:assignee)||data.status!==(returnToQueue?'open':'in_progress')||!Number.isFinite(Date.parse(data.updatedAt)))throw Error('Exact assignment unconfirmed. Reload current task.');
+    setView(null);setAssignee('');setConfirmed(false);setNote(returnToQueue?'Returned the original caller request to the shared queue without changing its deadline or priority.':'Assigned the original caller request. No contact was sent.');onSaved();}
+   else{const v=data as CallerDispatchView;if(v.taskVersion!==task.updatedAt||v.status!==task.status||!Array.isArray(v.candidates)||v.candidates.length>100||v.candidates.some(m=>!m||!/^[a-f0-9-]{36}$/i.test(m.id)||typeof m.name!=='string'||m.canRouteCurrentDestination!=null&&typeof m.canRouteCurrentDestination!=='boolean')||v.nativeDestination!=null&&!Object.hasOwn(destinationLabels,v.nativeDestination)||
       !/^[a-f0-9]{64}$/.test(v.reviewDigest)||(v.currentAssigneeId===null)!==task.unassigned)throw Error('Current caller task changed. Reload before assigning.');
     setView(v);setAssignee('');setReason(v.currentAssigneeId===null?'initial-dispatch':'');setConfirmed(false);}
   }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Caller dispatch unconfirmed. Reload.');}}
   finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
  return <details style={{marginBlock:7}}><summary>Assign caller request to a team member</summary>
-  <p>Dispatch the existing caller request to an active organization member who already has CallCommand write access. No access, call, text or email is created.</p>
+  <p>Dispatch the existing caller request to an active organization member who already has CallCommand write access, or return an unavailable reviewer's unfinished request to the shared queue. No access, call, text or email is created.</p>
   <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act()}>Review current caller assignment</button>
   {view&&<section aria-label="Review caller request dispatch" style={{display:'grid',gap:8}}>
    <strong>{view.currentAssigneeId?'Current reviewer: '+(view.candidates.find(m=>m.id===view.currentAssigneeId)?.name??'No longer eligible'):'Currently unassigned'}</strong>
-   <label>Assign existing caller request to <select style={{maxWidth:'100%'}} value={assignee} disabled={disabled||busy} onChange={e=>{setAssignee(e.target.value);setConfirmed(false);}}><option value="">Choose eligible team member</option>{view.candidates.filter(m=>m.id!==view.currentAssigneeId).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+   <label>Assign existing caller request to <select style={{maxWidth:'100%'}} value={assignee} disabled={disabled||busy} onChange={e=>{setAssignee(e.target.value);setConfirmed(false);}}><option value="">Choose eligible team member</option>{view.currentAssigneeId&&<option value="__queue__">Return to shared queue (unassigned)</option>}{view.candidates.filter(m=>m.id!==view.currentAssigneeId).map(m=><option key={m.id} value={m.id}>{m.name}{m.canRouteCurrentDestination===true?" — can route native ticket":m.canRouteCurrentDestination===false?" — caller review only":""}</option>)}</select></label>
+   {view.nativeDestination&&<p>Current preferred native destination: {destinationLabels[view.nativeDestination]}. A reviewer marked caller review only cannot create this native outcome with current access. Assignment does not grant access and the destination is rechecked when creating work.</p>}
    {view.currentAssigneeId&&<label>Reason for reassignment <select value={reason} disabled={busy||disabled} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}><option value="">Choose reason</option><option value="operator-unavailable">Current operator unavailable</option><option value="responsibility-changed">Responsibility changed</option></select></label>}
-   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request and selected its responsible team member.</label>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request and selected its responsible team member or confirmed returning it to the shared queue.</label>
    <button type="button" style={button} disabled={busy||disabled||!valid} onClick={()=>void act(true)}>Save reviewed caller assignment</button>
   </section>}{note&&<p role="status">{note}</p>}
  </details>;
