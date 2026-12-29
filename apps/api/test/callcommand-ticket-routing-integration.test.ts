@@ -202,6 +202,15 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.deepEqual(evidence.recentInbound[0],evidence.lastInbound);
   assert.equal(evidence.recentInbound.length,3);assert.ok(evidence.recentInbound.every((r:{callId:string})=>[live,webhookCall,unchangedWebhookCall].includes(String(r.callId))));
   assert.ok(!evidence.recentInbound.some((r:{callId:string})=>r.callId===sim));
+  const olderExactInbound=await call('GET',lineEvidence+'?callId='+live,200);
+  assert.equal(olderExactInbound.reviewedCallId,live);assert.equal(olderExactInbound.lastInbound.callId,live);
+  assert.equal(olderExactInbound.recentInbound.length,1);
+  assert.equal(olderExactInbound.lineVersion,evidence.lineVersion);
+  await call('GET',lineEvidence+'?callId='+sim,404);
+  await call('GET',lineEvidence+'?callId='+encodeURIComponent('not-a-call-id'),404);
+  await call('GET',lineEvidence+'?callId='+live,403,undefined,staff);
+  await call('GET',lineEvidence+'?callId='+live,404,undefined,foreign,foreign.currentTenantId);
+
 
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const policy=route+'/lines/'+channel+'/answering-policy';
