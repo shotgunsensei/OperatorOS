@@ -56,6 +56,18 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         profileId:payload.profileId,idempotencyKey:fixture.badScheduleReceipt?'wrong-key':payload.idempotencyKey,source:'web',
         destinationMasked:fixture.workspace.settings.phoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},
         replayed:fixture.scheduleKeys.length>1}; },
+      profileEditReview:async(id:string)=>{
+        fixture.profileReviewReads??=[];fixture.profileReviewReads.push(id);
+        const p=fixture.workspace.profiles.find((x:any)=>x.id===id);
+        const saved={message:'Original private message.',voice:'alice',version:1,active:true,...p};
+        return {tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,profile:saved,providerContacted:false,linkedActiveTriggers:1,
+          outstanding:fixture.profilePending?[{id:'call-1',status:'scheduled',scheduledAt:fixture.workspace.calls[1].scheduledAt}]:[],hasMore:false,canEdit:!fixture.profilePending};
+      },
+      updateProfile:async(id:string,input:any)=>{
+        fixture.profileWrites??=[];fixture.profileWrites.push({id,...input});
+        const p=fixture.workspace.profiles.find((x:any)=>x.id===id);Object.assign(p,input,{version:input.expectedVersion+1,active:true});
+        throw Error('Synthetic saved response lost');
+      },
       requestStatus:async(key:string)=>{fixture.statusReads.push(key);if(fixture.statusMissing||fixture.originalReceipt?.call.idempotencyKey!==key)throw {status:404,error:'Not found'};return structuredClone(fixture.originalReceipt);},
       startPhoneVerification: async(phone:string)=>{
         fixture.verificationRequests.push({phone,stage:'start'});
@@ -441,5 +453,24 @@ test('390px exact callback cancellation reviews one request and checks lost repl
  await desk.getByRole('button',{name:'Check uncertain cancellation'}).click();
  await expect(desk.getByRole('status')).toContainText('Cancellation recorded. No replacement call');
  expect(await page.evaluate(()=>({reads:(window as any).cancelReviewReads,writes:(window as any).reviewedCancelWrites,schedules:(window as any).scheduleKeys}))).toEqual({reads:['call-1','call-1'],writes:[{id:'call-1',token:'a'.repeat(64)}],schedules:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px profile edit shows exact linked work and recovers saved change without another write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'contacts');
+ await page.evaluate(()=>{(window as any).profilePending=true;});
+ await page.getByRole('button',{name:'Edit profile',exact:true}).click();
+ const review=page.getByRole('region',{name:'Reviewed saved profile'});
+ await expect(review).toContainText('Outstanding requests must be checked');
+ await expect(review.getByRole('link',{name:/Open request/})).toHaveAttribute('href','/calls/call-1');
+ await expect(page.getByTestId('button-outcall-create-profile')).toBeDisabled();
+ await page.evaluate(()=>{(window as any).profilePending=false;});
+ await review.getByRole('button',{name:'Refresh current profile review'}).click();
+ await expect(page.getByTestId('input-outcall-profile-message')).toBeEnabled();
+ await page.getByTestId('input-outcall-profile-message').fill('Updated actual reminder.');
+ await page.getByTestId('button-outcall-create-profile').click();
+ await expect(page.getByText('Rescue profile updated.')).toBeVisible();
+ expect(await page.evaluate(()=>({reads:(window as any).profileReviewReads,writes:(window as any).profileWrites,scheduled:(window as any).scheduleKeys}))).toEqual({
+   reads:['profile-1','profile-1','profile-1'],writes:[{id:'profile-1',name:'Neutral callback',message:'Updated actual reminder.',voice:'alice',language:'en-US',expectedVersion:1}],scheduled:[]});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

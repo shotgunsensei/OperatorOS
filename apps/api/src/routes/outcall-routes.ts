@@ -520,6 +520,11 @@ registerSharedWebhookHandler(OUTCALL_SMS_WEBHOOK, async (event) => {
   const provider=await outCallReadyState();
   if(provider.name!=='test') assertOutCallDestinationAllowed(unprotect(String(row.phone_ciphertext)));
   await db.transaction(async (tx) => {
+    // Serialize a newly accepted callback with profile edits. The earlier
+    // trigger read is not authority to use a profile that has since been removed.
+    const profile=await tx.execute(sql`SELECT id FROM outcall_profiles
+      WHERE tenant_id=${event.tenantId} AND user_id=${userId} AND id=${String(row.profile_id)} AND active=TRUE AND deleted_at IS NULL FOR SHARE`);
+    if(!profile.rows[0])throw Object.assign(new Error('OutCall profile is unavailable'),{code:'OUTCALL_PROFILE_NOT_FOUND'});
     const created = await tx.execute(sql`
       INSERT INTO outcall_call_requests (
         tenant_id,user_id,profile_id,destination_fingerprint,destination_masked,
@@ -900,7 +905,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
         const profile = await tx.execute(sql`
           SELECT id FROM outcall_profiles
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${input.profileId}
-            AND active=TRUE AND deleted_at IS NULL LIMIT 1
+            AND active=TRUE AND deleted_at IS NULL LIMIT 1 FOR SHARE
         `);
         if (!profile.rows[0]) return { state: 'profile' as const };
         if(provider.name!=='test') assertOutCallDestinationAllowed(unprotect(String(current.phone_ciphertext)));
@@ -959,20 +964,55 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     }
   });
 
+  app.get('/v1/modules/outcall/profiles/:id/edit-review',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)return reply.code(400).send({error:'Choose one exact profile.'});
+    const result=await db.transaction(async tx=>{
+      const [profile]=(await tx.execute(sql`SELECT id,name,message,voice,language,version,active FROM outcall_profiles
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL FOR SHARE`)).rows;
+      if(!profile)return null;
+      const pending=await tx.execute(sql`SELECT id,status,scheduled_at FROM outcall_call_requests
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
+       AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN')
+       ORDER BY scheduled_at,id LIMIT 21`);
+      const [triggers]=(await tx.execute(sql`SELECT count(*)::int AS total FROM outcall_triggers
+       WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id} AND enabled=TRUE AND deleted_at IS NULL`)).rows;
+      return {tenantId,userId,profile:camel(profile as Row),outstanding:pending.rows.slice(0,20).map(row=>camel(row as Row)),hasMore:pending.rows.length>20,
+       linkedActiveTriggers:Number(triggers?.total??0),canEdit:profile.active===true&&!pending.rows.length,providerContacted:false};
+    });
+    if(!result)return reply.code(404).send({error:'Rescue profile not found',code:'OUTCALL_PROFILE_NOT_FOUND'});
+    return result;
+  });
+
   app.put('/v1/modules/outcall/profiles/:id', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = parseProfile(request.body);
       const { tenantId, userId } = context(request);
       const id = String((request.params as any).id);
-      const result = await db.execute(sql`
-        UPDATE outcall_profiles SET name=${input.name},message=${input.message},voice=${input.voice},
-          language=${input.language},version=version+1,updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL
-        RETURNING *
-      `);
-      if (!result.rows[0]) return reply.code(404).send({ error: 'Rescue profile not found', code: 'OUTCALL_PROFILE_NOT_FOUND' });
-      await activity(request, 'outcall_profile', id, 'profile.updated', 'OutCall rescue profile updated.');
-      return { profile: camel(result.rows[0] as Row) };
+      const body=request.body as {expectedVersion?:unknown;voice?:unknown;language?:unknown};
+      const expected=body.expectedVersion;
+      if(expected!==undefined&&(!Number.isSafeInteger(expected)||Number(expected)<1))return reply.code(400).send({error:'Review the exact current profile version.'});
+      const result=await db.transaction(async tx=>{
+        const [profile]=(await tx.execute(sql`SELECT id,version,voice,language FROM outcall_profiles
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND active=TRUE AND deleted_at IS NULL FOR UPDATE`)).rows;
+        if(!profile)return {state:'missing' as const};
+        if(expected!==undefined&&Number(profile.version)!==expected)return {state:'changed' as const};
+        const pending=await tx.execute(sql`SELECT id FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
+          AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN') LIMIT 1`);
+        if(pending.rows.length)return {state:'pending' as const};
+        const [saved]=(await tx.execute(sql`
+          UPDATE outcall_profiles SET name=${input.name},message=${input.message},voice=${body.voice===undefined?String(profile.voice):input.voice},
+            language=${body.language===undefined?String(profile.language):input.language},version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND version=${Number(profile.version)} AND active=TRUE AND deleted_at IS NULL RETURNING *
+        `)).rows;
+        return saved?{state:'saved' as const,profile:saved as Row}:{state:'changed' as const};
+      });
+      if(result.state==='missing')return reply.code(404).send({error:'Rescue profile not found',code:'OUTCALL_PROFILE_NOT_FOUND'});
+      if(result.state==='changed')return reply.code(409).send({error:'The profile changed. Review the current version.',code:'OUTCALL_PROFILE_CHANGED'});
+      if(result.state==='pending')return reply.code(409).send({error:'Review or cancel outstanding callback requests before changing this profile.',code:'OUTCALL_PROFILE_IN_USE'});
+      await activity(request,'outcall_profile',id,'profile.updated','OutCall rescue profile updated.');
+      return {profile:camel(result.profile),tenantId,userId};
     } catch (error) {
       if (validation(reply, error)) return;
       if (String((error as any)?.code) === '23505') {
@@ -986,10 +1026,13 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     const { tenantId, userId } = context(request);
     const id = String((request.params as any).id);
     const result = await db.transaction(async (tx) => {
+      const [owned]=(await tx.execute(sql`SELECT id FROM outcall_profiles WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id}
+        AND deleted_at IS NULL FOR UPDATE`)).rows;
+      if(!owned)return {state:'missing' as const};
       const pending = await tx.execute(sql`
         SELECT id FROM outcall_call_requests
         WHERE tenant_id=${tenantId} AND user_id=${userId} AND profile_id=${id}
-          AND status IN ('scheduled','processing') LIMIT 1
+          AND (status IN ('scheduled','processing') OR failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN') LIMIT 1
       `);
       if (pending.rows[0]) return { state: 'pending' as const };
       const profile = await tx.execute(sql`

@@ -771,6 +771,39 @@ test('OutCall pages older pending calls and binds cursors, detail and cancellati
   }
 });
 
+test('OutCall protects the exact profile from pending or uncertain callback changes and preserves selected voice',async()=>{
+ const send=(u:typeof ownerA,t:string,method:'GET'|'POST'|'PUT'|'DELETE',url:string,payload?:object)=>app.inject({method,url,headers:headers(u,t),payload});
+ const tenant=ownerA.currentTenantId,root='/v1/modules/outcall/profiles';
+ const created=await send(ownerA,tenant,'POST',root,{name:'Scoped profile review',message:'Original private reminder.',voice:'alice',language:'en-US'});
+ assert.equal(created.statusCode,201,created.body);
+ const profile=created.json().profile,profilePath=root+'/'+profile.id,reviewPath=profilePath+'/edit-review';
+ const own=await send(ownerA,tenant,'GET',reviewPath);assert.equal(own.statusCode,200,own.body);assert.equal(own.headers['cache-control'],'private, no-store');
+ assert.equal(own.json().canEdit,true);assert.equal(own.json().providerContacted,false);assert.equal(own.json().profile.version,profile.version);
+ assert.equal((await send(ownerB,ownerB.currentTenantId,'GET',reviewPath)).statusCode,404);
+ assert.equal((await send(viewer,tenant,'GET',reviewPath)).statusCode,404);
+ const edit={name:'Changed review name',message:'Reviewed new private reminder.',expectedVersion:profile.version};
+ const pending=(await db.execute(sql`INSERT INTO outcall_call_requests(tenant_id,user_id,profile_id,destination_fingerprint,destination_masked,source,status,provider,idempotency_key,scheduled_at)
+   SELECT ${tenant},${ownerA.id},${profile.id},s.phone_fingerprint,s.phone_masked,'web','scheduled','test','profile-edit-review-synthetic',NOW()+interval '1 day'
+   FROM outcall_settings s WHERE tenant_id=${tenant} AND user_id=${ownerA.id} RETURNING id`)).rows[0];
+ try{
+  const blocked=await send(ownerA,tenant,'GET',reviewPath);assert.equal(blocked.statusCode,200,blocked.body);assert.equal(blocked.json().canEdit,false);
+  assert.equal(blocked.json().outstanding[0].id,pending.id);assert.doesNotMatch(blocked.body,/phoneFingerprint|idempotencyKey|providerCallSid/);
+  assert.equal((await send(ownerA,tenant,'PUT',profilePath,edit)).statusCode,409);
+  assert.equal((await send(ownerA,tenant,'DELETE',profilePath)).statusCode,409);
+  await db.execute(sql`UPDATE outcall_call_requests SET status='failed',failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' WHERE id=${pending.id}`);
+  assert.equal((await send(ownerA,tenant,'PUT',profilePath,edit)).statusCode,409);
+  await db.execute(sql`UPDATE outcall_call_requests SET status='failed',failure_code='SYNTHETIC_TERMINAL_FAILURE' WHERE id=${pending.id}`);
+  const saved=await send(ownerA,tenant,'PUT',profilePath,edit);assert.equal(saved.statusCode,200,saved.body);
+  assert.equal(saved.json().profile.version,profile.version+1);assert.equal(saved.json().profile.message,edit.message);
+  assert.equal(saved.json().profile.voice,profile.voice);assert.equal(saved.json().profile.language,profile.language);
+  assert.equal((await send(ownerA,tenant,'PUT',profilePath,edit)).statusCode,409);
+  assert.equal((await send(ownerB,ownerB.currentTenantId,'PUT',profilePath,{...edit,expectedVersion:profile.version+1})).statusCode,404);
+ }finally{
+  await db.execute(sql`DELETE FROM outcall_call_requests WHERE tenant_id=${tenant} AND id=${pending.id}`);
+  await send(ownerA,tenant,'DELETE',profilePath);
+ }
+});
+
 test('OutCall reauthenticates private export and deletes only the current user tenant slice', async () => {
   const { hashPassword } = await import('../src/lib/auth.js');
   const password = 'OutCall-test-password-42!';
