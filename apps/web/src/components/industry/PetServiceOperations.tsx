@@ -12,6 +12,7 @@ import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetDailyHandoff} from './PetDailyHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
 import {PetTrainingOutcome} from './PetTrainingOutcome';
+import {PetCareFollowupVisit} from './PetCareFollowupVisit';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {PetCareQueue} from './PetCareQueue';
 import {PetProactiveRenewal} from './PetProactiveRenewal';
@@ -844,12 +845,19 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
                 <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
-                <PetCareCorrection key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                <PetCareCorrection key={tenantId+':care-correction:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
                 (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
-                <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                <PetCompletedCareHandoff key={tenantId+':completed-care-handoff:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   evidence={completedCareHandoffEvidence(row.data.date,row.data.careWater,row.data.careCondition)} ready={ready&&!store.refreshRequired}/>}
+              {store.canManage&&canWrite&&row.status==='completed'&&row.data.careRecordedAt&&(row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
+                <PetCareFollowupVisit key={tenantId+':care-followup-visit:'+row.id+':'+row.version} tenantId={tenantId} source={row} records={store.records} ready={ready&&!store.refreshRequired&&!editingVisible&&!adding&&!guide&&!editingProfile} onOpenTarget={target=>{
+                  if(!store.canManage||!ready||editingVisible||adding||guide||editingProfile||store.refreshRequired||getActiveTenantId()!==tenantId)return;
+                  const exact=store.records.find(v=>v.tenantId===tenantId&&v.kind==='service_booking'&&v.id===target.id&&v.version===target.version&&v.status===target.status&&v.data.petId===row.data.petId);
+                  if(!exact||!['booked','arrived','completed'].includes(exact.status))return;
+                  setDay(String(exact.data.date));setAgendaRange('day');setAgendaMode('ordinary');setShowRecorded(exact.status==='completed');setAgendaStaff('');setAgendaSearch('');setAgendaPet('');setWorkdayTarget({tenantId,id:exact.id,version:exact.version,action:'visit'});
+                }}/> }
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}

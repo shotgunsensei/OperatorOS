@@ -54,6 +54,7 @@ import {registerPetActiveCareTimeline} from './pet-active-care-timeline-routes.j
 import {registerPetWorkerDispatch} from './pet-worker-dispatch-routes.js';
 import {registerPetArrivalException} from './pet-arrival-exception-routes.js';
 import {registerPetBookedHandoff} from './pet-booked-handoff-routes.js';
+import {registerPetCareFollowupVisit} from './pet-care-followup-visit-routes.js';
 import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
 import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
@@ -529,6 +530,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetActiveCareTimeline(app,path+'/active-care-timeline',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetBookedHandoff(app,path+'/booked-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetCareFollowupVisit(app,path+'/care-followup-visit',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerWaiver(app,path+'/owner-waiver',writeGuards,hasManagerAccess,
