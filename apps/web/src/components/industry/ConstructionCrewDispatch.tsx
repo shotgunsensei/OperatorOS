@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionCrewSameSlotResume} from './ConstructionCrewSameSlotResume';
 
 import {ConstructionCrewVisitObservation} from './ConstructionCrewVisitObservation';
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
@@ -255,7 +256,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <p>{range?stamp(r.data.startsAt)+' to '+stamp(r.data.endsAt):'Appointment time is unverified.'}</p>
         <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
-        {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
+        {r.data.fieldBlockResolvedAt&&<p><strong>Prior administrative blocker cleared</strong> · {String(r.data.fieldBlockResolutionReason)} · Reference {String(r.data.fieldBlockResolutionReference)}</p>}
+        {r.data.fieldBlockedAt&&!r.data.fieldBlockResolvedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
         {m&&(canManage||r.canReportBlocker)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working}/>}
         {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
@@ -279,6 +281,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
             <label>What needs to change? <textarea name="blockReason" minLength={6} maxLength={300} required/></label>
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Record field blocker</button>
           </form></details>}
+        {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&['access_unavailable','materials_required','prior_work_incomplete'].includes(String(r.data.fieldBlockCode))&&<ConstructionCrewSameSlotResume tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} onSaved={()=>{if(!ctrl.current)return;const signal=ctrl.current.signal;void api<{appointments:Appointment[]}>('/crew-dispatch',{signal}).then(current=>{if(!signal.aborted&&getActiveTenantId()===tenantId)setAppointments(focus?current.appointments.filter(a=>a.id===r.id):current.appointments);}).catch(()=>{if(!signal.aborted)setError('Original recovery recorded; reload crew appointments to view it.');});}}/>}
         {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&team.length>0&&<details><summary>Review blocker and plan follow-up</summary>
           <p>The original blocker stays in history. The successor still requires worker acknowledgment.</p>{slot(r)}</details>}
         {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
