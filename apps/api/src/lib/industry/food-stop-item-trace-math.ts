@@ -18,7 +18,7 @@ const plans=z.array(z.object({expected:z.object({itemId:id,variantId:id,quantity
 const evidenceShape=z.array(requirement.extend({currentName:z.string().min(1).max(80).optional(),evidence:z.object({unit,netCents:money,netQuantity:quantity,sourceDateOK:z.literal(true),sourceRef:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/).optional(),purchaseDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()}).nullable()})).max(1250);
 
 type CostPart={ingredientId:string;currentName:string|null;unit:z.infer<typeof unit>;quantity:number;costCents:string;netCents:number;netQuantity:number;sourceRef:string|null;purchaseDate:string|null};
-type Group={itemId:string;variantId:string;name:string;variantName:string;quantity:number;revenue:bigint|null;cost:bigint|null;costComponents:CostPart[]|null};
+type Group={itemId:string;variantId:string;name:string;variantName:string;quantity:number;revenue:bigint|null;cost:bigint|null;costComponents:CostPart[]|null;modifierIds?:string[]};
 export type ItemTraceReceipt={quote:unknown;plans:unknown;components:unknown;coverage:string|null;paidCents:number;stationId?:string;menuId?:string;issuedAt?:Date|string};
 const keyFor=(l:{itemId:string;variantId:string})=>l.itemId+':'+l.variantId;
 
@@ -35,23 +35,24 @@ export function distributeCost(netCents:number,netQuantity:number,groups:Map<str
   return weights.map(row=>({key:row.key,cents:row.floor+(left>0n?(left--,1n):0n)}));
 }
 
-export function traceReceiptItems(input:ItemTraceReceipt):{groups:Group[];tax:number;tip:number}|null{
+export function traceReceiptItems(input:ItemTraceReceipt,byConfiguration=false):{groups:Group[];tax:number;tip:number}|null{
   const parsed=quoteShape.safeParse(input.quote);
   if(!parsed.success)return null;
   const q=parsed.data;
   if(q.lines.reduce((sum,line)=>sum+line.lineCents,0)!==q.subtotalCents||q.subtotalCents-q.discountCents!==q.taxableCents||
     q.taxableCents+q.taxCents+q.tipCents!==q.totalCents||q.totalCents!==input.paidCents)return null;
+  const configurationKey=(l:{itemId:string;variantId:string;modifiers?:{id:string}[];modifierIds?:string[]})=>byConfiguration?JSON.stringify([l.itemId,l.variantId,(l.modifiers?.map(m=>m.id)??l.modifierIds??[]).slice().sort()]):keyFor(l);
   const groups=new Map<string,Group>();
   for(const l of q.lines){
-    const key=keyFor(l), prior=groups.get(key);
+    const key=configurationKey(l), prior=groups.get(key);
     if(prior&&(prior.name!==l.name||prior.variantName!==l.variantName))return null;
     groups.set(key,{itemId:l.itemId,variantId:l.variantId,name:l.name,variantName:l.variantName,
-      quantity:(prior?.quantity??0)+l.quantity,revenue:(prior?.revenue??0n)+BigInt(l.lineCents),cost:null,costComponents:null});
+      ...(byConfiguration?{modifierIds:l.modifiers.map(m=>m.id).sort()}:{}),quantity:(prior?.quantity??0)+l.quantity,revenue:(prior?.revenue??0n)+BigInt(l.lineCents),cost:null,costComponents:null});
   }
   if(q.compLineIndex!==undefined){
     const comp=q.lines[q.compLineIndex];
     if(!comp||comp.quantity!==1||q.discountCents<=0||q.discountCents!==comp.lineCents)return null;
-    const group=groups.get(keyFor(comp))!;group.revenue=(group.revenue??0n)-BigInt(q.discountCents);
+    const group=groups.get(configurationKey(comp))!;group.revenue=(group.revenue??0n)-BigInt(q.discountCents);
   }else if(q.discountCents>0){
     if(groups.size===1){const group=[...groups.values()][0];group.revenue=(group.revenue??0n)-BigInt(q.discountCents);}
     else for(const g of groups.values())g.revenue=null;
@@ -62,8 +63,8 @@ export function traceReceiptItems(input:ItemTraceReceipt):{groups:Group[];tax:nu
   if(!frozen.success||!actual.success||frozen.data.length!==q.lines.length||!actual.data.length)return unavailable();
   const required=new Map<string,{unit:z.infer<typeof unit>;parts:Map<string,bigint>}>();
   for(let index=0;index<q.lines.length;index++){
-    const priced=q.lines[index], plan=frozen.data[index],key=keyFor(priced);
-    if(key!==keyFor(plan.expected)||priced.quantity!==plan.expected.quantity||
+    const priced=q.lines[index], plan=frozen.data[index],key=configurationKey(priced);
+    if(key!==configurationKey(plan.expected)||priced.quantity!==plan.expected.quantity||
       new Set(plan.ingredients.map(i=>i.ingredientId)).size!==plan.ingredients.length)return unavailable();
     const selected=priced.modifiers.map(m=>m.id).sort();
     if(new Set(selected).size!==selected.length)return unavailable();
