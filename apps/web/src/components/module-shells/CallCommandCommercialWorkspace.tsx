@@ -1052,7 +1052,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
             <button key={item.id} data-call-id={item.id} aria-pressed={selectedCallId === item.id} style={{ ...quiet, textAlign: 'left',flexWrap:'wrap',alignItems:'flex-start',background: selectedCallId === item.id ? 'rgba(16,185,129,.16)' : '#102630' }} onClick={() => setSelectedCallId(item.id)}>
               <span style={{ flex:'1 1 180px',minWidth:0,overflowWrap:'anywhere' }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call record</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call record{typeof item.historicalLineName==='string'?(' · '+item.historicalLineName):''}{typeof item.createdAt==='string'&&Number.isFinite(Date.parse(item.createdAt))?(' · '+new Date(item.createdAt).toLocaleString()):''}</small>
                 <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{carrierHistoryOutcome(item)}{transferHistoryOutcome(item)?' - '+transferHistoryOutcome(item):''}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
               <Badge tone={item.realtimeStatus==='failed'?'warn':item.realtimeStatus==='completed'&&aiHistoryConnected(item)?'good':'neutral'}>{aiHistoryOutcome(item)}</Badge>

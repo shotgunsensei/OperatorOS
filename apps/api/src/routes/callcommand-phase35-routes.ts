@@ -718,8 +718,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.get(`${base}/call-history`, {preHandler:reads}, async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
     const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
-      outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional()}).strict().safeParse(request.query);
-    if(!parsed.success)return reply.code(400).send({error:'Invalid call history filters.'});
+      outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional(),
+      from:z.string().datetime({precision:3}).optional(),before:z.string().datetime({precision:3}).optional()}).strict().safeParse(request.query);
+    if(!parsed.success||parsed.data.from&&parsed.data.before&&Date.parse(parsed.data.before)<=Date.parse(parsed.data.from))return reply.code(400).send({error:'Invalid call history filters or time range.'});
     const q=parsed.data,tenantId=tenant(request);
     // Restrict the source to actual general-mode provider records before search and pagination.
     // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
@@ -731,6 +732,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}
       AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
       AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
+      AND (${q.from??null}::timestamptz IS NULL OR c.created_at >= (${q.from??null}::timestamptz AT TIME ZONE 'UTC'))
+      AND (${q.before??null}::timestamptz IS NULL OR c.created_at < (${q.before??null}::timestamptz AT TIME ZONE 'UTC'))
     ), eligible AS (
       SELECT * FROM facts WHERE
       (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN status IN ('failed','blocked','canceled') OR realtime_status='failed'

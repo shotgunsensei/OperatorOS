@@ -245,6 +245,14 @@ test('customer live inbound and outbound history filters before limit and retain
  await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,summary,created_at)
  SELECT ${tenantId},${cid},${pid},${'a'.repeat(64)},'***1234','+15550001234','inbound','support','twilio','CA'||lpad(n::text,32,'0'),'completed','history-page-'||n,'Synthetic continuity archive',NOW()-interval '1 day' FROM generate_series(100,154) n`);
  const first=await read('?line='+cid+'&search=continuity');assert.equal(first.calls.length,50);assert.ok(first.nextCursor);
+ const continuityCreated=new Date(String((await db.execute(sql`SELECT created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND idempotency_key='history-page-100'`)).rows[0].created_at));
+ const from=new Date(continuityCreated.getTime()-1000).toISOString(),before=new Date(continuityCreated.getTime()+1000).toISOString();
+ const dateQuery='?line='+cid+'&search=continuity&from='+encodeURIComponent(from)+'&before='+encodeURIComponent(before);
+ const datePage=await read(dateQuery);assert.equal(datePage.calls.length,50);assert.ok(datePage.nextCursor);
+ assert.equal((await read(dateQuery+'&after='+datePage.nextCursor)).calls.length,5);
+ assert.equal((await read('?line='+cid+'&before='+encodeURIComponent(from)+'&search=continuity')).calls.length,0);
+ assert.equal((await read(dateQuery,ownerB)).calls.length,0);
+ assert.equal((await app.inject({method:'GET',url:history+'?from='+encodeURIComponent(before)+'&before='+encodeURIComponent(from),headers:headers(ownerA)})).statusCode,400);
  const second=await read('?line='+cid+'&search=continuity&after='+first.nextCursor);assert.equal(second.calls.length,5);assert.equal(second.nextCursor,null);
  assert.equal(new Set([...first.calls,...second.calls].map((r:any)=>r.id)).size,55);
  assert.ok(!JSON.stringify(first).includes('providerCallSid'));assert.ok(!JSON.stringify(first).includes('+15550001234'));
