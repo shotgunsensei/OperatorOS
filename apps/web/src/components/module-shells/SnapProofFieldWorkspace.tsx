@@ -1923,20 +1923,50 @@ function Branding({
 
 function ReportExportRecovery({jobId,report,bindDownload,downloadStored,blocked,onSeparate,busy}:{jobId:string;report:Row;bindDownload:(jobId:string)=>()=>boolean;downloadStored:(row:Row)=>Promise<boolean>;blocked:ExportFormat[];onSeparate:(format:ExportFormat)=>void;busy:boolean}){
  const [rows,setRows]=useState<Row[]>(),[truncated,setTruncated]=useState(false),[working,setWorking]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const [pdfId,setPdfId]=useState(''),[docxId,setDocxId]=useState(''),[packageChecked,setPackageChecked]=useState(false);
  const active=useRef<AbortController>();useEffect(()=>()=>active.current?.abort(),[jobId,report.id,report.version]);
  async function find(){if(active.current||busy||!Number.isSafeInteger(report.version)||report.version<1)return;const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
-  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');
+  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');setPdfId('');setDocxId('');setPackageChecked(false);
   try{const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/exports?expectedVersion='+report.version,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenant}});const result=await response.json();
    if(c.signal.aborted||!owns())return;
    if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')||result.reportId!==report.id||result.jobId!==jobId||result.reportVersion!==report.version||!Array.isArray(result.exports)||result.exports.length>100||typeof result.truncated!=='boolean'||result.exports.some((r:Row)=>r.caseId!==jobId||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||!exactExportReceipt(r,report.id,r.format)))throw Error('Exact saved report exports could not be confirmed. No new file was created.');
    setRows(result.exports);setTruncated(result.truncated);setNotice('Existing stored exports checked. Nothing new was created.');
   }catch(e){if(!c.signal.aborted&&owns())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
  }
+ const chosenPdf=rows?.find(r=>r.id===pdfId&&r.format==='pdf'),chosenDocx=rows?.find(r=>r.id===docxId&&r.format==='docx');
+ const reportFingerprint=typeof report.contentHash==='string'&&/^[a-f0-9]{64}$/.test(report.contentHash)?report.contentHash:'';
+ const packageEligible=!!chosenPdf&&chosenPdf.byteLength<=8*1024*1024&&(!docxId||!!chosenDocx&&chosenDocx.byteLength<=8*1024*1024)&&!!reportFingerprint&&report.status==='approved';
+ async function packageReport(){
+  if(!packageEligible||!chosenPdf||!packageChecked||active.current||busy||working)return;
+  const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
+  const c=new AbortController();active.current=c;setWorking(true);setNotice('');setError('');
+  const current=()=>!c.signal.aborted&&owns()&&getActiveTenantId()===tenant;
+  try{
+   const params=new URLSearchParams({expectedVersion:String(report.version),expectedContentHash:reportFingerprint,pdfId:chosenPdf.id,pdfHash:chosenPdf.exportHash,...(chosenDocx?{docxId:chosenDocx.id,docxHash:chosenDocx.exportHash}:{})});
+   const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/delivery-package?'+params,{signal:c.signal,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenant}});
+   if(!current())return;
+   const h=response.headers,expected=h.get('x-snapproof-package-sha256');
+   if(!response.ok||!h.get('cache-control')?.includes('no-store')||h.get('content-type')!=='application/zip'||h.get('x-snapproof-report-id')!==report.id||h.get('x-snapproof-report-version')!==String(report.version)||h.get('x-snapproof-report-sha256')!==reportFingerprint||h.get('x-snapproof-pdf-id')!==pdfId||h.get('x-snapproof-pdf-sha256')!==chosenPdf.exportHash||h.get('x-snapproof-docx-id')!==(chosenDocx?.id??'none')||h.get('x-snapproof-docx-sha256')!==(chosenDocx?.exportHash??'none')||!expected||!/^[a-f0-9]{64}$/.test(expected))throw Error('The exact approved package could not be verified. No file was saved.');
+   const blob=await response.blob();if(!current())return;
+   if(blob.size<22||blob.size>16*1024*1024+8192)throw Error('Unexpected package size. No file was saved.');
+   const bytes=new Uint8Array(await blob.arrayBuffer());const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+   if(!current())return;if(digest!==expected||bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4)throw Error('The package integrity check failed. No file was saved.');
+   saveBlob(blob,'snapproof-'+report.id+'-r'+report.version+'-private-package.zip');setNotice('Exact approved package downloaded with verified SHA-256. Nothing was sent or shared.');setPackageChecked(false);
+  }catch(e){if(current())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
+ }
  return <section aria-label="Recover stored approved report exports" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',marginTop:12}}>
   <strong>Recover an existing approved PDF or DOCX</strong><p style={{margin:0,color:colors.muted,fontSize:13}}>Read only, exact report revision. If generation was interrupted, choose an already saved file by its recorded time and fingerprint instead of creating a duplicate.</p>
   {!!blocked.length&&<p style={{color:'#fcd34d'}}>A prior {blocked.join(' or ').toUpperCase()} request was not confirmed. Check stored exports before generating another.</p>}
   <button type="button" style={quiet} disabled={busy||working} onClick={()=>void find()}>Find stored files for this report</button>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {rows&&<><p>{rows.length} exact stored exports.{truncated?' First 100 shown.':''}</p>{rows.map(r=><div key={r.id} style={{...card,display:'grid',gap:6,minWidth:0}}><strong>{r.filename}</strong><span>{new Date(r.createdAt).toLocaleString()} / {r.byteLength} bytes</span><small style={{fontFamily:'monospace'}}>SHA-256: {r.exportHash}</small><button type="button" style={quiet} disabled={busy||working} onClick={()=>void downloadStored(r)}>Recover stored {r.format.toUpperCase()} file</button></div>)}
+  {rows&&reportFingerprint&&<section aria-label="Private approved report package" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+   <strong>Prepare a private delivery package</strong><p style={{margin:0,color:colors.muted}}>Choose an exact stored PDF, plus an optional editable DOCX from the same approved revision. A ZIP contains those files, their checksum manifest and a private handoff note. No raw evidence, recipient or share link is included.</p>
+   <label>Approved PDF<select style={input} value={pdfId} disabled={busy||working} onChange={e=>{setPdfId(e.target.value);setPackageChecked(false);}}><option value="">Choose existing PDF</option>{rows.filter(r=>r.format==='pdf'&&r.byteLength<=8*1024*1024).map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString()} / {r.exportHash.slice(0,12)}</option>)}</select></label>
+   <label>Optional editable DOCX<select style={input} value={docxId} disabled={busy||working} onChange={e=>{setDocxId(e.target.value);setPackageChecked(false);}}><option value="">Do not include editable copy</option>{rows.filter(r=>r.format==='docx'&&r.byteLength<=8*1024*1024).map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString()} / {r.exportHash.slice(0,12)}</option>)}</select></label>
+   {!rows.some(r=>r.format==='pdf'&&r.byteLength<=8*1024*1024)&&<p>No suitable saved PDF. Generate an approved PDF first, then find stored files again. Package limit: 8 MiB per file.</p>}
+   <label><input type="checkbox" checked={packageChecked} disabled={!packageEligible||busy||working} onChange={e=>setPackageChecked(e.target.checked)}/> I selected these exact approved files for private local use. I will separately verify any intended recipient and delivery permissions.</label>
+   <button type="button" style={button} disabled={!packageEligible||!packageChecked||busy||working} onClick={()=>void packageReport()}><Download size={14}/>Download verified private ZIP</button>
+  </section>}
   {blocked.map(format=><button key={format} type="button" style={quiet} disabled={busy||working} onClick={()=>onSeparate(format)}>Allow a separate new {format.toUpperCase()} export</button>)}
   </>}
  </section>;
