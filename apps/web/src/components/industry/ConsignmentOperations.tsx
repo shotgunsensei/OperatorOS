@@ -30,6 +30,7 @@ import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
 import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRecoveryMarker} from './consignment-checkout-reload-marker';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
+import ConsignmentReturnCounter from './ConsignmentReturnCounter';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
@@ -210,6 +211,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     setSavedUnpaid(null);setRecovery(null);setCheckoutReference('');
   }
   const [receiptLookup,setReceiptLookup]=useState('');
+  const [returnCounterLine,setReturnCounterLine]=useState<{tenantId:string;receiptId:string;stockId:string}|null>(null);
+  useEffect(()=>{setReturnCounterLine(null);},[tenantId]);
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   useEffect(()=>{
     if(!counterFocus)return;
@@ -863,6 +866,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <h2 style={{margin:0}}>Checkout receipts</h2>
         {ops.canManage&&<ConsignmentQuarantinePlacementBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
         {ops.canManage&&<ConsignmentQuarantineHandoffBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/> }
+        <ConsignmentReturnCounter key={tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} manager={ops.canManage} onOpen={(receiptId,reference,stockId)=>{setReceiptLookup(reference);setSavedReceipt(receiptId);setReturnCounterLine({tenantId,receiptId,stockId});}}/>
         <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
         {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
         {receipts.map(r=><details key={r.id} open={savedReceipt===r.id?true:undefined}>
@@ -873,7 +877,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {typeof r.data.pricingReview==='string'&&receiptLines(r.data.receiptLines).map(line=><span key={'pricing:'+line.id}>{line.sku}: original {money(line.askingCents??line.proceedsCents)}, discount {money(line.discountCents??0)}, final proceeds {money(line.proceedsCents)}</span>)}
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
-            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate}
+            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate} initialStockId={returnCounterLine?.tenantId===tenantId&&returnCounterLine.receiptId===r.id?returnCounterLine.stockId:undefined}
               onReturned={()=>{setSavedReceipt(r.id);ops.reload();}}/>}
           </div>
         </details>)}
