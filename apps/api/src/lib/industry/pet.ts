@@ -412,6 +412,17 @@ export const petContract = {
       return data;
     },
   },
+  worker_availability:{
+    managerOnly:true,initial:'active',transitions:{active:['released'],released:[]},parent:{kind:'worker_qualification',field:'qualificationId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['qualificationId','qualificationVersion','workerId','from','through','weekdayMask','opens','closes']);const from=date(r.from),through=date(r.through),opens=time(r.opens),closes=time(r.closes);
+      if(through<from||Date.parse(through)-Date.parse(from)>89*86400000||opens>=closes||typeof r.weekdayMask!=='number'||!Number.isInteger(r.weekdayMask)||r.weekdayMask<1||r.weekdayMask>127||typeof r.qualificationVersion!=='number'||!Number.isSafeInteger(r.qualificationVersion)||r.qualificationVersion<1)throw new Error('PET_WORKER_HOURS_INVALID');
+      return {qualificationId:id(r.qualificationId),qualificationVersion:r.qualificationVersion,workerId:id(r.workerId),from,through,weekdayMask:r.weekdayMask,opens,closes};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='active'||next.status!=='released'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))throw new Error('Release the recorded schedule before creating revised working hours.');
+    },
+  },
   worker_time_off: {
     managerOnly:true,initial:'draft',transitions:{draft:['active','withdrawn'],active:['withdrawn'],withdrawn:[]},
     parent:{kind:'worker_qualification',field:'qualificationId'},

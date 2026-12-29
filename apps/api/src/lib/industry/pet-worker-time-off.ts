@@ -1,3 +1,4 @@
+import {petWorkerHoursEvidence} from './pet-worker-hours.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
@@ -19,6 +20,8 @@ function minute(value:unknown){
 
 export async function assertPetWorkerNotAbsent(tx:Tx,tenantId:string,workerId:string,date:string,startTime:string,
   duration:number,badState:(message:string)=>Error){
+  const hours=await petWorkerHoursEvidence(tx,tenantId,workerId,{date,startTime,duration});
+  if(hours.state==='outside'||hours.state==='unknown')throw badState('The assigned worker is outside recorded working hours or the schedule is unverified. Choose another slot or qualified worker.');
   const absences=await tx.select({data:items.data}).from(items).where(and(scope(tenantId,'worker_time_off'),eq(items.status,'active'),
     sql`${items.data}->>'workerId'=${workerId} and ${items.data}->>'from'<=${date} and ${items.data}->>'through'>=${date}`));
   const start=minute(startTime),end=start+duration;

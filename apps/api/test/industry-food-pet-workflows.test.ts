@@ -206,6 +206,23 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,qualification(staff.id,worker.name)),409);
     const linked=(date:string,startTime:string,workerQualificationId=workerPass.id)=>({...visit,data:{...visit.data,
       petId:foreignPet.id,date,startTime,staff:worker.name,workerQualificationId}});
+    const hourInput={kind:'worker_availability',title:'Synthetic weekly hours',data:{qualificationId:workerPass.id,qualificationVersion:workerPass.version,workerId:staff.id,from:'2027-06-07',through:'2027-06-13',weekdayMask:62,opens:'08:00',closes:'17:00'}};
+    check(await post(pet,hourInput,staff),403);
+    const conflictsWithHours=check(await post(pet,linked('2027-06-07','18:00')),201);
+    check(await post(pet,hourInput),409);
+    check(await patch(pet,conflictsWithHours,{status:'cancelled'}),200);
+    const workerHours=check(await post(pet,hourInput),201);
+    check(await post(pet,hourInput),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===workerHours.id),false);
+    check(await post(pet,linked('2027-06-07','18:00')),409);
+    check(await post(pet,linked('2027-06-13','09:00')),409);
+    const withinHours=check(await post(pet,linked('2027-06-07','09:00')),201);
+    check(await patch(pet,withinHours,{data:{startTime:'16:30'}}),409); // 45-minute visit extends past closing.
+    check(await patch(pet,withinHours,{status:'cancelled'}),200);
+    check(await patch(pet,workerHours,{status:'released',data:{opens:'07:00'}}),409);
+    check(await patch(pet,workerHours,{status:'released'}),200);
+    const ordinaryAfterRelease=check(await post(pet,linked('2027-06-07','18:00')),201);
+    check(await patch(pet,ordinaryAfterRelease,{status:'cancelled'}),200);
     check(await post(pet,linked('2027-06-04','10:00'),staff),409);
     check(await post(pet,linked('2027-06-16','10:00')),409);
     const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);

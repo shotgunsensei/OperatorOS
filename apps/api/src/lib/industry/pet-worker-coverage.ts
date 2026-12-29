@@ -1,3 +1,4 @@
+import {petWorkerHoursEvidence} from './pet-worker-hours.js';
 import {createHash} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
@@ -19,7 +20,7 @@ export function validCoverageDate(input:unknown):input is string{
 const uuid=(input:unknown):input is string=>typeof input==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input);
 const interval=(data:Visit['data'])=>typeof data.startTime==='string'&&typeof data.duration==='number'
   ?petRoomInterval(data.startTime,data.duration,0):null;
-type Code='unverified_schedule'|'named_only'|'unverified_qualification'|'qualification_revoked'|'outside_qualification'|'account_access_missing'|'recorded_time_off'|'unverified_time_off';
+type Code='unverified_schedule'|'named_only'|'unverified_qualification'|'qualification_revoked'|'outside_qualification'|'account_access_missing'|'recorded_time_off'|'unverified_time_off'|'recorded_working_hours'|'unverified_working_hours';
 
 export async function petCoverageEvidence(tx:Tx,tenantId:string,visit:Visit){
   const data=visit.data;
@@ -58,6 +59,8 @@ export async function petCoverageEvidence(tx:Tx,tenantId:string,visit:Visit){
     if(slot.start<end&&start<slot.end)overlaps.push([absence.id,absence.version]);
   }
   if(overlaps.length)return known('recorded_time_off',overlaps);
+  const hours=await petWorkerHoursEvidence(tx,tenantId,workerId,{date,startTime:time,duration:data.duration});
+  if(hours.state==='outside')return known('recorded_working_hours',hours.source);if(hours.state==='unknown')return issue('unverified_working_hours');
   return null;
 }
 
