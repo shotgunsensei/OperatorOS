@@ -96,6 +96,15 @@ test('signed Pet manager queues only verified current coverage gaps in native di
     assert.equal(batchReceipt.entries.length,2);assert.deepEqual(check(await req('POST',cohort,manager,batch),200).receipt,batchReceipt);
     assert.deepEqual(check(await req('GET',cohort+'/receipt?commandId='+batch.commandId,manager),200).receipt,batchReceipt);
     for(const original of [first,second]){const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(same.version,original.version);assert.deepEqual(same.data,original.data);}
+    const backup=await post('worker_qualification','Replacement account',{workerId:workerAccount.id,effectiveFrom:date,validThrough:date});
+    const reassignPath=endpoint+'/backup-cohort',backupCommand={date,commandId:'746a9829-fb85-4383-80bf-b13ee0abce21',qualificationId:backup.id,qualificationVersion:backup.version,selection:batchReceipt.entries.map((e:any)=>({incidentId:e.incidentId,incidentVersion:1,visitId:e.visitId,visitVersion:e.visitVersion})),confirmed:true};
+    check(await req('POST',reassignPath,otherWorker,backupCommand),404);
+    check(await req('POST',reassignPath,manager,{...backupCommand,selection:[backupCommand.selection[0],{...backupCommand.selection[1],visitVersion:99}]}),409);
+    for(const original of [first,second]){const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(same.version,original.version);assert.deepEqual(same.data,original.data);}
+    const assigned=check(await req('POST',reassignPath,manager,backupCommand),200).receipt;
+    assert.equal(assigned.entries.length,2);assert.deepEqual(check(await req('POST',reassignPath,manager,backupCommand),200).receipt,assigned);
+    for(const original of [first,second]){const [updated]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(updated.version,original.version+1);assert.equal(updated.data.workerQualificationId,backup.id);assert.equal(updated.data.startTime,original.data.startTime);assert.equal(updated.data.petId,original.data.petId);assert.equal(updated.status,'booked');}
+
 
   }finally{
     await app.close();

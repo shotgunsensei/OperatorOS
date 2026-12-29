@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as items,activityFeed} from '../../schema.js';
@@ -75,6 +75,45 @@ function view(s:Scope,b:Awaited<ReturnType<typeof context>>){
 }
 async function lock(tx:Tx,s:Scope){await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);}
 export async function readTurnoverFieldWork(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return view(s,await context(tx,s));});}
+// A personal desk discovers only the authenticated worker's prior assignment
+// candidates. The existing exact native context must still prove current ownership.
+export async function listMyTurnoverFieldWork(s:Omit<Scope,'projectId'|'itemId'|'manager'>){return db.transaction(async tx=>{
+ const root:Scope={...s,projectId:'',itemId:'',manager:false};await lock(tx,root);if(!await member(tx,root,s.actorId))throw missing();
+ const limit=60,marker='"workerId":'+JSON.stringify(s.actorId);
+ const rows=await tx.select().from(items).where(and(base(root,kind),eq(items.status,'assign'),sql`strpos(${items.data}->>'payload', ${marker})>0`)).orderBy(desc(items.createdAt),items.id).limit(limit+1);
+ const seen=new Set<string>(),work=[];let withheld=0;
+ for(const row of rows.slice(0,limit)){
+  let fact:Facts;try{fact=factsSchema.parse(JSON.parse(String(row.data.payload)));}catch{continue;}
+  if(fact.workerId!==s.actorId||fact.command.action!=='assign'||fact.actorId!==row.createdByUserId||hash(JSON.parse(String(row.data.payload)))!==row.data.sha256||row.version!==1||fact.projectId!==row.data.projectId||fact.itemId!==row.data.itemId)continue;
+  const key=fact.projectId+':'+fact.itemId;if(seen.has(key))continue;seen.add(key);
+  try{
+   const b=await context(tx,{...root,projectId:fact.projectId,itemId:fact.itemId}),a=b.assignment,c=b.tail?.f.command;
+   if(!a||a.f.workerId!==s.actorId||!c||c.action==='withdraw'||b.accepted)continue;
+   const stage=b.canSubmit?(c.action==='review'?'returned':'ready'):c.action==='submit'&&a.f.command.sourceSha256===b.sourceSha256&&b.job.status==='active'&&b.item.status==='open'?'awaiting_review':'needs_manager';
+   work.push({projectId:b.job.id,projectTitle:b.job.title,itemId:b.item.id,title:b.item.title,due:String(b.item.data.due??''),sourceSha256:b.sourceSha256,tailId:b.tail!.id,stage,canSubmit:b.canSubmit});
+  }catch(e){if(!(e instanceof ConstructionCloseoutError))throw e;withheld++;}
+ }
+ work.sort((a,b)=>a.due.localeCompare(b.due)||a.title.localeCompare(b.title)||a.itemId.localeCompare(b.itemId));
+ return {work,withheld,truncated:rows.length>limit};
+});}
+// The manager desk reuses exactly the same independent review predicate as
+// the per-item native action. Recorded historical and changed sources are withheld.
+export async function listTurnoverPreparationReview(s:Omit<Scope,'projectId'|'itemId'|'manager'>){return db.transaction(async tx=>{
+ const root:Scope={...s,projectId:'',itemId:'',manager:true};await lock(tx,root);if(!await member(tx,root,s.actorId,true))throw missing();
+ const limit=60,rows=await tx.select().from(items).where(and(base(root,kind),eq(items.status,'submit'))).orderBy(desc(items.createdAt),items.id).limit(limit+1);
+ const seen=new Set<string>(),work=[];let withheld=0;
+ for(const row of rows.slice(0,limit)){
+  let fact:Facts;try{fact=factsSchema.parse(JSON.parse(String(row.data.payload)));}catch{withheld++;continue;}
+  if(fact.command.action!=='submit'||fact.actorId!==row.createdByUserId||fact.actorId!==fact.workerId||hash(JSON.parse(String(row.data.payload)))!==row.data.sha256||row.version!==1||fact.projectId!==row.data.projectId||fact.itemId!==row.data.itemId){withheld++;continue;}
+  const key=fact.projectId+':'+fact.itemId;if(seen.has(key))continue;seen.add(key);
+  try{const b=await context(tx,{...root,projectId:fact.projectId,itemId:fact.itemId}),tail=b.tail,c=tail?.f.command;
+   if(!b.canReview||!tail||c?.action!=='submit'||tail.f.workerId===s.actorId)continue;
+   work.push({projectId:b.job.id,projectTitle:b.job.title,itemId:b.item.id,title:b.item.title,due:String(b.item.data.due??''),sourceSha256:b.sourceSha256,tailId:tail.id,workerName:tail.f.workerName,submittedAt:tail.at,reference:c.reference,observation:c.observation});
+  }catch(e){if(!(e instanceof ConstructionCloseoutError))throw e;withheld++;}
+ }
+ work.sort((a,b)=>a.due.localeCompare(b.due)||a.submittedAt.localeCompare(b.submittedAt)||a.itemId.localeCompare(b.itemId));
+ return {work,withheld,truncated:rows.length>limit};
+});}
 export async function saveTurnoverFieldWork(s:Scope,c:Command){return db.transaction(async tx=>{
  await lock(tx,s);const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
  if(prior){if(prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw conflict('Original work request changed.');return view(s,b);}

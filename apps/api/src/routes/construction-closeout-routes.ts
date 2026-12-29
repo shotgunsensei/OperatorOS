@@ -1,4 +1,4 @@
-import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork} from '../lib/industry/construction-turnover-field-work.js';
+import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -108,6 +108,16 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});
    const p=projectPath.safeParse(r.params),b=dueRequest.safeParse(r.body);if(!p.success||!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{const {confirmedInternalDates:_,...c}=b.data,result=await applyTurnoverDueRevision(scope(r,p.data.projectId),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/permit-warranty/my-turnover-field-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
+   if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   const s=scope(r,'');try{return await listMyTurnoverFieldWork({tenantId:s.tenantId,actorId:s.actorId});}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/permit-warranty/turnover-preparation-review-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current independent preparation review not found.'});
+   if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   const s=scope(r,'');try{return await listTurnoverPreparationReview({tenantId:s.tenantId,actorId:s.actorId});}catch(e){return failure(reply,e);}
   });
   const fieldWorkPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-work/:itemId';
   for(const method of ['GET','POST'] as const)app.route({method,url:fieldWorkPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{

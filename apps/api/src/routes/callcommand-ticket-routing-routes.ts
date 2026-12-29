@@ -1072,9 +1072,27 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    catch{return reply.code(409).send({error:'Review decision unconfirmed. Reload the original call.'});}
  });
  // Reopen original native outcomes from a real call, independently of its
- // current preferred destination or later re-analysis. Only exact delivered
- // fabric relationships and current destination-manager access are accepted.
+ // current preferred destination or later re-analysis. Exact delivered
+ // fabric relationships or completed operator-created receipts require current destination-manager access.
  const nativeResolutionKind='ticket_native_resolution_review_v1';
+ // The human-created ticket is anchored to its immutable completed native
+ // action receipt, not an invented analysis event or fabric relationship.
+ async function manualOutcomeLinks(ex:Executor,tenant:string,callId:string,module:string,kind:string,write=false){
+   if(kind==='tradeflowkit_job')return [];
+   const r=await ex.execute(sql`SELECT ar.id AS link_id,ar.safe_result->>'manualNativeRecordId' AS resource_id,'active' AS status,NULL::timestamp AS archived_at
+     FROM callcommand_action_runs ar JOIN callcommand_calls c ON c.tenant_id=ar.tenant_id AND c.id=ar.call_id
+     WHERE ar.tenant_id=${tenant} AND ar.call_id=${callId} AND c.direction='inbound' AND c.provider='twilio'
+     AND c.provider_outcome='completed' AND c.terminal_reconciled_at IS NOT NULL
+     AND EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed')
+     AND ar.idempotency_key=ar.call_id::text||':operator-reviewed-native-intake:v1' AND ar.provider='operatoros'
+     AND ar.action_type=${module==='tradeflowkit'?'lead':'ticket'} AND ar.reservation_status='completed' AND ar.status='completed'
+     AND ar.safe_result->>'operatorReviewedNativeIntake'='true' AND ar.safe_result->>'externalDelivery'='false'
+     AND ar.safe_result->>'manualNativeDestination'=${module} AND ar.provider_reference=ar.safe_result->>'manualNativeRecordId'
+     ${module==='pulsedesk'?sql`AND ar.safe_result->>'operationsOnlyApproved'='true'`:sql``}
+     LIMIT 2 ${write?sql`FOR SHARE OF ar`:sql``}`);
+   return r.rows;
+ }
+
  async function nativeOutcomes(ex:Executor,tenant:string,actor:string,callId:string,review=false,write=false){
    if(!await call(ex,tenant,callId,write))return null;
    const kinds=[
@@ -1083,7 +1101,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      {terminal:['done','invoiced','paid','canceled'],module:'tradeflowkit',type:'tradeflowkit_job',relationship:'call_generated_job',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_jobs',removed:'deleted_at',path:'jobs'},
      {terminal:['converted','lost'],module:'tradeflowkit',type:'tradeflowkit_lead',relationship:'call_generated_lead',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_leads',removed:'deleted_at',path:'leads'}
    ];
-   const results:{kind:string;state:'linked'|'unavailable'|'conflict';recordId:string|null;path:string|null;currentStatus?:string;recordVersion?:number;reviewDigest?:string|null;reviewedAt?:string|null}[]=[];
+   const results:{kind:string;state:'linked'|'unavailable'|'conflict';recordId:string|null;path:string|null;currentStatus?:string;recordVersion?:number;reviewDigest?:string|null;reviewedAt?:string|null;operatorReviewedOnly?:boolean}[]=[];
    for(const kind of kinds){
      if(review&&write){
        await ex.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules m ON m.id=tm.module_id AND m.slug=${kind.module} WHERE tm.tenant_id=${tenant} FOR SHARE OF tm`);
@@ -1105,18 +1123,24 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
        AND r.workflow_key=${kind.workflow} AND r.status='completed'
        AND e.aggregate_id=${callId} AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
        ${kind.module==='pulsedesk'?sql`AND l.metadata_json->>'operationsOnlyApproved'='true'`:sql``} LIMIT 2 ${write?sql`FOR SHARE OF l,s,d,r,e`:sql``}`);
-     if(!link.rows.length)continue;
-     if(link.rows.length!==1||!uuid(link.rows[0].resource_id)){results.push({kind:kind.type,state:'conflict',recordId:null,path:null});continue;}
-     const row=link.rows[0],native=await ex.execute(sql`SELECT id,${sql.identifier(kind.removed)} AS removed ${review?sql`,status,version,updated_at`:sql``} FROM ${sql.identifier(kind.table)}
+     // Manual receipts require an actual tenant grant even in the read-only
+     // original outcomes view. Fabric authorization remains unchanged.
+     const manualPermission=review?permission:await resolveTenantModuleAccess(actor,tenant,kind.module,{requireTenantGrants:true});
+     const manualRows=manualPermission.hasAccess&&manualPermission.accessLevel==='manager'&&!manualPermission.viaPlatformRole?
+       await manualOutcomeLinks(ex,tenant,callId,kind.module,kind.type,write):[];
+     const sourceRows=[...link.rows,...manualRows],operatorReviewedOnly=manualRows.length===1&&link.rows.length===0;
+     if(!sourceRows.length)continue;
+     if(sourceRows.length!==1||!uuid(sourceRows[0].resource_id)){results.push({kind:kind.type,state:'conflict',recordId:null,path:null});continue;}
+     const row=sourceRows[0],native=await ex.execute(sql`SELECT id,${sql.identifier(kind.removed)} AS removed ${review?sql`,status,version,updated_at`:sql``} FROM ${sql.identifier(kind.table)}
        WHERE tenant_id=${tenant} AND id=${row.resource_id} ${kind.module==='pulsedesk'?sql`AND is_patient_impacting=FALSE`:sql``} LIMIT 1 ${write?sql`FOR SHARE`:sql``}`);
      if(row.status!=='active'||row.archived_at||!native.rows[0]||native.rows[0].removed){results.push({kind:kind.type,state:'unavailable',recordId:null,path:null});continue;}
-     const linked={kind:kind.type,state:'linked' as const,recordId:String(row.resource_id),path:'/modules/'+kind.module+'/'+kind.path+'/'+String(row.resource_id)};
+     const linked={kind:kind.type,state:'linked' as const,recordId:String(row.resource_id),path:'/modules/'+kind.module+'/'+kind.path+'/'+String(row.resource_id),...(operatorReviewedOnly?{operatorReviewedOnly:true}:{})};
      if(!review){results.push(linked);continue;}
      const current=native.rows[0],status=String(current.status),recordVersion=current.version;
      if(!version(recordVersion)||!/^[a-z_]{1,40}$/.test(status)||!uuid(row.link_id))return null;
-     const updatedAt=(current.updated_at instanceof Date?current.updated_at:new Date(String(current.updated_at))).toISOString(),facts={callId,kind:kind.type,recordId:linked.recordId,linkId:row.link_id,recordVersion,status,updatedAt};
+     const updatedAt=(current.updated_at instanceof Date?current.updated_at:new Date(String(current.updated_at))).toISOString(),facts={callId,kind:kind.type,recordId:linked.recordId,linkId:row.link_id,recordVersion,status,updatedAt,...(operatorReviewedOnly?{sourceKind:'operator-reviewed'}:{})};
      const prior=await ex.select().from(items).where(and(...scope(tenant,nativeResolutionKind),sql`${items.data}->>'callId'=${callId}`,sql`${items.data}->>'kind'=${kind.type}`,sql`${items.data}->>'recordId'=${linked.recordId}`,sql`${items.data}->>'recordVersion'=${String(recordVersion)}`,sql`${items.data}->>'status'=${status}`,sql`${items.data}->>'updatedAt'=${updatedAt}`)).limit(2);
-     if(prior.length>1||prior[0]&&(prior[0].status!=='recorded'||prior[0].data.linkId!==row.link_id))return null;
+     if(prior.length>1||prior[0]&&(prior[0].status!=='recorded'||(prior[0].data.linkId!==row.link_id||operatorReviewedOnly&&prior[0].data.sourceKind!=='operator-reviewed')))return null;
      results.push({...linked,currentStatus:status,recordVersion,reviewedAt:prior[0]?.createdAt.toISOString()??null,reviewDigest:!prior.length&&kind.terminal.includes(status)?digest([tenant,actor,facts]):null});
 
    }
@@ -1133,7 +1157,8 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    }
    if(!authorized.length)return {items:[],truncated:false};
    const limit=25;
-   const rows=await db.execute(sql`SELECT DISTINCT c.id,c.created_at,ch.name AS line_name
+   const rows=await db.execute(sql`SELECT DISTINCT original.id,original.created_at,original.line_name FROM (
+     SELECT c.id,c.created_at,ch.name AS line_name
      FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
      JOIN shared_resource_references src ON src.tenant_id=c.tenant_id AND src.resource_id=c.id AND src.resource_type='callcommand_call'
      JOIN modules sm ON sm.id=src.module_id AND sm.slug=${slug}
@@ -1151,7 +1176,18 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      AND ((dm.slug='techdeck' AND dst.resource_type='techdeck_ticket' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_techdeck') OR
           (dm.slug='pulsedesk' AND dst.resource_type='pulsedesk_request' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_pulsedesk' AND l.metadata_json->>'operationsOnlyApproved'='true') OR
           (dm.slug='tradeflowkit' AND r.workflow_key='callcommand.analysis_to_tradeflowkit' AND ((dst.resource_type='tradeflowkit_job' AND l.relationship='call_generated_job') OR (dst.resource_type='tradeflowkit_lead' AND l.relationship='call_generated_lead'))))
-     ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit+1}`);
+     UNION
+     SELECT c.id,c.created_at,ch.name AS line_name FROM callcommand_calls c
+     JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     JOIN callcommand_action_runs ar ON ar.tenant_id=c.tenant_id AND ar.call_id=c.id
+     WHERE c.tenant_id=${tenant} AND c.provider='twilio' AND c.direction='inbound' AND c.provider_outcome='completed'
+     AND c.terminal_reconciled_at IS NOT NULL AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+     AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+     AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+     AND ar.idempotency_key=c.id::text||':operator-reviewed-native-intake:v1' AND ar.provider='operatoros'
+     AND ar.reservation_status='completed' AND ar.status='completed' AND ar.safe_result->>'operatorReviewedNativeIntake'='true'
+     AND ar.safe_result->>'manualNativeDestination' IN (${sql.join(authorized.map(m=>sql`${m}`),sql`, `)})
+     ) original ORDER BY original.created_at DESC,original.id DESC LIMIT ${limit+1}`);
    const work=[];
    for(const row of rows.rows.slice(0,limit)){
     if(!uuid(row.id))return reply.code(409).send({error:'Original native relationship unavailable. Refresh saved call history.'});
@@ -1160,7 +1196,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     for(const outcome of exact.results){
      if(outcome.state==='linked'&&outcome.reviewDigest&&outcome.currentStatus&&outcome.recordId&&outcome.recordVersion){
       work.push({callId:row.id,lineName:String(row.line_name??'Business number'),createdAt:new Date(String(row.created_at)).toISOString(),
-       kind:outcome.kind,recordId:outcome.recordId,currentStatus:outcome.currentStatus,recordVersion:outcome.recordVersion,reviewDigest:outcome.reviewDigest});
+       kind:outcome.kind,recordId:outcome.recordId,currentStatus:outcome.currentStatus,recordVersion:outcome.recordVersion,reviewDigest:outcome.reviewDigest,...(outcome.operatorReviewedOnly?{operatorReviewedOnly:true}:{})});
      }
     }
    }
@@ -1191,8 +1227,11 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      const links=await tx.execute(sql`SELECT l.id FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id
       JOIN shared_resource_references dst ON dst.tenant_id=l.tenant_id AND dst.id=l.destination_reference_id WHERE l.tenant_id=${tenant} AND src.resource_type='callcommand_call'
       AND src.resource_id=${params.id} AND dst.resource_type=${kind} AND dst.resource_id=${recordId} LIMIT 2`);
-     if(!row||links.rows.length!==1||!uuid(links.rows[0].id))return null;
-     const facts={callId:params.id,kind,recordId,linkId:links.rows[0].id,recordVersion:target.recordVersion,status:target.currentStatus,updatedAt:(row.updated_at instanceof Date?row.updated_at:new Date(String(row.updated_at))).toISOString()};
+     const module=kind==='techdeck_ticket'?'techdeck':kind==='pulsedesk_request'?'pulsedesk':'tradeflowkit';
+     const manual=target.operatorReviewedOnly?await manualOutcomeLinks(tx,tenant,params.id,module,kind,true):[];
+     const anchor=target.operatorReviewedOnly&&manual.length===1&&manual[0].resource_id===recordId&&!links.rows.length?manual[0].link_id:!target.operatorReviewedOnly&&links.rows.length===1?links.rows[0].id:null;
+     if(!row||!uuid(anchor))return null;
+     const facts={callId:params.id,kind,recordId,linkId:anchor,recordVersion:target.recordVersion,status:target.currentStatus,updatedAt:(row.updated_at instanceof Date?row.updated_at:new Date(String(row.updated_at))).toISOString(),...(target.operatorReviewedOnly?{sourceKind:'operator-reviewed'}:{})};
      if(digest([tenant,actor,facts])!==reviewDigest)return null;
      const [saved]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:nativeResolutionKind,status:'recorded',title:'Reviewed native ticket status',data:{...facts,reviewDigest}}).returning();
      if(!saved)throw Error('Native resolution review unconfirmed.');

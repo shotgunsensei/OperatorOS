@@ -212,7 +212,7 @@ export function CallTicketReviewWorkday({disabled,hrefFor}:{disabled:boolean;hre
   </article>)}</>}{note&&<p role="status">{note}</p>}
  </section>;
 }
-type NativeResolutionWorkdayItem={callId:string;lineName:string;createdAt:string;kind:string;recordId:string;currentStatus:string;recordVersion:number;reviewDigest:string};
+type NativeResolutionWorkdayItem={callId:string;lineName:string;createdAt:string;kind:string;recordId:string;currentStatus:string;recordVersion:number;reviewDigest:string;operatorReviewedOnly?:boolean};
 const nativeReviewKinds:Record<string,string>={techdeck_ticket:'TechDeck support ticket',pulsedesk_request:'PulseDesk operations request',tradeflowkit_job:'TradeFlowKit service job',tradeflowkit_lead:'TradeFlowKit sales lead'};
 const nativeTerminalStatus:Record<string,string[]>={techdeck_ticket:['resolved','closed'],pulsedesk_request:['resolved','closed'],tradeflowkit_job:['done','invoiced','paid','canceled'],tradeflowkit_lead:['converted','lost']};
 const nativeReviewKey=(v:NativeResolutionWorkdayItem)=>v.callId+':'+v.kind+':'+v.recordId;
@@ -240,10 +240,10 @@ export function NativeTicketResolutionWorkday({disabled,hrefFor}:{disabled:boole
   finally{if(controller.current===c){controller.current=null;setBusy(false);}}
  }
  return <section aria-label="Native ticket status awaiting review" style={panel}>
-  <h3 style={{margin:0}}>Native ticket resolution review</h3><p>Review completed statuses from the latest 25 original linked calls, under your current destination manager access. This does not close tickets or verify caller notification.</p>
+  <h3 style={{margin:0}}>Native ticket resolution review</h3><p>Review completed statuses from the latest 25 original linked or operator-reviewed calls, under your current destination manager access. This does not close tickets or verify caller notification.</p>
   <button style={button} type="button" disabled={disabled||busy} onClick={()=>void run()}>Load actual native resolution workday</button>
   {items&&<><p>{items.length} unreviewed terminal outcomes shown{truncated?' (earlier calls may remain)':''}.</p>{items.map(row=><article key={nativeReviewKey(row)} style={{...cardStyle,padding:9,display:'grid',gap:6,minWidth:0}}>
-   <strong>{row.lineName} · {nativeReviewKinds[row.kind]}</strong><span>{row.currentStatus.replaceAll('_',' ')} / revision {row.recordVersion} · {new Date(row.createdAt).toLocaleString()}</span>
+   <strong>{row.lineName} · {nativeReviewKinds[row.kind]}{row.operatorReviewedOnly?' · Operator-reviewed intake':''}</strong><span>{row.currentStatus.replaceAll('_',' ')} / revision {row.recordVersion} · {new Date(row.createdAt).toLocaleString()}</span>
    <a style={button} href={hrefFor('/calls/'+encodeURIComponent(row.callId))}>Open exact original call and linked ticket</a>
    <label><input type="radio" name="native-resolution-workday" checked={selected===nativeReviewKey(row)} disabled={disabled||busy} onChange={()=>setSelected(nativeReviewKey(row))}/> Record review of this exact current native status only.</label>
    <button style={primary} type="button" disabled={disabled||busy||selected!==nativeReviewKey(row)} onClick={()=>void run(row)}>Record reviewed native status</button>

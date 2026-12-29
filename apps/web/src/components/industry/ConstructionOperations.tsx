@@ -56,6 +56,7 @@ import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionTurnoverSetup } from './ConstructionTurnoverSetup';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
+import { ConstructionTurnoverPreparationReviewDesk } from './ConstructionTurnoverPreparationReviewDesk';
 import { ConstructionTurnoverPlanningWork } from './ConstructionTurnoverPlanningWork';
 import { ConstructionCloseoutReviewWork } from './ConstructionCloseoutReviewWork';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
@@ -326,7 +327,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
-    {showCloseoutReviewWork&&canManage&&<><ConstructionTurnoverPlanningWork key={'turnover-planning-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/><ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/></>}
+    {showCloseoutReviewWork&&canManage&&<><ConstructionTurnoverPlanningWork key={'turnover-planning-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/><ConstructionTurnoverPreparationReviewDesk key={'turnover-preparation-review:'+tenantId} tenantId={tenantId} canWrite={canWrite}/><ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/></>}
     {showWarrantyReview&&canManage&&<ConstructionWarrantyReviewWork key={'warranty-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} onPending={setWarrantyReviewPending}/>}
     {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}

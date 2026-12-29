@@ -47,7 +47,16 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   const queue=page.getByRole('region',{name:'Staff pickup queue'}),form=page.getByRole('form',{name:'Remove pickup code'});
   await queue.getByRole('button',{name:'Load staff queue'}).click();await expect(queue.getByRole('group',{name:'Preparing',exact:true})).toContainText(preparing.code);
   await expect(queue.getByRole('group',{name:'Needs attention',exact:true})).toContainText('Refund recorded - do not hand off');
+  // Explicit watch uses real native reads and updates on a different manager's kitchen action.
+  await queue.getByRole('button',{name:'Watch live pickup queue'}).click();
+  await expect(queue.getByRole('button',{name:'Pause live pickup watch'})).toBeVisible();
+  await expect(queue.getByRole('group',{name:'Preparing',exact:true})).toContainText(preparing.code);
+  expect((await call('PUT',preparing.lane,{action:'ready',revision:0,commandId:randomUUID()},f.managerSession)).status).toBe(200);
+  await expect(queue.getByRole('group',{name:'Ready',exact:true})).toContainText(preparing.code,{timeout:15000});
+  expect((await call('PUT',preparing.lane,{action:'recall',revision:1,commandId:randomUUID()},f.managerSession)).status).toBe(200);
+  await expect(queue.getByRole('group',{name:'Preparing',exact:true})).toContainText(preparing.code,{timeout:15000});
   await queue.getByRole('button',{name:'Select '+ready.code+' for handoff'}).click();await expect(form.getByLabel('Pickup code')).toHaveValue(ready.code);expect(terminalWrites).toHaveLength(0);
+  await expect(queue.getByRole('button',{name:'Watch live pickup queue'})).toBeVisible();
   // Fresh native fence refuses a selected ready code that was recalled after queue read.
   expect((await call('PUT',ready.lane,{action:'recall',revision:1,commandId:randomUUID()},f.managerSession)).status).toBe(200);
   await form.getByRole('button',{name:'Record disposition'}).click();await expect(page.getByRole('alert')).toContainText('not eligible');expect(terminalWrites).toHaveLength(0);

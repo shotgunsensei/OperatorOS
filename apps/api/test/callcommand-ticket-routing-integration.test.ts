@@ -724,6 +724,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
   await assert.rejects(()=>db.transaction(executor=>deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:tenant,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:cc.id,destinationModuleId:td.id,aggregateId:manualCall,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:new Date(String(later.updated_at)).toISOString()},executor})),/original reviewed call intake already created native work/i);
   assert.equal((await call('GET',manualPath,200)).receipt.recordId,manualSaved.receipt.recordId);
+  // Original human-created native work enters the existing resolution workday.
+  // No synthetic AI fabric edge, current preference or provider call is needed.
+  await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);
+  const manualResolutionPath=route+'/calls/'+manualCall+'/native-resolution';
+  const resolution=(await call('GET',manualResolutionPath,200)).results.find((x:any)=>x.recordId===manualSaved.receipt.recordId);
+  assert.equal(resolution.operatorReviewedOnly,true);assert.equal(resolution.currentStatus,'resolved');assert.match(resolution.reviewDigest,/^[a-f0-9]{64}$/);
+  const manualWorkday=(await call('GET',route+'/native-resolution-workday',200)).items.find((x:any)=>x.callId===manualCall);
+  assert.equal(manualWorkday.recordId,manualSaved.receipt.recordId);assert.equal(manualWorkday.operatorReviewedOnly,true);
+  const reviewManual={kind:'techdeck_ticket',recordId:manualSaved.receipt.recordId,reviewDigest:resolution.reviewDigest,confirmed:true};
+  await call('POST',manualResolutionPath,409,{...reviewManual,reviewDigest:'0'.repeat(64)});
+  const result=await call('POST',manualResolutionPath,200,reviewManual);assert.ok(result.results.find((x:any)=>x.recordId===reviewManual.recordId).reviewedAt);
+  assert.ok(!(await call('GET',route+'/native-resolution-workday',200)).items.some((x:any)=>x.callId===manualCall));
+  assert.equal((await db.execute(sql`SELECT status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${reviewManual.recordId}`)).rows[0].status,'resolved');
+  assert.equal(await count(),externalBeforeManual);
+
 
 
 

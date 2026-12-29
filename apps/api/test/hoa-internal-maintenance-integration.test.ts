@@ -54,6 +54,19 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   check(await call(reviewer,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),404);
   assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),200).receipt,intakeCohort);
   for(const order of intakeCohort.orders){const [currentOrder]=await db.select().from(items).where(eq(items.id,order.workId));assert.equal(currentOrder.data.unitId,order.unitId);assert.equal(currentOrder.status,'reported');assert.equal(currentOrder.data.assignee,null);assert.equal(currentOrder.data.resolution,null);}
+  const intakeAssets=[];
+  for(const tag of ['BATCH-FAN-A','BATCH-FAN-B']){
+   const asset=await create('property_asset','Synthetic fan '+tag,{unitId:unit.id,assetTag:tag,locationKind:'common_area',locationDetail:'Synthetic fixture equipment',category:'electrical',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'attention',conditionNote:null,retiredReason:null,sourceConfirmed:true});
+   intakeAssets.push({unitId:unit.id,unitVersion:unit.version,assetId:asset.id,assetVersion:asset.version});
+  }
+  const assetIntakeCommand={...intakeBatchCommand,requestId:randomUUID(),units:intakeAssets,title:'Synthetic fan ordinary work',category:'electrical'};
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],{...intakeAssets[1],assetVersion:99}]}),404);
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],intakeBatchCommand.units[1]]}),409);
+  const assetIntakeProof=check(await call(manager,'POST',internal+'/intake-batch',assetIntakeCommand),201).receipt;
+  assert.equal(assetIntakeProof.orders.length,2);
+  for(const o of assetIntakeProof.orders){const [row]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(row.data.assetId,o.assetId);assert.equal(row.data.assetVersion,o.assetVersion);assert.equal(row.data.assetReviewConfirmed,true);assert.equal(row.data.unitId,unit.id);}
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,requestId:randomUUID()}),409);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+assetIntakeCommand.requestId),200).receipt,assetIntakeProof);
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;
@@ -353,7 +366,15 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(staffCheckpointProof.taskStatus,'acknowledged');
   assert.deepEqual(check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),200).receipt,staffCheckpointProof);
   assert.equal(check(await view(manager,staffReturned),200).checkpoint.state,'parts_needed');
-  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',staffCheckpointProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
+  const checkpointDirection={...command(staffReturned,releaseBinding.taskId,'direction',staffCheckpointProof.taskVersion),checkpointReceiptId:staffCheckpointProof.id,directionNote:'Continue only with the component already available in the internal stockroom.'};
+  check(await call(staff,'POST',staffReturned.url,checkpointDirection),404);
+  check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,checkpointReceiptId:randomUUID()}),409);
+  const checkpointDirectionProof=check(await call(manager,'POST',staffReturned.url,checkpointDirection),201).receipt;
+  assert.equal(checkpointDirectionProof.nativeWorkVersion,staffReturned.work.version);
+  const workerDirected=check(await view(staff,staffReturned),200);assert.equal(workerDirected.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(workerDirected.direction.note,checkpointDirection.directionNote);assert.equal(workerDirected.task.canSubmit,true);
+  assert.equal(check(await view(manager,staffReturned),200).canDirect,undefined);
+  check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,requestId:randomUUID(),taskVersion:checkpointDirectionProof.taskVersion}),409);
+  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',checkpointDirectionProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
   check(await call(manager,'POST',staffReturned.url,releaseCommand),409);
   check(await call(portal,'POST',staffReturned.url,releaseCommand),403);
   check(await call(staff,'POST',staffReturned.url,{...releaseCommand,taskVersion:1}),409);
@@ -364,9 +385,10 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseCommand.requestId),200).receipt,releaseProof);
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseAck.requestId),200).receipt,releaseAck);
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+staffCheckpointCommand.requestId),200).receipt,staffCheckpointProof);
+  assert.deepEqual(check(await call(manager,'GET',staffReturned.url+'/receipt/'+checkpointDirection.requestId),200).receipt,checkpointDirectionProof);
   check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'submit',releaseProof.taskVersion,'Cannot submit after returning incomplete work.')),409);
   const releasedNative=(await list()).find((r:any)=>r.id===staffReturned.work.id);assert.equal(releasedNative.version,staffReturned.work.version);assert.equal(releasedNative.status,'scheduled');assert.equal(releasedNative.data.scheduledDate,today);assert.equal(releasedNative.data.resolution,null);
-  const managerReleased=check(await view(manager,staffReturned),200);assert.equal(managerReleased.canBind,true);assert.equal(managerReleased.task,null);assert.equal(managerReleased.checkpoint,undefined);assert.equal(managerReleased.staffRelease.reason,releaseCommand.releaseReason);
+  const managerReleased=check(await view(manager,staffReturned),200);assert.equal(managerReleased.canBind,true);assert.equal(managerReleased.task,null);assert.equal(managerReleased.checkpoint,undefined);assert.equal(managerReleased.direction,undefined);assert.equal(managerReleased.staffRelease.reason,releaseCommand.releaseReason);
   const releaseQueue=internal+'/released-staff-work';
   check(await call(staff,'GET',releaseQueue),404);
   const queuedRelease=check(await call(manager,'GET',releaseQueue),200).released.find((r:any)=>r.workId===staffReturned.work.id);
