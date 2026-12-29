@@ -183,6 +183,18 @@ test('Assigned adult small-group leader can close attendance and correct only th
     const fourth=check(await post('volunteer','Synthetic D Member',{team:'Fixture',roleNotes:''}),201);
     const cMember=check(await enroll(primary.id,third.id),201);
     const dMember=check(await enroll(primary.id,fourth.id),201);
+    const checkpoint={groupId:primary.id,meetingId:replacementMeeting.id,meetingVersion:replacementMeeting.version,requestId:randomUUID(),confirmed:true,
+      entries:[{memberId:aMember.id,previousId:null,state:'present'},{memberId:cMember.id,previousId:null,state:'absent'}]};
+    check(await api(b,'/save-roll-call',checkpoint),404);
+    check(await api(a,'/save-roll-call',{...checkpoint,entries:[checkpoint.entries[0],{...checkpoint.entries[1],memberId:bMember.id}]}),409);
+    check(await api(a,'/save-roll-call',{...checkpoint,entries:[checkpoint.entries[0],{...checkpoint.entries[1],state:'unmarked'}]}),409);
+    const checkpointSaved=check(await api(a,'/save-roll-call',checkpoint),200);
+    assert.deepEqual([checkpointSaved.present,checkpointSaved.absent,checkpointSaved.unmarked,checkpointSaved.resultVersion],[1,1,0,replacementMeeting.version]);
+    assert.deepEqual(check(await api(a,'/save-roll-call',checkpoint),200),checkpointSaved);
+    check(await api(a,'/save-roll-call',{...checkpoint,requestId:randomUUID()}),409);
+    const checkpointView=check(await api(a,'/'+primary.id+'/'+replacementMeeting.id),200);
+    assert.equal(checkpointView.meeting.status,'planned');assert.equal(checkpointView.history.length,2);
+    assert.ok(!checkpointView.history.some((r:any)=>r.memberId===dMember.id));
     const rollPath='/'+primary.id+'/'+duplicate.id;
     const oldMark=check(await api(a,rollPath),200).history[0];
     const roll={groupId:primary.id,meetingId:duplicate.id,meetingVersion:duplicate.version,requestId:randomUUID(),confirmed:true,
