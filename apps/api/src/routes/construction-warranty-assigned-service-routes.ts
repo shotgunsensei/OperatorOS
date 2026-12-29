@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {readWarrantyParts,writeWarrantyParts,warrantyPartsCommand,assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError,warrantyProofReturnCommand,returnWarrantyProof,readWarrantyProofReturn} from '../lib/industry/construction-warranty-assigned-service.js';
+import {readTriageDispatchBasis,readTriageDispatchReceipt,readWarrantyParts,writeWarrantyParts,warrantyPartsCommand,assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError,warrantyProofReturnCommand,returnWarrantyProof,readWarrantyProofReturn} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -92,6 +92,20 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Private service history unavailable.'});
     if(!p.success||!q.success)return invalid(reply);
     try{return await warrantyServiceHistory(scope(r,p.data),q.data.expectedClaimVersion);}catch(e){return failure(reply,e);}
+  });
+  const triageDispatch=dispatch.extend({expectedClaimVersion:version,triageId:uuid,triageSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedInternalDispatch:z.literal(true)}).strict();
+  app.get(base+'/triage-dispatch-basis',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current triage dispatch unavailable.'});const p=claim.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await readTriageDispatchBasis(scope(r,p.data));}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/triage-dispatch',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current triage dispatch unavailable.'});const p=claim.safeParse(r.params),c=triageDispatch.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+   const {expectedClaimVersion,triageId,triageSha256,confirmedInternalDispatch,...visit}=c.data;
+   try{const result=await assignWarrantyService(scope(r,p.data),visit,undefined,{expectedClaimVersion,triageId,triageSha256,confirmedInternalDispatch});return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/triage-dispatch-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current triage dispatch unavailable.'});const p=claim.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   const {requestId,...selected}=p.data;try{return await readTriageDispatchReceipt(scope(r,selected),requestId);}catch(e){return failure(reply,e);}
   });
   app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=claim.safeParse(r.params),c=dispatch.safeParse(r.body);

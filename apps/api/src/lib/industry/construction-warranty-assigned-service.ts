@@ -1,3 +1,5 @@
+import {completedTriageForDispatch,Refusal as TriageRefusal} from '../../routes/construction-callback-triage-routes.js';
+import {constructionContract} from './construction.js';
 import {createHash} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
@@ -126,21 +128,30 @@ export async function listMyWarrantyService(tenantId:string,actorId:string){
   return {work,truncated:rows.rows.length>100,unverified};
  });
 }
-export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
+type TriageDispatchBasis={expectedClaimVersion:number;triageId:string;triageSha256:string;confirmedInternalDispatch:true};
+export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen,triage?:TriageDispatchBasis){
   if(!s.manager)throw new WarrantyServiceError(403,'A manager dispatches or reopens warranty visits.');
   const span=Date.parse(c.endsAt)-Date.parse(c.startsAt);
   if(!Number.isFinite(span)||span<=0||span>16*3600000)throw blocked('Choose a positive service window of no more than 16 hours.');
   await db.transaction(tx=>claim(tx,s));
   const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug);
   if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
-  const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null})).digest('hex');
+  const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null,...(triage?{triage}:{})})).digest('hex');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted,recurrence=reopen?.recurrence;
+    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted,recurrence=reopen?.recurrence;if(triage)await exactWarrantyProofActor(tx,s,s.actorId,true);
     const [retry]=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(retry){
       if(retry.createdByUserId!==s.actorId||retry.data.commandDigest!==commandDigest)throw blocked('That service dispatch request was already used.');
       return {visit:view(retry,s),replayed:true};
+    }
+    let reviewedTriage:Awaited<ReturnType<typeof completedTriageForDispatch>>=null;
+    if(triage){
+      if(reopen||!triage.confirmedInternalDispatch||source.status!=='reported'||source.version!==triage.expectedClaimVersion||Date.parse(c.startsAt)<Date.now()||!c.workNote.trim())throw blocked('Review the exact currently reported callback and choose a future internal diagnosis visit with instructions.');
+      await exactWarrantyProofActor(tx,s,s.actorId,true);await exactWarrantyProofActor(tx,s,c.assigneeId,false);
+      try{reviewedTriage=await completedTriageForDispatch(tx,s,source.version);}catch(e){if(e instanceof TriageRefusal)throw blocked(e.message);throw e;}
+      if(!reviewedTriage||reviewedTriage.id!==triage.triageId||reviewedTriage.sha256!==triage.triageSha256)throw blocked('The exact completed dispatch-oriented triage changed.');
+      await exactWarrantyProofActor(tx,s,reviewedTriage.reviewerId,true);
     }
     const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${visitScope(s)}`);
     if((count.rows[0]?.total??0)>=50)throw blocked('This warranty claim has reached the service review limit.');
@@ -196,9 +207,16 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
       createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
-        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(followupParts?.state.ready?{preparedPartsSummary:followupParts.state.lines.filter(l=>l.expected>0).map(l=>l.label+' × '+l.expected).join('; '),preparedPartsReviewId:followupParts.chain.at(-1)!.id}:{}),...(replacement?{replacesUnstarted:true}:{}),
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(reviewedTriage?{triageCompletionId:reviewedTriage.id,triageSha256:reviewedTriage.sha256,triageClaimVersionBefore:source.version,triageClaimVersionAfter:source.version+1}:{}),...(followupParts?.state.ready?{preparedPartsSummary:followupParts.state.lines.filter(l=>l.expected>0).map(l=>l.label+' × '+l.expected).join('; '),preparedPartsReviewId:followupParts.chain.at(-1)!.id}:{}),...(replacement?{replacesUnstarted:true}:{}),
         ...(recurrence&&recurrenceReceipt?{recurrenceReference:recurrence.reportReference,recurrenceDate:recurrence.reportDate,
           priorResolutionReceiptId:recurrenceReceipt.id,recurrenceFromClaimVersion:source.version,recurrenceClaimVersion:source.version+1}: {})}}).returning();
+    if(triage&&reviewedTriage){
+      const data=constructionContract.warranty.parse(source.data);constructionContract.warranty.validateState({status:'scheduled',data},undefined);
+      const [scheduled]=await tx.update(items).set({data,status:'scheduled',version:source.version+1,updatedAt:new Date()}).where(and(rootScope(s),eq(items.id,source.id),eq(items.itemType,'industry_v1:warranty'),eq(items.version,source.version),eq(items.status,'reported'))).returning();
+      if(!scheduled)throw blocked('The reported native callback changed before dispatch.');
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:scheduled.itemType,entityId:scheduled.id,action:slug+'_industry_updated',metadata:{moduleSlug:slug,status:'scheduled'}});
+      await audit(tx,s,saved,'triage_dispatched');
+    }
     if(recurrence&&recurrenceReceipt){
       const {resolution:_,...openData}=source.data;
       const [opened]=await tx.update(items).set({status:'reported',version:source.version+1,updatedAt:new Date(),data:openData})
@@ -753,3 +771,13 @@ export function writeWarrantyParts(s:Scope,id:string,c:PartsCommand){return db.t
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:partsType,entityId:saved.id,action:'permit_warranty_parts_'+c.action,metadata:{projectId:s.projectId,claimId:s.claimId,visitId:id}});
  return partsView(s,id,await partsContext(tx,s,id));
 });}
+
+export async function readTriageDispatchBasis(s:Scope){if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);await exactWarrantyProofActor(tx,s,s.actorId,true);const source=await claim(tx,s);
+ const [existing]=await tx.select({id:items.id}).from(items).where(visitScope(s)).limit(1);if(existing||source.status!=='reported')throw blocked('The callback already has service work or no longer awaits a first visit.');
+ let triage;try{triage=await completedTriageForDispatch(tx,s,source.version);}catch(e){if(e instanceof TriageRefusal)throw blocked(e.message);throw e;}
+ if(!triage)throw blocked('Complete current triage with review of site conditions or possible dispatch before assigning this linked visit.');
+ await exactWarrantyProofActor(tx,s,triage.reviewerId,true);const {reviewerId:_,...safe}=triage;return {projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,claimStatus:source.status,triage:safe,coverageDetermined:false,dispatchRecorded:false};});}
+export function readTriageDispatchReceipt(s:Scope,requestId:string){if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);await exactWarrantyProofActor(tx,s,s.actorId,true);const source=await claim(tx,s);
+ const r=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${requestId}`,eq(items.createdByUserId,s.actorId))).limit(2);if(r.length!==1)throw missing();const v=r[0],d=v.data;
+ if(typeof d.triageCompletionId!=='string'||typeof d.triageSha256!=='string'||!/^[a-f0-9]{64}$/.test(d.triageSha256)||typeof d.triageClaimVersionBefore!=='number'||typeof d.triageClaimVersionAfter!=='number'||d.triageClaimVersionAfter!==d.triageClaimVersionBefore+1||source.version<d.triageClaimVersionAfter||d.dispatchBy!==s.actorId||d.requestId!==requestId)throw blocked('The exact original linked dispatch receipt is unavailable.');
+ return {requestId,projectId:s.projectId,claimId:s.claimId,visitId:v.id,triageId:d.triageCompletionId,triageSha256:d.triageSha256,claimVersionBefore:d.triageClaimVersionBefore,claimVersionAfter:d.triageClaimVersionAfter,assigneeId:d.assigneeId,startsAt:d.startsAt,endsAt:d.endsAt,workNote:d.workNote,coverageDetermined:false,providerContacted:false};});}
