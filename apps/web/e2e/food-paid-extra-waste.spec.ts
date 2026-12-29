@@ -62,7 +62,7 @@ test('closed paid receipt permits one additional measured waste batch, preservin
     await desk.getByRole('button',{name:'Record additional measured waste'}).click();expect((await stale).status()).toBe(409);
     expect(await balance()).toMatchObject({[tea]:[75,2],[cups]:[10,3]});
     await desk.getByRole('button',{name:'Check saved waste and latest stock'}).click();
-    await expect(desk.getByLabel('Extra measured Tea leaf (g)')).toBeEmpty();await fill('15','1');
+    await expect(desk.getByLabel('Extra measured Tea leaf (g)')).toBeEmpty();await desk.getByRole('button',{name:'Add 10 g for Tea leaf',exact:true}).click();for(let n=0;n<5;n++)await desk.getByRole('button',{name:'Add 1 g for Tea leaf',exact:true}).click();await desk.getByRole('button',{name:'Add 1 each for Drink cup',exact:true}).click();await desk.getByLabel('Incident reason').fill('Extra remake after spill');await desk.getByLabel(/I measured only additional physically used/).check();await expect(desk.getByLabel('Extra measured Tea leaf (g)')).toHaveValue('15');
     const success=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/extra-waste/'));
     await desk.getByRole('button',{name:'Record additional measured waste'}).click();const response=await success;expect(response.status()).toBe(201);
     const saved=await response.json(),command=response.request().postDataJSON();
