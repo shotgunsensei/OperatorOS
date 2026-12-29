@@ -380,6 +380,10 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(staffCheckpointProof.taskStatus,'acknowledged');
   assert.deepEqual(check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),200).receipt,staffCheckpointProof);
   assert.equal(check(await view(manager,staffReturned),200).checkpoint.state,'parts_needed');
+  const checkpointDeskPath=internal+'/staff-checkpoints-awaiting-response';
+  check(await call(staff,'GET',checkpointDeskPath),404);check(await call(portal,'GET',checkpointDeskPath),403);
+  const checkpointDeskWork=check(await call(manager,'GET',checkpointDeskPath),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(checkpointDeskWork.taskVersion,staffCheckpointProof.taskVersion);assert.equal(checkpointDeskWork.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(checkpointDeskWork.checkpoint.note,staffCheckpointCommand.checkpointNote);
   const checkpointDirection={...command(staffReturned,releaseBinding.taskId,'direction',staffCheckpointProof.taskVersion),checkpointReceiptId:staffCheckpointProof.id,directionNote:'Continue only with the component already available in the internal stockroom.'};
   check(await call(staff,'POST',staffReturned.url,checkpointDirection),404);
   check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,checkpointReceiptId:randomUUID()}),409);
@@ -387,6 +391,7 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(checkpointDirectionProof.nativeWorkVersion,staffReturned.work.version);
   const workerDirected=check(await view(staff,staffReturned),200);assert.equal(workerDirected.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(workerDirected.direction.note,checkpointDirection.directionNote);assert.equal(workerDirected.task.canSubmit,true);
   assert.equal(check(await view(manager,staffReturned),200).canDirect,undefined);
+  assert.ok(!check(await call(manager,'GET',checkpointDeskPath),200).ready.some((r:any)=>r.workId===staffReturned.work.id));
   check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,requestId:randomUUID(),taskVersion:checkpointDirectionProof.taskVersion}),409);
   const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',checkpointDirectionProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
   check(await call(manager,'POST',staffReturned.url,releaseCommand),409);

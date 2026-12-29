@@ -442,6 +442,26 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    });return reply.code(201).send(result);
   }catch(e){return fail(reply,e);}
  });
+ // Actual manager direction work queue: only still-current unanswered
+ // employee observations on their exact existing scheduled work.
+ app.get(base+'/staff-checkpoints-awaiting-response',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,'acknowledged'),
+    sql`exists (select 1 from module_workflow_items ev where ev.tenant_id=${a.tenantId} and ev.module_slug=${slug} and ev.item_type=${eventKind} and ev.deleted_at is null and ev.data->>'taskId'=${items.id}::text and ev.data->>'action'='checkpoint' and ev.data->>'taskVersion'=${items.version}::text)`)).orderBy(desc(items.updatedAt)).limit(51);
+   const ready=[];
+   for(const task of candidates.slice(0,50)){
+    const d=taskData.parse(task.data);if(d.ownerUserId===a.userId)continue;
+    try{const actual=await readSource(tx,a.tenantId,d.workId,d),owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});
+     if(owner.membershipId!==d.ownerMembershipId||actual.work.status!=='scheduled')continue;
+     const checkpoint=await exactStaffCheckpoint(tx,a.tenantId,task,actual,task.version);if(!checkpoint)continue;
+     ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,
+      unit:String(actual.unit.data.unitCode),property:String(actual.unit.data.propertyName),ownerName:owner.name,scheduledDate:String(actual.work.data.scheduledDate),checkpoint});
+    }catch(e){if(!(e instanceof Refusal))throw e;}
+   }
+   return {tenantId:a.tenantId,ready,more:candidates.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
  app.get(base+'/released-staff-work',opts,async(request,reply)=>{
   try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
