@@ -30,6 +30,12 @@ export const preventiveBoundPlanInput=z.object({unitId:acceptedId,assetId:accept
  assetLabel:z.string().trim().min(2).max(100),checkScope:z.string().trim().min(8).max(1000),intervalDays:z.number().int().min(1).max(366),
  firstDue:acceptedDay.refine(d=>d>='2000-01-01'&&d<='2099-12-31'),confirmed:z.literal(true)}).strict();
 type BoundPlanInput=z.infer<typeof preventiveBoundPlanInput>;
+export const preventiveBoundPlanBatchInput=preventiveBoundPlanInput.pick({unitId:true,checkScope:true,intervalDays:true,firstDue:true,confirmed:true}).extend({
+ assets:z.array(preventiveBoundPlanInput.pick({assetId:true,assetVersion:true,assetLabel:true}).extend({planId:acceptedId}).strict()).min(2).max(8)
+}).strict();
+type BoundPlanBatchInput=z.infer<typeof preventiveBoundPlanBatchInput>;
+const boundPlanBatchKind='private_hoa_bound_plan_setup_batch_v1';
+
 
 type BindingInput=z.infer<typeof bindingInput>;
 const bindingMarker=z.object({planId:acceptedId,unitId:acceptedId,assetId:acceptedId,assetVersion:z.number().int().positive(),
@@ -435,6 +441,46 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
       [acceptedKey(actor.tenantId,planId,dueOn),actor.tenantId,actor.userId,propertyModuleSlug,privateAcceptedKind,JSON.stringify(saved)]);
     return {created:true,receipt:completionView(saved)};
  }
+ async function createBoundPlanOn(db:Query,actor:PropertyActor,planId:string,input:BoundPlanInput,mode:'normal'|'new'|'recover'){
+    const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND id=$3
+      AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,input.unitId]);
+    if(unit.rowCount!==1)throw missing();
+    const existing=(await db.query<Plan & {created_by:string|null}>(`SELECT unit_id,asset_label,check_scope,interval_days,first_due::text,next_due::text,created_by
+      FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[actor.tenantId,planId])).rows[0];
+    const initial={unit_id:input.unitId,asset_label:input.assetLabel,check_scope:input.checkScope,interval_days:input.intervalDays,first_due:input.firstDue,next_due:input.firstDue,today:input.firstDue};
+    const binding={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,planDigest:planDigest(actor.tenantId,planId,initial)};
+    const receipt={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,assetLabel:input.assetLabel,checkScope:input.checkScope,intervalDays:input.intervalDays,firstDue:input.firstDue,bindingDigest:binding.planDigest};
+    const commandDigest=hash(['hoa-bound-plan-setup-v1',actor.tenantId,actor.userId,receipt]);
+    if(existing){
+     if(mode==='new')throw conflict();
+     const marker=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_bound_plan_setup_v1'
+       AND created_by_user_id=$3 AND data->>'planId'=$4 AND data->>'digest'=$5 AND status='recorded' AND version=1 AND deleted_at IS NULL FOR SHARE`,
+       [actor.tenantId,propertyModuleSlug,actor.userId,planId,commandDigest]);
+     if(marker.rows.length!==1)throw conflict();
+     const saved=await getBinding(db,actor,planId);
+     if(existing.created_by!==actor.userId||existing.unit_id!==initial.unit_id||existing.asset_label!==initial.asset_label||existing.check_scope!==initial.check_scope||
+       existing.interval_days!==initial.interval_days||existing.first_due!==initial.first_due||!saved||JSON.stringify(saved)!==JSON.stringify(binding))throw conflict();
+     return {created:false,receipt};
+    }
+    if(mode==='recover')throw conflict();
+    const asset=await physicalAsset(db,actor,input.unitId,input.assetId);
+    if(!asset||asset.version!==input.assetVersion)throw conflict();
+    const duplicate=await db.query(`SELECT 1 FROM module_workflow_items b JOIN hoa_preventive_plans p ON p.tenant_id=b.tenant_id AND p.plan_id::text=b.data->>'planId'
+      WHERE b.tenant_id=$1 AND b.module_slug=$2 AND b.item_type=$3 AND b.status='recorded' AND b.deleted_at IS NULL
+       AND b.data->>'assetId'=$4 AND p.check_scope=$5 AND p.interval_days=$6 LIMIT 1`,[actor.tenantId,propertyModuleSlug,bindingKind,input.assetId,input.checkScope,input.intervalDays]);
+    if(duplicate.rows.length)throw conflict();
+    const created=await db.query(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,created_by,asset_label,check_scope,interval_days,first_due,next_due)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date) ON CONFLICT DO NOTHING RETURNING plan_id`,
+      [actor.tenantId,planId,input.unitId,actor.userId,input.assetLabel,input.checkScope,input.intervalDays,input.firstDue]);
+    if(created.rowCount!==1)throw conflict();
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Preventive physical asset binding','recorded',$6::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,bindingKind,JSON.stringify(binding)]);
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,'private_hoa_bound_plan_setup_v1','Reviewed atomic asset plan setup','recorded',$5::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({planId,digest:commandDigest})]);
+    return {created:true,receipt};
+ }
  return {
   acceptedInspectionReview(actor:PropertyActor,planId:string,dueOn:string){
    return managed(actor,async db=>{
@@ -537,44 +583,21 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
    });
   },
   createBoundPlan(actor:PropertyActor,planId:string,input:BoundPlanInput){
+   return managed(actor,async db=>{await lockIndustry(db,actor);return createBoundPlanOn(db,actor,planId,input,'normal');});
+  },
+  createBoundPlanBatch(actor:PropertyActor,batchId:string,input:BoundPlanBatchInput,recover=false){
    return managed(actor,async db=>{
     await lockIndustry(db,actor);
-    const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND id=$3
-      AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,input.unitId]);
-    if(unit.rowCount!==1)throw missing();
-    const existing=(await db.query<Plan & {created_by:string|null}>(`SELECT unit_id,asset_label,check_scope,interval_days,first_due::text,next_due::text,created_by
-      FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[actor.tenantId,planId])).rows[0];
-    const initial={unit_id:input.unitId,asset_label:input.assetLabel,check_scope:input.checkScope,interval_days:input.intervalDays,first_due:input.firstDue,next_due:input.firstDue,today:input.firstDue};
-    const binding={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,planDigest:planDigest(actor.tenantId,planId,initial)};
-    const receipt={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,assetLabel:input.assetLabel,checkScope:input.checkScope,intervalDays:input.intervalDays,firstDue:input.firstDue,bindingDigest:binding.planDigest};
-    const commandDigest=hash(['hoa-bound-plan-setup-v1',actor.tenantId,actor.userId,receipt]);
-    if(existing){
-     const marker=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_bound_plan_setup_v1'
-       AND created_by_user_id=$3 AND data->>'planId'=$4 AND data->>'digest'=$5 AND status='recorded' AND version=1 AND deleted_at IS NULL FOR SHARE`,
-       [actor.tenantId,propertyModuleSlug,actor.userId,planId,commandDigest]);
-     if(marker.rows.length!==1)throw conflict();
-     const saved=await getBinding(db,actor,planId);
-     if(existing.created_by!==actor.userId||existing.unit_id!==initial.unit_id||existing.asset_label!==initial.asset_label||existing.check_scope!==initial.check_scope||
-       existing.interval_days!==initial.interval_days||existing.first_due!==initial.first_due||!saved||JSON.stringify(saved)!==JSON.stringify(binding))throw conflict();
-     return {created:false,receipt};
-    }
-    const asset=await physicalAsset(db,actor,input.unitId,input.assetId);
-    if(!asset||asset.version!==input.assetVersion)throw conflict();
-    const duplicate=await db.query(`SELECT 1 FROM module_workflow_items b JOIN hoa_preventive_plans p ON p.tenant_id=b.tenant_id AND p.plan_id::text=b.data->>'planId'
-      WHERE b.tenant_id=$1 AND b.module_slug=$2 AND b.item_type=$3 AND b.status='recorded' AND b.deleted_at IS NULL
-       AND b.data->>'assetId'=$4 AND p.check_scope=$5 AND p.interval_days=$6 LIMIT 1`,[actor.tenantId,propertyModuleSlug,bindingKind,input.assetId,input.checkScope,input.intervalDays]);
-    if(duplicate.rows.length)throw conflict();
-    const created=await db.query(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,created_by,asset_label,check_scope,interval_days,first_due,next_due)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date) ON CONFLICT DO NOTHING RETURNING plan_id`,
-      [actor.tenantId,planId,input.unitId,actor.userId,input.assetLabel,input.checkScope,input.intervalDays,input.firstDue]);
-    if(created.rowCount!==1)throw conflict();
-    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
-      VALUES($1,$2,$3,$4,$5,'Preventive physical asset binding','recorded',$6::jsonb)`,
-      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,bindingKind,JSON.stringify(binding)]);
-    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
-      VALUES($1,$2,$3,$4,'private_hoa_bound_plan_setup_v1','Reviewed atomic asset plan setup','recorded',$5::jsonb)`,
-      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({planId,digest:commandDigest})]);
-    return {created:true,receipt};
+    const assets=[...input.assets].sort((a,b)=>a.assetId.localeCompare(b.assetId));
+    if(new Set(assets.map(a=>a.assetId)).size!==assets.length||new Set(assets.map(a=>a.planId)).size!==assets.length)throw conflict();
+    const command={...input,assets},commandDigest=hash([boundPlanBatchKind,actor.tenantId,actor.userId,batchId,command]),h=hash([boundPlanBatchKind,actor.tenantId,actor.userId,batchId]),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const old=(await db.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{batchId?:string;digest?:string}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 FOR SHARE`,[actor.tenantId,propertyModuleSlug,boundPlanBatchKind,marker])).rows[0];
+    if(old||recover){if(!old||old.created_by_user_id!==actor.userId||old.status!=='recorded'||old.version!==1||old.deleted_at||old.data.batchId!==batchId||old.data.digest!==commandDigest)throw conflict();}
+    const receipts=[];
+    for(const asset of assets){const {planId,...equipment}=asset;const result=await createBoundPlanOn(db,actor,planId,{unitId:input.unitId,checkScope:input.checkScope,intervalDays:input.intervalDays,firstDue:input.firstDue,confirmed:true,...equipment},old?'recover':'new');
+      if(result.created===!!old)throw conflict();receipts.push(result.receipt);}
+    if(!old)await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private reviewed bound preventive plan batch','recorded',$6::jsonb)`,[marker,actor.tenantId,actor.userId,propertyModuleSlug,boundPlanBatchKind,JSON.stringify({batchId,digest:commandDigest})]);
+    return {created:!old,batchId,unitId:input.unitId,receipts};
    });
   },
   bindAsset(actor:PropertyActor,planId:string,input:BindingInput){

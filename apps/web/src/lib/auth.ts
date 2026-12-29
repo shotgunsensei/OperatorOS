@@ -3635,8 +3635,10 @@ export type FoodExpoLine={name:string;variantName:string;quantity:number;allergy
 export type FoodExpoAssembly={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;basis:string;actorId:string;assembledAt:string;
   lanes:{lane:FoodRegisterPrepLane;revision:number;readyAt:string}[]};
 export type FoodExpoBatchEntry={drawerId:string;orderId:string;commandId:string;basis:string;observed:true};
+export type FoodExpoWalkUpHandoff={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;assemblyId:string;basis:string;actorId:string;handedOffAt:string};
+export type FoodExpoWalkUpInput={basis:string;assemblyId:string;expectedActorId:string;observedHandoff:true};
 export type FoodExpoOrder={stationId:string;drawerId:string;orderId:string;receiptId:string;paidAt:string;channel:string;basis:string|null;
-  status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;packing?:FoodPackingState;
+  status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;packing?:FoodPackingState;walkUpHandoff:FoodExpoWalkUpHandoff|null;canWalkUpHandoff:boolean;
   lanes:{lane:FoodRegisterPrepLane;lines:FoodExpoLine[];revision:number|null;readyAt:string|null;state:'review-required'|'offline-review'|'preparing'|'ready'}[];counterItems:FoodExpoLine[]};
 export type FoodKitchenActionReceipt = FoodKitchenCursor & Pick<FoodKitchenTicket,'revision'|'readyAt'>
   & Pick<FoodKitchenCommand,'action'|'commandId'> & {stationId:string;lane:FoodRegisterPrepLane;actorId?:string};
@@ -3777,11 +3779,15 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodKitchenExpediteEvent>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite','PUT',command),
   packingDesk:(tenant:string,station:string,drawer:string,receipt:string)=>foodRegisterFetch<FoodPackingDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/packing'),
   recordPacking:(tenant:string,station:string,drawer:string,receipt:string,command:string,input:FoodPackingInput)=>foodRegisterFetch<FoodPackingReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/packing/'+encodeURIComponent(command),'PUT',input),
-  kitchenExpo:(tenant:string,station:string,after?:string,signal?:AbortSignal)=>foodRegisterFetch<{stationId:string;orders:FoodExpoOrder[];nextCursor:string|null}>(tenant,
+  kitchenExpo:(tenant:string,station:string,after?:string,signal?:AbortSignal)=>foodRegisterFetch<{stationId:string;currentActorId:string;orders:FoodExpoOrder[];nextCursor:string|null}>(tenant,
     '/stations/'+encodeURIComponent(station)+'/expo'+registerParams(after),'GET',undefined,signal),
   assembleExpo:(tenant:string,station:string,drawer:string,order:string,commandId:string,basis:string)=>
     foodRegisterFetch<FoodExpoAssembly>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(commandId),
       'PUT',{basis,observed:true}),
+  expoWalkUpHandoff:(tenant:string,station:string,drawer:string,order:string,command:string,signal?:AbortSignal)=>
+    foodRegisterFetch<FoodExpoWalkUpHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(command)+'/walk-up-handoff','GET',undefined,signal),
+  recordExpoWalkUpHandoff:(tenant:string,station:string,drawer:string,order:string,command:string,input:FoodExpoWalkUpInput)=>
+    foodRegisterFetch<FoodExpoWalkUpHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(command)+'/walk-up-handoff','PUT',input),
   assembleExpoBatch:(tenant:string,station:string,commandId:string,entries:FoodExpoBatchEntry[])=>
     foodRegisterFetch<{id:string;stationId:string;actorId:string;entries:FoodExpoBatchEntry[];assemblies:FoodExpoAssembly[]}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/expo/batches/'+encodeURIComponent(commandId),'PUT',{entries}),

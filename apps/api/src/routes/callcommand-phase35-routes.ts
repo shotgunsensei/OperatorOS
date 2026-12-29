@@ -755,7 +755,10 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const liveHistory=(request.query as {history?:string})?.history==='live';
     const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT c.id FROM callcommand_calls c WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}))`:sql``;
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
-      db.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
+      db.execute(sql`SELECT ch.*,CASE WHEN ch.product_mode='general' AND ch.routing_mode<>'msp' THEN EXISTS(SELECT 1 FROM module_workflow_items cfg
+        WHERE cfg.tenant_id=ch.tenant_id AND cfg.module_slug='callcommand-security-confirmation-private' AND cfg.item_type='security_confirmation_config_v1'
+        AND cfg.deleted_at IS NULL AND cfg.data->>'channelId'=ch.id AND cfg.data->>'enabled'='true') ELSE FALSE END AS caller_confirmation_enabled
+        FROM callcommand_channels ch WHERE ch.tenant_id=${tenantId} AND ch.deleted_at IS NULL ORDER BY ch.updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_profiles WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT t.*,v.status AS challenge_status,v.destination_fingerprint AS challenge_fingerprint,
         v.expires_at AS challenge_expires_at,v.attempt_count AS challenge_attempt_count

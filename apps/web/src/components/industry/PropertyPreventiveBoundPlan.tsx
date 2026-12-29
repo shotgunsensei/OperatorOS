@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyPreventiveBoundPlanBatch from './PropertyPreventiveBoundPlanBatch';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Asset={id:string;version:number;title:string;assetTag:string};
 type Unit={id:string;name:string};
@@ -18,11 +19,12 @@ export default function PropertyPreventiveBoundPlan({tenantId,units,disabled,onC
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
  const [retry,setRetry]=useState<Draft|null>(null);
+ const [batchLocked,setBatchLocked]=useState(false);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  const eligible=units.some(u=>u.id===unit);
  const asset=assets.find(a=>a.id===assetId);
- const locked=disabled||busy||!!retry;
+ const locked=disabled||busy||!!retry||batchLocked;
  async function request<T>(path:string,signal:AbortSignal,body?:Command):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw Error('Organization changed.');
   const response=await fetch(root+path,{signal,credentials:'same-origin',cache:'no-store',redirect:'error',method:body?'PUT':'GET',
@@ -91,5 +93,6 @@ export default function PropertyPreventiveBoundPlan({tenantId,units,disabled,onC
    <label><input key={unit+':'+assetId+':'+(asset?.version??0)} name="confirmed" type="checkbox" required disabled={locked||!asset}/> I reviewed the actual asset and this inspection scope and cadence.</label>
    <button disabled={locked||!asset||!eligible} style={buttonStyles.primary}>Save schedule and bind equipment</button>
   </form>
+  {eligible&&assets.length>=2&&<PropertyPreventiveBoundPlanBatch key={unit} tenantId={tenantId} unitId={unit} assets={assets} disabled={disabled||busy||!!retry} onChanged={onChanged} onPendingChange={setBatchLocked}/>}
  </section>;
 }
