@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../schema.js';
-import { requireTenantMember } from '../lib/tenant-auth.js';
+import { activityFeed, moduleWorkflowItems as items, tenantUsers,users } from '../schema.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/small-groups';
@@ -100,7 +100,7 @@ async function selfReleaseGroup(tx:Tx,actor:Actor,groupId:string) {
   return group;
 }
 
-export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
+export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const gate=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
     if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
@@ -110,6 +110,21 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
   };
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,gate],bodyLimit:4096};
+  // Exact lookup only, no directory enumeration or account invitation.
+  app.post(base+'/coordinator/leader-lookup',{...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
+    try{
+      const r=request as {authTokenFingerprint?:string;tenantContext:{viaPlatformRole?:boolean;status:string;membershipRole?:string}};
+      if(!hasManagerAccess(request)||!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw new Refusal(403,'Church manager access required.');
+      const actor=auth(request),input=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const accounts=await tx.select({userId:users.id,membershipId:tenantUsers.id,name:users.name}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+          .where(and(eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt),sql`lower(${users.email})=${input.email}`)).limit(2).for('share');
+        if(accounts.length!==1)throw missing();
+        const a=accounts[0];return {userId:a.userId,membershipId:a.membershipId,name:a.name.includes('@')?'Verified organization member':a.name};
+      });
+    }catch(e){return fail(reply,e);}
+  });
   app.get(base,opts,async(request,reply)=>{
     try {
       const actor=auth(request);

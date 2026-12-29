@@ -34,6 +34,27 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
   records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onScheduleChanged?:()=>void;
 }) {
   const [scheduled,setScheduled]=useState<{groupId:string;title:string}|null>(null);
+  const [leaderEmail,setLeaderEmail]=useState(''),[groupTitle,setGroupTitle]=useState(''),[leader,setLeader]=useState<{userId:string;membershipId:string;name:string;tenant:string}|null>(null),[adult,setAdult]=useState(false),[creating,setCreating]=useState(false),[leaderNote,setLeaderNote]=useState('');
+  const leaderLock=useRef(false);
+  async function findLeader(email:string,tenant:string){const account=await api<{userId:string;membershipId:string;name:string}>(tenant,'/coordinator/leader-lookup',{email:email.trim()});
+    if(!account||!(/^[0-9a-f-]{36}$/i.test(account.userId))||!(/^[0-9a-f-]{36}$/i.test(account.membershipId))||typeof account.name!=='string')throw Error('Could not verify the exact existing account.');
+    return {...account,tenant};
+  }
+  async function reviewLeader(){const tenant=getActiveTenantId();if(disabled||leaderLock.current||!tenant||!leaderEmail.trim())return;
+    leaderLock.current=true;setCreating(true);setLeader(null);setAdult(false);setLeaderNote('');
+    try{setLeader(await findLeader(leaderEmail,tenant));}catch(e){setLeaderNote(e instanceof Error?e.message:'Leader account unavailable.');}
+    finally{leaderLock.current=false;setCreating(false);}
+  }
+  async function createGroup(e:FormEvent<HTMLFormElement>){e.preventDefault();if(disabled||leaderLock.current||!adult||!leader||!groupTitle.trim()||getActiveTenantId()!==leader.tenant)return;
+    leaderLock.current=true;setCreating(true);setLeaderNote('');
+    try{await run(async()=>{
+      const current=await findLeader(leaderEmail,leader.tenant);
+      if(current.userId!==leader.userId||current.membershipId!==leader.membershipId)throw Error('The exact organization membership changed. Review the leader again.');
+      const saved=await create({kind:'church_small_group',status:'active',title:groupTitle.trim(),data:{leaderUserId:leader.userId}});
+      if(!saved.id||saved.tenantId!==leader.tenant||saved.kind!=='church_small_group'||saved.status!=='active'||saved.data.leaderUserId!==leader.userId||saved.title!==groupTitle.trim())throw Error('Group creation unconfirmed. Reload existing groups before retrying.');
+      setLeaderNote('Created '+saved.title+' with the reviewed existing leader. No invitation or message was sent.');setLeaderEmail('');setGroupTitle('');setLeader(null);setAdult(false);
+    });}finally{leaderLock.current=false;setCreating(false);}
+  }
   function schedule(event:FormEvent<HTMLFormElement>,group:IndustryRecord){
     event.preventDefault();
     const form=event.currentTarget,fields=new FormData(form);
@@ -57,15 +78,18 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
   };
   return <details>
     <summary>Adult small group coordination</summary>
-    <p>Assign an existing adult group leader by the exact ID of their organization account. Only that leader can run their group meetings; this does not grant full Church Ops access.</p>
+    <p>Assign an existing adult group leader after verifying their organization account. Only that leader can run their group meetings; this does not grant full Church Ops access.</p>
     <Link href="/church-small-groups">My assigned small groups</Link>
     <ChurchGroupScheduleChangeManager disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
     <ChurchNewMeetingManager disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
-    <form aria-label="Create adult small group" onSubmit={e=>submit(e,'church_small_group','active',f=>String(f.get('title')),
-      f=>({leaderUserId:String(f.get('leader')).trim()}))}>
-      <label>Group name <input name="title" required maxLength={160}/></label>
-      <label>Existing leader account ID <input name="leader" required maxLength={36}/></label>
-      <button type="submit" disabled={disabled}>Create group</button>
+    <form aria-label="Create adult small group" onSubmit={e=>void createGroup(e)} style={{display:'grid',gap:8,maxWidth:420}}>
+      <label>Group name <input name="title" required maxLength={160} value={groupTitle} disabled={disabled||creating} onChange={e=>{setGroupTitle(e.target.value);setAdult(false);}}/></label>
+      <label>Exact existing leader email <input name="leader" type="email" autoComplete="off" required maxLength={254} value={leaderEmail} disabled={disabled||creating} onChange={e=>{setLeaderEmail(e.target.value);setLeader(null);setAdult(false);}}/></label>
+      <button type="button" disabled={disabled||creating||!leaderEmail.trim()} onClick={()=>void reviewLeader()}>Verify existing leader account</button>
+      {leader&&<section aria-label="Review existing adult group leader"><strong>{leader.name}</strong><p>Current organization member. Confirm this adult is authorized to lead this specific group; account membership is not adult or safeguarding proof.</p>
+      <label><input type="checkbox" disabled={disabled||creating} checked={adult} onChange={e=>setAdult(e.target.checked)}/> I verified this adult's authority to lead this specific group.</label></section>}
+      <button type="submit" disabled={disabled||creating||!leader||!adult||!groupTitle.trim()}>Create group with reviewed leader</button>
+      {leaderNote&&<p role="status">{leaderNote}</p>}
     </form>
     {groups.map(group=><article key={group.id} aria-label={group.title}>
       <h4>{group.title}</h4><p>Leader account {String(group.data.leaderUserId)} · {group.status}</p>

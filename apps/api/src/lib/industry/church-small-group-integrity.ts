@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
-import { moduleWorkflowItems as items, tenantUsers } from '../../schema.js';
+import { moduleWorkflowItems as items, tenantUsers,users } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -13,10 +13,10 @@ const scope=(tenantId:string,kind:string)=>[
 export async function enforceChurchSmallGroupCreate({tx,tenantId,slug,kind,next,badState,notFound}:Input) {
   if(slug!=='church-ops')return;
   if(kind==='church_small_group') {
-    const [leader]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(
+    const [leader]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
       eq(tenantUsers.tenantId,tenantId),eq(tenantUsers.userId,String(next.data.leaderUserId)),
-      inArray(tenantUsers.role,['owner','admin','member']),
-    )).limit(1);
+      inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt),
+    )).limit(1).for('share');
     if(!leader)throw notFound();
     return;
   }
