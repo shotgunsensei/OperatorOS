@@ -6,7 +6,7 @@ import {
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
-import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay} from '../lib/industry/food-kitchen-delay.js';
+import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
@@ -143,6 +143,18 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
       query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined,query.data.ticketSuffix);}
     catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen/:lane/delay-review-batch',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=kitchenPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const s=kitchenScope(request);if(!s.manager)return reply.code(403).send({code:'KITCHEN_MANAGER_REQUIRED',error:'Manager review required.'});
+    try{await readKitchenQueue(s,p.data.stationId,p.data.lane,'active');return {actorId:s.actorId,stationId:p.data.stationId,lane:p.data.lane};}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/delay-review-batch',{...write,bodyLimit:8192},async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=kitchenPath.safeParse(request.params),b=kitchenDelayReviewBatchInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const s=kitchenScope(request);if(!s.manager)return reply.code(403).send({code:'KITCHEN_MANAGER_REQUIRED',error:'Manager review required.'});
+    try{const saved=await reviewKitchenDelayBatch(s,p.data.stationId,p.data.lane,b.data);return reply.code(saved.created?201:200).send(saved.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/delay-review',write,async(request,reply)=>{
     if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});

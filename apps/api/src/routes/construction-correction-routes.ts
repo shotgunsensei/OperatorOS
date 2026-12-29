@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,captureAndSubmitCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listMyCorrectionWork,listManagerCorrectionReviewWork,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,captureAndSubmitCorrection,captureAndSubmitCorrectionGroup,readCorrectionCaptureGroup,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listMyCorrectionWork,listManagerCorrectionReviewWork,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
 
 import {getAttachmentServiceStatus} from '../lib/shared-attachments.js';
 import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
@@ -150,6 +150,10 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
   });
   const observedDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;});
   const actualReference=z.object({requestId:uuid,expectedVersion:version,inspectionId:uuid,failureId:uuid,title:z.string().trim().min(2).max(160),category:z.enum(['photo_reference','report_reference','correction']),observed:observedDay,reference:z.string().trim().min(2).max(240),observation:z.string().trim().min(6).max(750),confirmedActualReference:z.literal(true)}).strict();
+  const captureGroup='/v1/modules/permit-warranty/my-correction-work/capture-group';
+  const captureBatch=z.object({requestId:uuid,items:z.array(change.extend({capture:actualReference.omit({confirmedActualReference:true})}).strict()).min(2).max(12),confirmedActualReferences:z.literal(true)}).strict();
+  app.post(captureGroup,{onRequest,preHandler:write,bodyLimit:32768},async(r,reply)=>{const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string;viaPlatformRole:boolean}};if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned correction unavailable.'});const b=captureBatch.safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return bad(reply);try{const {confirmedActualReferences:_,...input}=b.data,result=await captureAndSubmitCorrectionGroup(actor.tenantContext.tenantId,actor.user.id,input);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}});
+  app.get(captureGroup+'/receipts/:requestId',{onRequest,preHandler:read},async(r,reply)=>{const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string;viaPlatformRole:boolean}};if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned correction unavailable.'});const p=z.object({requestId:uuid}).strict().safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return bad(reply);try{return await readCorrectionCaptureGroup(actor.tenantContext.tenantId,actor.user.id,p.data.requestId);}catch(e){return failure(reply,e);}});
   app.post(base+'/:id/capture-and-submit',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=change.safeParse(r.params),b=actualReference.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return bad(reply);
     const audience=scope(r,p.data.projectId);if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned correction unavailable.'});

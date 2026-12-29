@@ -177,6 +177,20 @@ test('Assigned adult small-group leader can close attendance and correct only th
       assert.equal(check(await schedule(owner,'/manager'),200).changes.find((r:any)=>r.id===entry.id).canApprove,true);
     }
 
+    const separateCancellationMeetings=[check(await post('church_group_meeting','Closure fixture one',{groupId:primary.id,date:dates[1],time:'16:40'}),201),check(await post('church_group_meeting','Closure fixture two',{groupId:primary.id,date:dates[1],time:'17:40'}),201)];
+    const separateCandidates=check(await schedule(a,candidatesPath),200),selectedCandidates=separateCandidates.candidates.filter((r:any)=>separateCancellationMeetings.some(x=>x.id===r.meetingId));assert.equal(selectedCandidates.length,2);
+    const separateBatch={groupId:primary.id,groupVersion:separateCandidates.groupVersion,batchId:randomUUID(),entries:selectedCandidates.map(({meetingId,meetingVersion,date,time}:any)=>({meetingId,meetingVersion,date,time,requestId:randomUUID(),cancelReason:'venue-unavailable',confirmed:true}))};
+    const decisionSources=check(await schedule(a,'/leader/cancellation-batch',separateBatch),200).changes;
+    const approvalGroup={batchId:randomUUID(),entries:decisionSources.map((r:any)=>({changeId:r.id,changeVersion:r.version,requestId:randomUUID(),action:'approve',confirmed:true})).sort((a:any,b:any)=>a.changeId.localeCompare(b.changeId))};
+    check(await schedule(a,'/manager/approval-batch',approvalGroup),403);
+    check(await schedule(owner,'/manager/approval-batch',{...approvalGroup,entries:[approvalGroup.entries[0],{...approvalGroup.entries[1],changeVersion:approvalGroup.entries[1].changeVersion+1}]}),409);
+    for(const entry of decisionSources)assert.equal(check(await api(a,'/'+primary.id+'/'+entry.meetingId),200).meeting.status,'planned');
+    const approvals=await Promise.all([schedule(owner,'/manager/approval-batch',approvalGroup),schedule(owner,'/manager/approval-batch',approvalGroup)]);
+    const approvedGroup=check(approvals[0],200);assert.deepEqual(check(approvals[1],200),approvedGroup);assert.equal(approvedGroup.receipts.length,2);
+    check(await schedule(owner,'/manager/approval-batch',{...approvalGroup,batchId:randomUUID()}),409);
+    for(const entry of decisionSources){const record=check(await api(a,'/'+primary.id+'/'+entry.meetingId),200);assert.equal(record.meeting.status,'cancelled');assert.equal(record.meeting.version,entry.meetingVersion+1);assert.deepEqual(record.history,[]);}
+    for(const entry of approvalGroup.entries)assert.deepEqual(check(await schedule(owner,'/manager/receipt/'+entry.requestId),200).receipt,approvedGroup.receipts.find((r:any)=>r.requestId===entry.requestId));
+
     const path='/'+primary.id+'/'+meeting.id;
     assert.deepEqual(check(await api(a,path),200).members,[{id:aMember.id,name:'Synthetic A Member'}]);
     const keys={groupId:primary.id,meetingId:meeting.id,meetingVersion:meeting.version};

@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {ConstructionCorrectionCaptureGroup} from './ConstructionCorrectionCaptureGroup';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Proof={id:string;version:number;reference:string;observed:string;category:string};
@@ -18,8 +19,9 @@ export function ConstructionMyCorrectionWork({tenantId,canWrite,openJob,focus,on
  [review,setReview]=useState<Pending>(),[pending,setPending]=useState<Pending>(),[confirmed,setConfirmed]=useState(false),
  [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false),[unverified,setUnverified]=useState(0);
  const [captureRow,setCaptureRow]=useState<Work>(),[captureDraft,setCaptureDraft]=useState<CaptureDraft>(emptyCapture),[capturePending,setCapturePending]=useState<CaptureCommand>(),[captureConfirmed,setCaptureConfirmed]=useState(false);
+ const [groupPending,setGroupPending]=useState(false);
  const active=useRef<AbortController|null>(null),focusVersion=useRef(focus?.version);
- useEffect(()=>{onWorkPending?.(busy||!!review||!!pending||!!captureRow||!!capturePending);},[busy,review,pending,captureRow,capturePending,onWorkPending]);
+ useEffect(()=>{onWorkPending?.(busy||!!review||!!pending||!!captureRow||!!capturePending||groupPending);},[busy,review,pending,captureRow,capturePending,groupPending,onWorkPending]);
  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  useEffect(()=>()=>active.current?.abort(),[]);
  async function request(signal:AbortSignal,path:string,body?:object,method='PATCH'){
@@ -63,20 +65,21 @@ export function ConstructionMyCorrectionWork({tenantId,canWrite,openJob,focus,on
  const visible=(rows??[]).filter(r=>filter==='all'||r.status===filter);
  return <section aria-label="My assigned inspection corrections" style={{...cardStyle,...stack,padding:space.md}}>
   <h3>My assigned inspection corrections</h3><p>Your actual assigned failed-inspection repairs across jobs. Submit a dated reference you recorded after the failure and any return or reassignment. Record a fresh actual reference here or choose existing evidence; private file selection remains in the native job; reference-only submission is not an official result.</p>
-  <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||!!captureRow} onClick={refresh}>{focus?'Load exact assigned correction':'Refresh my assigned corrections'}</button>
-  {!focus&&<label>Correction work stage<select value={filter} disabled={!!pending||!!captureRow} onChange={e=>{setFilter(e.target.value);setReview(undefined);setConfirmed(false);}} style={{width:'100%',minHeight:44}}><option value="assigned">Awaiting my repair proof</option><option value="submitted">Submitted for review</option><option value="verified">Verified</option><option value="all">All my assignments</option></select></label>}
+  {!focus&&canWrite&&rows&&!pending&&!review&&!captureRow&&<ConstructionCorrectionCaptureGroup key={tenantId} tenantId={tenantId} rows={rows} onPending={setGroupPending} onSaved={()=>{void run(async signal=>{await load(signal);});}}/>}
+  <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||!!captureRow||groupPending} onClick={refresh}>{focus?'Load exact assigned correction':'Refresh my assigned corrections'}</button>
+  {!focus&&<label>Correction work stage<select value={filter} disabled={!!pending||!!captureRow||groupPending} onChange={e=>{setFilter(e.target.value);setReview(undefined);setConfirmed(false);}} style={{width:'100%',minHeight:44}}><option value="assigned">Awaiting my repair proof</option><option value="submitted">Submitted for review</option><option value="verified">Verified</option><option value="all">All my assignments</option></select></label>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{truncated&&<p>First 100 current assignments shown.</p>}{unverified>0&&<p>{unverified} assignments withheld because the original failure could not be verified.</p>}
   {pending&&<div style={stack}><strong>Unconfirmed original repair reference {pending.proof.reference}</strong><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void run(signal=>verify(signal,pending))}>Recheck original repair submission</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>openJob(pending.row.projectId,pending.row.id)}>Inspect original correction without repeating this submission</button></div>}
   {rows&&visible.length===0&&<p>No assigned corrections match this stage.</p>}
   {visible.map(r=><article key={r.id+':'+r.version} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
     <strong>{r.projectTitle} / {r.findings}</strong><p>Due {r.due}; {r.status}. Assignment: {r.instructions}</p>
-    <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||!!captureRow||!!focus} onClick={()=>openJob(r.projectId,r.id)}>Open native correction and evidence</button>
+    <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||!!captureRow||!!focus||groupPending} onClick={()=>openJob(r.projectId,r.id)}>Open native correction and evidence</button>
     {r.status==='assigned'&&canWrite&&!pending&&<>{r.proofTruncated&&<p>First 50 recorded evidence candidates checked.</p>}
       {r.proof.length===0?<p>No eligible current proof reference. Record actual fresh evidence here or open the native correction for private files.</p>:<>
-       <label>My dated repair reference for {r.projectTitle}<select style={{width:'100%',minHeight:44}} value={selection[r.id]??''} disabled={busy||!!review||!!captureRow} onChange={e=>setSelection(old=>({...old,[r.id]:e.target.value}))}><option value="">Select exact recorded reference</option>{r.proof.map(p=><option key={p.id} value={p.id}>{p.reference} / {p.observed} / {p.category}</option>)}</select></label>
-       <button type="button" style={buttonStyles.primary} disabled={busy||!!review||!!captureRow||!selection[r.id]} onClick={()=>{const p=r.proof.find(p=>p.id===selection[r.id]);if(p){setReview({row:r,proof:p});setConfirmed(false);}}}>Review this repair submission</button>
+       <label>My dated repair reference for {r.projectTitle}<select style={{width:'100%',minHeight:44}} value={selection[r.id]??''} disabled={busy||!!review||!!captureRow||groupPending} onChange={e=>setSelection(old=>({...old,[r.id]:e.target.value}))}><option value="">Select exact recorded reference</option>{r.proof.map(p=><option key={p.id} value={p.id}>{p.reference} / {p.observed} / {p.category}</option>)}</select></label>
+       <button type="button" style={buttonStyles.primary} disabled={busy||!!review||!!captureRow||groupPending||!selection[r.id]} onClick={()=>{const p=r.proof.find(p=>p.id===selection[r.id]);if(p){setReview({row:r,proof:p});setConfirmed(false);}}}>Review this repair submission</button>
       </>}
-      <button type="button" style={buttonStyles.secondary} disabled={busy||!!review||!!captureRow} onClick={()=>startCapture(r)}>Record new actual repair reference: {r.projectTitle}</button>
+      <button type="button" style={buttonStyles.secondary} disabled={busy||!!review||!!captureRow||groupPending} onClick={()=>startCapture(r)}>Record new actual repair reference: {r.projectTitle}</button>
     </>}
   </article>)}
   {captureRow&&<section aria-label="Record new actual correction reference" style={{...cardStyle,...stack,padding:space.sm}}><strong>{captureRow.projectTitle} / {captureRow.findings}</strong><p>Record only your own observed repair reference for this failed inspection. This records and submits an opaque reference, not private file bytes or authority acceptance.</p>

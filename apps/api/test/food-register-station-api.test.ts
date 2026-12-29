@@ -2742,6 +2742,29 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',delayReviewPath,manager,{...delayReview,commandId:randomUUID()}),409);
     check(await call('PUT',delayPath,cashier,{...delay,commandId:randomUUID()}),409);
     assert.equal(check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId).delay.action,'clear');
+    // Two actual paid delayed lane tickets: manager coordination is atomic,
+    // exact-replay only, and cannot advance either prep revision or cash.
+    const delayAt=(id:string)=>expeditePath(id).replace('/expedite','/delay');
+    const ordinaryDelay={...delay,reason:'equipment_wait',commandId:randomUUID()};
+    const secondDelay={...delay,reason:'prep_capacity',expectedDelayId:clearDelay.commandId,commandId:randomUUID()};
+    check(await call('PUT',delayAt(ordinaryId),cashier,ordinaryDelay),201);
+    check(await call('PUT',delayAt(expeditedId),cashier,secondDelay),201);
+    const coordination=expHot+'/delay-review-batch';
+    assert.deepEqual(check(await call('GET',coordination,manager),200),{actorId:manager.id,stationId:expediteStation,lane:'hot'});
+    const batch={batchId:randomUUID(),expectedActorId:manager.id,entries:[
+      {drawerId:expediteDrawer,orderId:ordinaryId,input:{commandId:randomUUID(),ticketRevision:0,delayId:ordinaryDelay.commandId,nextAction:'manager_check_equipment'}},
+      {drawerId:expediteDrawer,orderId:expeditedId,input:{commandId:randomUUID(),ticketRevision:0,delayId:secondDelay.commandId,nextAction:'coordinate_prep_capacity'}}]};
+    check(await call('PUT',coordination,cashier,{...batch,expectedActorId:cashier.id}),403);
+    check(await call('PUT',coordination,manager,{...batch,expectedActorId:cashier.id}),404);
+    check(await call('PUT',coordination,manager,{...batch,entries:[batch.entries[0],{...batch.entries[1],input:{...batch.entries[1].input,ticketRevision:1}}]}),409);
+    assert.equal(check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===ordinaryId).delay.review,undefined);
+    const coordinated=check(await call('PUT',coordination,manager,batch),201);
+    assert.equal(coordinated.receipts.length,2);assert.deepEqual(check(await call('PUT',coordination,manager,batch),200),coordinated);
+    check(await call('PUT',coordination,manager,{...batch,batchId:randomUUID()}),409);
+    const afterCoordination=check(await call('GET',expHot,cashier),200).tickets;
+    for(const entry of batch.entries){const row=afterCoordination.find((r:any)=>r.orderId===entry.orderId);assert.equal(row.delay.review.nextAction,entry.input.nextAction);assert.equal(row.revision,0);assert.equal(row.readyAt,null);}
+    check(await call('PUT',delayAt(ordinaryId),cashier,{...clearDelay,expectedDelayId:ordinaryDelay.commandId,commandId:randomUUID()}),201);
+    check(await call('PUT',delayAt(expeditedId),cashier,{...clearDelay,expectedDelayId:secondDelay.commandId,commandId:randomUUID()}),201);
     check(await call('GET',expeditePath(expeditedId),cashier),403);
     check(await call('PUT',expeditePath(expeditedId),cashier,askPriority),403);
     check(await call('PUT',expeditePath(expeditedId),outsider,askPriority,outsider.currentTenantId),404);

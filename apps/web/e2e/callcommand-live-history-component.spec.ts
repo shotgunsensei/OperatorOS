@@ -139,9 +139,11 @@ test('390px exact business line acceptance review separates saved destination, h
  await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
   expect(req.method()).toBe('GET');expect(req.headers()['x-tenant-id']).toBe(tenant);expect(url.pathname).toBe(path);reads++;
   const latest={callId,createdAt:'2026-12-28T13:00:00Z',status:'failed',realtimeStatus:'failed',realtimeConnectedAt:null,realtimeErrorCode:'CALLCOMMAND_SIP_FAILED',terminalReconciledAt:'2026-12-28T13:00:02Z',providerOutcome:'completed',profileMatch:'matches-id',workflowTrace:'different-revision'};
+  const blocked={...latest,status:'blocked',realtimeStatus:'pending',realtimeErrorCode:null,admissionBlock:'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED'};
+  const waitingCapacity={checkedAt:'2026-12-28T14:00:00Z',admittedLanes:1,occupiedLanes:1,unresolvedExpired:1,locallyExpirable:0,availableWithoutExpiry:0,availableAfterLocalExpiry:0,overflowPolicy:'refuse'};
   const prior={callId:'55555555-5555-5555-5555-555555555555',createdAt:'2026-12-28T12:00:00Z',status:'completed',realtimeStatus:'completed',realtimeConnectedAt:'2026-12-28T12:00:02Z',providerOutcome:'transferred',profileMatch:'matches-id',workflowTrace:'matches-revision'};
   return route.fulfill({headers:{'Cache-Control':'private, no-store'},json:{lineId,lineVersion:1,profileId,profileReady:true,profileVersion:2,flowId,flowVersion:3,flowReady:true,ticketDestination:'techdeck',ticketRouteRevision:1,ticketDestinationState:'review-required',checkedAt:'2026-12-28T14:00:00Z',
-   lastInbound:reads===1?null:latest,recentInbound:reads===1?[]:[latest,prior]}});
+   lastInbound:reads===1?null:reads===3?blocked:latest,recentInbound:reads===1?[]:reads===3?[blocked,prior]:[latest,prior],...(reads===3?{capacity:waitingCapacity}:{})}});
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});expect(reads).toBe(0);
  await page.getByText("Verify this number's route and last inbound call",{exact:true}).click();
@@ -154,8 +156,14 @@ test('390px exact business line acceptance review separates saved destination, h
  await desk.getByText('Compare 1 preceding actual inbound call on this number',{exact:true}).click();
  await expect(desk.getByRole('link',{name:'Open preceding call 1'})).toHaveAttribute('href','/calls/55555555-5555-5555-5555-555555555555');
  await expect(desk.getByText(/Current published workflow trace/)).toBeVisible();
+ await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
+ const capacity=desk.getByRole('region',{name:'Current local call admission evidence'});
+ await expect(capacity).toContainText('An expired call still required terminal reconciliation.');
+ await expect(capacity).toContainText('No lease was released by this check.');
+ await expect(desk.getByRole('link',{name:'Review current call capacity'})).toHaveAttribute('href','/usage');
 
- expect(reads).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+ expect(reads).toBe(3);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 

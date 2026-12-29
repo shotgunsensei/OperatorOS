@@ -124,9 +124,15 @@ const confirmationStates:Record<string,string>={'not-configured':'Not configured
  'enabled-no-active-codes':'Enabled for the current revision, but no active caller codes exist. Guests can continue. Add codes or explicitly review the policy.',
  'workflow-changed':'Caller reception is blocked: an enabled identity policy refers to a different workflow revision. Review the current policy before calling.',ambiguous:'Multiple saved identity policies; current readiness is not verified.'};
 type InboundEvidence=Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string};
+type LocalAdmissionCapacity={checkedAt:string;admittedLanes:number;occupiedLanes:number;unresolvedExpired:number;locallyExpirable:number;availableWithoutExpiry:number;availableAfterLocalExpiry:number;overflowPolicy:string};
+const admissionReasons:Record<string,string>={CAPACITY_NO_ACTIVE_CAPACITY:'No active admitted call capacity was available.',CAPACITY_CAPACITY_EXHAUSTED:'All admitted call lanes were occupied.',CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED:'An expired call still required terminal reconciliation.',CAPACITY_CALL_ALREADY_RELEASED:'The original call was already released.',CAPACITY_REFUSED:'Admission was refused.'};
+const localCapacityValid=(c:LocalAdmissionCapacity)=>!!c&&Number.isFinite(Date.parse(c.checkedAt))&&
+ [c.admittedLanes,c.occupiedLanes,c.unresolvedExpired,c.locallyExpirable,c.availableWithoutExpiry,c.availableAfterLocalExpiry].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=200)&&
+ c.occupiedLanes<=c.admittedLanes&&c.unresolvedExpired+c.locallyExpirable<=c.occupiedLanes&&c.availableWithoutExpiry===c.admittedLanes-c.occupiedLanes&&
+ c.availableAfterLocalExpiry===c.availableWithoutExpiry+c.locallyExpirable&&['refuse','voicemail','forward','queue'].includes(c.overflowPolicy);
 type Evidence={callerConfirmationState?:string;lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
  ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
- lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[]};
+ lastInbound:InboundEvidence|null;recentInbound?:InboundEvidence[];capacity?:LocalAdmissionCapacity|null};
 const inboundEvidenceValid=(c:InboundEvidence)=>!!c&&/^[a-f0-9-]{36}$/.test(c.callId)&&['matches-id','different-id','unconfirmed'].includes(c.profileMatch)&&['matches-revision','different-revision','unconfirmed'].includes(c.workflowTrace);
 export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity,onReviewAssignment,onReviewDestination,onReviewAnswering}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void;onReviewAssignment?:()=>void;onReviewDestination?:()=>void;onReviewAnswering?:()=>void}){
  const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -145,7 +151,7 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
      data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
      data.callerConfirmationState!==undefined&&!Object.hasOwn(confirmationStates,data.callerConfirmationState)||!Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
-     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&!inboundEvidenceValid(data.lastInbound)||
+     !Number.isFinite(Date.parse(data.checkedAt))||data.capacity!==undefined&&data.capacity!==null&&!localCapacityValid(data.capacity)||data.lastInbound&&!inboundEvidenceValid(data.lastInbound)||
      data.recentInbound!==undefined&&(!Array.isArray(data.recentInbound)||data.recentInbound.length>5||!data.recentInbound.every(inboundEvidenceValid)||
       new Set(data.recentInbound.map(c=>c.callId)).size!==data.recentInbound.length||data.recentInbound[0]?.callId!==(data.lastInbound?.callId??undefined)))
     throw Error('The phone line assignment changed or the response could not be verified. Refresh phone numbers before relying on this review.');
@@ -156,8 +162,12 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
  if(!canAdmin)return null;
  const call=value?.lastInbound,reference=safeRealtimeFailureReference(call?.realtimeErrorCode);
  const earlier=(value?.recentInbound??[]).slice(1);
+ const capacity=value?.capacity;
+ const admissionBlock=typeof call?.admissionBlock==='string'&&Object.hasOwn(admissionReasons,call.admissionBlock)?call.admissionBlock:null;
+
  const next=value?(!value.profileReady||!value.flowReady?'assignment':
    ['workflow-changed','ambiguous','enabled-no-active-codes'].includes(value.callerConfirmationState??'')?'security':
+   admissionBlock||capacity&&capacity.availableAfterLocalExpiry===0?'capacity':
    ['configuration-incomplete','native-write-access-unavailable'].includes(value.ticketDestinationState)?'destination':
    call?.realtimeStatus==='failed'||call?.status==='blocked'?'health':
    call?.providerOutcome==='failed'||call?.providerOutcome==='busy'||call?.providerOutcome==='no_answer'?'answering':
@@ -172,6 +182,8 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
     {next==='assignment'?<><span>One answering default is missing or no longer available.</span>{onReviewAssignment?<button type="button" style={button} onClick={onReviewAssignment}>Open this number's answering defaults</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=assignment')}>Open this number's answering defaults</a>}</>:
       next==='security'?<><span>Review the saved caller matching policy before another acceptance call.</span>{onReviewSecurity?<button type="button" style={button} onClick={onReviewSecurity}>Open this number's caller confirmation</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=security')}>Open this number's caller confirmation</a>}</>:
       next==='destination'?<><span>The ticket destination cannot currently be used as saved.</span>{onReviewDestination?<button type="button" style={button} onClick={onReviewDestination}>Open this number's ticket destination</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=destination')}>Open this number's ticket destination</a>}</>:
+      next==='capacity'?<><span>{capacity&&capacity.unresolvedExpired>0&&capacity.availableAfterLocalExpiry===0?'A saved expired lane still awaits carrier outcome reconciliation. Do not release it merely because the timer elapsed.':capacity&&capacity.availableWithoutExpiry>0?'Current local evidence shows a free admitted lane; the earlier refusal is historical. It is not proof the next call will connect.':capacity&&capacity.admittedLanes===0?'No active admitted capacity in the saved entitlement. Review the existing organization configuration.':'Review the recorded occupancy and original admission failure before another call.'}</span>
+      <a href={hrefFor('/usage')}>Review current call capacity</a>{call&&<a href={hrefFor('/calls/'+encodeURIComponent(call.callId))}>Review original admission record</a>}</>:
       next==='health'?<><span>The last actual call recorded an AI or admission problem. Review diagnostic evidence before retrying yourself.</span><a href={hrefFor('/health')}>Open Realtime and call connection health</a></>:
       next==='answering'?<><span>The last carrier outcome was not a completed call. Review how this number handles unanswered calls or transfers.</span>{onReviewAnswering?<button type="button" style={button} onClick={onReviewAnswering}>Review this number's answering and fallback policy</button>:<a href={hrefFor('/setup?line='+lineId+'&stage=answering')}>Review this number's answering and fallback policy</a>}</>:
       next==='handset'?<span>No recorded inbound call. After you verify live activation, place your own short acceptance call and refresh this evidence.</span>:
@@ -182,6 +194,17 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    <a href={hrefFor('/workflows')}>Review assigned workflow and preferred ticket destination</a>
    <div><strong>Current caller confirmation:</strong> {value.callerConfirmationState?confirmationStates[value.callerConfirmationState]:'Not verified by this server response.'}
      {onReviewSecurity&&value.flowReady&&<button type="button" style={button} onClick={onReviewSecurity}>Review this number's current caller confirmation</button>}</div>
+   {(capacity!==undefined||admissionBlock)&&<section aria-label="Current local call admission evidence" style={{...cardStyle,padding:10,display:'grid',gap:5}}>
+    <strong>When callers hear “all assistants are busy”</strong>
+    {admissionBlock&&<p style={{margin:0}}>Last recorded admission refusal: {admissionReasons[admissionBlock]}</p>}
+    {capacity?<><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,120px),1fr))',gap:5}}>
+      <div><strong>{capacity.admittedLanes}</strong><br/><small>Admitted lanes</small></div><div><strong>{capacity.occupiedLanes}</strong><br/><small>Occupied in admission scope</small></div>
+      <div><strong>{capacity.availableWithoutExpiry}</strong><br/><small>Free without expiry processing</small></div></div>
+      {capacity.unresolvedExpired>0&&<p>{capacity.unresolvedExpired} expired {capacity.unresolvedExpired===1?'lane requires':'lanes require'} verified terminal reconciliation. No lease was released by this check.</p>}
+      {capacity.locallyExpirable>0&&<p>{capacity.locallyExpirable} expired {capacity.locallyExpirable===1?'lane is':'lanes are'} locally expirable during the next admission. No expiry was performed here.</p>}
+      <p style={{margin:0}}>Current organization busy policy: {capacity.overflowPolicy==='refuse'?'Ask caller to try later':capacity.overflowPolicy==='forward'?'Reviewed forward target':capacity.overflowPolicy==='queue'?'Overflow queue':'Voicemail'}.</p>
+      <small>Local snapshot {new Date(capacity.checkedAt).toLocaleString()}; no carrier probe, call, charge, or runtime change.</small></>:<p>Current local admission capacity could not be verified. Refresh saved evidence before deciding.</p>}
+   </section>}
    <strong>Last actual inbound call for this number</strong>
    {call?<><p style={{margin:0}}>{call.createdAt?new Date(call.createdAt).toLocaleString():'Call time unavailable'}<br/>{carrierHistoryOutcome(call)}<br/>{aiHistoryOutcome(call)}</p>
      {reference&&<div>Diagnostic reference: <code>{reference}</code></div>}
@@ -193,7 +216,7 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSec
    {earlier.length>0&&<details><summary>Compare {earlier.length} preceding actual inbound {earlier.length===1?'call':'calls'} on this number</summary><div style={{display:'grid',gap:8}}>
      {earlier.map((item,i)=><article key={item.callId} style={{...cardStyle,padding:8,display:'grid',gap:4}}>
       <strong>{item.createdAt?new Date(item.createdAt).toLocaleString():'Call time unavailable'}</strong>
-      <span>{carrierHistoryOutcome(item)}</span><span>{aiHistoryOutcome(item)}</span>
+      <span>{carrierHistoryOutcome(item)}</span><span>{aiHistoryOutcome(item)}</span>{typeof item.admissionBlock==='string'&&Object.hasOwn(admissionReasons,item.admissionBlock)&&<span>{admissionReasons[item.admissionBlock]}</span>}
       <small>{item.profileMatch==='matches-id'?'Current receptionist ID':item.profileMatch==='different-id'?'Different receptionist ID':'Receptionist not confirmed'}; {item.workflowTrace==='matches-revision'?'Current published workflow trace':item.workflowTrace==='different-revision'?'Different workflow revision':'Workflow not confirmed'}</small>
       <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Open preceding call {i+1}</a>
      </article>)}

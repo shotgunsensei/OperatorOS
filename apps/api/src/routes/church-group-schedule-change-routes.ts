@@ -192,23 +192,17 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
    });
   }catch(e){return fail(reply,e);}
  });
- for(const manager of [false,true]){
-  const path=base+(manager?'/manager/decision':'/leader/decision');
-  app.post(path,manager?managerOpts:opts,async(request,reply)=>{
-   try{
-    const actor=await auth(request,manager),input=decision.parse(request.body);
-    if(manager&&input.action==='withdraw'||!manager&&input.action!=='withdraw')throw missing();
-    return await db.transaction(async tx=>{
-     await lock(tx,actor.tenantId);const actorMembership=await membership(tx,actor);
-     const row=await find(tx,actor,kind,input.changeId);
+ async function saveDecision(tx:Tx,actor:Actor,actorMembership:string,input:z.infer<typeof decision>,manager:boolean,batch?:{id:string;digest:string}){
+  const row=await find(tx,actor,kind,input.changeId);
      if(!row)throw missing();
+     if(batch&&!cancellationReason.safeParse(row.data.cancelReason).success)throw stale();
      if(!manager){
       const {group}=await exact(tx,actor,String(row.data.groupId),String(row.data.meetingId));
       if(group.data.leaderUserId!==actor.userId||row.createdByUserId!==actor.userId||row.data.leaderMembershipId!==actorMembership)throw missing();
      }else if(row.createdByUserId===actor.userId)throw missing();
      const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,receiptKind),eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(2);
      if(known.length){
-      if(known.length!==1||Object.entries(input).some(([key,value])=>known[0].data[key]!==value)||known[0].data.actorMembershipId!==actorMembership)throw stale();
+      if(known.length!==1||Object.entries(input).some(([key,value])=>known[0].data[key]!==value)||known[0].data.actorMembershipId!==actorMembership||(batch&&(known[0].data.approvalBatchId!==batch.id||known[0].data.approvalBatchDigest!==batch.digest)))throw stale();
       return {receipt:receipt(known[0])};
      }
      if(row.status!=='pending'||row.version!==input.changeVersion)throw stale();
@@ -232,13 +226,41 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
        eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'pending'))).returning({version:items.version});
      if(!next)throw stale();
      const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,itemType:'industry_v1:'+receiptKind,
-       title:'Private group schedule decision',status:'recorded',data:{...input,actorMembershipId:actorMembership,resultVersion:next.version,meetingId:row.data.meetingId,
+       title:'Private group schedule decision',status:'recorded',data:{...input,actorMembershipId:actorMembership,...(batch?{approvalBatchId:batch.id,approvalBatchDigest:batch.digest}:{}),resultVersion:next.version,meetingId:row.data.meetingId,
        originalMeetingVersion:row.data.meetingVersion,resultMeetingVersion,oldDate:row.data.oldDate,oldTime:row.data.oldTime,date:row.data.date,time:row.data.time,...(row.data.cancelReason?{cancelReason:row.data.cancelReason,resultMeetingStatus}:{})}}).returning();
      return {receipt:receipt(saved)};
+ }
+ for(const manager of [false,true]){
+  const path=base+(manager?'/manager/decision':'/leader/decision');
+  app.post(path,manager?managerOpts:opts,async(request,reply)=>{
+   try{
+    const actor=await auth(request,manager),input=decision.parse(request.body);
+    if(manager&&input.action==='withdraw'||!manager&&input.action!=='withdraw')throw missing();
+    return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);const actorMembership=await membership(tx,actor);
+     return await saveDecision(tx,actor,actorMembership,input,manager);
     });
    }catch(e){return fail(reply,e);}
   });
  }
+ // The approving coordinator must independently review each exact cancellation.
+ // All native decisions occur under the existing group lock, or none do.
+ const approvalBatch=z.object({batchId:id,entries:z.array(decision.extend({action:z.literal('approve')})).min(2).max(12)}).strict()
+  .refine(v=>new Set(v.entries.map(x=>x.changeId)).size===v.entries.length&&new Set(v.entries.map(x=>x.requestId)).size===v.entries.length);
+ app.post(base+'/manager/approval-batch',{...managerOpts,bodyLimit:16384},async(request,reply)=>{
+  try{const actor=await auth(request,true),input=approvalBatch.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const actorMembership=await membership(tx,actor);
+    const entries=[...input.entries].sort((a,b)=>a.changeId.localeCompare(b.changeId));
+    const digest=createHash('sha256').update(JSON.stringify(entries)).digest('hex'),batch={id:input.batchId,digest};
+    const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,receiptKind),eq(items.createdByUserId,actor.userId),eq(field('approvalBatchId'),input.batchId))).limit(13);
+    if(known.length&&(known.length!==entries.length||known.some(r=>r.data.approvalBatchDigest!==digest||r.data.actorMembershipId!==actorMembership)))throw stale();
+    const receipts:ReturnType<typeof receipt>[]=[];
+    for(const entry of entries)receipts.push((await saveDecision(tx,actor,actorMembership,entry,true,batch)).receipt);
+    return {batchId:input.batchId,receipts};
+   });
+  }catch(e){return fail(reply,e);}
+ });
  app.get(base+'/manager/receipt/:requestId',managerOpts,async(request,reply)=>{
   try{
    const actor=await auth(request,true),{requestId}=z.object({requestId:id}).strict().parse(request.params);

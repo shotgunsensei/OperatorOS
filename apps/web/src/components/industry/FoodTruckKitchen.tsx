@@ -6,6 +6,7 @@ import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenAct
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import FoodTruckKitchenDelay from './FoodTruckKitchenDelay';
+import FoodTruckKitchenDelayBatch from './FoodTruckKitchenDelayBatch';
 import FoodTruckKitchenReadyBatch from './FoodTruckKitchenReadyBatch';
 import {readReadyBatch,type KitchenReadyBatchMarker} from './food-kitchen-ready-batch';
 import FoodTruckExpo from './FoodTruckExpo';
@@ -382,6 +383,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {!search&&!itemSearch&&!waitBand&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
+    {canManage&&<FoodTruckKitchenDelayBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} disabled={!!pending||busy||storageBlocked||readyBatchBlocked||offline||!currentView||state!=='active'} isCurrent={isCurrent} onRecorded={()=>go(null,false,true)}/>}
     <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} canStart={state==='active'&&currentView&&!pending&&!busy&&!storageBlocked}
       canRetry={!pending&&!busy&&!storageBlocked&&!offline} isCurrent={isCurrent} onBlocked={setReadyBatchBlocked} onMarker={onBatchMarker} onRecorded={()=>go(null)}/>
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
