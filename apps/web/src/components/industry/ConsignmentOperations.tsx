@@ -32,6 +32,7 @@ import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRec
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentReturnCounter from './ConsignmentReturnCounter';
 import ConsignmentReceiptCopy from './ConsignmentReceiptCopy';
+import ConsignmentConsignorCounter from './ConsignmentConsignorCounter';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
@@ -173,6 +174,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
+  const [batchConsignor,setBatchConsignor]=useState<{tenantId:string;id:string}|null>(null);
+  const [repeatIntake,setRepeatIntake]=useState(false);
+  useEffect(()=>{setBatchConsignor(null);setRepeatIntake(false);setIntakeConsignor('');},[tenantId]);
+  useEffect(()=>{if(tab!=='Batch intake')setBatchConsignor(null);},[tab]);
   const [intakeSku,setIntakeSku]=useState(''),[intakePrice,setIntakePrice]=useState(''),[intakeManualSplit,setIntakeManualSplit]=useState('');
   const intakePriceRef=useRef<HTMLInputElement>(null);
   const [basketIds,setBasketIds]=useState<string[]>([]);
@@ -233,7 +238,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const intakeAgreement=agreements.filter(record=>record.data.consignorId===intakeConsignor&&String(record.data.effectiveOn)<=shopDate)
     .sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)))[0];
   const stock=ops.records.filter(r=>r.kind==='stock_item');
-  const duplicateIntakeTag=matchConsignmentTag(stock,intakeSku).length>0;
+  const duplicateIntakeTag=matchConsignmentTag(ops.records.filter(r=>r.kind==='stock_item'||r.kind==='owned_stock_item'),intakeSku).length>0;
   let intakeShare:unknown=intakeAgreement?.data.consignorShareBps;
   if(!intakeAgreement){try{intakeShare=amount(intakeManualSplit.trim(),10_000,0);}catch{intakeShare=null;}}
   const intakeEstimate=intakeConsignor?intakePricePreview(intakePrice,intakeShare):null;
@@ -544,7 +549,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Period journal'&&<ConsignmentPeriodJournal key={tenantId} tenantId={tenantId}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentOwnedIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} initialConsignorId={batchConsignor?.tenantId===tenantId?batchConsignor.id:undefined}
       notice={batchNotice} onNotice={setBatchNotice} onOpenMatched={(batch,review,expected)=>{
         if(!ops.canManage||!canEdit||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
         const exact=nextMatchedIntakeStock(tenantId,batch.id,batch.version,review.id,review.version,ops.records);
@@ -704,19 +709,20 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         </section>}
         {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>{
           const sku=text(form,'sku'),consignorId=text(form,'consignor'),title=text(form,'name');
-          if(matchConsignmentTag(stock,sku).length)throw new Error('This exact tag is already recorded. Use a different tag.');
-          if(!consignors.some(c=>c.id===consignorId&&c.tenantId===tenantId)||getActiveTenantId()!==tenantId)throw new Error('Select a current consignor.');
+          if(matchConsignmentTag(ops.records.filter(r=>r.kind==='stock_item'||r.kind==='owned_stock_item'),sku).length)throw new Error('This exact tag is already recorded. Use a different tag.');
+          if(!consignors.some(c=>c.id===consignorId&&c.tenantId===tenantId&&c.status==='active')||getActiveTenantId()!==tenantId)throw new Error('Select a current consignor.');
           const askingPriceCents=amount(text(form,'price'),99_999_999,1);
           const consignorShareBps=amount(text(form,'split'),10_000,0);
           await ops.create({kind:'stock_item',title,status:'received',data:{consignorId,sku,askingPriceCents,consignorShareBps,
             saleCents:null,saleDate:null,settledDate:null,settlementReference:null}},saved=>
             saved.kind==='stock_item'&&saved.status==='received'&&saved.title===title&&saved.data.consignorId===consignorId&&
             matchConsignmentTag([saved],sku).length===1&&saved.data.askingPriceCents===askingPriceCents&&saved.data.consignorShareBps===consignorShareBps);
-          setIntakeConsignor('');setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');
+          if(!repeatIntake)setIntakeConsignor('');setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');
+          if(repeatIntake){receiveInput.current?.focus();}
         })}>
           <h2 style={{margin:0}}>Receive an item</h2>
           <label style={field}>Consignor<select name="consignor" aria-label="Consignor" required value={intakeConsignor} disabled={!canEdit}
-            onChange={event=>{setIntakeConsignor(event.target.value);setIntakeManualSplit('');}}><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
+            onChange={event=>{setIntakeConsignor(event.target.value);setIntakeManualSplit('');setRepeatIntake(false);}}><option value="">Select consignor</option>{consignors.filter(c=>c.status==='active').map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
           {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>{setFormError('');setTab('Consignors');setCounterFocus('consignor');}}>Add your first consignor</button>}
           <label style={field}>Item name<input ref={receiveInput} name="name" required minLength={2} maxLength={160} disabled={!canEdit}/></label>
           <label style={field}>SKU or tag number<input name="sku" required maxLength={48} value={intakeSku} disabled={!canEdit}
@@ -745,7 +751,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <span>Consignor {money(intakeEstimate.sellerCents)} · Shop {money(intakeEstimate.storeCents)}</span>
             <small>Estimate only if sold at asking price. No sale or payable is recorded.</small>
           </section>}
-          <button disabled={!canEdit||!consignors.length||duplicateIntakeTag} style={buttonStyles.primary}>Receive stock</button>
+          <label><input type="checkbox" checked={repeatIntake} disabled={!canEdit||!intakeConsignor} onChange={e=>setRepeatIntake(e.target.checked)}/> Keep only this consignor selected for the next physical item; review each new tag, price and terms separately.</label>
+          <button disabled={!canEdit||!consignors.some(c=>c.id===intakeConsignor&&c.status==='active')||duplicateIntakeTag} style={buttonStyles.primary}>Receive stock</button>
         </form>}
         {ops.canManage&&<ConsignmentSplitException key={tenantId} ops={ops} canEdit={canEdit}/>}
       </div>
@@ -888,6 +895,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Consignors' && <div style={grid}>
       <section style={panel} aria-label="Consignor directory">
         <h2 style={{margin:0}}>Consignor directory</h2>
+        <ConsignmentConsignorCounter key={tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} canEdit={canEdit} manager={ops.canManage} onOpen={(party,action)=>{if(getActiveTenantId()!==tenantId||!consignors.some(c=>c.id===party.id&&c.version===party.version&&c.tenantId===tenantId))return;setFormError('');if(action==='settlements'){setSettlementConsignor(party.id);setCorrectionStatement('');setTab('Settlements');return;}if(!canEdit||party.status!=='active')return;if(action==='batch'&&ops.canManage){setBatchConsignor({tenantId,id:party.id});setTab('Batch intake');return;}if(action==='receive'){setIntakeConsignor(party.id);setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');setRepeatIntake(false);setTab('Inventory');setCounterFocus('receive');}}}/>
         {!consignors.length && <p>{canWrite?(ops.canManage?'Add a consignor first. Their split agreement and custody terms become available after saving.':'Add a consignor first to begin recording stock.'):'No consignors are recorded.'}</p>}
         {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>

@@ -38,11 +38,11 @@ function decimal(raw:string,maximum:number,min:number){
   if(n<min||n>maximum)throw new Error('A price or split is outside the supported range.');
   return n;
 }
-export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNotice,onOpenMatched}:{
-  tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;
+export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNotice,onOpenMatched,initialConsignorId}:{
+  tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;initialConsignorId?:string;
   onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
-  const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
+  const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(initialConsignorId??''),[error,setError]=useState('');
   const [reference,setReference]=useState(''),[manualShare,setManualShare]=useState(''),[reviewedBasis,setReviewedBasis]=useState('');
   const [uncertain,setUncertain]=useState<Intent|null>(null),[checking,setChecking]=useState(false);
   const skuInputs=useRef<Record<number,HTMLInputElement|null>>({}),titleInputs=useRef<Record<number,HTMLInputElement|null>>({});
