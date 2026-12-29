@@ -107,6 +107,7 @@ test('private repair proof requires explicit upload and confirms the same file a
 });
 
 test('manager marks verified private image locally and rechecks exact authorization before derivative export',async({page})=>{
+ const pageErrors:string[]=[];page.on('pageerror',e=>pageErrors.push(e.message));
  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42095',tenant='permit-private-markup-fixture',correction='10000000-0000-4000-8000-000000000001',id='20000000-0000-4000-8000-000000000002';
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==','base64'),sha256=createHash('sha256').update(png).digest('hex');
  const base='/api/modules/permit-warranty/projects/site-a/inspection-corrections/'+correction+'/private-files/'+id;
@@ -114,7 +115,7 @@ test('manager marks verified private image locally and rechecks exact authorizat
   import {createRoot} from 'react-dom/client';import {ConstructionPrivateCorrectionDownload} from './src/components/industry/ConstructionPrivateCorrectionProof';
   localStorage.setItem('activeTenantId','${tenant}');
   createRoot(document.getElementById('root')!).render(<ConstructionPrivateCorrectionDownload tenantId="${tenant}" projectId="site-a" correctionId="${correction}" version={2} file={{id:'${id}',sha256:'${sha256}',attachmentVersion:2}} disabled={false}/>);
- `},bundle:true,write:false,outfile:'permit-private-markup.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+ `},bundle:true,write:false,outfile:'permit-private-markup.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
  let statusReads=0,byteReads=0,denied=false;
  await page.route('**/*',async route=>{
   const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();
@@ -126,6 +127,7 @@ test('manager marks verified private image locally and rechecks exact authorizat
   return route.abort();
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:fixture.outputFiles[0].text});
+ expect(pageErrors).toEqual([]);
  await page.getByRole('button',{name:'Review submitted private proof'}).click();
  await page.getByRole('button',{name:'Mark up this reviewed image'}).click();
  const markup=page.getByRole('region',{name:'Private local image annotation'});
@@ -142,11 +144,12 @@ test('manager marks verified private image locally and rechecks exact authorizat
  denied=true;
  await markup.getByRole('button',{name:'Download local annotated copy'}).click();
  await expect(page.getByRole('status')).toContainText('Current access could not be verified. Annotated copy was not saved.');
- await expect(markup).toHaveCount(0);expect(statusReads).toBe(4);expect(byteReads).toBe(1);
+ await expect(markup).toHaveCount(0);expect(statusReads).toBe(4);expect(byteReads).toBe(1);expect(pageErrors).toEqual([]);
 });
 
 test('same signed worker restores exact encrypted offline draft and deliberately uploads original request once',async({page})=>{
  test.setTimeout(60_000);
+ const pageErrors:string[]=[];page.on('pageerror',e=>pageErrors.push(e.message));
  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42096',tenant='private-vault-tenant',actor='worker-a',correction='10000000-0000-4000-8000-000000000001',id='20000000-0000-4000-8000-000000000002',passphrase='Synthetic-only-Passphrase-2027';
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==','base64'),sha256=createHash('sha256').update(png).digest('hex');
  const base='/api/modules/permit-warranty/projects/site-a/inspection-corrections/',url=base+correction+'/private-files';
@@ -156,7 +159,7 @@ test('same signed worker restores exact encrypted offline draft and deliberately
   window.unlock=(data,who,revision)=>decryptPrivateCorrectionDraft(new Blob([Uint8Array.from(data)]),{tenantId:'${tenant}',actorId:who,correctionId:'${correction}',version:revision},'${passphrase}');
   const api=async(path,init)=>{const response=await fetch('${base.slice(0,-1)}'+path,{...init,headers:{'X-Tenant-Id':'${tenant}','Content-Type':'application/json'},cache:'no-store'});if(!response.ok)throw Error('Fixture failure');return response.json()};
   createRoot(document.getElementById('root')!).render(<ConstructionPrivateCorrectionUpload tenantId="${tenant}" correctionId="${correction}" version={1} disabled={false} api={api} onChoice={()=>{}}/>);
- `},bundle:true,write:false,outfile:'permit-private-vault.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')},plugins:[{name:'vault-fixture-actor',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:'const auth={user:{id:"worker-a"},captureIdentity:()=>()=>true};export function useAuth(){return auth;}' }));}}]});
+ `},bundle:true,write:false,outfile:'permit-private-vault.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')},plugins:[{name:'vault-fixture-actor',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:'const auth={user:{id:"worker-a"},captureIdentity:()=>()=>true};export function useAuth(){return auth;}' }));}}]});
  let original:Record<string,unknown>|undefined,writes=0,reads=0;
  await page.route('**/*',async route=>{
   const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();
@@ -167,6 +170,7 @@ test('same signed worker restores exact encrypted offline draft and deliberately
   return route.fulfill({json:{file:{id,sha256,correctionVersion:1,attachmentVersion:2,mimeType:'image/png',sizeBytes:png.length,scanStatus:'clean'}}});
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:fixture.outputFiles[0].text});
+ expect(pageErrors).toEqual([]);
  await page.getByLabel('Choose a private repair file').setInputFiles({name:'local-fixture.png',mimeType:'image/png',buffer:png});
  await expect(page.getByText('Checked on this device. Nothing has been uploaded.')).toBeVisible();
  let vault=page.getByRole('region',{name:'Encrypted offline repair draft'});
@@ -184,5 +188,5 @@ test('same signed worker restores exact encrypted offline draft and deliberately
  await vault.getByLabel('Choose encrypted private draft').setInputFiles({name:'recovery.json',mimeType:'application/json',buffer:encrypted});await vault.getByLabel('Separate draft passphrase').fill(passphrase);await vault.getByRole('button',{name:'Restore exact encrypted draft'}).click();
  await expect(vault.getByRole('status')).toContainText('Exact original draft restored locally');expect(writes).toBe(0);expect(reads).toBe(0);
  await page.getByRole('button',{name:'Upload selected file privately'}).click();await expect(page.getByText('File scan passed. The file will be attached when you submit the repair proof.')).toBeVisible();
- expect(writes).toBe(1);expect(reads).toBe(1);
+ expect(writes).toBe(1);expect(reads).toBe(1);expect(pageErrors).toEqual([]);
 });
