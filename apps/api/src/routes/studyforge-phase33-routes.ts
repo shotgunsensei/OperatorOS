@@ -546,13 +546,33 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
-  app.patch(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
+  app.get(`${base}/folders/:id`, { preHandler: readGuards }, async (request,reply) => {
+    reply.header('Cache-Control','no-store');
     try {
-      const input = body(request);
-      const result = await db.execute(sql`UPDATE studyforge_folders SET name=COALESCE(${text(input.name, 'name', 1, 160, true)},name),color=COALESCE(${text(input.color, 'color', 7, 7, true)},color),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL AND version=${integer(input.expectedVersion, 'expectedVersion', 1, 2_147_483_647)} RETURNING *`);
-      if (!result.rows[0]) throw new InputError('Folder changed or was not found', 'STUDYFORGE_FOLDER_CONFLICT', 409);
+      const result=await db.execute(sql`SELECT * FROM studyforge_folders WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL`);
+      if(!result.rows[0])throw new InputError('Folder not found','STUDYFORGE_FOLDER_NOT_FOUND',404);
       return camel(result.rows[0]);
-    } catch (error) { return failure(reply, error); }
+    }catch(error){return failure(reply,error);}
+  });
+
+  app.patch(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control','no-store');
+    try {
+      const input=body(request),tenantId=tenant(request),userId=actor(request),id=identifier(request);
+      if(Object.keys(input).some(key=>!['name','color','expectedVersion'].includes(key)))throw new InputError('Only folder name and color may be revised');
+      const name=text(input.name,'name',1,160,true),color=text(input.color,'color',7,7,true);
+      if(color!==null&&!/^#[0-9a-f]{6}$/i.test(color))throw new InputError('Folder color must be six-digit hexadecimal');
+      if(name===null&&color===null)throw new InputError('A folder revision is required');
+      const expectedVersion=integer(input.expectedVersion,'expectedVersion',1,2_147_483_646);
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${userId}:active-sets`},0))`);
+        return tx.execute(sql`UPDATE studyforge_folders SET name=COALESCE(${name},name),color=COALESCE(${color},color),version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL AND version=${expectedVersion}
+          AND (name IS DISTINCT FROM COALESCE(${name},name) OR color IS DISTINCT FROM COALESCE(${color},color)) RETURNING *`);
+      });
+      if(!result.rows[0])throw new InputError('Folder changed, was not found, or is unchanged','STUDYFORGE_FOLDER_CONFLICT',409);
+      return camel(result.rows[0]);
+    } catch (error) { return failure(reply,error); }
   });
 
   app.delete(`${base}/folders/:id`, { preHandler: writeGuards }, async (request, reply) => {
