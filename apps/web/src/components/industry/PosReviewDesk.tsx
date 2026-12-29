@@ -52,7 +52,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
         <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
         {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit&&!superseded}/>}
-        {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
+        {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit&&!superseded}/>}
         {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
         {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
       </li>)}

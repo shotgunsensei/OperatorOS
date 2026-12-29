@@ -1,3 +1,4 @@
+import {posSourceIsSuperseded} from './consignment-pos-source-replacement.js';
 import type {FastifyInstance} from 'fastify';
 import {createHash} from 'node:crypto';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
@@ -60,6 +61,7 @@ export async function recordConsignmentPosUnknownResolution(tx:Tx,{tenantId,acto
       return {record:prior[0],replay:true};
     throw badState('This original unknown row or evidence reference already has a resolution.');
   }
+  if(await posSourceIsSuperseded(tx,tenantId,sourceId))throw badState('This original source was replaced by a corrected export. Open the corrected source.');
   const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,stockId))).limit(1);
   if(!stock)throw notFound();
   if(!unknownStillMatchesActiveTag(stock,data))
