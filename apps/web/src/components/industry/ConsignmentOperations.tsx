@@ -62,6 +62,7 @@ import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import ConsignmentPrivateIntakePhoto from './ConsignmentPrivateIntakePhoto';
 import ConsignmentManualFloorRelease,{canReviewManualFloor} from './ConsignmentManualFloorRelease';
 import ConsignmentManualFloorPlacement,{canPlaceManualFloor} from './ConsignmentManualFloorPlacement';
+import ConsignmentManualFloorPlacementBatch from './ConsignmentManualFloorPlacementBatch';
 import ConsignmentManualFloorBatch from './ConsignmentManualFloorBatch';
 import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
@@ -682,6 +683,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         {ops.canManage&&ops.records.some(r=>r.kind==='owned_stock_item'&&r.status==='received')&&<ConsignmentMixedTagDesk key={'ConsignmentMixedTagDesk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={'ConsignmentFloorTagBatch:'+tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
+        {ops.canManage&&<ConsignmentManualFloorPlacementBatch key={'direct-floor-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
         {ops.canManage&&<ConsignmentManualFloorBatch key={'manual-floor-batch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onSaved={ops.reload}/>}
           {ops.canManage&&<button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Batch intake')}>Shop-owned intake and inventory ({ops.records.filter(r=>r.kind==='owned_stock_item').length})</button>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
