@@ -1,5 +1,5 @@
 'use client';
-import {useState,useRef,useEffect,type FormEvent,type CSSProperties} from 'react';
+import {useState,useRef,useEffect,useCallback,type FormEvent,type CSSProperties} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {buttonStyles,semantic} from '@/lib/design-tokens';
@@ -14,12 +14,12 @@ function localBoundary(value:string,next=false){if(!value)return '';if(!/^\d{4}-
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
 export default function CallCommandHistorySearch({numbers,onChoose}:{numbers:Rows;onChoose:(id:string)=>void}){
  const tenant=getActiveTenantId()??'',{user,captureIdentity}=useAuth(),[draft,setDraft]=useState<Filter>(initial),[basis,setBasis]=useState<Filter|null>(null),[items,setItems]=useState<Rows>([]),[next,setNext]=useState<string|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const ctl=useRef<AbortController|null>(null);useEffect(()=>()=>ctl.current?.abort(),[tenant,user]);
+ const ctl=useRef<AbortController|null>(null),initialLink=useRef<string|null>(null),details=useRef<HTMLDetailsElement|null>(null);useEffect(()=>()=>{ctl.current?.abort();ctl.current=null;initialLink.current=null;},[tenant,user]);
  const currentLines=numbers.filter(n=>uuid(n.id));
  function update(values:Partial<Filter>){ctl.current?.abort();ctl.current=null;setBusy(false);setDraft(f=>({...f,...values}));setBasis(null);setItems([]);setNext(null);setMessage('');}
  function change(k:keyof Filter,v:string){update({[k]:v});}
  function preset(days:number,yesterday=false){const end=new Date();if(yesterday)end.setDate(end.getDate()-1);const start=new Date(end);start.setDate(start.getDate()-(days-1));update({fromDay:localDay(start),throughDay:localDay(end)});}
- async function read(f:Filter,after?:string){if(ctl.current||!tenant||!user||getActiveTenantId()!==tenant)return;
+ const read=useCallback(async(f:Filter,after?:string)=>{if(ctl.current||!tenant||!user||getActiveTenantId()!==tenant)return;
   const c=new AbortController(),identity=captureIdentity(user);ctl.current=c;setBusy(true);setMessage('');if(!after){setItems([]);setNext(null);setBasis(null);}
   const current=()=>!c.signal.aborted&&identity()&&getActiveTenantId()===tenant;
   try{const {fromDay,throughDay,...filters}=f;const from=localBoundary(fromDay),before=localBoundary(throughDay,true);if(from&&before&&Date.parse(from)>=Date.parse(before))throw Error('Invalid dates');const query=new URLSearchParams(Object.entries({...filters,from,before}).filter(([,v])=>v!==''));if(after)query.set('after',after);
@@ -31,11 +31,18 @@ export default function CallCommandHistorySearch({numbers,onChoose}:{numbers:Row
    if(!d.calls.length)setMessage(after?'No more matching calls.':'No recorded live calls match these filters.');
   }catch{if(current()){setMessage('Could not verify recorded history. Search again.');setItems([]);setBasis(null);setNext(null);}}
   finally{if(ctl.current===c){ctl.current=null;if(current())setBusy(false);}}
- }
+ },[tenant,user,captureIdentity]);
+ useEffect(()=>{
+  if(!tenant||!user)return;const query=new URLSearchParams(window.location.search);if(!query.has('line'))return;
+  const line=query.get('line')??'',key=tenant+':'+line;if(initialLink.current===key)return;initialLink.current=key;
+  if(details.current)details.current.open=true;
+  if(!uuid(line)){setMessage('Requested business line reference is invalid. Choose a current line before searching.');return;}
+  const first={...initial,line};setDraft(first);void read(first);
+ },[tenant,user,read]);
  function submit(e:FormEvent){e.preventDefault();if(draft.fromDay&&draft.throughDay&&draft.fromDay>draft.throughDay){setMessage('Choose an end date on or after the start date.');return;}void read({...draft,search:draft.search.trim()});}
- return <details><summary>Search full recorded call history</summary><section aria-label="Full recorded call history" style={{display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+ return <details ref={details}><summary>Search full recorded call history</summary><section aria-label="Full recorded call history" style={{display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
   <p>Find older saved live calls across the authorized business lines, including failed and unfinished calls. This does not contact the provider or place a call.</p>
-  <form onSubmit={submit} style={{display:'grid',gap:8}}><label>Business line<select style={field} value={draft.line} onChange={e=>change('line',e.target.value)}><option value="">All authorized general lines</option>{currentLines.map(n=><option key={String(n.id)} value={String(n.id)}>{String(n.name??n.friendlyName??'Business line')} {safeHistoryLineMask(n.phoneMasked)??''}</option>)}</select></label>
+  <form onSubmit={submit} style={{display:'grid',gap:8}}><label>Business line<select style={field} value={draft.line} onChange={e=>change('line',e.target.value)}><option value="">All authorized general lines</option>{draft.line&&!currentLines.some(n=>n.id===draft.line)&&<option value={draft.line}>Requested historical or unavailable line</option>}{currentLines.map(n=><option key={String(n.id)} value={String(n.id)}>{String(n.name??n.friendlyName??'Business line')} {safeHistoryLineMask(n.phoneMasked)??''}</option>)}</select></label>
    <label>Call direction<select style={field} value={draft.direction} onChange={e=>change('direction',e.target.value)}><option value="">All directions</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option></select></label>
    <label>Recorded outcome<select style={field} value={draft.outcome} onChange={e=>change('outcome',e.target.value)}><option value="">All outcomes</option><option value="failed">Call, AI or human transfer failure</option><option value="completed">Saved completed state</option><option value="unfinished">Saved unfinished state</option></select></label>
    <div style={{display:'flex',flexWrap:'wrap',gap:7}}><button type="button" style={button} onClick={()=>preset(1)}>Today</button><button type="button" style={button} onClick={()=>preset(1,true)}>Yesterday</button><button type="button" style={button} onClick={()=>preset(7)}>Last seven days</button><button type="button" style={button} onClick={()=>update({fromDay:'',throughDay:''})}>Any date</button></div>

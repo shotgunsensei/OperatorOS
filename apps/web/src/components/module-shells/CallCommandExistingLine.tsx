@@ -106,7 +106,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor} requestedCallId={requestedCallId} onReviewSecurity={()=>setStage('security')} onReviewAssignment={()=>setStage('assignment')} onReviewDestination={()=>setStage('destination')} onReviewAnswering={()=>setStage('answering')}/>
         {!savedReady&&<a href={hrefFor('/numbers')}>Review the saved number's connection checks</a>}
         {!runtimeConfigured&&<a href={hrefFor('/health')}>Review deployment and Realtime readiness</a>}
-        <a href={hrefFor('/calls')}>Open actual call history</a>
+        <a href={hrefFor('/calls?line='+encodeURIComponent(String(line.id)))}>Open actual call history for this number</a>
       </div>}
     </>}
   </section>;

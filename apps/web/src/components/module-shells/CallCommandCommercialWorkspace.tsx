@@ -857,6 +857,7 @@ function LineOperationsOverview({lines,profiles,flows,numbers,calls,verified,can
       </div>
       <div style={{padding:12,border:'1px solid #2a4a50',borderRadius:10,display:'grid',gap:8}}><strong>Latest inbound call from the recent saved history</strong>
        {verified&&latest?<><span>{carrierHistoryOutcome(latest)} / {aiHistoryOutcome(latest)}{transferHistoryOutcome(latest)?' / '+transferHistoryOutcome(latest):''}</span><a style={{color:'#99f6e4'}} href={hrefFor('/calls/'+encodeURIComponent(String(latest.id)))}>Open exact call record</a></>:<span>{verified?'No inbound call in this recent snapshot. Open full history; this is not proof that no calls exist.':'Current history is not verified.'}</span>}
+       {verified&&/^[a-f0-9-]{36}$/i.test(String(line.id))&&<a style={actionStyle} href={hrefFor('/calls?line='+encodeURIComponent(String(line.id)))}>Open all saved calls for this number</a>}
        {canAdmin&&verified&&<IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={busy} hrefFor={hrefFor}/>}
        <small>Realtime configuration {runtimeConfigured&&verified?'present':'not confirmed'}. Saved configuration and historical status do not guarantee a successful live call.</small>
       </div>
@@ -941,6 +942,7 @@ function NumberManagement({
           <div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>
             Phone-line status: {friendlyCallStatus(item.providerNumberStatus ?? 'unconfigured')} · Call routing: {friendlyCallStatus(item.healthStatus ?? 'unknown')} · Last checked: {item.healthCheckedAt ? new Date(item.healthCheckedAt).toLocaleString() : 'never'}
           </div>
+          {/^[a-f0-9-]{36}$/i.test(String(item.id))&&<a style={{...quiet,minHeight:44,textDecoration:'none'}} href={hrefFor('/calls?line='+encodeURIComponent(String(item.id)))}>Open actual call history for this number</a>}
           <IncomingLineEvidence key={String(item.id)+':'+String(item.profileId)+':'+String(item.activeFlowId)} line={item} canAdmin={canAdmin} disabled={!!busy} hrefFor={hrefFor}/>
           {item.connectionPlan && <div style={{ color: '#fde68a', fontSize: 12, marginTop: 6 }}>Complete the carrier steps before this number can pass the connection check.</div>}
           {itemIssues.length > 0 && <div style={{ color: '#fda4af', fontSize: 12, marginTop: 6 }}>{itemIssues.length} issue{itemIssues.length === 1 ? '' : 's'} needing review: {itemIssues.map(issue => words(issue.issueType)).join(', ')}</div>}
@@ -1047,6 +1049,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
         <Field label="Search calls">
           <input style={field} type="search" value={query} placeholder="Caller, status, or summary" onChange={event => setQuery(event.target.value)}/>
         </Field>
+        <p style={{color:semantic.textMuted,margin:'8px 0 0'}}>Recent snapshot across all authorized lines. For the exact number or date range, use full recorded history above.</p>
         <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
           {calls.length ? calls.map(item => (
             <button key={item.id} data-call-id={item.id} aria-pressed={selectedCallId === item.id} style={{ ...quiet, textAlign: 'left',flexWrap:'wrap',alignItems:'flex-start',background: selectedCallId === item.id ? 'rgba(16,185,129,.16)' : '#102630' }} onClick={() => setSelectedCallId(item.id)}>
