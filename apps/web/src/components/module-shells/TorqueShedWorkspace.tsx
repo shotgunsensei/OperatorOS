@@ -42,6 +42,7 @@ import {
 } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
+import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
 import TorqueShedVehicleLedger from './TorqueShedVehicleLedger';
@@ -1283,6 +1284,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>
+      {preferenceScope&&userId&&tenantId&&<TorqueShedOwnerProfile key={preferenceScope+':builder'} tenant={tenantId} actor={userId} canWrite={canWrite} appearance={appearance}/>}
       {preferenceScope&&userId&&tenantId&&<TorqueShedFeatureGarage key={preferenceScope} userId={userId} tenantId={tenantId} scope={preferenceScope} appearance={appearance} garageHref={garageHref} vehicleHref={vehicleHref} canWrite={canWrite}/>}
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Your TorqueShed account</h2>
