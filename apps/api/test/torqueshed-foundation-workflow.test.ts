@@ -357,6 +357,12 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
     },
   );
   assert.equal(codeResponse.statusCode, 201, codeResponse.body);
+  const observedSource=codeResponse.json(),scanCommand=randomUUID(),scanPath=`/v1/modules/torqueshed/diagnostics/${diagnostic.id}/trouble-codes/${observedSource.id}/observations/${scanCommand}`,scanInput={expectedVersion:observedSource.version,observedStatus:'history',notes:'Observed history code on a repeat synthetic scan',reviewed:true};
+  assert.equal((await inject('PUT',scanPath,viewer,scanInput)).statusCode,403);assert.equal((await inject('PUT',scanPath,member,scanInput)).statusCode,404);assert.equal((await inject('PUT',scanPath,ownerB,scanInput)).statusCode,404);assert.equal((await inject('PUT',scanPath,ownerA,{...scanInput,expectedVersion:2})).statusCode,409);
+  const scan=await inject('PUT',scanPath,ownerA,scanInput);assert.equal(scan.statusCode,201,scan.body);assert.equal(scan.json().previousStatus,'active');const replayScan=await inject('PUT',scanPath,ownerA,scanInput);assert.equal(replayScan.statusCode,200,replayScan.body);assert.deepEqual(replayScan.json(),scan.json());assert.equal((await inject('PUT',scanPath,ownerA,{...scanInput,observedStatus:'cleared'})).statusCode,409);
+  const readCode=await inject('GET',`/v1/modules/torqueshed/diagnostics/${diagnostic.id}`,ownerA);assert.equal(readCode.statusCode,200,readCode.body);assert.equal(readCode.json().codes.length,2);assert.equal(readCode.json().codes.find((r:any)=>r.id===observedSource.id).codeStatus,'active');assert.equal(readCode.json().codes.find((r:any)=>r.id===scan.json().observationId).codeStatus,'history');assert.equal(readCode.json().diagnostic.status,diagnostic.status);
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_trouble_code_observation_v1' AND id=${scanCommand}`);
+
   const measurementHeaders = { 'idempotency-key': 'phase7-diagnostic-pressure-001' };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const measurement = await inject(
@@ -444,7 +450,7 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
     member,
   );
   assert.equal(memberDetail.statusCode, 200, memberDetail.body);
-  assert.equal(memberDetail.json().timeline.length, 4);
+  assert.equal(memberDetail.json().timeline.length, 5);
   assert.equal(
     (
       await inject('POST', `/v1/modules/torqueshed/diagnostics/${diagnostic.id}/entries`, viewer, {
