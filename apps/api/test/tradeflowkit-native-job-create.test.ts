@@ -213,3 +213,19 @@ test('native assigned work board starts blocks and completes exact tasks only af
  const recovered=await app.inject({method:'GET',url:path+'?requestId='+done.requestId,headers:headers(ownerA,tenant)});assert.deepEqual(recovered.json(),completed.json());assert.ok(!(await board()).json().rows.some((r:any)=>r.id===task.id));
  const native=await app.inject({method:'GET',url:base+'/tasks/'+task.id,headers:headers(ownerA,tenant)});assert.equal(native.json().status,'completed');assert.ok(native.json().completedAt);
 });
+test('native exact job revenue desk creates one reviewed multi-line draft without changing job or payments',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Reviewed revenue customer'),other=await createCustomer(ownerB,ownerB.currentTenantId,'Other revenue customer');
+ const job=(await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs',headers:{...headers(ownerA,tenant),'idempotency-key':'revenue-job-create-1'},payload:{customerId:customer.id,title:'Retained native job',priority:'normal'}})).json();
+ const path='/v1/modules/tradeflowkit/jobs/'+job.id+'/revenue-desk';
+ const command={requestId:crypto.randomUUID(),customerId:customer.id,jobVersion:job.version,lineItems:[{description:'Labor',quantity:2,unitPriceCents:1500},{description:'Materials',quantity:1,unitPriceCents:400}],taxRateBps:500,notes:'Reviewed draft only',reviewed:true};
+ const call=(user:any,scope:string,method:'GET'|'POST',url=path,payload?:unknown)=>app.inject({method,url,headers:headers(user,scope),...(payload?{payload}:{})});
+ assert.equal((await call(viewer,tenant,'POST',path,command)).statusCode,403);
+ assert.equal((await call(ownerB,ownerB.currentTenantId,'GET')).statusCode,404);
+ assert.equal((await call(ownerA,tenant,'POST',path,{...command,customerId:other.id})).statusCode,409);
+ assert.equal((await call(ownerA,tenant,'POST',path,{...command,jobVersion:99})).statusCode,409);
+ const [created,duplicate]=await Promise.all([call(ownerA,tenant,'POST',path,command),call(ownerA,tenant,'POST',path,command)]);
+ assert.ok([200,201].includes(created.statusCode),created.body);assert.ok([200,201].includes(duplicate.statusCode),duplicate.body);
+ const receipt=created.json();assert.equal(receipt.quoteId,duplicate.json().quoteId);assert.equal(receipt.totalCents,3570);assert.equal(receipt.status,'draft');
+ const recovered=await call(ownerA,tenant,'GET',path+'/receipt?requestId='+command.requestId);assert.equal(recovered.statusCode,200);assert.equal(recovered.json().quoteId,receipt.quoteId);
+ const board=(await call(ownerA,tenant,'GET')).json();assert.equal(board.job.version,job.version);assert.equal(board.job.status,job.status);assert.equal(board.quotes.length,1);assert.equal(board.quotes[0].id,receipt.quoteId);assert.deepEqual(board.invoices,[]);
+});
