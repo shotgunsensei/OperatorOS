@@ -400,3 +400,29 @@ test('PulseDesk exact operational review closes verified resolution or returns r
  check(await inject('POST',path(two.id),ownerA,{...reopen,evidence:'required_work_missing'}),409);
  const final=check(await inject('GET',path(two.id),member),200);assert.equal(final.review.id,returned.review.id);assert.equal(final.review.commandId,null);
 });
+
+test('PulseDesk assigned operator starts exact assigned work then escalates actual blocker for manager',async()=>{
+ const t=ownerA.currentTenantId;
+ const [one]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900003,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic assigned service request',description:'Operational context',category:'it_infrastructure',priority:'normal',status:'assigned',resolutionDueAt:new Date(Date.now()+86400000)}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+one.id+'/assigned-decision',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await inject('GET',path,member),200);assert.equal(initial.canStart,true);assert.equal(initial.canEscalate,true);
+ assert.equal(check(await inject('GET',path,ownerA),200).canStart,false);
+ check(await inject('GET',path,ownerB),404);check(await inject('GET',path,viewer),403);
+ const start={expectedVersion:one.version,commandId:randomUUID(),decision:'start',reason:'ready_to_work',confirmed:true};
+ check(await inject('POST',path,member,{...start,reason:'missing_access'}),400);
+ check(await inject('POST',path,ownerA,start),409);
+ check(await inject('POST',path,member,{...start,expectedVersion:one.version+1}),409);
+ const replay=await Promise.all([inject('POST',path,member,start),inject('POST',path,member,start)]);
+ const started=check(replay[0],200);assert.equal(check(replay[1],200).review.id,started.review.id);
+ assert.equal(started.currentStatus,'in_progress');assert.equal(started.canStart,false);assert.equal(started.canEscalate,true);
+ const escalation={expectedVersion:one.version+1,commandId:randomUUID(),decision:'escalate',reason:'missing_access',confirmed:true};
+ const escalated=check(await inject('POST',path,member,escalation),200);assert.equal(escalated.currentStatus,'escalated');assert.equal(escalated.canEscalate,false);
+ const manager=check(await inject('GET',path,ownerA),200);assert.equal(manager.review.id,escalated.review.id);assert.equal(manager.review.reason,'missing_access');assert.equal(manager.review.commandId,null);
+ check(await inject('POST',path,member,{...escalation,reason:'requires_specialist'}),409);
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,one.id));
+ assert.equal(actual.version,one.version+2);assert.equal(actual.assignedToUserId,one.assignedToUserId);assert.equal(actual.queueId,one.queueId);assert.equal(actual.teamId,one.teamId);assert.equal(actual.priority,one.priority);assert.equal(actual.resolutionDueAt?.toISOString(),one.resolutionDueAt?.toISOString());
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,one.id));
+ assert.equal(events.filter(e=>e.visibility==='internal').length,2);assert.equal(events.filter(e=>e.visibility==='requester').length,2);
+ assert.ok(events.filter(e=>e.visibility==='requester').every(e=>!Object.hasOwn(e.metadata??{},'reason')));
+ const sla=await db.select().from(pulsedeskSlaEvents).where(eq(pulsedeskSlaEvents.ticketId,one.id));assert.equal(sla.length,0);
+});
