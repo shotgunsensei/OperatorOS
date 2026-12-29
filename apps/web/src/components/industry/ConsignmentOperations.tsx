@@ -840,7 +840,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <small>Discarding a draft does not release or sell any held stock.</small>
         </section>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&basketIds.length===0&&<ConsignmentResumeHolds key={'ConsignmentResumeHolds:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onResume={ids=>{if(getActiveTenantId()!==tenantId||!canEdit||basketIds.length!==0)return;setBasketIds(ids);setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice('Resumed exact active unpaid holds. No tender restored.');}}/>}
-        {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentUnpaidHoldBatch key={'ConsignmentUnpaidHoldBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEditBase} empty={basketIds.length===0} onBusy={setBatchHolding} onRefresh={ops.reload} onStaged={ids=>{if(getActiveTenantId()!==tenantId||basketIds.length!==0)return;setBasketIds(ids);ops.reload();}}/>}
+        {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentUnpaidHoldBatch key={'ConsignmentUnpaidHoldBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEditBase&&!draft.tender&&!draft.verified&&basket.length===basketIds.length} empty={basketIds.length===0} basket={basket} onBusy={setBatchHolding} onRefresh={ops.reload} onStaged={(ids,existingIds=[])=>{if(getActiveTenantId()!==tenantId)return;setBasketIds(current=>current.length===existingIds.length&&existingIds.every(id=>current.includes(id))&&current.length+ids.length<=8?[...current,...ids]:current);setCheckoutDraft(null);setPricingDraft(null);ops.reload();}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentCheckoutTagScanner key={'ConsignmentCheckoutTagScanner:'+tenantId} tenantId={tenantId} stock={stock}
           basketIds={basketIds} canEdit={canEdit&&!draft.tender&&!draft.verified} onAdd={addToCheckout}/>}
         <button type="button" style={buttonStyles.secondary} disabled={basketCancelling} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
@@ -851,8 +851,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <button type="button" style={buttonStyles.secondary} disabled={!canEdit||checkoutBlocked||!!draft.tender||draft.verified} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
           </li>)}
         </ul>
-        {!checkoutBlocked&&!draft.tender&&!draft.verified&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
-        <ConsignmentUnpaidHoldRelease key={'ConsignmentUnpaidHoldRelease:'+tenantId} tenantId={tenantId} basket={basket} canEdit={canWrite&&!checkoutBlocked&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired&&!restoreBasket&&!draft.tender&&!draft.verified&&basket.length===basketIds.length} onBusy={setBasketCancelling} onReleased={ids=>{setBasketIds(current=>current.filter(id=>!ids.includes(id)));setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice(`Confirmed ${ids.length} unpaid holds released. No sale or tender recorded.`);ops.reload();}} onReload={()=>ops.reload()}/>
+        {!checkoutBlocked&&!batchHolding&&!draft.tender&&!draft.verified&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        <ConsignmentUnpaidHoldRelease key={'ConsignmentUnpaidHoldRelease:'+tenantId} tenantId={tenantId} basket={basket} canEdit={canWrite&&!checkoutBlocked&&!batchHolding&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired&&!restoreBasket&&!draft.tender&&!draft.verified&&basket.length===basketIds.length} onBusy={setBasketCancelling} onReleased={ids=>{setBasketIds(current=>current.filter(id=>!ids.includes(id)));setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice(`Confirmed ${ids.length} unpaid holds released. No sale or tender recorded.`);ops.reload();}} onReload={()=>ops.reload()}/>
         {(draft.tender||draft.verified)&&<p role="status">Basket editing is paused while accepted tender is entered. Keep the exact basket for the original payment; clear tender only if you verified none was accepted.</p>}
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
@@ -879,10 +879,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         </section>}
         {cashPreviewReady&&!checkoutBlocked&&draft.method==='cash'&&(!reviewDraft.enabled||exactPricing)&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,pricedTax,exactPricing?.canonicalReview])}
           proceeds={pricedProceeds} tax={pricedTax} expiresAt={basketExpiry}/>}
-        {canWrite&&basketReady&&!checkoutBlocked&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
+        {canWrite&&basketReady&&!checkoutBlocked&&!batchHolding&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
           // The timer and a React render are not authority when the browser
           // has throttled a checkout tab. Read the current clock on submit.
-          if(checkoutSubmitting.current||checkoutBlocked||getActiveTenantId()!==tenantId)return;
+          if(checkoutSubmitting.current||checkoutBlocked||batchHolding||getActiveTenantId()!==tenantId)return;
           if(!basketCurrent())throw new Error('A basket hold expired or could not be verified. Refresh the basket. Do not collect another tender.');
           if(form.get('verifiedTender')!=='on')throw Error('Confirm the exact outside tender before recording checkout.');
           const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');

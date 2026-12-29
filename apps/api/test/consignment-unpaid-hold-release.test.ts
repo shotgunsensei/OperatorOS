@@ -39,5 +39,17 @@ test('signed cashier releases only exact own unpaid held basket atomically witho
   await call('POST',403,expiryCommand,expiryPath,clerk);await call('POST',409,expiryCommand,expiryPath,foreign,foreign.currentTenantId);await call('POST',400,{...expiryCommand,confirmedPhysical:false},expiryPath);await call('POST',409,{...expiryCommand,selection:[expiryCommand.selection[0],expiryPin(beforeExpiry.find(r=>r.id===third.id))]},expiryPath);assert.deepEqual(await rows(),beforeExpiry);
   const expirySaved=await call('POST',201,expiryCommand,expiryPath);const afterExpiry=await rows();for(const prior of beforeExpiry){const current=afterExpiry.find(r=>r.id===prior.id)!;if(expiredStock.some(r=>r.id===prior.id)){const expected={...prior.data};delete expected.holdBy;delete expected.holdUntil;assert.deepEqual(current.data,expected);assert.equal(current.status,'on_floor');assert.equal(current.version,prior.version+1);}else assert.deepEqual(current,prior);}
   delete process.env.OPERATOROS_CONSIGNMENT_UNPAID_HOLD_RELEASE;assert.deepEqual(await call('GET',200,undefined,expiryPath+'/receipt?commandId='+expiryCommand.commandId),expirySaved);assert.deepEqual(await call('POST',200,expiryCommand,expiryPath),expirySaved);await call('GET',403,undefined,expiryPath+'/receipt?commandId='+expiryCommand.commandId,clerk);
+  const appendStock=(await call('GET',200,undefined,'',clerk)).records,existingHold=appendStock.find((r:any)=>r.id===fifth.id),newFloor=appendStock.filter((r:any)=>expiredStock.some(x=>x.id===r.id));
+  const heldPin=(r:any)=>({...pin(r),holdUntil:r.data.holdUntil}),append={requestId:randomUUID(),selection:newFloor.map(pin),reviewed:true,existing:[heldPin(existingHold)]};
+  const beforeAppend=await rows();
+  await call('POST',409,append,batchPath,owner);await call('POST',409,append,batchPath,foreign,foreign.currentTenantId);
+  await call('POST',409,{...append,existing:[{...append.existing[0],version:append.existing[0].version+1}]},batchPath,clerk);
+  await call('POST',409,{...append,selection:[append.selection[0],{...append.selection[1],askingCents:12}]},batchPath,clerk);
+  await call('POST',400,{...append,existing:[append.existing[0],append.existing[0]]},batchPath,clerk);
+  assert.deepEqual(await rows(),beforeAppend);
+  const appended=await call('POST',201,append,batchPath,clerk);assert.deepEqual(appended.existing,append.existing);assert.equal(appended.lines.length,2);
+  const afterAppend=await rows();for(const old of beforeAppend){const current=afterAppend.find(r=>r.id===old.id)!;if(append.selection.some((l:any)=>l.id===old.id)){assert.equal(current.status,'held');assert.equal(current.version,old.version+1);assert.deepEqual(current.data,{...old.data,holdBy:clerk.id,holdUntil:appended.holdUntil});}else assert.deepEqual(current,old);}
+  assert.deepEqual(await call('POST',200,append,batchPath,clerk),appended);assert.deepEqual(await call('GET',200,undefined,batchPath+'?requestId='+append.requestId,clerk),appended);
+  await call('POST',409,{...append,existing:[{...append.existing[0],holdUntil:new Date(Date.now()+900000).toISOString()}]},batchPath,clerk);
  }finally{if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_UNPAID_HOLD_RELEASE;else process.env.OPERATOROS_CONSIGNMENT_UNPAID_HOLD_RELEASE=old;await app?.close();for(const u of users){await db.delete(activityFeed).where(eq(activityFeed.tenantId,u.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,u.currentTenantId));await cleanupUser(u.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
 });
