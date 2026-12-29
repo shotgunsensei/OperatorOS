@@ -55,8 +55,13 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   await queue.getByRole('button',{name:/Load staff queue|Refresh staff queue/}).click();await queue.getByRole('button',{name:'Select '+ready.code+' for handoff'}).click();
   await form.getByRole('button',{name:'Record disposition'}).click();await expect(page.getByText(/Original disposition verified/)).toBeVisible();
   await expect(queue.getByRole('group',{name:'Completed',exact:true})).toContainText(ready.code);expect(terminalWrites).toHaveLength(1);
-  await queue.getByRole('button',{name:'Select '+refunded.code+' for removal'}).click();await expect(form.getByLabel('Pickup code')).toHaveValue(refunded.code);await expect(form.getByLabel('Disposition')).toHaveValue('dismissed');expect(terminalWrites).toHaveLength(1);
-  await form.getByRole('button',{name:'Record disposition'}).click();await expect(queue.getByRole('group',{name:'Completed',exact:true})).toContainText(refunded.code);expect(terminalWrites).toHaveLength(2);
+  await queue.getByRole('button',{name:'Review removal for '+refunded.code}).click();await expect(queue.getByRole('region',{name:'Review pickup removal'})).toContainText('Refund recorded - do not hand off');
+  await expect(queue.getByLabel('Observed removal reason')).toHaveValue('staff_verified_no_handoff');await expect(queue.getByLabel('Observed removal reason').locator('option')).toHaveCount(1);
+  await expect(queue.getByRole('button',{name:'Record removal without handoff'})).toBeDisabled();await queue.getByLabel('I verified this order was not handed to the customer.').check();
+  const exceptionReceipt=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/reviewed-removal/'));
+  await queue.getByRole('button',{name:'Record removal without handoff'}).click();const exceptionResponse=await exceptionReceipt;expect(exceptionResponse.status()).toBe(201);
+  expect(await exceptionResponse.json()).toMatchObject({code:refunded.code,action:'dismissed',input:{expectedActorId:f.cashierId,expectedState:'refunded',reason:'staff_verified_no_handoff',confirmedNotHandedOff:true}});
+  await expect(queue.getByRole('group',{name:'Completed',exact:true})).toContainText(refunded.code);expect(terminalWrites).toHaveLength(1);
   const final=(await call('GET',queuePath)).wire;expect(final.entries).toEqual(expect.arrayContaining([expect.objectContaining({code:ready.code,state:'collected',canCollect:false,canDismiss:false}),expect.objectContaining({code:refunded.code,state:'dismissed',canCollect:false,canDismiss:false})]));
   expect((await call('GET',desk+'/board')).wire).toEqual({ready:[]});expect((await call('GET',ready.path)).wire).toMatchObject({remainingCents:0,quote:{totalCents:216}});
   const readyA=await pickup(true),readyB=await pickup(true),remove=await pickup(true);

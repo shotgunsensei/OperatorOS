@@ -2673,6 +2673,30 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const readyClose=check(await call('GET',closePath+'/review',cashier),200);assert.equal(readyClose.ready,true);assert.equal(readyClose.pendingPickupCodes,undefined);assert.notEqual(readyClose.basis,closeReview.basis);assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1700,reviewBasis:closeReview.basis}),409).code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');const actualClose=check(await call('PUT',closePath,cashier,{countedCents:1567,reviewBasis:readyClose.basis}),201);assert.equal(actualClose.varianceCents,0);
       const ledger=await db.execute(sql`SELECT (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${rd}) AS sales,
        (SELECT count(*)::int FROM food_register_cash_refunds WHERE tenant_id=${t} AND drawer_id=${rd}) AS refunds`);assert.deepEqual(ledger.rows[0],{sales:1,refunds:0});
+      // A previously admitted, now refunded pickup is not eligible for handoff.
+      // Keep the original station authority and one immutable reviewed removal.
+      const refundDrawer=randomUUID(),refundOrder=randomUUID(),refundDesk='/drawers/'+refundDrawer+'/orders/'+refundOrder;
+      check(await call('PUT',spot+'/drawers/'+refundDrawer,cashier,{floatCents:1000}),201);
+      check(await call('PUT',refundDesk,cashier,{...orderInput,expectedMenuId:rm}),201);
+      const refundPaid=check(await call('POST',refundDesk+'/cash',cashier,{operationId:'reviewed-exception-removal',expectedVersion:1,receivedCents:700}),200).receiptId;
+      const refundCode=check(await call('PUT',display+'/receipts/'+refundPaid,cashier,{}),201).code;
+      const originalPath='/drawers/'+refundDrawer+'/receipts/'+refundPaid,original=check(await call('GET',originalPath,cashier),200);
+      check(await call('PUT',originalPath+'/cash-refunds/'+randomUUID(),manager,{amountCents:1,reason:'Documented exception fixture'}),201);
+      const exception=check(await call('GET',display+'/staff-queue',cashier),200).entries.find((r:any)=>r.code===refundCode);
+      assert.equal(exception.state,'refunded');assert.equal(exception.canCollect,false);assert.equal(exception.canDismiss,true);
+      const exceptionPath=display+'/entries/'+refundCode+'/reviewed-removal/'+randomUUID(),exceptionInput={expectedActorId:cashier.id,expectedState:'refunded',reason:'staff_verified_no_handoff',confirmedNotHandedOff:true};
+      check(await call('PUT',exceptionPath,cashier,{...exceptionInput,reason:'customer_no_show'}),400);
+      check(await call('PUT',exceptionPath,coworker,{...exceptionInput,expectedActorId:coworker.id}),404);
+      check(await call('PUT',exceptionPath,cashier,{...exceptionInput,expectedState:'drawer-closed'}),409);
+      const exceptionRead=exceptionPath+'?'+new URLSearchParams({expectedActorId:cashier.id,expectedState:'refunded'});
+      assert.equal(check(await call('GET',exceptionRead,cashier),200).retryAllowed,true);
+      const exceptionReceipt=check(await call('PUT',exceptionPath,cashier,exceptionInput),201);
+      assert.deepEqual(check(await call('PUT',exceptionPath,cashier,exceptionInput),200),exceptionReceipt);
+      assert.deepEqual(check(await call('GET',exceptionRead,cashier),200).receipt,exceptionReceipt);
+      assert.deepEqual(check(await call('GET',originalPath,cashier),200),original);
+      assert.equal(check(await call('GET',display+'/staff-queue',cashier),200).entries.find((r:any)=>r.code===refundCode).removalReason,'staff_verified_no_handoff');
+      const exceptionClose=check(await call('PUT','/drawers/'+refundDrawer+'/close',cashier,{countedCents:1566}),201);
+      assert.equal(exceptionClose.appliedCashCents,567);assert.equal(exceptionClose.refundedCashCents,1);assert.equal(exceptionClose.varianceCents,0);
     }
     const expediteStation=randomUUID(),expediteMenu=randomUUID(),expediteDrawer=randomUUID();
     const expediteSpot='/stations/'+expediteStation,expHot=expediteSpot+'/kitchen/hot';
