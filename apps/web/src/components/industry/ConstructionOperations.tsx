@@ -13,6 +13,7 @@ import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
+import { ConstructionWarrantyReviewWork } from './ConstructionWarrantyReviewWork';
 import { ConstructionWarrantyResolutionWork } from './ConstructionWarrantyResolutionWork';
 import { ConstructionMyWarrantyService } from './ConstructionMyWarrantyService';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
@@ -79,6 +80,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showCallbackDaily,setShowCallbackDaily]=useState(false);
   const [showCloseoutReviewWork,setShowCloseoutReviewWork]=useState(false);
   const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
+  const [showWarrantyReview,setShowWarrantyReview]=useState(false),[warrantyReviewPending,setWarrantyReviewPending]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
   const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
@@ -253,6 +255,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
           onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyReview} disabled={warrantyReviewPending} onClick={()=>setShowWarrantyReview(v=>!v)}>{showWarrantyReview?'Hide warranty visit review':'Review warranty visits across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
@@ -271,6 +274,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
     {showCloseoutReviewWork&&canManage&&<ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/>}
+    {showWarrantyReview&&canManage&&<ConstructionWarrantyReviewWork key={'warranty-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} onPending={setWarrantyReviewPending}/>}
     {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
     {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}

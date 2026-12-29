@@ -206,11 +206,20 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(proof.data.proofSubmittedBy,staff.id);
     assert.equal(expectStatus(await call(staff,'GET',myService),200).work.find((w:any)=>w.visitId===assigned.id).status,'proof_submitted');
     assert.equal(proof.data.proofReference,'REPAIR-REFERENCE-1');
+    const reviewWork='/warranty-review-work';
+    const queue=expectStatus(await call(owner,'GET',reviewWork),200);
+    const queued=queue.work.find((w:any)=>w.visitId===proof.id);
+    assert.equal(queued.claimId,original.id);assert.equal(queued.visitVersion,proof.version);assert.equal(queued.status,'proof_submitted');
+    assert.ok(!JSON.stringify(queued).includes('Synthetic customer'));
+    expectStatus(await call(staff,'GET',reviewWork),404);
+    assert.ok(!expectStatus(await call(other,'GET',reviewWork),200).work.some((w:any)=>w.visitId===proof.id));
+
     const accept={action:'accept',expectedVersion:proof.version,ackDate:String(proof.data.proofSubmittedAt).slice(0,10),ackReference:'RECORDED-ACK-1'};
     expectStatus(await call(staff,'PATCH',firstPath,accept),403);
     expectStatus(await call(owner,'PATCH',firstPath,{...accept,ackDate:'2000-01-01'}),409);
     const accepted=expectStatus(await call(owner,'PATCH',firstPath,accept),200).visit;
     assert.equal(accepted.data.acceptedBy,owner.id);
+    assert.ok(!expectStatus(await call(owner,'GET',reviewWork),200).work.some((w:any)=>w.visitId===proof.id));
     assert.ok(!expectStatus(await call(staff,'GET',myService),200).work.some((w:any)=>w.visitId===assigned.id));
     assert.equal(accepted.data.ackReference,'RECORDED-ACK-1');
     expectStatus(await call(owner,'POST',scope,{...data,requestId:randomUUID()}),409);
