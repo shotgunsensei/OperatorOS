@@ -227,12 +227,45 @@ before(async () => {
   await app.ready();
 });
 
+test('signed legacy voicemail refuses disabled or unconsented recording and preserves explicit permitted voicemail',async()=>{
+  const savedFetch=globalThis.fetch;let providerReads=0;
+  globalThis.fetch=async()=>{providerReads+=1;throw Error('Unexpected provider call');};
+  try{
+    const disabled=await injectSigned(INCOMING_PATH,{CallSid:callSid('1'),From:phone(81),To:phone(4)});
+    assert.equal(disabled.statusCode,200,disabled.body);assert.doesNotMatch(disabled.body,/<Record\b/);
+    assert.equal((await callBySid(callSid('1'))).recording_status,'disabled');
+    await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=TRUE,require_recording_consent=TRUE WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='consent_required',transcription_policy='consent_required' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+    const unconsented=await injectSigned(INCOMING_PATH,{CallSid:callSid('2'),From:phone(82),To:phone(4)});
+    assert.equal(unconsented.statusCode,200,unconsented.body);assert.doesNotMatch(unconsented.body,/<Record\b/);
+    assert.equal((await callBySid(callSid('2'))).error_code,'CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED');
+    await db.execute(sql`UPDATE callcommand_channels SET require_recording_consent=FALSE WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='jurisdiction_policy',transcription_policy='recording_only' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+    const allowed=await injectSigned(INCOMING_PATH,{CallSid:callSid('3'),From:phone(83),To:phone(4)});
+    assert.equal(allowed.statusCode,200,allowed.body);
+    const authorized=await callBySid(callSid('3'));assert.match(allowed.body,/<Record\b/);assert.ok(allowed.body.includes(`recording?call_id=${authorized.id}`));
+    const marker=(await db.execute(sql`SELECT call_id FROM callcommand_ingestion_events WHERE tenant_id=${owner.currentTenantId} AND provider_event_id=${`${callSid('3')}:voicemail-authorized`}`)).rows[0];assert.equal(marker.call_id,authorized.id);
+    const duplicate=await injectSigned(INCOMING_PATH,{CallSid:callSid('3'),From:phone(83),To:phone(4)});assert.doesNotMatch(duplicate.body,/<Record\b/);
+    await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${authorized.id}`,{CallSid:callSid('3'),CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
+    assert.equal(providerReads,0);
+  }finally{
+    globalThis.fetch=savedFetch;
+    await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=FALSE,require_recording_consent=FALSE WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='disabled',transcription_policy='consent_required' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+  }
+});
+
 test('recording callbacks after terminal status reach post-call processing and failed processing remains retryable', async () => {
   const sid=callSid('f');
   const incoming=await injectSigned(INCOMING_PATH,{CallSid:sid,From:phone(71),To:phone(1)});
   assert.equal(incoming.statusCode,200,incoming.body);
   const call=await callBySid(sid);
-  await db.execute(sql`UPDATE callcommand_calls SET recording_status='pending' WHERE tenant_id=${owner.currentTenantId} AND id=${call.id}`);
+  // Model an explicitly authorized prior real recording, not just an arbitrary
+  // pending flag on a recording-disabled profile. All provider access remains stubbed.
+  const authorizedSid=`RE${'8'.repeat(32)}`;
+  await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='jurisdiction_policy',transcription_policy='recording_only' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+  await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=TRUE WHERE tenant_id=${owner.currentTenantId} AND id=${consentChannelId}`);
+  await db.execute(sql`UPDATE callcommand_calls SET recording_status='pending',recording_sid=${authorizedSid} WHERE tenant_id=${owner.currentTenantId} AND id=${call.id}`);
   const statusPath=`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${call.id}`;
   const ended=await injectSigned(statusPath,{CallSid:sid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
   assert.equal(ended.statusCode,200,ended.body);
@@ -242,7 +275,9 @@ test('recording callbacks after terminal status reach post-call processing and f
   globalThis.fetch=async ()=>{recordingReads+=1;return new Response('',{status:503});};
   try {
     const recordingPath=`/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${call.id}`;
-    const recordingPayload={CallSid:sid,RecordingSid:`RE${'8'.repeat(32)}`};
+    const recordingPayload={CallSid:sid,RecordingSid:authorizedSid};
+    const unsolicited=await injectSigned(recordingPath,{...recordingPayload,RecordingSid:`RE${'6'.repeat(32)}`});
+    assert.equal(unsolicited.statusCode,400,unsolicited.body);assert.equal(unsolicited.json().code,'CALLCOMMAND_RECORDING_NOT_CONSENTED');assert.equal(recordingReads,0);
     const first=await injectSigned(recordingPath,recordingPayload);
     assert.equal(first.statusCode,503,first.body);assert.equal(first.json().code,'CALLCOMMAND_RECORDING_PROVIDER_UNAVAILABLE');
     const retry=await injectSigned(recordingPath,recordingPayload);
@@ -250,7 +285,11 @@ test('recording callbacks after terminal status reach post-call processing and f
     assert.equal(recordingReads,2,'failed post-call processing must not be poisoned as a completed duplicate');
     const receipt=(await db.execute(sql`SELECT status,error_code FROM callcommand_ingestion_events WHERE tenant_id=${owner.currentTenantId} AND provider_event_id=${`${sid}:recording:${recordingPayload.RecordingSid}`}`)).rows[0];
     assert.equal(receipt.status,'failed');assert.equal(receipt.error_code,'CALLCOMMAND_RECORDING_PROVIDER_UNAVAILABLE');
-  } finally {globalThis.fetch=originalFetch;}
+  } finally {
+    globalThis.fetch=originalFetch;
+    await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='disabled',transcription_policy='consent_required' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+    await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=FALSE WHERE tenant_id=${owner.currentTenantId} AND id=${consentChannelId}`);
+  }
 });
 
 after(async () => {
@@ -412,6 +451,7 @@ test('flowless and incompatible live or after-hours configurations never emit Op
     const response = await injectSigned(INCOMING_PATH, { CallSid: sid, From: phone(60 + item.marker.charCodeAt(0)), To: item.to });
     assert.equal(response.statusCode, 200, `${item.label}: ${response.body}`);
     assert.doesNotMatch(response.body, /sip\.api\.openai\.com/i, `${item.label} configuration must not emit OpenAI SIP`);
+    assert.doesNotMatch(response.body, /<Record\b/i, `${item.label} recording-disabled call must not record`);
     const call = await callBySid(sid);
     assert.equal(call.channel_id, item.channelId);
     assert.equal(call.recording_status, 'disabled', `${item.label} recording-disabled call must not remain pending`);

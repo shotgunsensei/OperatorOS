@@ -374,7 +374,7 @@ export async function transcribeCallAudio(content: Buffer, fileName = 'recording
   return { transcript, provider: 'openai', model: process.env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-4o-mini-transcribe' };
 }
 
-export function buildIncomingTwiml(input: { greeting: string; consentRequired: boolean; consentAction: string; gatherAction: string; behavior: string; forwardPhone?: string | null; recordingCallback?: string | null }): string {
+export function buildIncomingTwiml(input: { greeting: string; consentRequired: boolean; consentAction: string; gatherAction: string; behavior: string; forwardPhone?: string | null; recordingCallback?: string | null; voicemailAllowed?: boolean }): string {
   const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<Response>', `<Say voice="Polly.Joanna">${xml(input.greeting)}</Say>`];
   if (input.consentRequired) {
     const timeoutAction = `${input.consentAction}${input.consentAction.includes('?') ? '&' : '?'}timeout=1`;
@@ -385,7 +385,8 @@ export function buildIncomingTwiml(input: { greeting: string; consentRequired: b
   } else if (input.behavior === 'forward_only' && input.forwardPhone) {
     lines.push(`<Dial>${xml(input.forwardPhone)}</Dial>`);
   } else if (input.behavior === 'voicemail_only') {
-    lines.push(`<Say voice="Polly.Joanna">Please leave a message after the tone.</Say>`, `<Record maxLength="180" playBeep="true"${input.recordingCallback ? ` recordingStatusCallback="${xml(input.recordingCallback)}"` : ''}/>`);
+    if (input.voicemailAllowed === true && input.recordingCallback) lines.push(`<Say voice="Polly.Joanna">Please leave a message after the tone.</Say>`, `<Record maxLength="180" playBeep="true" recordingStatusCallback="${xml(input.recordingCallback)}"/>`);
+    else lines.push('<Say voice="Polly.Joanna">Voicemail is not available. Please try again later.</Say><Hangup/>');
   } else {
     lines.push(`<Gather input="speech" speechTimeout="auto" timeout="6" action="${xml(input.gatherAction)}" method="POST"><Say voice="Polly.Joanna">How may I help you today?</Say></Gather>`, '<Say voice="Polly.Joanna">We did not receive a response. Goodbye.</Say>');
   }
@@ -393,12 +394,13 @@ export function buildIncomingTwiml(input: { greeting: string; consentRequired: b
   return lines.join('');
 }
 
-export function buildAfterHoursTwiml(input: { behavior: string; greeting: string; forwardPhone?: string | null; gatherAction: string; recordingCallback?: string | null }): string {
+export function buildAfterHoursTwiml(input: { behavior: string; greeting: string; forwardPhone?: string | null; gatherAction: string; recordingCallback?: string | null; voicemailAllowed?: boolean }): string {
   const start = `<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Joanna">${xml(input.greeting)}</Say>`;
   if (input.behavior === 'forward' && input.forwardPhone) return `${start}<Dial>${xml(input.forwardPhone)}</Dial></Response>`;
   if (input.behavior === 'ai_intake') return `${start}<Gather input="speech" speechTimeout="auto" timeout="6" action="${xml(input.gatherAction)}" method="POST"><Say voice="Polly.Joanna">Please tell me how we can help.</Say></Gather><Hangup/></Response>`;
   if (input.behavior === 'hangup') return `${start}<Hangup/></Response>`;
-  return `${start}<Say voice="Polly.Joanna">Please leave a message after the tone.</Say><Record maxLength="180" playBeep="true"${input.recordingCallback ? ` recordingStatusCallback="${xml(input.recordingCallback)}"` : ''}/></Response>`;
+  if(input.behavior!=='voicemail'||input.voicemailAllowed!==true||!input.recordingCallback)return `${start}<Say>Voicemail is not available. Please try again later.</Say><Hangup/></Response>`;
+  return `${start}<Say voice="Polly.Joanna">Please leave a message after the tone.</Say><Record maxLength="180" playBeep="true" recordingStatusCallback="${xml(input.recordingCallback)}"/></Response>`;
 }
 
 export function createIngestionToken(): { token: string; prefix: string; hash: string } {
