@@ -173,6 +173,23 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     const current=persisted.locator('#snapproof-field-report-'+result.report.id);
     await expect(current).toHaveAttribute('aria-current','true');
     await expect(current.getByRole('heading',{name:result.report.title,exact:true})).toBeVisible();
+    const preview=current.getByRole('region',{name:'Private saved report review'});
+    await preview.getByRole('button',{name:'Load exact saved report preview'}).click();
+    await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
+    await expect(preview).toContainText(issue);
+    await expect(preview.getByText(result.report.contentHash,{exact:true})).toBeVisible();
+    await expect(preview.getByRole('button',{name:'Record exact report review decision'})).toHaveCount(0);
+    const [submitted]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/submit')),current.getByRole('button',{name:'Submit for review',exact:true}).click()]);
+    expect(submitted.status()).toBe(200);
+    await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
+    await preview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
+    await expect(preview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();
+    await preview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
+    await preview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
+    const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),preview.getByRole('button',{name:'Record exact report review decision'}).click()]);
+    expect(decision.status()).toBe(200);expect(await decision.json()).toMatchObject({id:result.report.id,caseId:created.job.id,status:'rejected',version:result.report.version+2,contentHash:result.report.contentHash});
+    await expect(current.getByText('rejected',{exact:true})).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     // No real customer, photo, attachment upload, send, share or provider operation.
   });
 });

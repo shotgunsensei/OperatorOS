@@ -763,6 +763,7 @@ export async function registerSnapProofOsRoutes(app: FastifyInstance): Promise<v
   });
 
   app.get(`${base}/reports/:id`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const { tenantId } = (request as any).tenantContext as Context;
     const result = await db.execute(sql`
       SELECT * FROM snapproof_reports WHERE tenant_id=${tenantId} AND id=${(request.params as any).id} LIMIT 1
