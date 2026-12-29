@@ -153,7 +153,13 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     const issue='Synthetic finding for the field report';
     await work.getByLabel('Issue',{exact:true}).fill(issue);
     await work.getByLabel('Cause',{exact:true}).fill('Disposable fixture inspection only');
-    await posted(page,'/jobs/'+created.job.id+'/findings',()=>work.getByRole('button',{name:'Add finding',exact:true}).click());
+    await work.getByRole('group',{name:'Finding category quick picks'}).getByRole('button',{name:'Electrical',exact:true}).click();
+    await expect(work.getByLabel('Category (optional)')).toHaveValue('Electrical');
+    const recommendation='Confirm synthetic fixture isolation before future work';
+    await work.getByLabel('Recommendation',{exact:true}).fill(recommendation);
+    const finding=await posted(page,'/jobs/'+created.job.id+'/findings',()=>work.getByRole('button',{name:'Add finding',exact:true}).click());
+    expect(finding.finding).toMatchObject({caseId:created.job.id,status:'open',category:'Electrical',recommendation});
+    await expect(work.getByRole('status').filter({hasText:'Exact open finding saved:'})).toContainText(finding.finding.id);
     await expect(work.getByText(issue,{exact:true})).toBeVisible();
     const guide=work.getByRole('region',{name:'Guided field note'});
     await guide.getByLabel('Field note quick pick').selectOption('blocker');
@@ -192,6 +198,8 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await preview.getByRole('button',{name:'Load exact saved report preview'}).click();
     await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
     await expect(preview).toContainText(issue);
+    await expect(preview).toContainText(recommendation);
+    await expect(preview).toContainText('Electrical');
     await expect(preview).not.toContainText('Synthetic access blocked');
     await expect(preview.getByText(result.report.contentHash,{exact:true})).toBeVisible();
     await expect(preview.getByRole('button',{name:'Record exact report review decision'})).toHaveCount(0);

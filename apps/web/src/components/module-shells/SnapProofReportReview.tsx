@@ -103,7 +103,7 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
     <small>PRIVATE FIELD SNAPSHOT / REVISION {snapshot.version}</small><strong>{text(brand.companyName)||'Organization branding not recorded'}</strong>
     <h4 style={{margin:0}}>{snapshot.title}</h4><p>{text(j.reference)} / {text(j.title)}<br/>{text(customer.name)}<br/>{text(j.description)}</p>
     <p>Saved {text(c.generatedAt)} / {snapshot.status.replaceAll('_',' ')}<br/><small>Stored fingerprint: <code>{snapshot.contentHash}</code></small></p>
-    <SnapshotRows title="Findings" items={rows(c.findings)} fields={{title:'Finding',issue:'Issue',cause:'Cause',resolution:'Resolution',description:'Description',recommendation:'Recommendation',status:'Status'}}/>
+    <SnapshotRows title="Findings" items={rows(c.findings)} fields={{title:'Finding',issue:'Issue',cause:'Cause',resolution:'Resolution',description:'Description',recommendation:'Recommendation',category:'Category',severity:'Severity',status:'Status'}}/>
     <SnapshotRows title="Customer-visible notes" items={rows(c.notes)} fields={{body:'Note',createdAt:'Recorded'}}/>
     <SnapshotRows title="Evidence records (metadata only)" items={rows(c.evidence)} fields={{title:'Evidence',evidenceType:'Type',caption:'Caption',description:'Description',status:'Status',attachmentSha256:'Recorded file fingerprint'}}/>
     <SnapshotRows title="Parts" items={rows(c.parts)} fields={{name:'Part',partNumber:'Part number',quantity:'Quantity',notes:'Note'}}/>

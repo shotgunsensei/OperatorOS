@@ -1274,6 +1274,11 @@ function Work({
   const [cause, setCause] = useState('');
   const [resolution, setResolution] = useState('');
   const [severity, setSeverity] = useState('medium');
+  const [category,setCategory]=useState(''),[recommendation,setRecommendation]=useState(''),[findingReceipt,setFindingReceipt]=useState('');
+  const findingLock=useRef(false);
+  const categories=['Electrical','Mechanical / plumbing','Structure / surface','Safety / access','Quality / workmanship','Documentation','Other'];
+  function clearFinding(){setFindingIntent(null);setEvidenceId('');setIssue('');setCause('');setResolution('');setCategory('');setRecommendation('');setSeverity('medium');}
+
   const [note, setNote] = useState('');
   const [visibility, setVisibility] = useState('internal');
   const [voice, setVoice] = useState<File | null>(null);
@@ -1288,19 +1293,17 @@ function Work({
 
   const finding = (event: FormEvent) => {
     event.preventDefault();
-    const binding=bindCapture();if (!canWrite || !selectedJobId||!exactJob||!binding?.current()||evidenceId&&!selectedEvidence) return;
-    const p=findingIntent??{commandId:crypto.randomUUID(),expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId,issue,cause,resolution:resolution||null,severity,...(selectedEvidence?{evidenceId:selectedEvidence.id,expectedEvidenceVersion:selectedEvidence.version,expectedEvidenceSha256:selectedEvidence.attachmentSha256}:{})};
-    setFindingIntent(p);
-    void mutate(async () => {
+    const binding=bindCapture();if (!canWrite || !selectedJobId||!exactJob||!binding?.current()||saving||findingLock.current||evidenceId&&!selectedEvidence||!issue.trim()||!cause.trim()) return;
+    const p=findingIntent??{commandId:crypto.randomUUID(),expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId,issue:issue.trim(),cause:cause.trim(),resolution:resolution.trim()||null,recommendation:recommendation.trim()||null,category:category.trim()||null,severity,...(selectedEvidence?{evidenceId:selectedEvidence.id,expectedEvidenceVersion:selectedEvidence.version,expectedEvidenceSha256:selectedEvidence.attachmentSha256}:{})};
+    findingLock.current=true;setFindingIntent(p);setFindingReceipt('');
+    void mutate(async () => {try{
       if(!binding.current())throw Error('Current account changed.');
       const v=await moduleShellApi.snapproofos.createJobFinding(selectedJobId,p);
       if(!binding.current())return;
-      if(v.finding?.id!==p.commandId||v.finding?.caseId!==selectedJobId||v.finding?.issue!==p.issue||v.finding?.evidenceId!==(p.evidenceId??null))throw Error('Exact finding not confirmed. Retry the same reviewed finding.');
-      setFindingIntent(null);setEvidenceId('');
-      setIssue('');
-      setCause('');
-      setResolution('');
-    });
+      const f=v.finding;
+      if(f?.id!==p.commandId||f.caseId!==selectedJobId||f.createdByUserId!==binding.scope.userId||f.tenantId!==binding.scope.tenantId||f.version!==1||f.status!=='open'||f.issue!==p.issue||f.cause!==p.cause||f.resolution!==p.resolution||f.recommendation!==p.recommendation||f.category!==p.category||f.severity!==p.severity||f.evidenceId!==(p.evidenceId??null))throw Error('Exact finding not confirmed. Retry the same reviewed finding.');
+      clearFinding();setFindingReceipt('Exact open finding saved: '+f.id+'. Separate corrective evidence and independent review are still required.');
+    }finally{findingLock.current=false;}},{keepWorkspace:true});
   };
   const addNote = async (event: FormEvent) => {
     event.preventDefault();
@@ -1330,7 +1333,7 @@ function Work({
       <Select
         name="Job"
         value={selectedJobId || ''}
-        set={id=>{if(findingIntent||issue.trim()||cause.trim()||resolution.trim()||note.trim()||voice||noteGuide||noteUnknown||noteLock.current)return;setEvidenceId('');onSelect(id);}}
+        set={id=>{if(findingIntent||findingLock.current||issue.trim()||cause.trim()||resolution.trim()||category.trim()||recommendation.trim()||note.trim()||voice||noteGuide||noteUnknown||noteLock.current)return;setEvidenceId('');onSelect(id);}}
         required
         rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
       />
@@ -1341,17 +1344,26 @@ function Work({
         {selectedEvidence&&<p>Exact current file revision {selectedEvidence.version}. Clean scanning does not prove the issue itself.</p>}
         <Text name="Issue" value={issue} set={setIssue} required />
         <Text name="Cause" value={cause} set={setCause} required />
-        <Text name="Resolution" value={resolution} set={setResolution} />
+        {!cause.trim()&&<button type="button" style={quiet} onClick={()=>setCause('Cause not determined at this observation')}>Cause not determined yet</button>}
+        <div role="group" aria-label="Finding category quick picks" style={{...card,display:'grid',gap:8,minWidth:0}}>
+          <strong>Finding category</strong><div style={{display:'flex',flexWrap:'wrap',gap:6}}>{categories.map(value=><button key={value} type="button" aria-pressed={category===value} style={{...quiet,...(category===value?{borderColor:colors.red,background:colors.redSoft}:{})}} onClick={()=>setCategory(old=>old===value?'':value)}>{value}</button>)}</div>
+          <Label name="Category (optional)"><input aria-label="Category (optional)" style={input} maxLength={60} value={category} onChange={e=>setCategory(e.target.value)}/></Label>
+        </div>
+        <Label name="Resolution"><textarea aria-label="Resolution" style={{...input,minHeight:72,resize:'vertical'}} maxLength={10000} value={resolution} onChange={e=>setResolution(e.target.value)} placeholder="Actual action already taken, if any."/></Label>
+        <Label name="Recommendation"><textarea aria-label="Recommendation" style={{...input,minHeight:72,resize:'vertical'}} maxLength={10000} value={recommendation} onChange={e=>setRecommendation(e.target.value)} placeholder="Actual next step or corrective action recommendation."/></Label>
+        <small>Finding text may enter customer reports. Do not include private credentials or internal-only commentary. Recording a recommendation does not resolve the finding.</small>
         <Select
           name="Severity"
           value={severity}
           set={setSeverity}
           required
-          rows={['low', 'medium', 'high', 'critical'].map((value) => [value, value])}
+          rows={['info','low', 'medium', 'high', 'critical'].map((value) => [value, value])}
         />
         </fieldset>
-        <Submit saving={saving} disabled={!!evidenceId&&!selectedEvidence} label={findingIntent?'Recover exact finding':'Add finding'} />
-        {findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setFindingIntent(null);setEvidenceId('');setIssue('');setCause('');setResolution('');}}>Clear uncertain draft and review current findings</button>}
+        <Submit saving={saving} disabled={!!evidenceId&&!selectedEvidence||!issue.trim()||!cause.trim()} label={findingIntent?'Recover exact finding':'Add finding'} />
+        {findingReceipt&&<p role="status">{findingReceipt}</p>}
+        {!findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={clearFinding}>Discard unsaved finding</button>}
+        {findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={clearFinding}>Clear uncertain draft and review current findings</button>}
       </Form>
       <Form onSubmit={addNote}>
         <div style={{...card,display:'grid',gap:8,minWidth:0}} aria-label="Guided field note" role="region">
@@ -1396,13 +1408,14 @@ function Work({
         {exactJob&&detail?.findings?.map((item: Row) => (
           <article key={item.id} style={card}>
             <Status value={item.severity} /> <Status value={item.status} />
-            <h3>{item.issue || item.title}</h3>
+            <h3>{item.issue || item.title}</h3>{item.category&&<p><strong>Category:</strong> {item.category}</p>}
             <p>
               <strong>Cause:</strong> {item.cause || item.description}
             </p>
             <p>
               <strong>Resolution:</strong> {item.resolution || 'Pending'}
             </p>
+            {item.recommendation&&<p><strong>Recommendation:</strong> {item.recommendation}</p>}
             {item.status==='resolved'&&item.resolutionEvidence?.evidenceId&&<p>Corrective evidence recorded: {detail?.files?.find((x:Row)=>x.id===item.resolutionEvidence.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'} · revision {item.resolutionEvidence.evidenceVersion}</p>}
             {item.evidenceId&&<p>Original linked evidence: {detail?.files?.find((x:Row)=>x.id===item.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'}</p>}
             {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} saving={saving} mutate={mutate}/>}
