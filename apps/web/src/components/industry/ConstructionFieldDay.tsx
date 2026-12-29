@@ -8,7 +8,9 @@ import {ConstructionFieldPunch} from './ConstructionFieldPunch';
 import {ConstructionPersonalCrewWork} from './ConstructionPersonalCrewWork';
 import {ConstructionMyWorkOrders} from './ConstructionMyWorkOrders';
 import {getActiveTenantId} from '@/lib/auth';
-import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {buttonStyles} from '@/lib/design-tokens';
+import {HardHat, CalendarDays, ClipboardList, Clock3} from 'lucide-react';
+import workflow from './permit-warranty-workflow.module.css';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
 export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean;inlineCrewVisit?:boolean;inlineScopeResponse?:boolean};
 type WorkSource={kind:Kind;label:string;path:string;key:string;limit:number};
@@ -19,7 +21,7 @@ const sources:WorkSource[]=[
  {kind:'scope',label:'Subcontractor directions',path:'/my-subcontractor-work',key:'work',limit:100},
  {kind:'warranty',label:'Assigned warranty visits',path:'/my-warranty-service',key:'work',limit:100}
 ];
-const base='/api/modules/permit-warranty',stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+const base='/api/modules/permit-warranty';
 type SourceResult={source:WorkSource;rows:FieldDayTask[];truncated:boolean;unverified:number;failed:boolean};
 type Packet=Record<string,unknown>;
 const str=(r:Packet,key:string)=>typeof r[key]==='string'?String(r[key]):'';
@@ -100,19 +102,21 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending
  }
  const rows=(result??[]).flatMap(r=>r.rows).filter(r=>filter==='all'||r.kind===filter).sort((a,b)=>a.rank-b.rank||((a.when??'9999').localeCompare(b.when??'9999'))||a.job.localeCompare(b.job)||a.id.localeCompare(b.id));
  const incomplete=result?.some(r=>r.failed||r.truncated||r.unverified>0);
- return <section aria-label="My field day" style={{...cardStyle,...stack,padding:space.md}}>
-  <h3>My field day</h3><p>Work from your current assigned visits, repairs and issued scope. Dates are recorded by each native workflow; punch items have no verified date here. Open a task to make the actual update in its native controls.</p>
-  <button type="button" style={buttonStyles.primary} disabled={busy||!!activeNative} onClick={()=>void refresh()}>Load my field day</button>
+ return <section aria-label="My field day" className={workflow.dayDesk}>
+  <div className={workflow.groupHeader}><span className={workflow.groupIcon}><HardHat size={22} aria-hidden="true"/></span><div><span className={workflow.kicker}>Personal workday</span><h3>My field day</h3><p>Current assigned visits, repairs and issued scope. Open each task to update its original native record.</p></div></div>
+  <button type="button" style={buttonStyles.primary} className={workflow.dayLoad} disabled={busy||!!activeNative} onClick={()=>void refresh()}><CalendarDays size={17} aria-hidden="true"/>Load my field day</button>
+  <small>Dates come from the native workflows; punch items have no verified date here.</small>
   {activeNative&&<p>Finish or recheck the exact native work before closing it. Refresh your field day afterward.</p>}
   {busy&&<p role="status">Checking current personal assignments...</p>}
   {result&&<>
-   <div style={stack}>{result.map(r=><p key={r.source.kind}><strong>{r.source.label}</strong>: {r.failed?'Unavailable - no assignment status inferred':r.rows.length+' current actionable or follow-up items'+(r.truncated?' (bounded results)':'')+(r.unverified?' / '+r.unverified+' unverified withheld':'')}</p>)}</div>
+   <div className={workflow.daySourceCounts} aria-label="Current assignment source check">{result.map(r=><article key={r.source.kind} className={workflow.daySourceCard} data-unverified={r.failed||r.truncated||r.unverified>0}><strong>{r.failed?'—':r.rows.length}</strong><span>{r.source.label}</span><small>{r.failed?'Unavailable - no assignment status inferred':'Current actionable or follow-up items'+(r.truncated?' (bounded results)':'')+(r.unverified?' / '+r.unverified+' unverified withheld':'')}</small></article>)}</div>
    {incomplete&&<p role="alert">This field day is incomplete. Refresh or open the original work desk before assuming nothing is due.</p>}
    <label>Field work type<select style={{width:'100%',minHeight:44}} disabled={!!activeNative} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All current personal work</option>{sources.map(s=><option key={s.kind} value={s.kind}>{s.label}</option>)}</select></label>
    {rows.length===0&&<p>{incomplete?'No verified items shown for this view.':'No current actionable or follow-up items shown for this view.'}</p>}
-   {rows.map(r=><article key={r.kind+':'+r.id} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
-    <strong>{r.job} / {r.title}</strong><span>{sources.find(s=>s.kind===r.kind)?.label} - {r.status.replaceAll('_',' ')}</span>
-    <span>{displayDate(r.when)}</span>
+   {rows.map(r=><article key={r.kind+':'+r.id} className={workflow.dayTask} data-rank={r.rank} data-active={activeNative===r.kind+':'+r.id}>
+    <div className={workflow.taskHeader}><span className={workflow.taskBadge} data-rank={r.rank}><ClipboardList size={13} aria-hidden="true"/>{r.rank===0?'Action available':r.rank===1?'Check follow-up':'Review status'}</span><small>{sources.find(s=>s.kind===r.kind)?.label}</small></div>
+    <strong>{r.job} / {r.title}</strong><span>Recorded status: {r.status.replaceAll('_',' ')}</span>
+    <span className={workflow.taskDate}><Clock3 size={15} aria-hidden="true"/>{displayDate(r.when)}</span>
     {r.kind==='warranty'&&r.workNote&&<p>{r.workNote}</p>}
     {r.kind==='warranty'?<>
       <button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id}

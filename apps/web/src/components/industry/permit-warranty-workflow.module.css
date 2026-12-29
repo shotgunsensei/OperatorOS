@@ -1,0 +1,68 @@
+.controlDesk,.dayDesk{display:grid;gap:12px;min-width:0;padding:clamp(12px,2vw,20px);border:1px solid #526e72;border-radius:12px;background:linear-gradient(125deg,#1c3438,#162229);overflow-wrap:anywhere}
+.commandHeader{display:grid;grid-template-columns:minmax(0,1fr) 144px;gap:12px;align-items:center}
+.commandHeader h2,.groupHeader h3{margin:4px 0;color:#f3eee2;line-height:1.17}
+.commandHeader p,.groupHeader p{margin:5px 0 0;color:#bdcdce;line-height:1.42;font-size:.86rem}
+.commandImage{width:100%;height:81px;background:#273d44 var(--permit-brand-image) center/cover no-repeat;border-radius:8px;border:1px solid #637c7a}
+.kicker{font:800 .67rem/1.2 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#e9bd7b}
+.primaryActions{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.primaryActions button,.dayLoad{display:inline-flex!important;align-items:center;justify-content:center;gap:7px;min-height:44px}
+.primaryActions button:first-child,.dayLoad{background:#e7ac6b!important;color:#20282a!important}
+.primaryActions button:disabled,.dayLoad:disabled{opacity:.58}
+.projectSelector:empty{display:none}
+.projectSelector label{display:grid;gap:6px;max-width:100%}
+.projectSelector select{width:100%;max-width:100%;min-height:44px}
+.deskGroups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+.deskGroup{display:grid;align-content:start;gap:12px;padding:14px;border:1px solid #41565e;border-radius:11px;background:#18262c;min-width:0}
+.groupHeader{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center}
+.groupHeader h3{font-size:1rem}
+.groupHeader p{font-size:.79rem}
+.groupIcon{display:grid;place-items:center;width:40px;height:40px;border-radius:8px;background:#32494a;border:1px solid #607d78;color:#e9bd7b;flex-shrink:0}
+.groupActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.groupActions button{width:100%;white-space:normal!important;text-align:left;justify-content:flex-start;overflow-wrap:anywhere;line-height:1.28;font-size:.82rem;min-height:44px;padding:8px 10px!important}
+.groupActions button[aria-expanded=true],.primaryActions button[aria-expanded=true]{border-color:#d4a76b!important;box-shadow:inset 3px 0 #e7ac6b}
+.stageNav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:6px;background:#142229;border:1px solid #41565e;border-radius:10px}
+.stageButton{display:flex!important;gap:8px;align-items:center;justify-content:center;font-size:.83rem!important;min-height:46px;line-height:1.18;overflow-wrap:anywhere;padding:7px 8px!important}
+.stageButton svg{flex-shrink:0}
+.progressCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0;min-width:0}
+.progressCard{display:grid;gap:6px;background:#19292c;border:1px solid #41565e;border-radius:8px;padding:10px;min-width:0;color:#ebf6ed}
+.progressCard strong{font-size:1.25rem;line-height:1.1;font-variant-numeric:tabular-nums}
+.progressCard strong span{font-size:.76rem;color:#bdcdce;font-weight:600;display:block;margin-top:5px}
+.progressCard small{font-size:.7rem;color:#b4c4c8}
+.progressMeter{height:5px;background:#34464b;border-radius:10px;overflow:hidden}
+.progressMeter span{height:100%;display:block;background:#83bfad;border-radius:10px}
+.dayDesk{background:#15282c}
+.dayDesk .groupHeader h3{font-size:1.35rem}
+.dayDesk small{color:#b5c5c8}
+.daySourceCounts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.daySourceCard{display:grid;align-content:start;gap:4px;background:#203336;border:1px solid #506b67;border-radius:8px;min-width:0;padding:9px}
+.daySourceCard[data-unverified=true]{border-color:#ac864e}
+.daySourceCard strong{font-size:1.4rem;color:#ecdbb8;font-variant-numeric:tabular-nums}
+.daySourceCard span{font-size:.78rem;color:#e5eeee;font-weight:750;overflow-wrap:anywhere}
+.daySourceCard small{font-size:.69rem;line-height:1.25;overflow-wrap:anywhere}
+.dayTask{display:grid;gap:8px;border:1px solid #4e6668;border-left:3px solid #638b86;border-radius:8px;background:#17262b;padding:12px;min-width:0;overflow-wrap:anywhere;color:#e1ebec}
+.dayTask[data-rank="0"]{border-left-color:#e5ae6d}
+.dayTask[data-rank="1"]{border-left-color:#bb9b65}
+.dayTask[data-active=true]{border-color:#e7ac6b}
+.taskHeader{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.taskBadge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;background:#294044;border:1px solid #65847f;color:#d4eae7;padding:4px 8px;font-size:.68rem;font-weight:800}
+.taskBadge[data-rank="0"]{background:#503921;border-color:#ac864e;color:#ffdb9e}
+.taskBadge[data-rank="1"]{background:#372e21;border-color:#947d56;color:#f3ce91}
+.taskDate{display:flex;align-items:center;gap:6px;color:#bdd1d2;font-size:.83rem}
+.dayTask p{margin:0;color:#c8d2d4}
+.dayTask button{min-height:44px}
+@media(max-width:660px){
+ .controlDesk,.dayDesk{padding:12px;gap:9px}
+ .commandHeader{grid-template-columns:minmax(0,1fr) 77px;gap:8px}
+ .commandImage{height:66px}
+ .primaryActions button{flex:1 1 42%;font-size:.83rem}
+ .deskGroups{grid-template-columns:1fr;gap:8px}
+ .deskGroup{padding:10px;gap:8px}
+ .groupIcon{width:33px;height:33px}
+ .groupActions{gap:5px}
+ .groupActions button{font-size:.76rem;min-height:42px;padding:7px!important}
+ .stageNav{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .stageButton{flex-direction:column;gap:4px;font-size:.72rem!important;padding:6px 4px!important;min-height:58px}
+ .daySourceCounts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dayTask{padding:10px}
+}
+@media(forced-colors:active){.controlDesk,.deskGroup,.dayDesk,.dayTask,.daySourceCard,.progressCard{border:1px solid CanvasText}.primaryActions button:first-child,.dayLoad{background:ButtonFace!important;color:ButtonText!important}}

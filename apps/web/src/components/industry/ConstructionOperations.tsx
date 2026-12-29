@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from 'react';
+import { ClipboardList, HardHat, CalendarDays, FileCheck2, Wrench, FolderOpen, RefreshCw, Plus } from 'lucide-react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { ConstructionSubcontractorReviewDesk } from './ConstructionSubcontractorReviewDesk';
 import { ConstructionFieldDay } from './ConstructionFieldDay';
@@ -51,6 +52,7 @@ import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
+import workflow from './permit-warranty-workflow.module.css';
 import { ConstructionChangeOrderPlanner } from './ConstructionChangeOrderPlanner';
 
 const panel = { ...cardStyle, padding: space.lg };
@@ -215,9 +217,21 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   }
 
   return <section aria-label="Construction Operations" style={{ display: 'grid', gap: space.md }}>
-    <header style={{ ...panel, borderLeft: '4px solid var(--industry-accent, #f59e0b)' }}>
-      <h2>Project Control Desk</h2>
-      <p>See what is holding up the job. Track permit approvals, inspection results, turnover sign-offs, and warranty callbacks.</p>
+    <header className={workflow.controlDesk}>
+      <div className={workflow.commandHeader}>
+        <div>
+          <span className={workflow.kicker}>Permit &amp; Warranty · operations</span>
+          <h2>Project Control Desk</h2>
+          <p>Plan the crew, prepare inspections, finish turnover and resolve warranty work from the actual job records.</p>
+        </div>
+        <span className={workflow.commandImage} style={{'--permit-brand-image':'url(/app-brand/permit-warranty-thumbnail.webp)'} as CSSProperties} aria-hidden="true"/>
+      </div>
+      <div className={workflow.primaryActions}>
+        <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} disabled={fieldDayPending} onClick={()=>setShowFieldDay(v=>!v)}><HardHat size={17} aria-hidden="true"/>{showFieldDay?'Hide my field day':'My field day'}</button>
+        {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}><Plus size={17} aria-hidden="true"/>{showProject ? 'Hide project form' : 'New project'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
+        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}><RefreshCw size={16} aria-hidden="true"/>Refresh</button>
+      </div>
       {(projects.length>1||projectSearch)&&!loading&&<div style={stack}>
         <label style={stack}>Find loaded projects<input ref={projectSearchInput} type="search" maxLength={120}
           value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="Project name or site"
@@ -229,7 +243,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           No loaded projects match. {selected?'Your current project stays open.':null}
         </p>}
       </div>}
-      <div style={row}>
+      <div className={workflow.projectSelector}>
         {projects.length > 0 && !loading && !error && <label style={{...stack,maxWidth:'100%',minWidth:0}}>Current project
           <select style={{maxWidth:'100%',minWidth:0}} value={selected?.id ?? ''} aria-describedby={projectUnavailable ? 'permit-project-unavailable' : undefined}
             onChange={e => { if(e.target.value){setProjectId(e.target.value);setSelectedPermit('');setPacketPermit('');} }}>
@@ -237,35 +251,61 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {selectedOutsideSearch&&<option value={selectedOutsideSearch.id}>{selectedOutsideSearch.title} · {String(selectedOutsideSearch.data.site)} (current)</option>}
             {matchedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
           </select></label>}
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
-          onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionPlanning} onClick={()=>setShowPreinspectionPlanning(v=>!v)}>{showPreinspectionPlanning?'Hide readiness planning':'Plan readiness for upcoming inspections'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
-        <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} disabled={fieldDayPending} onClick={()=>setShowFieldDay(v=>!v)}>{showFieldDay?'Hide my field day':'My field day'}</button>
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWarrantyService} onClick={()=>setShowMyWarrantyService(v=>!v)}>{showMyWarrantyService?'Hide my warranty visits':'My assigned warranty visits'}</button>
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
-          onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
-          onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyReview} disabled={warrantyReviewPending} onClick={()=>setShowWarrantyReview(v=>!v)}>{showWarrantyReview?'Hide warranty visit review':'Review warranty visits across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
-        {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </div>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
+    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} canWrite={canWrite} onWorkPending={setFieldDayPending} open={task=>{
+      setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
+      setTab(task.kind==='warranty'?'warranty':task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      if(task.kind==='warranty')setActiveServiceClaim(task.targetId);
+      if(task.kind==='scope')setShowWorkOrders(true);
+    }}/>}
+      <div className={workflow.deskGroups}>
+        <section className={workflow.deskGroup} aria-label="Your assigned work tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><HardHat size={19} aria-hidden="true"/></span><div><h3>Your assigned work</h3><p>Open the original task or respond from your field day.</p></div></div>
+          <div className={workflow.groupActions}>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWarrantyService} onClick={()=>setShowMyWarrantyService(v=>!v)}>{showMyWarrantyService?'Hide my warranty visits':'My assigned warranty visits'}</button>
+          </div>
+        </section>
+        <section className={workflow.deskGroup} aria-label="Permit & inspection tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><ClipboardList size={19} aria-hidden="true"/></span><div><h3>Permit & inspection</h3><p>Prepare current documents, evidence and readiness.</p></div></div>
+          <div className={workflow.groupActions}>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
+          onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionPlanning} onClick={()=>setShowPreinspectionPlanning(v=>!v)}>{showPreinspectionPlanning?'Hide readiness planning':'Plan readiness for upcoming inspections'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
+          </div>
+        </section>
+        {canManage&&<section className={workflow.deskGroup} aria-label="Crew & turnover tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><CalendarDays size={19} aria-hidden="true"/></span><div><h3>Crew & turnover</h3><p>Plan visits and independent completion reviews.</p></div></div>
+          <div className={workflow.groupActions}>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
+          onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
+          </div>
+        </section>}
+        {canManage&&<section className={workflow.deskGroup} aria-label="Warranty & equipment tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><Wrench size={19} aria-hidden="true"/></span><div><h3>Warranty & equipment</h3><p>Triage, review and close actual service records.</p></div></div>
+          <div className={workflow.groupActions}>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyReview} disabled={warrantyReviewPending} onClick={()=>setShowWarrantyReview(v=>!v)}>{showWarrantyReview?'Hide warranty visit review':'Review warranty visits across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
+          onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
+
+          </div>
+        </section>}
+      </div>
+
     {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage} canWrite={canWrite}
       open={row=>{
         if(row.kind!=='correction'){
@@ -292,12 +332,6 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
-    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} canWrite={canWrite} onWorkPending={setFieldDayPending} open={task=>{
-      setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
-      setTab(task.kind==='warranty'?'warranty':task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
-      if(task.kind==='warranty')setActiveServiceClaim(task.targetId);
-      if(task.kind==='scope')setShowWorkOrders(true);
-    }}/>}
     {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}
     {showMyWarrantyService&&<ConstructionMyWarrantyService key={'my-warranty:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,claim)=>{setProjectId(job);setTab('warranty');setActiveServiceClaim(claim);setShowMyWarrantyService(false);setJump({id:claim});}}/>}
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
@@ -333,7 +367,18 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </div>
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
           <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
-          <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
+          <div className={workflow.progressCards} aria-label="Current project recorded status">
+            {[
+              {label:'Permits issued',done:permits.filter(item=>item.status==='issued').length,total:permits.length},
+              {label:'Inspections passed',done:inspections.filter(item=>item.status==='passed').length,total:inspections.length},
+              {label:'Turnover items signed',done:checklist.filter(item=>item.status==='signed').length,total:checklist.length},
+              {label:'Callbacks resolved',done:claims.filter(item=>item.status==='resolved').length,total:claims.length},
+            ].map(({label,done,total})=><div className={workflow.progressCard} key={label}>
+              <strong>{done}/{total} <span>{label.toLowerCase()}</span></strong>
+              {total>0?<span className={workflow.progressMeter} aria-hidden="true"><span style={{width:100*done/total+'%'}}/></span>:<small>No records loaded for this stage</small>}
+            </div>)}
+          </div>
+          <small style={soft}>Counts reflect loaded project records, not an official authority or legal sign-off.</small>
           {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
           {canWrite && !canManage && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
         </section>
@@ -351,8 +396,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {waiting.length>6&&<button type="button" style={buttonStyles.secondary} aria-expanded={showAllCommitments} onClick={()=>setShowAllCommitments(value=>!value)}>{showAllCommitments?'Show first six':'Show all '+waiting.length}</button>}
         </section>
       </div>
-      <nav aria-label="Construction workspaces" style={row}>
-        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates'], ['crew','Crew milestones']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+      <nav aria-label="Construction workspaces" className={workflow.stageNav}>
+        {([['crew','Crew milestones',HardHat],['field', 'Permits & inspections',ClipboardList], ['closeout', 'Turnover checklist',FileCheck2], ['warranty', 'Warranty callbacks',Wrench], ['estimates','Job estimates',FolderOpen]] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label, Icon]) => <button key={key} type="button" aria-pressed={tab === key} className={workflow.stageButton} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}><Icon size={18} aria-hidden="true"/><span>{label}</span></button>)}
       </nav>
       {tab === 'crew' && <section style={panel} key={selected.id+'-crew'}>
         <h3>Crew milestones</h3>
