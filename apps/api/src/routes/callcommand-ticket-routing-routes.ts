@@ -174,6 +174,50 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  }
 
+ // Create a published but unassigned native workflow as one exact operation.
+ // A later explicit line assignment reviews its current caller security policy;
+ // never silently replace the number's prior workflow or external destination.
+ const createWorkflowKind='published_workflow_creation_v1';
+ const newWorkflowTemplates={
+   receptionist:{actionType:'task',title:'Review caller follow-up'},
+   support:{actionType:'ticket',title:'Respond to support caller'},
+   after_hours:{actionType:'task',title:'Review after-hours request'},
+   lead_capture:{actionType:'lead',title:'Review new phone lead'}
+ } as const;
+ app.post(root+'/published-workflows/create',{preHandler:admin,bodyLimit:4096},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req),raw=req.body;
+   const safe=(v:unknown,max:number,min=0):v is string=>typeof v==='string'&&v.trim()===v&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v);
+   if(!exact(raw,['requestId','name','description','template','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||!safe(raw.name,160,1)||!safe(raw.description,2000)||
+     typeof raw.template!=='string'||!Object.hasOwn(newWorkflowTemplates,raw.template))return reply.code(400).send({error:'Choose and review an exact native workflow template.'});
+   const name=raw.name,description=raw.description,template=raw.template as keyof typeof newWorkflowTemplates,requestId=raw.requestId;
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     const commandHash=digest([tenant,actor,requestId,name,description,template]);
+     const prior=await tx.select().from(items).where(and(...scope(tenant,createWorkflowKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+     if(prior.length){
+       if(prior.length!==1||prior[0].createdByUserId!==actor||prior[0].data.commandHash!==commandHash||!uuid(prior[0].data.flowId))return null;
+       const original=(await tx.execute(sql`SELECT id,name,status,version,active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${prior[0].data.flowId}
+         AND product_mode='general' AND deleted_at IS NULL LIMIT 1`)).rows[0];
+       if(!original||original.name!==name||original.status!=='active'||original.version!==1||original.active_version!==1)return null;
+       const assigned=await tx.execute(sql`SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${original.id} AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED' LIMIT 1`);
+       if(assigned.rows.length)return null;
+       return {flowId:original.id,name,status:'active',activeVersion:1,assigned:false,template};
+     }
+     const duplicate=await tx.execute(sql`SELECT id FROM callcommand_flows WHERE tenant_id=${tenant} AND lower(name)=lower(${name}) AND deleted_at IS NULL AND status<>'archived' LIMIT 1`);
+     if(duplicate.rows.length)return null;
+     const graph=validateFlowGraph({start:'follow-up',nodes:[{key:'follow-up',type:'action',config:newWorkflowTemplates[template]}]}).graph;
+     const made=(await tx.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,description,product_mode,status,active_version,start_node_key,version)
+       VALUES(${tenant},${actor},${name},${description},'general','active',1,${graph.start},1) RETURNING id`)).rows[0];
+     if(!uuid(made?.id))throw Error('Exact workflow creation unconfirmed.');
+     const flowId=made.id;
+     await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
+       VALUES(${tenant},${flowId},1,${JSON.stringify(graph)}::jsonb,'{"valid":true,"reachable":1}'::jsonb,${actor})`);
+     await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:createWorkflowKind,status:'recorded',title:'Reviewed native workflow creation',
+       data:{requestId,commandHash,flowId,template}});
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.created_published',entityType:'call_flow',entityId:flowId,metadata:{version:1,assigned:false,template}});
+     return {flowId,name,status:'active',activeVersion:1,assigned:false,template};
+   });return saved??reply.code(409).send({error:'The workflow name is in use or that exact request requires review. Open saved workflows before trying again.'});}
+   catch{return reply.code(409).send({error:'Workflow creation unconfirmed. Review saved workflows before another request.'});}
+ });
  // Publish an existing reviewed basic task draft without assigning a phone
  // number or turning on any prior external routing/security configuration.
  async function basicDraftPublishReview(tx:Tx,tenant:string,id:string,write=false){
