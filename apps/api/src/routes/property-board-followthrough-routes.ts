@@ -88,6 +88,15 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.recoverCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));}
     catch(error){return sendError(reply,request,error);}
   });
+  const returnCohort=z.object({items:z.array(boardReturnInput.extend({followId:uuid})).min(2).max(8)}).strict();
+  app.put(base+'/return-cohort',{...write,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.returnCompletionCohort(actor(request),returnCohort.parse(request.body).items);return reply.code(201).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/return-cohort/recover',{...read,bodyLimit:24576},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.returnCompletionCohort(actor(request),returnCohort.parse(request.body).items,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   const acknowledgeCohort=z.object({items:z.array(z.object({followId:uuid,sourceDigest:digest,notes:acknowledgment.shape.notes}).strict()).min(2).max(8),assignmentsReviewedConfirmed:z.literal(true)}).strict();
   app.put(base+'/acknowledge-cohort',write,async(request,reply)=>{
     try{empty.parse(request.query);return await service.acknowledgeCohort(actor(request),acknowledgeCohort.parse(request.body).items);}

@@ -352,6 +352,30 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
       else{const evidenceReceipt=await call('PUT','/'+followId+'/completion',performer,body);assert.equal(evidenceReceipt.statusCode,201,evidenceReceipt.body);digest=evidenceReceipt.json().evidenceDigest;}
       reviewPins.push({followId,sourceDigest:body.sourceDigest,evidenceDigest:digest,evidenceReviewedConfirmed:true});
     }
+    const correctionPins=reviewPins.slice(0,2).map(({followId,sourceDigest,evidenceDigest},index)=>({followId,sourceDigest,evidenceDigest,
+      reason:index?'Attach the dated work record.':'Clarify the actual completion detail.',evidenceReturnConfirmed:true}));
+    const correctionGroup={items:correctionPins};
+    assert.equal((await call('PUT','/return-cohort',observer,{items:[correctionPins[0],{...correctionPins[1],evidenceDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET',assignedPath,observer)).json().current.length,3);
+    assert.equal((await call('PUT','/return-cohort',manager,correctionGroup)).statusCode,404);
+    const correctionRound=await call('PUT','/return-cohort',observer,correctionGroup);
+    assert.equal(correctionRound.statusCode,201,correctionRound.body);
+    assert.equal(correctionRound.json().receipts.length,2);
+    assert.equal(new Set(correctionRound.json().receipts.map((r:any)=>r.returnedAt)).size,1);
+    assert.ok(!JSON.stringify(correctionRound.json()).includes('dated work record'));
+    assert.equal((await call('PUT','/return-cohort',observer,correctionGroup)).statusCode,409);
+    const checkedCorrections=await call('POST','/return-cohort/recover',observer,correctionGroup);
+    assert.equal(checkedCorrections.statusCode,200,checkedCorrections.body);
+    assert.deepEqual(checkedCorrections.json(),{...correctionRound.json(),created:false});
+    assert.equal((await call('POST','/return-cohort/recover',manager,correctionGroup)).statusCode,404);
+    for(const receipt of correctionRound.json().receipts){
+      const {performer,input}=completionInputs.find(x=>x.input.followId===receipt.followId)!;
+      const {followId,...body}=input;
+      const corrected=await call('PUT','/'+followId+'/completion',performer,{...body,evidenceReference:body.evidenceReference+'-CORRECTED',completionSummary:'Performed the assigned action; corrected evidence now records date and exact completion.',supersedesReturnDigest:receipt.returnDigest});
+      assert.equal(corrected.statusCode,201,corrected.body);
+      reviewPins.find(p=>p.followId===receipt.followId)!.evidenceDigest=corrected.json().evidenceDigest;
+    }
+    assert.equal((await call('POST','/return-cohort/recover',observer,correctionGroup)).statusCode,409);
     const reviewGroup={items:reviewPins};
     const assignedReviews=async()=> (await call('GET',assignedPath,observer)).json().current;
     assert.equal((await assignedReviews()).length,3);

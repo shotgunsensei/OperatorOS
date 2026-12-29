@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyBoardProgress from './PropertyBoardProgress';
+import PropertyBoardReturnCohort from './PropertyBoardReturnCohort';
 import PropertyBoardCompletionCohort from './PropertyBoardCompletionCohort';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
 import {signedAssignmentDefaults,fillSignedAssignmentBlanks,eligibleAssignmentOfficers,type AssignmentFields} from './hoa-signed-assignment-defaults';
@@ -353,6 +354,7 @@ function Desk({tenantId}:{tenantId:string}){
     {view==='actions'&&queue&&<OfficerAcknowledgments queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='actions'&&queue&&<SignedHandoff queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='assigned-reviews'&&queue&&<SelectedEvidenceReviews queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
+    {view==='assigned-reviews'&&queue&&<PropertyBoardReturnCohort tenantId={tenantId} actions={queue.current} disabled={locked} onChanged={()=>void run(signal=>load('assigned-reviews',signal))}/>}
     {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
       <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
