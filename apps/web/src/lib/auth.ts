@@ -3073,7 +3073,8 @@ export const moduleShellApi = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
-    updateProfile: (id: string, input: { name: string; message: string }) =>
+    profileEditReview: (id:string) => apiFetch(`/modules/outcall/profiles/${encodeURIComponent(id)}/edit-review`),
+    updateProfile: (id: string, input: { name: string; message: string; expectedVersion?:number;voice?:string;language?:string }) =>
       apiFetch(`/modules/outcall/profiles/${encodeURIComponent(id)}`, {
         method: 'PUT',
         body: JSON.stringify(input),

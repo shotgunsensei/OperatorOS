@@ -15,6 +15,8 @@ import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendin
 import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
+type ProfileReview={tenantId:string;userId:string;profile:{id:string;name:string;message:string;voice:string;language:string;version:number;active:boolean};
+ outstanding:{id:string;status:string;scheduledAt:string}[];hasMore:boolean;linkedActiveTriggers:number;canEdit:boolean;providerContacted:false};
 type Workspace = {
   settings: Row | null;
   profiles: Row[];
@@ -59,6 +61,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
   const [editingProfileId, setEditingProfileId] = useState('');
+  const [profileReview,setProfileReview]=useState<ProfileReview>();
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
   const [editingTriggerId, setEditingTriggerId] = useState('');
   const [runAt, setRunAt] = useState('');
@@ -88,7 +91,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       latestSettings.current=next.settings;
       const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
       if(ownerKey!==pendingOwnerKey.current){
-        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);
+        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});
         setOlderCalls([]);setOlderHasMore(null);setUncheckedCancellation(null);confirmedCancellations.current.clear();
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
@@ -241,6 +244,43 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     finally { setLoadingOlder(false); }
   }
 
+  async function readProfileReview(id:string){
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current,identity=latestSettings.current?.userId;
+    if(!tenant||!owner||typeof identity!=='string')throw Error('Reopen OutCall in the verified owner workspace.');
+    const data=await moduleShellApi.outcall.profileEditReview(id) as ProfileReview;
+    if(getActiveTenantId()!==tenant||pendingOwnerKey.current!==owner||latestSettings.current?.userId!==identity||data.tenantId!==tenant||data.userId!==identity||
+      data.providerContacted!==false||data.profile?.id!==id||!Number.isSafeInteger(data.profile.version)||data.profile.version<1||
+      typeof data.profile.name!=='string'||typeof data.profile.message!=='string'||typeof data.profile.voice!=='string'||typeof data.profile.language!=='string'||
+      !Array.isArray(data.outstanding)||data.outstanding.length>20||data.outstanding.some(r=>!r.id||!Number.isFinite(Date.parse(r.scheduledAt)))||
+      typeof data.hasMore!=='boolean'||!Number.isSafeInteger(data.linkedActiveTriggers)||data.linkedActiveTriggers<0||typeof data.canEdit!=='boolean'||
+      data.canEdit&&(data.outstanding.length>0||data.hasMore||!data.profile.active))
+      throw Error('The exact owner-bound profile review could not be verified.');
+    return data;
+  }
+  async function enterProfileEdit(row:Row){
+    await run('profile-review',async()=>{
+      const data=await readProfileReview(String(row.id));setProfileReview(data);setEditingProfileId(data.profile.id);
+      setProfile({name:data.profile.name,message:data.profile.message});
+    },'Current profile reviewed. No call or trigger was changed.');
+  }
+  async function saveReviewedProfile(){
+    const existing=profileReview,draft={name:profile.name.trim(),message:profile.message.trim()};
+    if(!editingProfileId||!existing?.canEdit||existing.profile.id!==editingProfileId)throw Error('Review the exact available profile before saving.');
+    const input={...draft,voice:existing.profile.voice,language:existing.profile.language,expectedVersion:existing.profile.version};
+    const matches=(p:ProfileReview['profile'])=>p.id===editingProfileId&&p.version===input.expectedVersion+1&&p.name===draft.name&&p.message===draft.message&&p.voice===input.voice&&p.language===input.language;
+    try{
+      const result=await moduleShellApi.outcall.updateProfile(editingProfileId,input) as {tenantId:string;userId:string;profile:ProfileReview['profile']};
+      if(getActiveTenantId()!==existing.tenantId||latestSettings.current?.userId!==existing.userId||result.tenantId!==existing.tenantId||result.userId!==existing.userId||!matches(result.profile))
+        throw Error('Exact saved profile could not be confirmed.');
+    }catch(e){
+      // Never automatically repeat an uncertain edit: read the exact current profile.
+      const current=await readProfileReview(editingProfileId);
+      setProfileReview(current);
+      if(!matches(current.profile)){setProfile({name:current.profile.name,message:current.profile.message});throw Error(errorMessage(e)+' The current profile was refreshed; review it before saving again.');}
+    }
+    setProfileReview(undefined);setEditingProfileId('');setProfile({name:'',message:''});
+  }
+
   async function exportData() {
     if (!canWrite || busy) return;
     setBusy('export'); setError(''); setNotice('');
@@ -368,11 +408,21 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {view === 'contacts' && <section id="outcall-profiles" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Rescue profile</h2>
           <p style={{ color: semantic.textMuted }}>OutCall has no arbitrary contact address book. Every profile can call only your independently verified mobile number.</p>
-          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite} />
-          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite} />
-          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy}
+          {profileReview&&editingProfileId===profileReview.profile.id&&<section aria-label="Reviewed saved profile" style={{...cardStyle,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
+            <strong>Editing current profile: {profileReview.profile.name} / version {profileReview.profile.version}</strong>
+            <p>{profileReview.linkedActiveTriggers} active private triggers use this profile. Future triggers use the currently saved message; no phrase or message is sent here.</p>
+            {profileReview.outstanding.length>0&&<><p>Outstanding requests must be checked or canceled before changing this profile. {profileReview.hasMore?'Showing first 20.':''}</p>
+              {profileReview.outstanding.map(row=><Link key={row.id} href={hrefFor('/calls/'+encodeURIComponent(row.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>{row.status} / {new Date(row.scheduledAt).toLocaleString()} / Open request {row.id.slice(-8)}</Link>)}</>}
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy}
+             onClick={()=>void enterProfileEdit({id:editingProfileId})}>Refresh current profile review</button>
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy}
+             onClick={()=>{setEditingProfileId('');setProfileReview(undefined);setProfile({name:'',message:''});}}>Stop editing profile</button>
+          </section>}
+          <input aria-label="Rescue profile name" data-testid="input-outcall-profile-name" style={input} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} placeholder="Trusted callback" disabled={!canWrite||!!busy||!!editingProfileId&&!profileReview?.canEdit} />
+          <textarea aria-label="Neutral assistance message" data-testid="input-outcall-profile-message" style={{ ...input, minHeight: 88, marginTop: 10 }} value={profile.message} onChange={e => setProfile({ ...profile, message: e.target.value })} placeholder="A neutral, non-emergency message to play" disabled={!canWrite||!!busy||!!editingProfileId&&!profileReview?.canEdit} />
+          <button data-testid="button-outcall-create-profile" style={{ ...button, marginTop: 10 }} disabled={!canWrite || !!busy||!!editingProfileId&&!profileReview?.canEdit||!profile.name.trim()||!profile.message.trim()}
             onClick={() => run('profile', async () => {
-              if (editingProfileId) await moduleShellApi.outcall.updateProfile(editingProfileId, profile);
+              if (editingProfileId){await saveReviewedProfile();return;}
               else await moduleShellApi.outcall.createProfile(profile);
               setEditingProfileId('');
               setProfile({ name: '', message: '' });
@@ -380,12 +430,9 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             <Plus size={16} /> {editingProfileId ? 'Save profile' : 'Create profile'}
           </button>
           <ActionList rows={workspace.profiles} empty="No rescue profiles yet." render={row => `${row.name} · ${row.language}`}
-            secondaryActionLabel="Edit profile" onSecondaryAction={row => {
-              setEditingProfileId(String(row.id));
-              setProfile({ name: String(row.name ?? ''), message: String(row.message ?? '') });
-            }}
-            secondaryActionEnabled={canWrite}
-            actionLabel="Remove profile" actionEnabled={canWrite} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
+            secondaryActionLabel="Edit profile" onSecondaryAction={row => void enterProfileEdit(row)}
+            secondaryActionEnabled={canWrite&&!busy}
+            actionLabel="Remove profile" actionEnabled={canWrite&&!busy} onAction={row => run(`profile-${row.id}`, () => moduleShellApi.outcall.deleteProfile(row.id), 'Rescue profile removed.')} />
         </section>}
 
         {view === 'campaigns' && <section id="outcall-triggers" tabIndex={-1} style={cardStyle}>
