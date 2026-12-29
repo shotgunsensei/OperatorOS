@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
@@ -15,6 +16,10 @@ type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:stri
 type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
 type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
 type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string};
+const progressKind='private_hoa_board_action_progress_v1';
+const progressData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().min(5).max(600),forecastOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type Progress=z.infer<typeof progressData>;
+type ProgressInput=Pick<Progress,'sourceDigest'|'requestId'|'previousDigest'|'stage'|'note'|'forecastOn'>;
 const fields='follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,due_on::text,directive,assigned_by,created_at,ack,ack_at';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -126,6 +131,21 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     const selected=current?.items.find(item=>item.id===r.item_id);
     return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
   }
+  async function progressHistory(db:Query,actor:PropertyActor,follow:Row){
+    const ack=boardAcknowledgmentDigest(follow);if(!ack||!follow.officer_id)throw conflict();
+    const result=await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL ORDER BY (data->>'sequence')::integer LIMIT 21`,[actor.tenantId,progressKind,follow.follow_id]);
+    if(result.rows.length>20)throw conflict();const history:Progress[]=[];
+    for(const row of result.rows){const parsed=progressData.safeParse(row.data);if(!parsed.success||row.status!=='recorded'||row.created_by_user_id!==follow.officer_id)throw conflict();const p=parsed.data;
+      if(p.followId!==follow.follow_id||p.sourceDigest!==follow.source_digest||p.acknowledgmentDigest!==ack||p.sequence!==history.length+1||p.previousDigest!==(history.at(-1)?.digest??null)||p.digest!==hash(['hoa-board-action-progress-v1',actor.tenantId,follow.officer_id,p.followId,p.sourceDigest,p.acknowledgmentDigest,p.requestId,p.sequence,p.previousDigest,p.stage,p.note,p.forecastOn,p.recordedAt]))throw conflict();history.push(p);}
+    return history;
+  }
+  async function progressScope(db:Query,actor:PropertyActor,followId:string,write:boolean){
+    const follow=await row(db,actor.tenantId,followId,write);if(!follow||!follow.officer_id||!follow.ack_at||![follow.officer_id,follow.assigned_by].includes(actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw missing();
+    if(!await currentSource(db,actor.tenantId,follow))throw conflict();
+    const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[followId]));
+    const history=await progressHistory(db,actor,follow),canRecord=follow.officer_id===actor.userId&&(!stored||proof?.status==='returned')&&history.length<20;
+    return {follow,history,canRecord};
+  }
   async function signedHandoff(db:Query,actor:PropertyActor,input:Handoff,readOnly:boolean){
     if(input.items.length<2||input.items.length>8||new Set(input.items.map(i=>i.itemId)).size!==input.items.length||
       new Set(input.items.map(i=>i.followId)).size!==input.items.length)throw conflict();
@@ -202,6 +222,18 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     return {created:true,receipts};
   }
   return{
+    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord}=await progressScope(db,actor,followId,false);return {followId,sourceDigest:follow.source_digest,canRecord,history};});},
+    recordProgress(actor:PropertyActor,followId:string,input:ProgressInput){return managed(actor,async db=>{
+      const {follow,history,canRecord}=await progressScope(db,actor,followId,true);
+      if(follow.officer_id!==actor.userId||follow.source_digest!==input.sourceDigest)throw missing();
+      const prior=history.find(event=>event.requestId===input.requestId);
+      if(prior){if(prior.previousDigest!==input.previousDigest||prior.stage!==input.stage||prior.note!==input.note||prior.forecastOn!==input.forecastOn)throw conflict();return {created:false,event:prior};}
+      if(!canRecord||input.previousDigest!==(history.at(-1)?.digest??null))throw conflict();
+      const ack=boardAcknowledgmentDigest(follow);if(!ack)throw conflict();const recordedAt=new Date().toISOString(),sequence=history.length+1;
+      const event=progressData.parse({followId,sourceDigest:input.sourceDigest,acknowledgmentDigest:ack,requestId:input.requestId,sequence,previousDigest:input.previousDigest,stage:input.stage,note:input.note,forecastOn:input.forecastOn,recordedAt,digest:hash(['hoa-board-action-progress-v1',actor.tenantId,actor.userId,followId,input.sourceDigest,ack,input.requestId,sequence,input.previousDigest,input.stage,input.note,input.forecastOn,recordedAt])});
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board action work checkpoint','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,progressKind,JSON.stringify(event)]);
+      return {created:true,event};
+    });},
     reviewCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,false));},
     recoverCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,true));},
     handoffSignedActions(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,false));},
@@ -263,7 +295,7 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
             follow.officer_id&&roles.has(follow.officer_id));
           const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
           const replacementChoices=proof?.status==='submitted'&&proof.recorderId===actor.userId&&!proof.reviewerReplacement&&!proof.previousReturns?.length&&roles.has(actor.userId)&&!await officer(db,actor.tenantId,proof.reviewerId)?owners.rows.filter(person=>person.id!==actor.userId&&person.id!==proof.reviewerId):[];
-          return {...action,completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
+          return {...action,progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
             ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
             ...(replacementChoices.length?{replacementChoices,acknowledgmentDigest}:{}),
             ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
