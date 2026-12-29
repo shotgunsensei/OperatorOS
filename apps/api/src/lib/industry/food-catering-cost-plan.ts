@@ -2,7 +2,7 @@ import type {Pool} from 'pg';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {databasePool,db} from '../../db.js';
-import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
+import {isCateringQuoteWithdrawn,authorizeFoodCatering,FoodCateringError} from './food-catering.js';
 import {cateringApproval} from './food-catering-shape.js';
 
 type Scope={tenant:string;actor:string;inquiry:string;quote:string};
@@ -57,7 +57,7 @@ async function quote(tx:Tx,s:Scope,write:boolean){
     SELECT line_snapshot AS lines,prep_due_at AS "dueAt",(statement_timestamp() AT TIME ZONE 'UTC')::date::text AS today
     FROM food_catering_quotes WHERE tenant_id=${s.tenant} AND inquiry_id=${s.inquiry}::uuid AND command_id=${s.quote}::uuid
     ${write?sql`FOR NO KEY UPDATE`:sql``}`)).rows[0];
-  if(!row)throw fail('COST_NOT_FOUND');
+  if(!row||await isCateringQuoteWithdrawn(tx,s.tenant,s.quote))throw fail('COST_NOT_FOUND');
   const known=cateringApproval.parse({requestId:s.quote,prepDueAt:new Date(row.dueAt).toISOString(),managerApproved:true,lines:row.lines});
   return {lines:known.lines,today:row.today};
 }

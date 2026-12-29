@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
+import {isCateringQuoteWithdrawn,authorizeFoodCatering,FoodCateringError} from './food-catering.js';
 import {cateringApproval} from './food-catering-shape.js';
 
 import type {CateringReadiness,CateringPrepBatch} from './food-catering-readiness-shape.js';
@@ -26,7 +26,7 @@ export async function findBrief(tx:Tx,s:Scope,write:boolean){
     WHERE q.tenant_id=${s.tenant} AND q.inquiry_id=${s.inquiry}::uuid AND q.command_id=${s.quote}::uuid
     ${write?sql`FOR UPDATE OF q`:sql``}
   `)).rows[0];
-  if(!row)throw refuse('CATERING_PREP_UNAVAILABLE');
+  if(!row||await isCateringQuoteWithdrawn(tx,s.tenant,s.quote))throw refuse('CATERING_PREP_UNAVAILABLE');
   const approval=cateringApproval.parse({requestId:row.commandId,prepDueAt:iso(row.dueAt),lines:row.lines,managerApproved:true});
   const matchCode=createHash('sha256').update('operatoros:approved-catering-prep-match:v1:').update(row.commandId).digest('hex').slice(0,12);
   return {serviceAt:iso(row.serviceAt),dueAt:approval.prepDueAt,headcount:row.headcount,matchCode,

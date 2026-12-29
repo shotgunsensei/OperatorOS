@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput,type FoodCateringWithdrawalInput} from '@/lib/auth';
 import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
 import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
@@ -96,6 +96,16 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       },async()=>{await open(replacementId);await reload();});
     }catch(e){setError(e instanceof Error?e.message:'Check the replacement inquiry fields.');}
   }
+  function withdrawQuote(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected?.quote||selected.withdrawal||disabled)return;
+    const form=new FormData(event.currentTarget),reason=val(form,'reason') as FoodCateringWithdrawalInput['reason'];
+    if(!['customer_withdrew','service_changed','capacity_unavailable','quote_not_proceeding'].includes(reason)||form.get('confirmed')!=='on')return;
+    const id=selected.inquiry.id,quote=selected.quote,command=crypto.randomUUID();
+    const input:FoodCateringWithdrawalInput={expectedSubtotalCents:quote.subtotalCents,expectedApprovedAt:quote.approvedAt,reason,confirmedNoCommitment:true};
+    save(async()=>{const r=await api.withdrawCateringQuote(tenant,id,quote.requestId,command,input);
+      if(r.commandId!==command||r.inquiryId!==id||r.quoteId!==quote.requestId||r.expectedSubtotalCents!==quote.subtotalCents||r.expectedApprovedAt!==quote.approvedAt||r.reason!==reason)throw Error('Exact quote withdrawal could not be confirmed.');
+    },async()=>{await open(id);await reload();});
+  }
   function approve(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!selected||selected.closure||disabled)return;
     try{
@@ -126,7 +136,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload())}>{page?'Refresh inquiries':'Load inquiries'}</button>
     {page?.entries.length===0&&<p>No private catering inquiries yet.</p>}
     {page?.entries.map(entry=><button key={entry.id} type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(entry.id))}>
-      {entry.reference} · {entry.closed?'Closed inquiry':entry.approved?'Approved quote':'Inquiry'}
+      {entry.reference} · {entry.closed?'Closed inquiry':entry.withdrawn?'Withdrawn quote':entry.approved?'Approved quote':'Inquiry'}
     </button>)}
     {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload(page.nextCursor??undefined))}>Older inquiries</button>}
     {selected&&<article key={selected.inquiry.id} style={panel}>
@@ -162,8 +172,18 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <label><input name="approve" type="checkbox" required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
         <button style={button} disabled={disabled}>Approve quote and freeze prep brief</button>
       </form>}
-      {selected.quote&&<section aria-label="Approved catering quote">
+      {selected.quote&&selected.withdrawal&&<section aria-label="Withdrawn catering quote" style={panel}><h4>Quote withdrawn internally</h4>
+        <p>Original quote {selected.quote.requestId} - {money(selected.quote.subtotalCents)} - approved {time(selected.quote.approvedAt)} remains retained. Withdrawal recorded {time(selected.withdrawal.recordedAt)}.</p>
+        <p>Do not issue this quote or prepare it. Previously printed or sent copies are not recalled, and no refund or cancellation message was sent.</p></section>}
+      {selected.quote&&!selected.withdrawal&&<section aria-label="Approved catering quote">
         <h4>Approved catering quote</h4>
+        <details><summary>Withdraw an uncommitted quote</summary><form aria-label="Withdraw uncommitted catering quote" style={panel} onSubmit={withdrawQuote}>
+          <p>Only before downstream acceptance, cost, deposit planning or prep work. The original approved amount is retained. This does not cancel an external reservation, refund, or notify anyone.</p>
+          <label style={label}>Withdrawal reason<select style={field} name="reason" required disabled={disabled}><option value="">Choose reason</option><option value="customer_withdrew">Customer withdrew</option><option value="service_changed">Service details changed</option><option value="capacity_unavailable">Capacity unavailable</option><option value="quote_not_proceeding">Not proceeding</option></select></label>
+          <label><input type="checkbox" name="confirmed" required disabled={disabled}/> I confirm no external commitment or payment was received, and no prep work should proceed.</label>
+          <button style={button} disabled={disabled}>Record internal quote withdrawal</button>
+        </form></details>
+
         <FoodTruckCateringQuoteDocument key={JSON.stringify([selected.inquiry,selected.quote])} tenant={tenant} source={selected} disabled={disabled}/>
         {selected.costPlanAvailable&&<FoodTruckCateringCostPlan key={'cost-'+selected.quote.requestId} tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
         {selected.depositPlanAvailable&&<FoodTruckCateringDepositPlan key={'deposit-'+selected.quote.requestId} tenant={tenant}

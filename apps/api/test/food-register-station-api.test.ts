@@ -2978,6 +2978,30 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('PUT',command,manager,input),200),saved);
     }
     {
+      const id=randomUUID(),base='/catering/'+id,newInq={reference:'SYN-WITHDRAW-56',serviceAt:'2090-02-04T19:00:00.000Z',headcount:25};
+      check(await call('PUT',base,manager,newInq),201);
+      const newApproval={...approval,requestId:randomUUID(),prepDueAt:'2090-02-04T18:00:00.000Z'};
+      const frozen=check(await call('PUT',base+'/approval',manager,newApproval),201),quoteBase=base+'/quotes/'+newApproval.requestId;
+      const path=quoteBase+'/withdraw/'+randomUUID(),input={expectedSubtotalCents:frozen.subtotalCents,expectedApprovedAt:frozen.approvedAt,reason:'service_changed',confirmedNoCommitment:true};
+      check(await call('PUT',path,cashier,input),403);check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,expectedSubtotalCents:1}),409);
+      const blocked=check(await call('PUT',catPath+'/quotes/'+approval.requestId+'/withdraw/'+randomUUID(),manager,{...input,expectedSubtotalCents:cateringRead.quote.subtotalCents,expectedApprovedAt:cateringRead.quote.approvedAt}),409);
+      assert.equal(blocked.code,'CATERING_WITHDRAWAL_BLOCKED');
+      const saved=check(await call('PUT',path,manager,input),201);
+      const view=check(await call('GET',base,manager),200);assert.deepEqual(view.quote,frozen);assert.deepEqual(view.withdrawal,saved);assert.equal(view.prepBrief,null);
+      assert.equal(view.witnessedAcceptanceAvailable,undefined);assert.equal(view.costPlanAvailable,undefined);assert.equal(view.depositPlanAvailable,undefined);
+      for(const route of ['prep-readiness','deposit-plan','estimated-costs','witnessed-acceptance','internal-dispatch'])check(await call('GET',quoteBase+'/'+route,manager),404);
+      check(await call('PUT',quoteBase+'/prep-readiness/1/'+randomUUID(),manager,{state:'ready',revision:0}),404);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,reason:'customer_withdrew'}),409);
+      const raceId=randomUUID(),raceBase='/catering/'+raceId;
+      check(await call('PUT',raceBase,manager,{...newInq,reference:'SYN-WITHDRAW-RACE-56'}),201);
+      const raceQuote={...newApproval,requestId:randomUUID()},raceFrozen=check(await call('PUT',raceBase+'/approval',manager,raceQuote),201),racePath=raceBase+'/quotes/'+raceQuote.requestId;
+      const outcomes=await Promise.all([call('PUT',racePath+'/withdraw/'+randomUUID(),manager,{...input,expectedApprovedAt:raceFrozen.approvedAt}),
+        call('PUT',racePath+'/prep-readiness/1/'+randomUUID(),manager,{state:'ready',revision:0})]);
+      assert.equal(outcomes.filter(o=>o.statusCode===201).length,1);assert.ok(outcomes.some(o=>[404,409].includes(o.statusCode)));
+    }
+    {
       const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
       check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
       check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);
