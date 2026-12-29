@@ -53,7 +53,7 @@ import { PetVisitTimeReview } from './PetVisitTimeReview';
 import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
-import {PetWorkdayOverview,petWorkdayVisits,type WorkdayAction} from './PetWorkdayOverview';
+import {PetWorkdayOverview,petWorkdayVisits,canRecordWorkdayArrival,type WorkdayAction} from './PetWorkdayOverview';
 import {PetWorkerAbsence} from './PetWorkerAbsence';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
@@ -619,6 +619,18 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       setBookingWorker('');setBookingRoom('');setBookingRequest(null);setAdding(null);
     } catch { /* Keep the draft. */ }
   }
+  async function checkInFromWorkday(row:Row){
+    const current=store.records.find(record=>record.id===row.id);
+    if(!user||!canWrite||!ready||store.refreshRequired||store.error||editingVisible||adding||guide||editingProfile||
+      getActiveTenantId()!==tenantId||!exactBookedVisit(row,current,tenantId)||
+      !canRecordWorkdayArrival(current,store.records,tenantId,user.id))return;
+    try {
+      await store.update(current,{status:'arrived'},saved=>confirmsPetVisitTransition(current,'arrived',{},saved)&&
+        saved.data.actualArrivalWorkerId===user.id&&typeof saved.data.actualArrivedAt==='string'&&
+        Number.isFinite(Date.parse(saved.data.actualArrivedAt)));
+    }catch{/* Shared store requires refresh after an uncertain receipt; never retry automatically. */}
+  }
+
   async function changeVisit(row: Row, status: 'arrived'|'no_show') {
     const current=store.records.find(record=>record.id===row.id);
     if(!canWrite||!ready||store.refreshRequired||store.error||editingVisible||getActiveTenantId()!==tenantId||
@@ -773,7 +785,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         {canWrite&&store.canManage&&<PetReportFollowupQueue tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error&&!editingVisible&&!adding&&!guide&&!editingProfile}/>}
-        {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} exceptionRevision={exceptionRevision} onOpen={openWorkdayVisit}/>}
+        {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} exceptionRevision={exceptionRevision} onOpen={openWorkdayVisit} onCheckIn={checkInFromWorkday}/>}
         <div style={css.fields}>
           <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}
             maxLength={120} placeholder="Service, pet or household" disabled={editingVisible}
