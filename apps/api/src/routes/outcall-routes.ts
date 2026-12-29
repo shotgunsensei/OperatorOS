@@ -1183,14 +1183,46 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     }
   });
 
+  // The exact detail screen reviews one current, owner-bound request. The
+  // token includes provider-start markers without revealing them to the client.
+  const cancellationSnapshot=(row:Row,tenantId:string,userId:string)=>{
+    const canCancel=row.status==='scheduled'&&!row.started_at&&!row.provider_call_sid&&row.failure_code!=='OUTCALL_PROVIDER_OUTCOME_UNKNOWN';
+    const facts={id:String(row.id),status:String(row.status),scheduledAt:new Date(row.scheduled_at).toISOString(),updatedAt:new Date(row.updated_at).toISOString(),
+      destinationMasked:String(row.destination_masked),profileId:String(row.profile_id),canceledAt:row.canceled_at?new Date(row.canceled_at).toISOString():null};
+    const token=createHash('sha256').update(JSON.stringify({tenantId,userId,...facts,startedAt:row.started_at??null,
+      providerCallSid:row.provider_call_sid??null,failureCode:row.failure_code??null})).digest('hex');
+    return {tenantId,userId,call:facts,canCancel,reviewToken:token,providerContacted:false};
+  };
+  app.get('/v1/modules/outcall/calls/:id/cancel-review',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length)return reply.code(400).send({error:'Choose one exact request.'});
+    const result=await db.execute(sql`SELECT id,status,scheduled_at,updated_at,destination_masked,profile_id,canceled_at,started_at,provider_call_sid,failure_code
+      FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} LIMIT 1`);
+    if(!result.rows[0])return reply.code(404).send({error:'Call not found',code:'OUTCALL_CALL_NOT_FOUND'});
+    return cancellationSnapshot(result.rows[0] as Row,tenantId,userId);
+  });
+
   app.post('/v1/modules/outcall/calls/:id/cancel', { preHandler: writeGuards }, async (request, reply) => {
     const { tenantId, userId } = context(request);
     const id = String((request.params as any).id);
+    reply.header('Cache-Control','private, no-store');
+    const body=request.body as {reviewToken?:unknown;confirmedCancellation?:unknown}|undefined;
+    const reviewed=body!==undefined;
+    if(reviewed&&(!body||Object.keys(body).length!==2||typeof body.reviewToken!=='string'||!/^[a-f0-9]{64}$/.test(body.reviewToken)||body.confirmedCancellation!==true))
+      return reply.code(400).send({error:'Review the exact pending request before canceling.'});
     const result = await db.transaction(async (tx) => {
+      if(reviewed){
+        const current=await tx.execute(sql`SELECT id,status,scheduled_at,updated_at,destination_masked,profile_id,canceled_at,started_at,provider_call_sid,failure_code
+          FROM outcall_call_requests WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} FOR UPDATE`);
+        if(!current.rows[0])return null;
+        const snapshot=cancellationSnapshot(current.rows[0] as Row,tenantId,userId);
+        if(!snapshot.canCancel||snapshot.reviewToken!==body?.reviewToken)return null;
+      }
       const call = await tx.execute(sql`
         UPDATE outcall_call_requests
         SET status='canceled',canceled_at=NOW(),updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND status='scheduled'
+        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND status='scheduled' AND started_at IS NULL AND provider_call_sid IS NULL AND failure_code IS DISTINCT FROM 'OUTCALL_PROVIDER_OUTCOME_UNKNOWN'
         RETURNING *
       `);
       if (!call.rows[0]) return null;
@@ -1207,7 +1239,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: 'Only a pending call can be canceled', code: 'OUTCALL_CANCEL_CONFLICT' });
     }
     await activity(request, 'outcall_call', id, 'call.canceled', 'Pending OutCall request canceled.');
-    return { call: camel(result) };
+    return reviewed?cancellationSnapshot(result,tenantId,userId):{ call: camel(result) };
   });
 
   app.post('/v1/modules/outcall/webhooks/twilio/voice/status', async (request, reply) => {

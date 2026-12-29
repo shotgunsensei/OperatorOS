@@ -3096,6 +3096,8 @@ export const moduleShellApi = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
+    cancellationReview: (id:string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel-review`),
+    cancelReviewed: (id:string,reviewToken:string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel`,{method:'POST',body:JSON.stringify({reviewToken,confirmedCancellation:true})}),
     cancel: (id: string) =>
       apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
     exportData: (password: string) =>

@@ -127,6 +127,7 @@ test.describe('Phase 50 OutCall route application', () => {
     expect((await outbound).postDataJSON().runAt).toBe(expectedIso);
     expect(scheduleRequests).toHaveLength(1);
     await expect(page.getByText('Durable call request scheduled.')).toBeVisible({ timeout:30_000 });
+    await page.getByRole('button',{name:'Prepare a separate callback'}).click();
     await page.getByRole('button',{name:'Now',exact:true}).click();
     await expect(callButton).toHaveText(/Call me now/u);
     await callButton.click();
