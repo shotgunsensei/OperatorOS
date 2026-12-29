@@ -648,6 +648,7 @@ try {
       'e2e/permit-crew-review-work-mobile.spec.ts',
       'e2e/permit-crew-predecessor-receipt.spec.ts',
       'e2e/permit-cross-job-crew-agenda.spec.ts',
+      'e2e/permit-resource-schedule-component.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',
       'e2e/permit-homeowner-viewed-receipt.spec.ts',
       'e2e/permit-estimate-revision-compare.spec.ts',
