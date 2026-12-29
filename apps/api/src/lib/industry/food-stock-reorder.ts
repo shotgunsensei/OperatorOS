@@ -143,6 +143,18 @@ async function deliveryHistory(tx:Tx,s:Scope,w:Awaited<ReturnType<typeof reviewe
   if(movements.length!==receipts.length||receipts.some(r=>!movements.some(m=>m.id===r.movementId&&m.quantity===r.quantity&&m.revision===r.movementRevision&&m.onHand===r.onHand&&m.actorId===r.actorId&&m.reason===reorderDeliveryReasonPrefix+w.worksheetId)))throw reject('STOCK_REORDER_CONFLICT');
   return {receipts,received,remaining:w.reorderQuantity-received};
 }
+/** Actual measured supplier receipts, verified against original worksheet and native receive movement. */
+export async function prepDeliveryCostSources(tx:Tx,s:Scope,unit:Snapshot['unit']){
+ const recent=(await tx.execute<Row>(sql`SELECT ${deliveryFields} FROM module_workflow_items WHERE ${deliveryScope(s)} ORDER BY created_at DESC,id DESC LIMIT 5`)).rows;
+ const sources=[];
+ for(const raw of recent){
+  const r=parseDelivery(raw);if(r.unit!==unit||r.purchaseDate>new Date().toISOString().slice(0,10))continue;
+  const w=await reviewedWorksheet(tx,s,r.worksheetId),h=await deliveryHistory(tx,s,w);
+  if(!h.receipts.some(saved=>saved.id===r.id))throw reject('STOCK_REORDER_CONFLICT');
+  sources.push({id:r.id,sourceRef:r.sourceRef,purchaseDate:r.purchaseDate,netCents:r.netCents,netQuantity:r.quantity,unit:r.unit});
+ }
+ return sources;
+}
 async function readReorderDeliveriesInTx(tx:Tx,s:Scope,id:string){
   const current=await stock(tx,s,false),w=await reviewedWorksheet(tx,s,id),h=await deliveryHistory(tx,s,w),cancellation=await deliveryCancellation(tx,s,w,h);
   return {worksheetId:id,reviewId:w.reviewId,basis:worksheetBasis(s,w),unit:w.unit,plannedQuantity:w.reorderQuantity,

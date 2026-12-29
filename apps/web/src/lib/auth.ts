@@ -3492,6 +3492,7 @@ export type FoodPrepRunMeasurementInput={planBasis:string;outputs:{lineNo:number
 export type FoodPrepRunMeasurement={id:string;recordedAt:string;actorId:string;note:string;outputs:{lineNo:number;quantity:number;planned:number;variance:number}[];
   ingredients:{ingredientId:string;unit:FoodStockUnit;expected:number;measured:number;variance:number}[]};
 export type FoodPrepRunCancelInput={planBasis:string;reason:string;notStarted:true};
+export type FoodPrepCostSources={stationId:string;menuId:string;basis:string;observedAt:string;status:'available'|'missing_sources'|'unavailable';ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;sources:{id:string;sourceRef:string;purchaseDate:string;netCents:number;netQuantity:number;unit:FoodStockUnit;estimatedCents:string}[]}[]};
 export type FoodPrepRunCancellation={id:string;stationId:string;planId:string;actorId:string;input:FoodPrepRunCancelInput;recordedAt:string};
 export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null;cancellation?:FoodPrepRunCancellation};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;basis?:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
@@ -3940,6 +3941,7 @@ export const foodRegisterApi = {
   cancelPrepRun:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunCancelInput)=>foodRegisterFetch<FoodPrepRunCancellation>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/cancellation/'+encodeURIComponent(id),'PUT',input),
   recordPrepRunMeasurement:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunMeasurementInput)=>
     foodRegisterFetch<FoodPrepRunMeasurement>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/measurement/'+encodeURIComponent(id),'PUT',input),
+  prepCostSources:(tenant:string,station:string,menu:string,input:{lines:FoodPrepPlanLine[];basis:string})=>foodRegisterFetch<FoodPrepCostSources>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-cost-sources','POST',input),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
     foodRegisterFetch<FoodPrepIngredientPlan>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-plan','POST',{lines},signal),
   modifierRecipeCarryForward:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{stationId:string;menuId:string;itemId:string;variantId:string;modifierIds:string[];candidates:(FoodModifierRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string;sourceOptionNames:string[]})[]}>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes/carry-forward?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),

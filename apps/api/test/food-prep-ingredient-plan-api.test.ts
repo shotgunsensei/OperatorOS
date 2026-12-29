@@ -31,7 +31,7 @@ test('signed manager prep ingredient snapshot combines exact variants without st
     const items=[{id:'tea',name:'Tea'},{id:'soup',name:'Soup'},{id:'plain',name:'Plain bread'},{id:'special',name:'Special'}].map(item=>({...item,allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:300}],modifierGroups:item.id==='special'?[{id:'side',name:'Choose side',minimum:1,maximum:1,options:[{id:'x',name:'Side',cents:0}]}]:[]}));
     const definition={label:'Prep menu',items,favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null};
     await call('PUT',st,201,{label:'Actual counter',cashierId:cashier.id});await call('PUT',st+'/menus/'+menu,201,definition);
-    const flour=randomUUID(),water=randomUUID(),add=async(id:string,name:string,unit:string)=>call('PUT',stock+'/ingredients/'+id,201,{name,unit,lowStockAt:null});
+    const flour=randomUUID(),water=randomUUID(),add=async(id:string,name:string,unit:string)=>call('PUT',stock+'/ingredients/'+id,201,{name,unit,lowStockAt:id===flour?300:10});
     await add(flour,'Flour','g');await add(water,'Water','mL');
     const movement=(id:string)=>stock+'/ingredients/'+id+'/movements/';
     await call('PUT',movement(flour)+randomUUID(),201,{kind:'count',quantity:250,revision:0,reason:'Measured opening'});
@@ -80,6 +80,15 @@ test('signed manager prep ingredient snapshot combines exact variants without st
     // Planning did not create tickets, moves, claims or cash events; only the two explicit counts exist.
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_orders WHERE tenant_id=${tenant}`)).rows[0].n,0);
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_stock_movements WHERE tenant_id=${tenant}`)).rows[0].n,2);
+    const costPath=stock+'/menus/'+menu+'/prep-cost-sources';
+    const sourceInput={...batch,basis:again.basis};const missing=await call('POST',costPath,200,sourceInput);assert.equal(missing.status,'missing_sources');assert.ok(missing.ingredients.every((i:any)=>i.sources.length===0));
+    await call('POST',costPath,403,sourceInput,cashier);await call('POST',costPath,404,sourceInput,neighbor,neighbor.currentTenantId);
+    const receive=async(id:string,revision:number,targetQuantity:number,quantity:number,netCents:number,sourceRef:string)=>{const path=stock+'/ingredients/'+id+'/reorder-worksheets/'+randomUUID();await call('PUT',path,201,{stockRevision:revision,targetQuantity,sourceRef:'PLAN-'+sourceRef,note:'Measured invoice fixture'});await call('PUT',path+'/reviews/'+randomUUID(),201,{reason:'Verified count and source',reviewed:true});const delivery=await call('GET',path+'/deliveries',200);return call('PUT',path+'/deliveries/'+randomUUID(),201,{basis:delivery.basis,stockRevision:revision,quantity,netCents,purchaseDate:'2026-01-01',sourceRef,witnessed:true});};
+    const flourReceipt=await receive(flour,1,500,100,250,'FLOUR-INVOICE'),waterReceipt=await receive(water,1,100,50,50,'WATER-INVOICE');
+    await call('POST',costPath,409,sourceInput);
+    const costPlan=await call('POST',plan,200,batch),stockBefore=await call('GET',stock+'/ingredients',200);
+    const costs=await call('POST',costPath,200,{...batch,basis:costPlan.basis});assert.equal(costs.status,'available');assert.deepEqual(costs.ingredients.map((i:any)=>[i.required,i.sources[0].id,i.sources[0].estimatedCents]),[[280,flourReceipt.id,'700'],[40,waterReceipt.id,'40']]);assert.deepEqual(await call('GET',stock+'/ingredients',200),stockBefore);
+    assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_stock_movements WHERE tenant_id=${tenant}`)).rows[0].n,4);
     const successor=randomUUID();await call('PUT',st+'/menus/'+successor+'?base='+menu,201,{...definition,label:'Updated prep menu'});
     assert.equal((await call('POST',plan,409,batch)).code,'REGISTER_RECIPE_MENU_CHANGED');
   }finally{await app.close();await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type IN ('private_food_prep_run_v1','private_food_prep_run_measured_v1','private_food_prep_run_cancelled_v1')`);await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));await cleanupUser(cashier.id);await cleanupUser(neighbor.id);await cleanupUser(owner.id);if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
