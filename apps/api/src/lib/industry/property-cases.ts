@@ -658,10 +658,24 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async listRoutingQueue(actor: PropertyActor,needsReviewer=false) {
+    async listRoutingQueue(actor: PropertyActor,needsReviewer=false,unavailableReviewer=false) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
         await assertRouting(client,actor);
+        if(unavailableReviewer){
+          const {rows}=await client.query<Row & {created_at:Date}>(`
+            SELECT c.case_id,c.status,c.version,c.reviewer_id,c.created_at
+            FROM hoa_private_cases c JOIN module_workflow_items u ON u.id=c.unit_id AND u.tenant_id=c.tenant_id
+              AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+            WHERE c.tenant_id=$1 AND c.status!='closed' AND c.reviewer_id IS NOT NULL
+              AND (NOT EXISTS(SELECT 1 FROM tenant_users m JOIN users p ON p.id=m.user_id
+                WHERE m.tenant_id=c.tenant_id AND m.user_id=c.reviewer_id AND m.role<>'viewer' AND p.status='active' AND p.deleted_at IS NULL)
+                OR EXISTS(SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+                  WHERE a.tenant_id=c.tenant_id AND a.user_id=c.reviewer_id AND m.slug='hoa-property-management' AND m.archived_at IS NULL AND a.access_level='viewer'))
+            ORDER BY c.created_at,c.case_id LIMIT 100
+          `,[actor.tenantId]);
+          return rows.map(row=>({id:row.case_id,status:row.status,version:row.version,reviewerId:row.reviewer_id,update:null,receivedAt:row.created_at.toISOString()}));
+        }
         if(needsReviewer){
           const {rows}=await client.query<Pick<Row,'case_id'|'status'|'version'>&{created_at:Date}>(`
             SELECT c.case_id,c.status,c.version,c.created_at FROM hoa_private_cases c
@@ -680,12 +694,30 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async assignReviewer(actor: PropertyActor, id: string, expectedVersion: number, reviewerId: string|null) {
+    async assignReviewer(actor: PropertyActor, id: string, expectedVersion: number, reviewerId: string|null, unavailablePrior?:string) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
         await assertRouting(client,actor);
         const row = await find(client,actor.tenantId,id,true);
         if ((row.status === 'closed' && reviewerId !== null) || row.version !== expectedVersion) throw conflict();
+        if(unavailablePrior){
+          if(row.status==='closed'||row.reviewer_id!==unavailablePrior||!reviewerId||reviewerId===unavailablePrior||
+            !await activeUnit(client,actor.tenantId,row.unit_id,true))throw conflict();
+          const old=await client.query<{role:Role;status:string;deleted_at:Date|null}>(`
+            SELECT m.role,p.status,p.deleted_at FROM tenant_users m JOIN users p ON p.id=m.user_id
+            WHERE m.tenant_id=$1 AND m.user_id=$2 FOR SHARE OF m,p
+          `,[actor.tenantId,unavailablePrior]);
+          if(old.rows.some(p=>p.role!=='viewer'&&p.status==='active'&&!p.deleted_at)){
+            const view=await client.query(`SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+              WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug=$3 AND m.archived_at IS NULL AND a.access_level='viewer' FOR SHARE OF a,m`,
+              [actor.tenantId,unavailablePrior,propertyModuleSlug]);
+            if(view.rows.length!==1)throw conflict();
+          }
+          const grant=await client.query(`SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+            WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug=$3 AND m.archived_at IS NULL AND a.access_level IN ('user','manager') FOR SHARE OF a,m`,
+            [actor.tenantId,reviewerId,propertyModuleSlug]);
+          if(grant.rows.length!==1)throw absent();
+        }
         if (reviewerId !== null) {
           const role = await member(client,actor.tenantId,reviewerId);
           if (role==='viewer' || reviewerId===row.reporter_id || reviewerId===actor.userId ||
@@ -697,7 +729,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
           WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note,reviewer_id
         `,[actor.tenantId,id,reviewerId]);
         await log(client,actor,reviewerId?'reviewer_assigned':'reviewer_removed',row.unit_id,updated.rows[0]);
-        return {...receipt(updated.rows[0]),reviewerId:updated.rows[0].reviewer_id};
+        return {...receipt(updated.rows[0]),...(unavailablePrior?{update:null}:{}),reviewerId:updated.rows[0].reviewer_id};
       });
     },
 

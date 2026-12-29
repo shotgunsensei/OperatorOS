@@ -126,7 +126,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [retryReady,setRetryReady]=useState(false);
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
-  const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [routingFilter,setRoutingFilter]=useState<'unassigned'|'unavailable'|'all'>('unassigned');
   const [batchSelection,setBatchSelection]=useState<string[]>([]);
   const [batchReviewer,setBatchReviewer]=useState('');
   const [batchConfirmed,setBatchConfirmed]=useState(false);
@@ -139,7 +139,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const residentForm=useRef<HTMLFormElement|null>(null);
   const unresolved=useRef<{id:string;unitId:string;description:string}|null>(null);
   const load=useCallback(async (signal:AbortSignal)=>{
-    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing'+(routingFilter==='unassigned'?'?attention=unassigned':''),signal)};
+    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing'+(routingFilter==='all'?'':'?attention='+routingFilter),signal)};
     if(mode==='reviewer') return request<Overview>(tenantId,'/assigned',signal);
     return request<Overview>(tenantId,'/mine',signal);
   },[mode,tenantId,routingFilter]);
@@ -235,6 +235,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     event.preventDefault();
     if(routingNeedsRefresh||batchRetry)return;
     const user=text(new FormData(event.currentTarget),'reviewer')||null;
+    const recovering=routingFilter==='unavailable';
+    if(recovering&&(!user||user===item.reviewerId||!item.reviewerId||new FormData(event.currentTarget).get('recoverConfirmed')!=='on'))return;
     const same=user===item.reviewerId;
     const version=item.version+(same?0:1);
     const exact=(row:Partial<RouteItem>|null|undefined)=>row?.id===item.id&&row.reviewerId===user&&
@@ -243,7 +245,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     void run(async signal=>{
       let confirmed=false;
       try{
-        const saved=await request<RouteItem>(tenantId,reference(item.id)+'/reviewer',signal,'PUT',{expectedVersion:item.version,reviewerId:user});
+        const saved=await request<RouteItem>(tenantId,reference(item.id)+(recovering?'/replace-unavailable-reviewer':'/reviewer'),signal,'PUT',{expectedVersion:item.version,reviewerId:user,...(recovering?{expectedReviewerId:item.reviewerId,confirmed:true}:{})});
         confirmed=exact(saved);
       }catch(problem){
         if(signal.aborted)return;
@@ -611,13 +613,14 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       </section>
       <section style={card} aria-label="Case routing queue">
       <label style={label}>Case queue<select value={routingFilter} disabled={busy||Boolean(batchRetry)} onChange={event=>{
-        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':event.target.value==='unavailable'?'unavailable':'unassigned');
       }}>
-        <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
+        <option value="unassigned">Needs a reviewer (oldest first)</option><option value="unavailable">Assigned reviewer unavailable</option><option value="all">All open cases</option>
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
-      {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
-      {((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+      {routingFilter==='unavailable'&&<small>Up to 100 active-unit reports assigned to an inactive, missing or viewer-only reviewer. Choose an eligible replacement. No report content is shown or notice sent.</small>}
+      {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':routingFilter==='unavailable'?'No open reports with an unavailable member were found.':'No open cases to show.'}</p>}
+      {routingFilter!=='unavailable'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
         <h3 style={{margin:0}}>Route several cases together</h3>
         <small>{routingFilter==='all'?'Choose 2–20 open cases and one eligible replacement reviewer different from their existing assignments. Reassignment ends the former reviewer’s access immediately; existing case status and notes remain.':'Choose 2–20 unassigned cases and one eligible reviewer.'} Every exact assignment is checked again; if any changed, none are assigned. No report content or notifications.</small>
         {overview.routing?.filter(row=>routingFilter==='all'||row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
@@ -639,12 +642,13 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
-          <option value="">No reviewer</option>
-          {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
-          {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={routingFilter==='unavailable'?'':row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
+          <option value="">{routingFilter==='unavailable'?'Select replacement reviewer':'No reviewer'}</option>
+          {routingFilter!=='unavailable'&&row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
+          {reviewerChoices.filter(person=>routingFilter!=='unavailable'||person.id!==row.reviewerId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>Save reviewer assignment</button>
+        {routingFilter==='unavailable'&&<label><input name="recoverConfirmed" type="checkbox" required disabled={busy||routingNeedsRefresh}/> Replace only this currently unavailable assignment, keeping current status and private evidence.</label>}
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>{routingFilter==='unavailable'?'Replace unavailable reviewer':'Save reviewer assignment'}</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>

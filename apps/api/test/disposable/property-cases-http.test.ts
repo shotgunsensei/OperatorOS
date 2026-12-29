@@ -484,6 +484,26 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.deepEqual((await call('GET','/'+batchIds[1],resident)).json(),{id:batchIds[1],version:5,status:'under_review',update:'The repair is awaiting follow-up verification.'});
     assert.equal((await call('GET','/'+batchIds[1]+'/review',backupReviewer)).statusCode,404);
     assert.equal((await call('PUT',reroutePath,manager,{...reroute,reviewerId:backupReviewer.id})).statusCode,409);
+    const recoveryId=randomUUID(),recoveryPath='/'+recoveryId+'/replace-unavailable-reviewer';
+    assert.equal((await call('PUT','/'+recoveryId,resident,{unitId:unit.id,description:'Private synthetic stranded reviewer case.'})).statusCode,201);
+    assert.equal((await call('PUT','/'+recoveryId+'/reviewer',manager,{expectedVersion:1,reviewerId:backupReviewer.id})).statusCode,200);
+    const recoveryBody={expectedVersion:2,expectedReviewerId:backupReviewer.id,reviewerId:reviewer.id,confirmed:true};
+    assert.equal((await call('PUT',recoveryPath,manager,recoveryBody)).statusCode,409);
+    await db.update(tenantUsers).set({role:'viewer'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,backupReviewer.id)));
+    const unavailable=await call('GET','/routing?attention=unavailable',manager);
+    assert.equal(unavailable.statusCode,200,unavailable.body);
+    assert.ok(unavailable.json().some((r:any)=>r.id===recoveryId&&r.reviewerId===backupReviewer.id&&r.update===null));
+    assert.doesNotMatch(unavailable.body,/Private synthetic stranded reviewer case/);
+    assert.equal((await call('GET','/routing?attention=unavailable',resident)).statusCode,403);
+    assert.equal((await call('PUT',recoveryPath,manager,{...recoveryBody,expectedVersion:1})).statusCode,409);
+    const recovered=await call('PUT',recoveryPath,manager,recoveryBody);
+    assert.equal(recovered.statusCode,200,recovered.body);
+    assert.deepEqual(recovered.json(),{id:recoveryId,status:'received',version:3,update:null,reviewerId:reviewer.id});
+    assert.equal((await call('GET','/'+recoveryId+'/review',reviewer)).json().description,'Private synthetic stranded reviewer case.');
+    await db.update(tenantUsers).set({role:'member'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,backupReviewer.id)));
+    assert.equal((await call('GET','/'+recoveryId+'/review',backupReviewer)).statusCode,404);
+    assert.equal((await call('PUT',recoveryPath,manager,recoveryBody)).statusCode,409);
+    assert.ok(!(await call('GET','/routing?attention=unavailable',manager)).json().some((r:any)=>r.id===recoveryId));
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     assert.equal((await call('PUT',command,backupReviewer,{expectedVersion:6,returnConfirmed:true})).statusCode,403);
