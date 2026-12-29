@@ -353,6 +353,12 @@ test('native TechDeck assigned technician attaches an exact approved runbook wit
   const confirmed={...resolution,runbookVersion:published.version,referenceEvidenceId:currentLink.evidenceId};
   check(await call('PUT',resolutionPath,viewer,confirmed),403);check(await call('PUT',resolutionPath,ownerB,confirmed),404);check(await call('PUT',resolutionPath,ownerA,confirmed),409);
   check(await call('PUT',resolutionPath,member,{...confirmed,referenceEvidenceId:randomUUID()}),409);
+  const attemptPath='/tickets/'+t.id+'/runbook-attempt/'+randomUUID(),attempt={...confirmed,outcome:'unresolved',observedOutcome:'Actual synthetic service remains unavailable.',verification:'Technician verified expected service response still missing.',nextStep:'Review current synthetic service event log.'};
+  check(await call('PUT',attemptPath,viewer,attempt),403);check(await call('PUT',attemptPath,ownerB,attempt),404);check(await call('PUT',attemptPath,ownerA,attempt),409);
+  check(await call('PUT',attemptPath,member,{...attempt,referenceEvidenceId:randomUUID()}),409);
+  const attempted=check(await call('PUT',attemptPath,member,attempt),201);assert.equal(attempted.ticketVersion,t.version);assert.equal(attempted.ticketStatus,t.status);assert.equal(attempted.outcome,'unresolved');assert.deepEqual(check(await call('GET',attemptPath,member),200),attempted);assert.deepEqual(check(await call('PUT',attemptPath,member,attempt),200),attempted);check(await call('GET',attemptPath,ownerA),404);check(await call('PUT',attemptPath,member,{...attempt,nextStep:'Different actual next diagnostic step'}),409);
+  const unchanged=check(await call('GET','/tickets/'+t.id,member),200);assert.equal(unchanged.version,t.version);assert.equal(unchanged.status,t.status);assert.equal(unchanged.resolvedAt,t.resolvedAt);
+  const note=await db.execute(sql`SELECT c.body,e.evidence_type FROM techdeck_ticket_comments c JOIN techdeck_evidence e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id WHERE c.tenant_id=${tenant} AND c.id=${attempted.commentId} AND e.id=${attempted.resultEvidenceId}`);assert.equal(note.rows.length,1);assert.equal(note.rows[0].evidence_type,'test_result');assert.match(String(note.rows[0].body),/Review current synthetic service event log/);
   const resolved=check(await call('PUT',resolutionPath,member,confirmed),201);
   assert.equal(resolved.version,t.version+1);assert.equal(resolved.referenceEvidenceId,currentLink.evidenceId);
   const ticket=check(await call('GET','/tickets/'+t.id,member),200);
@@ -376,7 +382,7 @@ test('native TechDeck assigned technician attaches an exact approved runbook wit
   const history=await db.execute(sql`SELECT id,body FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${t.id} AND id IN (${resumed.commentId},${resolved.commentId})`);
   assert.equal(history.rows.length,2);assert.ok(history.rows.some(r=>r.id===resumed.commentId&&String(r.body).includes(recurrence.nextAction)));
  }finally{
-  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1','private_techdeck_ticket_recurrence_v1') AND data->>'ticketId'=${t.id}`);
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1','private_techdeck_runbook_attempt_v1','private_techdeck_ticket_recurrence_v1') AND data->>'ticketId'=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_evidence WHERE tenant_id=${tenant} AND ticket_id=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_documents WHERE tenant_id=${tenant} AND id=${draft.id}`);
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${t.id}`);
