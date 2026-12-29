@@ -109,8 +109,9 @@ test('Script Ops and SnapProof expose only qualified, non-executing handoffs', (
   const scripts = read('apps/web/src/components/module-shells/NinjamationShell.tsx');
   const snap = read('apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx');
 
-  const guardedHandoff = /reviewedScriptIdentity\(detail\.script\)\s*&&\s*\(\s*<div[^>]*>\s*<ScriptOpsRunbookReceipt\s+key=\{detail\.script\.id\s*\+\s*":"\s*\+\s*detail\.script\.currentVersionNumber\}\s+edition=\{reviewedScriptIdentity\(detail\.script\)!\}\s*\/>\s*<OutcomeWorkflowAction\s+workflowKey="ninjamation\.script_to_techdeck"([\s\S]*?)\/>\s*<\/div>\s*\)\}/.exec(scripts);
+  const guardedHandoff = /reviewedScriptIdentity\(detail\.script\)\s*&&\s*\(\s*<div[^>]*>\s*<ScriptOpsLocalFileCheck\s+key=\{\x27file-check:\x27\+detail\.script\.id\+":"\+detail\.script\.currentVersionNumber\}\s+edition=\{reviewedScriptIdentity\(detail\.script\)!\}\s*\/>\s*<ScriptOpsRunbookReceipt\s+key=\{detail\.script\.id\s*\+\s*":"\s*\+\s*detail\.script\.currentVersionNumber\}\s+edition=\{reviewedScriptIdentity\(detail\.script\)!\}\s*\/>\s*<OutcomeWorkflowAction\s+workflowKey="ninjamation\.script_to_techdeck"([\s\S]*?)\/>\s*<\/div>\s*\)\}/.exec(scripts);
   assert.ok(guardedHandoff, 'Exact receipt and runbook handoff both require the approved current script edition');
+  assert.equal([...scripts.matchAll(/<ScriptOpsLocalFileCheck\b/g)].length, 1);
   assert.equal([...scripts.matchAll(/<ScriptOpsRunbookReceipt\b/g)].length, 1);
   assert.equal([...scripts.matchAll(/workflowKey="ninjamation\.script_to_techdeck"/g)].length, 1);
   assert.match(guardedHandoff[1], /aggregateId=\{detail\.script\.id\}/);
@@ -138,13 +139,21 @@ test('Script Ops and SnapProof expose only qualified, non-executing handoffs', (
 
 test('StudyForge and Deploy Ops dashboards lead with their next completed deliverable', () => {
   const study = read('apps/web/src/components/module-shells/StudyForgeCompleteWorkspace.tsx');
+  const mission = read('apps/web/src/components/module-shells/StudyForgeLearningDesk.tsx');
   const deploy = read('apps/web/src/components/module-shells/NinjaLaunchKitCompleteWorkspace.tsx');
 
-  assert.match(study, /data-testid="studyforge-next-completed-outcome"/);
-  assert.match(study, /Continue a saved set/);
-  assert.match(study, /Summary \+ key terms/);
-  assert.match(study, /Multiple choice \+ written quiz/);
-  assert.match(study, /hrefFor\(nextSet \? `\/sets\/\$\{nextSet\.id\}` : '\/sets'\)/);
+  assert.match(study, /<StudyForgeLearningDesk sets=\{workspace\.sets\} countdowns=\{workspace\.countdowns\} canWrite=\{canWrite\} hrefFor=\{hrefFor\}\/>/);
+  assert.match(mission, /data-testid="studyforge-next-completed-outcome"/);
+  assert.match(mission, /Continue a saved set/);
+  assert.match(mission, /Summary \+ key terms/);
+  assert.match(mission, /Multiple choice \+ written quiz practice/);
+  assert.match(mission, /sets\.filter\(set=>validId\(set\.id\)&&set\.status==='active'/);
+  assert.match(mission, /selected=active\.find\(set=>set\.id===selection\)\?\?active\[0\]/);
+  assert.match(mission, /hrefFor\(selected\?'\/sets\/'\+selected\.id:'\/sets'\)/);
+  assert.match(mission, /Read-only access cannot save practice answers/);
+  assert.match(study, /<Overview set=\{set\}/);
+  assert.match(study, /<StudyForgeRecallDesk[\s\S]*?questions=\{set\.shortAnswers\}/);
+  assert.match(study, /<StudyForgeQuizWorkbench[\s\S]*?questions=\{set\.questions\}/);
 
   assert.match(deploy, /data-testid="deployops-release-handoff"/);
   assert.match(deploy, /Finish the campaign package/);
