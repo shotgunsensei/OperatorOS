@@ -36,6 +36,9 @@ const markerId=(tenantId:string,issueId:string)=>{
   const key=hash(['hoa-issue-reinspection-marker-v1',tenantId,issueId]);
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 };
+const draftCorrectionKind='private_hoa_issue_initial_draft_correction_v1';
+type DraftCorrection={revision:number;digest:string;title:string;summary:string;reason:string};
+const draftCorrectionKey=(tenant:string,id:string)=>{const k=hash([draftCorrectionKind,tenant,id]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);};
 const followUpKind='private_hoa_issue_internal_followup_v1';
 const followUpData=z.object({issueId:z.string().uuid(),unitId:z.string().uuid(),fromRevision:z.number().int().positive(),
   revision:z.number().int().positive(),oldDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),newDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -370,6 +373,39 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         return {created:false,issue:small(raced)};
       });
     },
+    correctInitialDraft(actor:PropertyActor,id:string,input:DraftCorrection){
+      return managed(actor,async db=>{
+        const row=await issue(db,actor.tenantId,id,'write');
+        if(!row||row.author_id!==actor.userId)throw missing();
+        await unit(db,actor.tenantId,row.unit_id);
+        const evidence=await history(db,actor.tenantId,id),key=draftCorrectionKey(actor.tenantId,id);
+        const prior=await db.query<{data:{commandDigest?:string};created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null}>(`
+          SELECT data,created_by_user_id,status,version,deleted_at FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,
+          [actor.tenantId,key,propertyModuleSlug,draftCorrectionKind]);
+        const commandDigest=hash([draftCorrectionKind,actor.tenantId,actor.userId,id,input.revision,input.digest,input.title,input.summary,input.reason]);
+        if(prior.rows.length){
+          const saved=prior.rows[0];
+          if(saved.created_by_user_id!==actor.userId||saved.status!=='recorded'||saved.version!==1||saved.deleted_at||
+            saved.data.commandDigest!==commandDigest||row.revision!==input.revision+1||row.title!==input.title||row.summary!==input.summary||
+            row.investigator_id||row.reviewer_id||row.resolved_at||evidence.length)throw conflict();
+          return {issue:full(row,evidence),correctionDigest:commandDigest,sourceDigest:input.digest,reason:input.reason};
+        }
+        if(input.revision!==1||row.revision!==1||row.investigator_id||row.reviewer_id||row.resolved_at||evidence.length||
+          digest(row,evidence)!==input.digest||(row.title===input.title&&row.summary===input.summary))throw conflict();
+        // A successor's authored scope is already tied to its predecessor's sealed review.
+        const linked=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
+          AND (data->>'priorIssueId'=$4 OR data->>'successorId'=$4) LIMIT 1`,[actor.tenantId,propertyModuleSlug,reinspectionKind,id]);
+        if(linked.rows.length)throw conflict();
+        const changed=(await db.query<Row>(`UPDATE hoa_internal_issues SET title=$3,summary=$4,revision=revision+1
+          WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.title,input.summary])).rows[0];
+        if(!changed)throw conflict();
+        const data={issueId:id,unitId:row.unit_id,fromRevision:row.revision,revision:changed.revision,sourceDigest:input.digest,commandDigest,
+          previousTitle:row.title,previousSummary:row.summary,title:input.title,summary:input.summary,reason:input.reason};
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private initial issue draft correction','recorded',$6::jsonb)`,[key,actor.tenantId,actor.userId,propertyModuleSlug,draftCorrectionKind,JSON.stringify(data)]);
+        return {issue:full(changed,evidence),correctionDigest:commandDigest,sourceDigest:input.digest,reason:input.reason};
+      });
+    },
     read(actor:PropertyActor,id:string){
       return managed(actor,async db=>{
         const r=await issue(db,actor.tenantId,id);
@@ -390,10 +426,11 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
           canAdd:writable&&(author||investigator),...(writable&&investigator&&r.reviewer_id&&!author?{canFieldRound:true as const}:{}),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
+        const canCorrectInitialDraft=Boolean(writable&&r.revision===1&&!r.investigator_id&&!r.reviewer_id&&!evidence.length&&!links.incoming&&!links.hasOutgoing);
         const prior=links.incoming&&matchesSuccessor(r,links.incoming)?await issue(db,actor.tenantId,links.incoming.priorIssueId,'plain'):null;
         const predecessor=links.incoming&&prior&&matchesPrior(prior,links.incoming,await history(db,actor.tenantId,prior.issue_id))?
           {id:prior.issue_id,resolutionHash:links.incoming.receiptHash}:null;
-        if(r.outcome!=='insufficient_evidence'||!r.resolved_at||!r.resolution_hash)return {...result,...(predecessor?{predecessor}:{})};
+        if(r.outcome!=='insufficient_evidence'||!r.resolved_at||!r.resolution_hash)return {...result,...(canCorrectInitialDraft?{canCorrectInitialDraft:true as const}:{}),...(predecessor?{predecessor}:{})};
         const link=links.outgoing;
         const next=link&&matchesPrior(r,link,evidence)?await issue(db,actor.tenantId,link.successorId,'plain'):null;
         const successor=link&&matchesSuccessor(next,link)?{id:next.issue_id,dueOn:next.due_on}:null;

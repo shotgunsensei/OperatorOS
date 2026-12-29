@@ -152,7 +152,7 @@ function downloadHomework(petName: string, visitDate: string, instructions: stri
   downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
 }
 
-function VisitReportFields({goals,materials,assigned,recovered,visit,ready}:{goals:Row[];materials:Row[];assigned:boolean;visit:Row;ready:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
+function VisitReportFields({goals,materials,assigned,recovered,visit,ready}:{goals:Row[];materials:Row[];assigned:boolean;visit:Row;ready:boolean;recovered?:{values:CareObservations|null;receipt:number}|null}) {
   const [enabled, setEnabled] = useState(false);
   const [goalId,setGoalId]=useState('');
   const [attempts,setAttempts]=useState(''),[successes,setSuccesses]=useState('');
@@ -208,7 +208,7 @@ function VisitReportFields({goals,materials,assigned,recovered,visit,ready}:{goa
       <button type="button" style={buttonStyles.secondary} onClick={()=>{clearImport();setAttempts('');setSuccesses('');}}>Clear unsaved attempt tally</button>
     </section>}
     <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
-    {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values}/>}
+    {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values??undefined}/>}
     {enabled && <>
       <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       {goalId&&<label key={goalId} style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
@@ -1097,10 +1097,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 }}>Review recorded care activity without discarding this draft</button>}
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                {row.data.workerQualificationId&&row.data.actualArrivalWorkerId===user?.id&&supportsPetReturn(row.data.serviceType)&&<PetVisitReturnChecklist key={tenantId+':return:'+row.id+':'+row.version} inputStyle={css.input}/>}
+                {row.data.workerQualificationId&&row.data.actualArrivalWorkerId===user?.id&&supportsPetReturn(row.data.serviceType)&&<PetVisitReturnChecklist key={tenantId+':return:'+row.id+':'+row.version+':'+(careDraft.forVisit(row)?.receipt??'new')} inputStyle={css.input} recovered={careDraft.forVisit(row)?.returnValues??undefined}/>}
                 <VisitReportFields key={tenantId+':report:'+row.id+':'+row.version} visit={row} ready={ready&&!store.refreshRequired&&!store.error} assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
-                  <p style={css.quiet}>Only the three checklist choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes and sharing choices are not kept. Recover and complete only after reconnecting.</p>
+                  <p style={css.quiet}>Only selected fixed care and service handback choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes, contact or entry details and sharing choices are not kept. Recover and complete only after reconnecting.</p>
                   {careDraft.hasPrepared(row)&&<p role="status">Offline checklist preparation active for this exact visit. Reconnect to recover or submit.</p>}
                   <div style={css.row}>
                     <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary} onClick={()=>void careDraft.prepareOffline(row)}>Prepare checklist for offline care</button>

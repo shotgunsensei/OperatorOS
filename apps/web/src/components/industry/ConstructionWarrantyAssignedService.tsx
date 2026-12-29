@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionWarrantyParts} from './ConstructionWarrantyParts';
 import {ConstructionWarrantyProofReturn} from './ConstructionWarrantyProofReturn';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -11,7 +12,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={proofReturns?:{id:string;proofReference:string;repairSummary:string;proofSubmittedAt:string;reason:string;recordedAt:string;returnedVersion:number}[];id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canAcknowledgeDispatch?:boolean;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
+type Visit={partsPending?:boolean;proofReturns?:{id:string;proofReference:string;repairSummary:string;proofSubmittedAt:string;reason:string;recordedAt:string;returnedVersion:number}[];id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canAcknowledgeDispatch?:boolean;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
@@ -374,6 +375,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         <h5>{replaced?'Replaced before arrival':statuses[visit.status]??visit.status}</h5>
         <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
         {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
+        {visit.data.preparedPartsReviewId&&<p><strong>Independently reviewed internal parts preparation:</strong> {String(visit.data.preparedPartsSummary||'No additional parts listed after documented count correction.')}</p>}
         {visit.data.dispatchAcknowledgedAt&&<p><strong>Technician acknowledged dispatch</strong> {stamp(visit.data.dispatchAcknowledgedAt)}. Arrival is separate.</p>}
         {canWrite&&visit.canAcknowledgeDispatch&&<button type="button" style={buttonStyles.primary} disabled={working} onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'acknowledge_dispatch',expectedVersion:visit.version}),'Acknowledged current dispatch instructions. No arrival recorded.',undefined,undefined,visit)}>Acknowledge my dispatch instructions</button>}
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
@@ -424,6 +426,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label><input type="checkbox" required/> I reviewed this repair and want to close the internal callback.</label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve from accepted repair</button>
           </form></details>}
+        {visit.partsPending&&<p><strong>Actual parts preparation pending.</strong> Follow-up dispatch is blocked until the exact plan is independently reviewed.</p>}
+        {canManage&&visit.data.handbackReasonCode==='parts_required'&&['handed_back','reopened'].includes(visit.status)&&<ConstructionWarrantyParts key={'parts:'+tenantId+':'+visit.id} tenantId={tenantId} projectId={projectId} claimId={claimId} visitId={visit.id} canWrite={canWrite} disabled={working} onChanged={()=>{const c=ctrl.current;if(c)void api<{visits:Visit[]}>(base,{signal:c.signal}).then(result=>{if(ctrl.current===c&&!c.signal.aborted)setVisits(result.visits);}).catch(()=>{if(ctrl.current===c&&!c.signal.aborted){setVisits(undefined);setError('Parts action confirmed. Reopen this claim to see current dispatch availability.');}});}}/>}
         {visit.holdReview&&<p><strong>{visit.holdReview.action==='hold'?'Manager hold · review on '+visit.holdReview.reviewOn:'Manager hold released'}</strong>
           {' · '}{visit.holdReview.reason}</p>}
         {!!visit.holdHistory?.length&&<details><summary>Manager hold history</summary><ol>{visit.holdHistory.map(h=><li key={h.id}>

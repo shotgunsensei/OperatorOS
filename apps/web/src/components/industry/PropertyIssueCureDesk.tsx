@@ -20,7 +20,7 @@ type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:str
 type ReviewerReplacement={issueId:string;unitId:string;oldReviewerId:string;newReviewerId:string;investigatorId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
 type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
-type Detail={current:Row;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type Detail={current:Row;canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
@@ -29,9 +29,9 @@ type FieldReceipt={issueId:string;unitId:string;revision:number;evidenceId:strin
 type ReviewEntry={issueId:string;unitId:string;revision:number;digest:string;outcome:'cure_recorded'|'insufficient_evidence';reason:string};
 type ReviewRound={entries:ReviewEntry[];eachIndependentlyReviewed:true};
 type ReviewReceipt={issueId:string;unitId:string;revision:number;outcome:string;resolutionHash:string;resolvedAt:string};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator'|'replace-reviewer'|'internal-follow-up';reviewerReplacement?:ReviewerReplacement;followUp?:FollowUp;investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
+type Pending={id:string;path:string;body:unknown;kind:'open'|'correct-initial-draft'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator'|'replace-reviewer'|'internal-follow-up';correction?:{revision:number;title:string;summary:string;sourceDigest:string;reason:string;dueOn:string;ownerReceiptId:string|null;representedOn:string|null};reviewerReplacement?:ReviewerReplacement;followUp?:FollowUp;investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
   reinspectionRouting?:{investigatorId:string;reviewerId:string};evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
-type IssueWriteResult=Row|{issue:Row;followUp?:FollowUp;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement;reviewerReplacement?:ReviewerReplacement};
+type IssueWriteResult=Row|{issue:Row;correctionDigest?:string;sourceDigest?:string;reason?:string;followUp?:FollowUp;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement;reviewerReplacement?:ReviewerReplacement};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
   const expected=draft.evidenceReceipt;
   return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
@@ -165,6 +165,13 @@ function Desk({tenantId}:{tenantId:string}){
           if(receipt.id!==draft.id||receipt.unitId!==draft.expectedUnitId||receipt.revision!==(draft.recusalRevision??0)+1||receipt.reviewerRecused!==true)
             throw Error('Unconfirmed reviewer recusal');
         }
+        if(draft.kind==='correct-initial-draft'){
+          const expected=draft.correction,item='issue' in result?result.issue:null,seal='issue' in result?result.correctionDigest:null;
+          if(!expected||!item||item.id!==draft.id||item.unitId!==draft.expectedUnitId||item.status!=='unrouted'||
+            item.revision!==expected.revision||item.title!==expected.title||item.summary!==expected.summary||item.dueOn!==expected.dueOn||
+            item.ownerReceiptId!==expected.ownerReceiptId||item.representedOn!==expected.representedOn||
+            item.investigatorId||item.reviewerId||item.evidence?.length!==0||!('issue' in result)||result.sourceDigest!==expected.sourceDigest||result.reason!==expected.reason||!seal||!/^[a-f0-9]{64}$/.test(seal))throw Error('Unconfirmed initial draft correction');
+        }
         if(draft.kind==='internal-follow-up'){
           const expected=draft.followUp,receipt='issue' in result?result.followUp:null,item='issue' in result?result.issue:null;
           if(!expected||!receipt||!item||item.id!==expected.issueId||item.unitId!==expected.unitId||item.revision!==expected.revision||
@@ -233,7 +240,7 @@ function Desk({tenantId}:{tenantId:string}){
         if(current.current.id!==item.id||current.current.unitId!==draft.expectedUnitId||current.current.investigatorId!==draft.reinspectionRouting.investigatorId||current.current.reviewerId!==draft.reinspectionRouting.reviewerId||current.predecessor?.id!==draft.id)throw Error('The current exact reinspection assignment could not be verified.');
         setDetails(current);setNote('New internal reinspection assigned. Prior review remains unchanged; no notice sent.');return;
       }
-      setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
+      setNote(({open:'Internal issue opened.','correct-initial-draft':'Initial draft corrected. Prior wording retained privately; no notice or review recorded.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
         'internal-follow-up':'Internal follow-up date revised; original evidence and independent reviewer retained. No notice sent.','replace-reviewer':'Unavailable reviewer replaced. Existing investigator, evidence and due date remain unchanged.','replace-investigator':'Replacement investigator assigned; retained evidence and existing independent reviewer unchanged.',resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
     });
@@ -295,6 +302,14 @@ function Desk({tenantId}:{tenantId:string}){
     const body=kind==='route'?{revision:current.revision,investigatorId:current.investigatorId??value('investigator'),reviewerId:value('reviewer')}:
       {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
     save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
+  }
+  function correctInitialDraft(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!current.digest||!details?.canCorrectInitialDraft||pending.current)return;
+    const fields=new FormData(event.currentTarget),title=String(fields.get('title')??'').trim(),summary=String(fields.get('summary')??'').trim(),reason=String(fields.get('reason')??'').trim();
+    if(fields.get('confirmed')!=='on'||(title===current.title&&summary===current.summary))return;
+    save({id:current.id,expectedUnitId:current.unitId,kind:'correct-initial-draft',path:ref(current.id)+'/correct-initial-draft',
+      body:{revision:current.revision,digest:current.digest,title,summary,reason,confirmed:true},
+      correction:{revision:current.revision+1,title,summary,reason,sourceDigest:current.digest,dueOn:current.dueOn,ownerReceiptId:current.ownerReceiptId??null,representedOn:current.representedOn??null}});
   }
   function recuse(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.unitId||!details?.canRecuse||pending.current||active.current)return;
@@ -434,6 +449,14 @@ function Desk({tenantId}:{tenantId:string}){
       <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
+      {details.canCorrectInitialDraft&&<form style={field} aria-label="Correct initial internal issue draft" key={current.id+':initial:'+current.revision} onSubmit={correctInitialDraft}>
+        <p>Correct the initial wording before routing or recording any observation. The original wording is retained privately; the location, designation and follow-up date are unchanged.</p>
+        <label style={field}>Corrected issue title<input name="title" defaultValue={current.title} minLength={4} maxLength={120} required disabled={locked}/></label>
+        <label style={field}>Corrected initial summary<textarea name="summary" defaultValue={current.summary} minLength={10} maxLength={1500} required rows={3} disabled={locked}/></label>
+        <label style={field}>Draft correction reason<textarea name="reason" minLength={8} maxLength={500} required rows={2} disabled={locked}/></label>
+        <label><input name="confirmed" type="checkbox" required disabled={locked}/> I verified this is a wording correction of the original internal issue only.</label>
+        <button style={buttonStyles.secondary} disabled={locked}>Save initial draft correction</button>
+      </form>}
       {details.recusals?.map(r=><p key={r.returnedRevision} style={wrap}>Prior reviewer recusal: {r.reason}</p>)}
       {details.investigatorReplacements?.map(r=><p key={r.revision} style={wrap}>Prior investigator replacement at revision {r.revision}: {r.reason}</p>)}
       {details.followUpHistory?.map(r=><p key={r.revision} style={wrap}>Prior internal follow-up revision {r.revision}: {r.oldDueOn} to {r.newDueOn}. {r.reason}</p>)}

@@ -376,6 +376,16 @@ export async function transcribeCallAudio(content: Buffer, fileName = 'recording
 
 // A required recording consent never changes the selected closed-hours route.
 // Only the configured after-hours automated intake can solicit intake consent.
+export type LegacyVoicemailSetupState='ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';
+/** Current saved settings only: no inference of consent or legal authorization.
+ * The existing voicemail callback requires supported processing policy. */
+export function legacyVoicemailSetupState(configuration:Row):LegacyVoicemailSetupState {
+  if(configuration.recording_enabled!==true)return 'line-recording-disabled';
+  if(!['consent_required','jurisdiction_policy'].includes(String(configuration.recording_policy)))return 'profile-permission-unavailable';
+  if(!['recording_only','consent_required'].includes(String(configuration.transcription_policy)))return 'processing-policy-unavailable';
+  if(configuration.require_recording_consent!==false||configuration.recording_policy==='consent_required'||configuration.transcription_policy==='consent_required')return 'explicit-consent-required';
+  return 'ready';
+}
 export function legacyConsentPromptBehavior(open:boolean,liveBehavior:string,afterHoursBehavior:string,required:boolean):string|null {
   if(!required)return null;
   if(open)return liveBehavior;

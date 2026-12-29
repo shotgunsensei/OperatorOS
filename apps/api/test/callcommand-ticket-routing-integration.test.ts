@@ -222,6 +222,9 @@ test('signed preferred published workflow route and reviewed external ticket que
   const answer=await call('PATCH',policy,200,{...nextPolicy,digest:eligible.digest});
   assert.equal(answer.lineVersion,eligible.lineVersion+1);assert.equal(answer.liveBehavior,'ai_screen_then_transfer');assert.equal(answer.afterHoursBehavior,'ai_intake');
   assert.equal(answer.profileVersion,eligible.profileVersion);assert.equal(answer.recordingEnabled,eligible.recordingEnabled);
+  assert.notEqual(answer.voicemailSetupState,'ready');
+  await call('PATCH',policy,409,{...nextPolicy,digest:answer.digest,afterHoursBehavior:'voicemail'});
+  const unchangedAnswer=await call('GET',policy,200);assert.equal(unchangedAnswer.afterHoursBehavior,'ai_intake');assert.equal(unchangedAnswer.lineVersion,answer.lineVersion);
   const row=(await db.execute(sql`SELECT live_behavior,after_hours_behavior,recording_enabled,require_recording_consent FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0];
   assert.deepEqual(row,{live_behavior:'ai_screen_then_transfer',after_hours_behavior:'ai_intake',recording_enabled:eligible.recordingEnabled,require_recording_consent:eligible.recordingConsentRequired});
   await call('PATCH',policy,409,{...nextPolicy,digest:eligible.digest});await call('PATCH',policy,400,{...nextPolicy,digest:answer.digest,afterHoursBehavior:'forward'});

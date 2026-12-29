@@ -87,7 +87,8 @@ export async function listWarrantyService(s:Scope){
     return Promise.all(rows.map(async r=>{
       const active=r.status==='handed_back'?currentHoldRow(controls,r):undefined;
       const returned=r.data.proofReturnId?await proofReturnHistory(tx,s,r):[];
-      return {...view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId),...(returned.length?{proofReturns:returned.map(h=>({id:h.id,proofReference:h.proofReference,repairSummary:h.repairSummary,proofSubmittedAt:h.proofSubmittedAt,reason:h.reason,recordedAt:h.recordedAt,returnedVersion:h.returnedVersion}))}: {})};
+      const parts=s.manager&&r.status==='handed_back'&&r.data.handbackReasonCode==='parts_required'?await partsHistory(tx,s,r):undefined;
+      return {...view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId),...(parts?.state.plan&&!parts.state.ready?{partsPending:true,canReopen:false}:{}),...(returned.length?{proofReturns:returned.map(h=>({id:h.id,proofReference:h.proofReference,repairSummary:h.repairSummary,proofSubmittedAt:h.proofSubmittedAt,reason:h.reason,recordedAt:h.recordedAt,returnedVersion:h.returnedVersion}))}: {})};
     }));
   });
 }
@@ -167,6 +168,8 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
       if(recurrenceReceipt.claimVersion!==source.version||!String(source.data.resolution).includes(recurrenceReceipt.id))
         throw blocked('The closure receipt no longer matches this exact resolved callback.');
     }else if(source.status==='resolved')throw blocked('Record the actual recurrence using the resolved callback and original native closure receipt.');
+    const followupParts=prior?.status==='handed_back'&&prior.data.handbackReasonCode==='parts_required'?await partsHistory(tx,s,prior):undefined;
+    if(followupParts?.state.plan&&!followupParts.state.ready)throw blocked('Complete and independently review the actual parts preparation before assigning a follow-up visit.');
     if(prior?.status==='handed_back'&&currentHold(await holds(tx,s),prior)?.action==='hold')
       throw blocked('Release the current manager hold before assigning a follow-up visit.');
     if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
@@ -193,7 +196,7 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
       createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
-        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(replacement?{replacesUnstarted:true}:{}),
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(followupParts?.state.ready?{preparedPartsSummary:followupParts.state.lines.filter(l=>l.expected>0).map(l=>l.label+' × '+l.expected).join('; '),preparedPartsReviewId:followupParts.chain.at(-1)!.id}:{}),...(replacement?{replacesUnstarted:true}:{}),
         ...(recurrence&&recurrenceReceipt?{recurrenceReference:recurrence.reportReference,recurrenceDate:recurrence.reportDate,
           priorResolutionReceiptId:recurrenceReceipt.id,recurrenceFromClaimVersion:source.version,recurrenceClaimVersion:source.version+1}: {})}}).returning();
     if(recurrence&&recurrenceReceipt){
@@ -696,4 +699,57 @@ export async function returnWarrantyProof(s:Scope,id:string,c:ProofReturnCommand
  const raw=JSON.stringify(payload),[receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:proofReturnType,title:'Internal repair documentation returned for correction',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,commandSha256,payload:raw,sha256:resolutionFingerprint(raw)}}).returning();
  const [saved]=await tx.update(items).set({status:'arrived',version:row.version+1,updatedAt:now,data:{...row.data,repairSummary:null,proofReference:null,proofSubmittedBy:null,proofSubmittedAt:null,proofReturnId:receipt.id,proofReturnReason:c.reason,proofReturnedAt:now.toISOString()}}).where(and(visitScope(s),eq(items.id,id),eq(items.status,'proof_submitted'),eq(items.version,row.version))).returning();
  if(!saved)throw blocked('This exact submitted proof changed.');await audit(tx,s,saved,'repair_proof_returned');return {receipt:proofReturnReceipt(receipt,s,id),replayed:false};
+});}
+
+// Internal preparation after a real parts-required handback. No procurement,
+// inventory/cost posting, coverage decision, external notice, or auto dispatch.
+const partsType='construction_warranty_service_parts_preparation_v1';
+const partsBase=z.object({requestId:returnId,expectedVisitVersion:returnVersion,expectedClaimVersion:returnVersion,previousId:returnId.nullable()});
+const partLine=z.object({label:z.string().trim().min(2).max(100),expected:z.number().int().min(1).max(1000)}).strict();
+const partDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+export const warrantyPartsCommand=z.discriminatedUnion('action',[
+ partsBase.extend({action:z.literal('plan'),lines:z.array(partLine).min(1).max(8),note:z.string().trim().min(6).max(400),confirmedActualNeed:z.literal(true)}).strict(),
+ partsBase.extend({action:z.literal('receive'),receivedOn:partDay,reference:z.string().trim().min(3).max(160),lines:z.array(z.object({index:z.number().int().min(0).max(7),count:z.number().int().min(1).max(1000)}).strict()).min(1).max(8),confirmedActualParts:z.literal(true)}).strict(),
+ partsBase.extend({action:z.literal('revise_count'),index:z.number().int().min(0).max(7),expected:z.number().int().min(0).max(1000),note:z.string().trim().min(6).max(400)}).strict(),
+ partsBase.extend({action:z.literal('review'),note:z.string().trim().min(6).max(400),confirmedActualReadiness:z.literal(true)}).strict()
+]);
+type PartsCommand=z.infer<typeof warrantyPartsCommand>;
+type PartsFact={projectId:string;claimId:string;visitId:string;workerId:string;actorId:string;handbackAt:string;command:PartsCommand};
+const partRows=(s:Scope,id:string)=>and(rootScope(s),eq(items.itemType,partsType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'claimId'=${s.claimId}`,sql`${items.data}->>'visitId'=${id}`);
+const partNorm=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+function partsState(chain:{id:string;at:string;fact:PartsFact}[]){
+ let plan=false,ready=false;const authors=new Set<string>(),refs=new Set<string>();let lines:{label:string;expected:number;received:number}[]=[];
+ for(const e of chain){const f=e.fact,c=f.command;if(ready)throw blocked('Parts preparation history is inconsistent.');
+  if(c.action==='plan'){if(plan||new Set(c.lines.map(l=>partNorm(l.label))).size!==c.lines.length)throw blocked('Select distinct actual required parts.');plan=true;lines=c.lines.map(l=>({...l,received:0}));authors.add(f.actorId);}
+  else if(!plan)throw blocked('An actual parts plan is required.');
+  else if(c.action==='receive'){const key=partNorm(c.reference);if(refs.has(key)||c.receivedOn<f.handbackAt.slice(0,10)||c.receivedOn>e.at.slice(0,10)||new Set(c.lines.map(l=>l.index)).size!==c.lines.length)throw blocked('Use a distinct actual receiving reference and date after handback.');
+   for(const l of c.lines){const line=lines[l.index];if(!line||l.count>line.expected-line.received)throw blocked('Actual received count exceeds the outstanding planned amount.');line.received+=l.count;}refs.add(key);authors.add(f.actorId);}
+  else if(c.action==='revise_count'){const line=lines[c.index];if(!line||c.expected<line.received||c.expected===line.expected)throw blocked('A corrected requirement count cannot erase actual received parts or be unchanged.');line.expected=c.expected;authors.add(f.actorId);}
+  else if(c.action==='review'){if(authors.has(f.actorId)||!lines.every(l=>l.received===l.expected))throw blocked('A different manager must review actual complete parts preparation or documented corrected quantities.');ready=true;}
+ }
+ return {plan,ready,lines,authors,complete:plan&&lines.every(l=>l.received===l.expected)};
+}
+async function partsHistory(tx:Tx,s:Scope,v:Row){
+ const rows=await tx.select().from(items).where(partRows(s,v.id)).limit(61);if(rows.length>60)throw blocked('Parts preparation history limit reached.');
+ const all=rows.map(r=>{const p=r.data.payload;if(typeof p!=='string'||resolutionFingerprint(p)!==r.data.sha256||r.version!==1)throw blocked('Stored parts preparation invalid.');let f:PartsFact;try{f=JSON.parse(p);}catch{throw blocked('Stored parts preparation invalid.');}
+  const c=warrantyPartsCommand.safeParse(f?.command);if(!c.success||f.projectId!==s.projectId||f.claimId!==s.claimId||f.visitId!==v.id||f.workerId!==v.data.assigneeId||f.handbackAt!==v.data.handbackAt||f.actorId!==r.createdByUserId||f.actorId===f.workerId||c.data.requestId!==r.data.requestId||c.data.action!==r.status||c.data.expectedVisitVersion!==(v.status==='reopened'&&v.data.successorId?v.version-1:v.version))throw blocked('Stored parts preparation invalid.');return{id:r.id,at:r.createdAt.toISOString(),fact:{...f,command:c.data}};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.fact.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored parts preparation sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.fact.command.requestId)).size!==chain.length)throw blocked('Stored parts preparation request repeated.');return {chain,state:partsState(chain)};
+}
+async function partsContext(tx:Tx,s:Scope,id:string){
+ if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);
+ const source=await claim(tx,s),v=await visit(tx,s,id);if(v.data.assigneeId===s.actorId||!(v.status==='handed_back'||v.status==='reopened'&&v.data.successorId)||v.data.handbackReasonCode!=='parts_required'||v.data.handbackBy!==v.data.assigneeId||!Number.isFinite(utcInstant(v.data.handbackAt)))throw missing();
+ const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+ const b=await partsHistory(tx,s,v),available=v.status==='handed_back'&&latest?.id===id&&['reported','scheduled'].includes(source.status)&&b.chain.length<60&&!b.state.ready;
+ return {...b,source,v,canPlan:available&&!b.state.plan,canReceive:available&&b.state.plan&&!b.state.complete,canRevise:available&&b.state.plan,canReview:available&&b.state.complete&&!b.state.authors.has(s.actorId)};
+}
+function partsView(s:Scope,id:string,b:Awaited<ReturnType<typeof partsContext>>){return {projectId:s.projectId,claimId:s.claimId,visitId:id,claimVersion:b.source.version,visitVersion:b.v.version,handbackAt:b.v.data.handbackAt,handbackDetail:b.v.data.handbackDetail,lines:b.state.lines,ready:b.state.ready,canPlan:b.canPlan,canReceive:b.canReceive,canRevise:b.canRevise,canReview:b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.actorId,command:{...e.fact.command,requestId:e.fact.actorId===s.actorId?e.fact.command.requestId:null}}))};}
+export function readWarrantyParts(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return partsView(s,id,await partsContext(tx,s,id));});}
+export function writeWarrantyParts(s:Scope,id:string,c:PartsCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await partsContext(tx,s,id),prior=b.chain.find(e=>e.fact.command.requestId===c.requestId);
+ if(prior){if(prior.fact.actorId!==s.actorId||resolutionFingerprint(JSON.stringify(prior.fact.command))!==resolutionFingerprint(JSON.stringify(c)))throw blocked('Original preparation request differs.');return partsView(s,id,b);}
+ if(c.expectedClaimVersion!==b.source.version||c.expectedVisitVersion!==b.v.version||c.previousId!==(b.chain.at(-1)?.id??null)||!(c.action==='plan'?b.canPlan:c.action==='receive'?b.canReceive:c.action==='revise_count'?b.canRevise:b.canReview))throw blocked('The current native parts preparation changed. Reload before continuing.');
+ const fact:PartsFact={projectId:s.projectId,claimId:s.claimId,visitId:id,workerId:String(b.v.data.assigneeId),actorId:s.actorId,handbackAt:String(b.v.data.handbackAt),command:c};partsState([...b.chain,{id:'preview',at:new Date().toISOString(),fact}]);
+ const p=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:partsType,title:'Actual internal warranty parts preparation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,payload:p,sha256:resolutionFingerprint(p)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:partsType,entityId:saved.id,action:'permit_warranty_parts_'+c.action,metadata:{projectId:s.projectId,claimId:s.claimId,visitId:id}});
+ return partsView(s,id,await partsContext(tx,s,id));
 });}
