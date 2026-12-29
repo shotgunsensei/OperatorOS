@@ -18,6 +18,7 @@ import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrde
 import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
 import {ConstructionMaintenanceWorkday} from './ConstructionMaintenanceWorkday';
+import {ConstructionMaintenanceReviewWorkday} from './ConstructionMaintenanceReviewWorkday';
 import { ConstructionWarrantyClock } from './ConstructionWarrantyClock';
 import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
 import {ConstructionWarrantyContactWork} from './ConstructionWarrantyContactWork';
@@ -354,6 +355,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
     {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
     {canManage&&<ConstructionMaintenanceWorkday key={'maintenance-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {canManage&&<ConstructionMaintenanceReviewWorkday key={'maintenance-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('warranty');}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
