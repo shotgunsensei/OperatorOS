@@ -4,6 +4,7 @@ import CoreSuiteSection from './CoreSuiteSection';
 import StudyForgeExamWorkday from './StudyForgeExamWorkday';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
+import StudyForgeFlashcardReviewPlan from './StudyForgeFlashcardReviewPlan';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
 import StudyForgeRemediationProgress from './StudyForgeRemediationProgress';
 import StudyForgePlanWorkday from './StudyForgePlanWorkday';
@@ -313,6 +314,7 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
     <div id="studyforge-current-learning-action" style={{ ...shellCard, marginBottom: 12, minWidth:0, overflowWrap:'anywhere' }}>
       {tab === 'overview' && <Overview set={set} />}
       {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
+      {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardReviewPlan key={set.id+':review:'+studyTenant+':'+user.id} tenantId={studyTenant} userId={user.id} setId={set.id} planId={set.planId} canWrite={canWrite} disabled={busy} onSaved={()=>void act(async()=>{},refresh)}/>}
       {tab === 'quiz' && studyTenant && user?.id && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} tenantId={studyTenant} userId={user.id}/>}
       {tab === 'review' && studyTenant && user?.id && <StudyForgeRecallDesk key={set.id+':'+studyTenant+':'+user.id+':'+set.version} setId={set.id} version={set.version} tenantId={studyTenant} title={set.title} reviewSheet={set.reviewSheet} questions={set.shortAnswers} advancedExport={!!plan.limits.advancedExport}/>}
       {tab === 'plan' && studyTenant && user?.id && <StudyForgePlanWorkday key={set.id+':'+studyTenant+':'+user.id} setId={set.id} planId={set.planId} title={set.title} sessions={set.studyPlan} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onSaved={()=>void act(async()=>{},refresh)}/>}

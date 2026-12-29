@@ -2,7 +2,7 @@ import type {FastifyInstance} from 'fastify';
 import {createHash} from 'node:crypto';
 import {and,asc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../db.js';
-import {activityFeed,tradeflowkitJobs,tradeflowkitTasks} from '../schema.js';
+import {activityFeed,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitTasks} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const path='/v1/modules/tradeflowkit/jobs/:id/closeout',guards=[requireTenantMember,requireTenantModuleAccess('tradeflowkit'),requireTenantModuleWriteAccess];
@@ -23,6 +23,23 @@ async function receipt(tx:Tx,c:Context,commandId:string){
  if(rows.length!==1)return null;return rows[0];
 }
 export function registerTradeFlowKitCloseoutRoutes(app:FastifyInstance){
+ // A field worksheet is a single current, bounded native snapshot. It
+ // contains no internal notes, prices, contact details, or public links.
+ app.get('/v1/modules/tradeflowkit/jobs/:id/field-worksheet',{preHandler:guards},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');const c=ctx(r),q=r.query as Record<string,unknown>;
+  if(!uuid(c.jobId)||!q||Object.keys(q).length!==1||typeof q.version!=='string'||!/^[1-9]\d{0,9}$/.test(q.version)||Number(q.version)>2147483647)return reply.code(400).send({error:'Choose one exact current job revision.'});
+  const version=Number(q.version);
+  const result=await db.transaction(async tx=>{
+   const [job]=await tx.select({id:tradeflowkitJobs.id,customerId:tradeflowkitJobs.customerId,customerName:tradeflowkitCustomers.name,number:tradeflowkitJobs.number,title:tradeflowkitJobs.title,description:tradeflowkitJobs.description,status:tradeflowkitJobs.status,priority:tradeflowkitJobs.priority,version:tradeflowkitJobs.version,scheduledStart:tradeflowkitJobs.scheduledStart,scheduledEnd:tradeflowkitJobs.scheduledEnd}).from(tradeflowkitJobs).innerJoin(tradeflowkitCustomers,and(eq(tradeflowkitCustomers.tenantId,c.tenant),eq(tradeflowkitCustomers.id,tradeflowkitJobs.customerId),isNull(tradeflowkitCustomers.deletedAt))).where(and(eq(tradeflowkitJobs.tenantId,c.tenant),eq(tradeflowkitJobs.id,c.jobId),isNull(tradeflowkitJobs.deletedAt))).limit(1);
+   if(!job)return {status:404,body:{error:'Current job and customer not found.'}};
+   if(job.version!==version||!['quoted','scheduled','in_progress'].includes(job.status))return {status:409,body:{error:'The open field job changed. Refresh before downloading a worksheet.'}};
+   const tasks=await tx.select({id:tradeflowkitTasks.id,version:tradeflowkitTasks.version,title:tradeflowkitTasks.title,status:tradeflowkitTasks.status,description:tradeflowkitTasks.description,dueAt:tradeflowkitTasks.dueAt}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,c.tenant),eq(tradeflowkitTasks.jobId,c.jobId),isNull(tradeflowkitTasks.deletedAt),sql`coalesce(left(${tradeflowkitTasks.sourceId},length('tfk_quote_followup_v1:'))<>'tfk_quote_followup_v1:',true)`)).orderBy(asc(tradeflowkitTasks.sortOrder),asc(tradeflowkitTasks.id)).limit(101);
+   if(tasks.length>100)return {status:409,body:{error:'This job exceeds the complete worksheet limit. Use the current native task board instead.'}};
+   const capturedAt=new Date().toISOString();
+   return {status:200,body:{...job,scheduledStart:job.scheduledStart?.toISOString()??null,scheduledEnd:job.scheduledEnd?.toISOString()??null,tasks:tasks.map(t=>({...t,dueAt:t.dueAt?.toISOString()??null})),capturedAt}};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  return reply.code(result.status).send(result.body);
+ });
  app.get(path,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const c=ctx(r);if(!uuid(c.jobId))return reply.code(404).send({error:'Job not found.'});const commandId=(r.query as {commandId?:unknown})?.commandId;
  if(commandId!==undefined){if(!uuid(commandId))return reply.code(400).send({error:'Invalid original closeout identifier.'});const row=await db.transaction(tx=>receipt(tx,c,commandId));if(!row||row.user!==c.user)return reply.code(404).send({error:'Original closeout was not confirmed.'});return {receiptId:row.id,...row.metadata};}
  const data=await db.transaction(tx=>snapshot(tx,c),{isolationLevel:'repeatable read',accessMode:'read only'});return data??reply.code(404).send({error:'Job not found.'});});

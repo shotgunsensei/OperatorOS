@@ -133,9 +133,10 @@ const followScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSl
 const followLock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':permit-warranty'},0))`);
 type FollowTake={requestId:string;sourceId:string;jobId:string;kind:PermitExceptionKind;version:number;due:string;asOf:string;followDue:string;note:string};
 type FollowFinish={expectedVersion:number;action:'complete'|'release';outcome:string};
-const followView=(r:typeof items.$inferSelect,s:Scope)=>({...r.data,id:r.id,sourceVersion:r.data.version,version:r.version,status:r.status,ownedByMe:r.createdByUserId===s.actorId,recordedAt:r.createdAt.toISOString()});
+const followCurrent=(r:typeof items.$inferSelect)=>({followDue:r.data.currentFollowDue??r.data.followDue,note:r.data.currentNote??r.data.note});
+const followView=(r:typeof items.$inferSelect,s:Scope)=>({...r.data,...followCurrent(r),id:r.id,sourceVersion:r.data.version,version:r.version,status:r.status,ownedByMe:r.createdByUserId===s.actorId,recordedAt:r.createdAt.toISOString()});
 export async function listExceptionFollowthrough(s:Scope){
- const rows=await db.select().from(items).where(and(followScope(s),eq(items.status,'open'))).orderBy(sql`${items.data}->>'followDue'`,items.id).limit(101);
+ const rows=await db.select().from(items).where(and(followScope(s),eq(items.status,'open'))).orderBy(sql`coalesce(${items.data}->>'currentFollowDue',${items.data}->>'followDue')`,items.id).limit(101);
  const history=await db.select().from(items).where(and(followScope(s),sql`${items.status} in ('completed','released')`)).orderBy(sql`${items.updatedAt} DESC`,items.id).limit(50);
  return {work:rows.slice(0,100).map(r=>followView(r,s)),truncated:rows.length>100,history:history.map(r=>followView(r,s))};
 }
@@ -151,6 +152,39 @@ export async function takeExceptionFollowthrough(s:Scope,c:FollowTake){return db
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:followType,status:'open',title:'Internal exception follow-through',createdByUserId:s.actorId,data:{...c,sourceTitle:exact.title,jobTitle:exact.jobTitle,sourceStatus:exact.status}}).returning();
  return {state:'saved',task:followView(saved,s),replayed:false} as const;
 });}
+// A manager revises only their own current internal work plan. The source
+// deadline/status never changes, and the original take command stays immutable.
+const revisionType='construction_exception_followthrough_revision_v1';
+const revisionScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,revisionType),isNull(items.deletedAt));
+type FollowRevision={requestId:string;expectedVersion:number;expectedFollowDue:string;expectedNote:string;followDue:string;note:string;reason:string};
+const revisionView=(r:typeof items.$inferSelect)=>({id:r.id,...r.data,recordedAt:r.createdAt.toISOString()});
+export async function readExceptionFollowthroughRevision(s:Scope,id:string,requestId:string){
+ const [record]=await db.select().from(items).where(and(revisionScope(s),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'taskId'=${id}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ return record?revisionView(record):null;
+}
+export async function reviseExceptionFollowthrough(s:Scope,id:string,c:FollowRevision){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(revisionScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){
+  if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||Object.entries(c).some(([k,v])=>prior.data[k]!==v))return {state:'changed'} as const;
+  return {state:'saved',receipt:revisionView(prior),replayed:true} as const;
+ }
+ const current=followCurrent(row),history=Array.isArray(row.data.planRevisions)?row.data.planRevisions:[];
+ if(row.status!=='open'||row.version!==c.expectedVersion||current.followDue!==c.expectedFollowDue||current.note!==c.expectedNote||history.length>=20||
+   c.followDue<new Date().toISOString().slice(0,10)||c.followDue===current.followDue&&c.note===current.note)return {state:'changed'} as const;
+ const sourceId=String(row.data.sourceId),kind=row.data.kind as PermitExceptionKind,asOf=String(row.data.asOf);
+ const source=(await listPermitExceptions(s,{asOf,kind,exactId:sourceId},tx)).rows[0];
+ if(!source||source.jobId!==row.data.jobId||source.version!==row.data.version||source.due!==row.data.due)return {state:'changed'} as const;
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:revisionType,status:'recorded',title:'Internal exception plan revision',createdByUserId:s.actorId,data:{...c,taskId:id,sourceId,jobId:source.jobId,sourceVersion:source.version,sourceDue:source.due,previousVersion:row.version,version:row.version+1,status:'open'}}).returning();
+ const [saved]=await tx.update(items).set({version:row.version+1,updatedAt:new Date(),data:{...row.data,currentFollowDue:c.followDue,currentNote:c.note,planRevisions:[...history,{id:receipt.id,previousVersion:row.version,version:row.version+1,previousFollowDue:c.expectedFollowDue,previousNote:c.expectedNote,followDue:c.followDue,note:c.note,reason:c.reason,recordedAt:receipt.createdAt.toISOString()}]}})
+  .where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ // Transaction must roll back the separate receipt if the exact head did not update.
+ if(!saved)throw Error('Current follow-through changed during revision.');
+ return {state:'saved',receipt:revisionView(receipt),replayed:false} as const;
+});}
+
 export async function finishExceptionFollowthrough(s:Scope,id:string,c:FollowFinish){return db.transaction(async tx=>{
  await followLock(tx,s);
  const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);

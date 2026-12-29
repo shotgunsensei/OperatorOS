@@ -457,7 +457,38 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/No caller identity/);
   assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
   const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
+  assert.equal(result.nativeReceipt.currentStatus,'open');assert.equal(result.nativeReceipt.reviewDigest,null);
   assert.equal((await loadCallerQueue()).some(r=>r.taskId===callerTask.id),false);
+  const loadHandoffs=async()=>{const r=await app.inject({method:'GET',url:callerQueuePath,headers});assert.equal(r.statusCode,200,r.body);return r.json().handoffs as Row[];};
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'open');
+  // Synthetic native destination progression is deliberately separate from
+  // the signed carrier receipt; review cannot close or contact a caller.
+  await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=2,resolved_at=NOW(),updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const terminal=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0];
+  assert.equal(terminal.nativeReceipt.currentStatus,'resolved');assert.equal(terminal.nativeReceipt.recordVersion,2);
+  assert.equal(terminal.nativeReceipt.terminal,true);assert.match(terminal.nativeReceipt.reviewDigest,/^[a-f0-9]{64}$/);
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'resolved');
+  const disposition={action:'review-native',taskId:callerTask.id,expectedUpdatedAt:terminal.updatedAt,reviewDigest:terminal.nativeReceipt.reviewDigest,confirmed:true};
+  assert.equal((await action({...disposition,reviewDigest:'a'.repeat(64)})).statusCode,409);
+  const reviewed=await action(disposition);assert.equal(reviewed.statusCode,200,reviewed.body);
+  const first=reviewed.json().tasks[0].nativeReceipt;
+  assert.equal(first.reviewed,true);assert.equal(first.lastReview.recordVersion,2);assert.equal(first.lastReview.status,'resolved');
+  assert.deepEqual((await action(disposition)).json().tasks[0].nativeReceipt,first);
+  assert.equal((await loadHandoffs()).some(r=>r.taskId===callerTask.id),false);
+  await db.execute(sql`UPDATE techdeck_tickets SET status='open',version=3,updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const changed=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0].nativeReceipt;
+  assert.equal(changed.reviewed,false);assert.equal(changed.currentStatus,'open');assert.equal(changed.lastReview.recordVersion,2);assert.equal(changed.reviewDigest,null);
+  assert.equal((await action(disposition)).statusCode,409);
+  assert.equal((await loadHandoffs()).find(r=>r.taskId===callerTask.id)?.receipt.currentStatus,'open');
+  await db.execute(sql`UPDATE techdeck_tickets SET status='closed',version=4,closed_at=NOW(),updated_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`);
+  const terminalAgain=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0].nativeReceipt;
+  const reviewedAgain=await action({...disposition,reviewDigest:terminalAgain.reviewDigest});assert.equal(reviewedAgain.statusCode,200,reviewedAgain.body);
+  assert.equal(reviewedAgain.json().tasks[0].nativeReceipt.lastReview.recordVersion,4);
+  const receipts=(await db.execute(sql`SELECT safe_result->'callerNativeReviewReceipts' AS reviews FROM callcommand_action_runs WHERE tenant_id=${owner.currentTenantId}
+   AND call_id=${call.id} AND safe_result->>'callerNativeRecordId'=${ticketId}`)).rows[0].reviews as Row[];
+  assert.deepEqual(receipts.map(r=>[r.recordVersion,r.status]),[[2,'resolved'],[4,'closed']]);
+  assert.equal((await db.execute(sql`SELECT version FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0].version,4);
+  assert.equal((await loadHandoffs()).some(r=>r.taskId===callerTask.id),false);
 
   assert.equal(await countCallback(),1);
   const read=await app.inject({method:'GET',url:followupPath,headers});

@@ -3466,7 +3466,8 @@ export type FoodVoidReviewInput={basis:string;outcome:'confirmed_unpaid'|'follow
 export type FoodVoidReview={id:string;reason:string|null;voidedAt:string;basis:string|null;status:'awaiting_review'|'reviewed'|'mismatched';
   canReview:boolean;review:{basis:string|null;outcome:FoodVoidReviewInput['outcome'];sourceRef:string|null;reviewedAt:string}|null};
 export type FoodSafeDrop={id:string;amountCents:number;movedAt:string;evidence:{sourceRef:string;acceptedAt:string}|null;canAccept:boolean};
-export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true};
+export type FoodSafeDropCommandReceipt={actorId:string;stationId:string;drawerId:string;movementId:string;commandId:string;amountCents:number;movedAt:string;state:'matched'|'absent';evidence:FoodSafeDrop['evidence']};
+export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true;expectedActorId?:string};
 export type FoodSafeDropHandoffSummary={drawerId:string;sealedAt:string;recordedDrops:number;receivedDrops:number;waitingDrops:number;
   recordedCents:number;receivedCents:number;waitingCents:number};
 export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
@@ -4094,6 +4095,9 @@ export const foodRegisterApi = {
   exactSafeDrop:(tenant:string,station:string,drawer:string,movement:string,signal?:AbortSignal)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops?movementId='+encodeURIComponent(movement),'GET',undefined,signal),
+  safeDropCommandReceipt:(tenant:string,station:string,drawer:string,movement:string,command:string)=>
+    foodRegisterFetch<FoodSafeDropCommandReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'GET'),
   acceptSafeDrop:(tenant:string,station:string,drawer:string,movement:string,command:string,input:FoodSafeDropInput)=>
     foodRegisterFetch<NonNullable<FoodSafeDrop['evidence']>>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'PUT',input),
