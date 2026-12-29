@@ -445,6 +445,11 @@ export default function TradeFlowKitOperations({
                 {tasks.length === 0 ? <div className="tfk-task-empty"><ListChecks size={18} /> No tasks yet.{canWrite && ' Add the first work step above.'}</div> : <div className="tfk-task-list">{tasks.map(task => <TaskRow key={task.id} task={task} selected={task.id === deepTaskId} pending={pending} canWrite={canWrite} run={run} routePrefix={routePrefix} />)}</div>}
   </section>;
 
+  const officeFirst=!!selectedJob&&['done','invoiced','paid'].includes(selectedJob.status);
+  const exactRevenue=exactDetail&&selectedJob?<section id="tfk-job-billing" className="tfk-job-lane" aria-label="Office revenue workdesk">
+    <div className="tfk-lane-title"><span>Office</span><h4>Quotes &amp; billing handoff</h4><small>Review recorded documents and the exact field completion before preparing an unsent draft.</small></div>
+    <TradeFlowKitJobRevenueDesk key={JSON.stringify(['TradeFlowKitJobRevenueDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>
+  </section>:null;
   return (
     <section id="tradeflowkit-operations" className="tfk-panel tfk-ops" data-testid="tradeflowkit-operations" data-view={view} data-exact-job={exactDetail?"true":undefined} tabIndex={-1}>
       <style>{css}</style>
@@ -474,6 +479,10 @@ export default function TradeFlowKitOperations({
           <div className="tfk-ops-actions tfk-dashboard-refresh">
             <button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button>
           </div>
+          <section className="tfk-active-work" aria-label="Current work and dispatch"><div className="tfk-active-work-head"><span>Field operations</span><h3>My work &amp; dispatch</h3><small>Review assigned tasks, current blockers and the recorded schedule.</small></div><div className="tfk-active-work-grid">
+            <TradeFlowKitMyWork key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>
+            <TradeFlowKitDispatchDay key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>
+          </div></section>
           {!loading && !readError && selectedJob && (
             <CoreSuiteSection title="Prepare proof of completed work" description="Review a connected field-proof package for your selected job.">
             <div style={{ margin: '14px 0 18px' }}>
@@ -503,8 +512,7 @@ export default function TradeFlowKitOperations({
       )}
 
       {view === "dashboard" && !loading && !readError && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
-      {view==='dashboard'&&<TradeFlowKitMyWork key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
-      {(view==='dashboard'||view==='jobs'&&!exactDetail)&&<TradeFlowKitDispatchDay key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
+      {view==='jobs'&&!exactDetail&&<TradeFlowKitDispatchDay key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
       {view !== "dashboard" && view !== "jobs" && !loading && !readError && operationTotals}
 
       <section className="tfk-accounting-exports" data-testid="tradeflowkit-accounting-exports" aria-labelledby="tradeflowkit-accounting-exports-title">
@@ -568,10 +576,19 @@ export default function TradeFlowKitOperations({
             <div className="tfk-task-board">
               {selectedJob && <>
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
-                {exactDetail&&<TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
-                {exactDetail&&<TradeFlowKitJobRevenueDesk key={JSON.stringify(['TradeFlowKitJobRevenueDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} routePrefix={routePrefix}/>}
+                {exactDetail&&<nav className="tfk-job-stage-bar" aria-label="Exact job workdesk navigation"><div className="tfk-job-stage-facts"><strong>{selectedJob.status.replaceAll('_',' ')}</strong><small>{tasks.filter(t=>t.status==='completed').length} of {tasks.length} loaded work steps complete · revision {selectedJob.version}</small></div><div className="tfk-job-stage-links">
+                  <a href={officeFirst?'#tfk-job-billing':'#tfk-job-field'} className="tfk-stage-primary">{officeFirst?'Review billing handoff':'Review field work'}</a>
+                  <a href="#tradeflowkit-job-work-steps">Work steps</a><a href={officeFirst?'#tfk-job-field':'#tfk-job-billing'}>{officeFirst?'Field / dispatch':'Quotes & billing'}</a><a href="#tradeflowkit-job-attachments-title">Job files</a>
+                </div></nav>}
+                {officeFirst&&exactRevenue}
+                {exactDetail&&<section id="tfk-job-field" className="tfk-job-lane" aria-label="Dispatch and field execution">
+                  <div className="tfk-lane-title"><span>Field</span><h4>Dispatch &amp; execution</h4><small>Review the exact appointment, assignment and completed work. Recorded state is not an automatic confirmation.</small></div>
+                <TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>
                 {exactDetail&&fieldBlockerReceipt?.jobId===selectedJob.id&&<section aria-label="Verified original appointment blocker receipt" style={{display:"grid",gap:6,padding:10,border:"1px solid var(--tfk-border,#8795a8)",borderRadius:8}}><strong>Original blocker recorded: {fieldBlockerReceipt.category.replaceAll("_"," ")}</strong><span>Native receipt {fieldBlockerReceipt.receiptId} · job revision {fieldBlockerReceipt.newVersion}</span><small>Historical witnessed blocker; review current job and internal notes before dispatching.</small></section>}{exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={receipt=>{if(receipt)setFieldBlockerReceipt(receipt);void load();}}/>}
-                {exactDetail&&<TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>}
+                {!highlightedAttachmentId&&jobWorkSteps}
+                <TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>
+                </section>}
+                {!officeFirst&&exactRevenue}
                 {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
                   <h4>Workflow stage</h4>
                   {jobWorkflows?.scope!==scope?<p role="status">Loading workflow stages…</p>:jobWorkflows.error?<div role="status">{jobWorkflows.error} <button type="button" onClick={()=>void load()} disabled={pending}>Retry workflow stages</button></div>:
@@ -588,7 +605,7 @@ export default function TradeFlowKitOperations({
                     </select></label>:<p>No job workflow stages are currently available.</p>}
                   {!!operationError&&<button type="button" disabled={pending} onClick={()=>void load()}>Refresh exact job</button>}
                 </section>}
-                {!highlightedAttachmentId && jobWorkSteps}
+                {!exactDetail&&!highlightedAttachmentId && jobWorkSteps}
                 <section className="tfk-attachments" aria-labelledby="tradeflowkit-job-attachments-title" data-testid="tradeflowkit-job-attachments">
                   <div className="tfk-attachments-head">
                     <div><strong id="tradeflowkit-job-attachments-title" tabIndex={-1} ref={jobFilesTitle}>Job files</strong><span>Files shared from connected workflows and uploads stay attached to this job.</span></div>
@@ -838,9 +855,21 @@ const css = `
   .tfk-ops[data-view="jobs"] :is(.tfk-accounting-exports,.tfk-settings),
   .tfk-ops[data-view="settings"] :is(.tfk-ops-head,.tfk-ops-metrics,.tfk-accounting-exports,.tfk-ops-toolbar,.tfk-saved-views,.tfk-bulk-bar,.tfk-ops-layout,.tfk-ops-state) { display:none!important; }
   .tfk-ops[data-view="settings"] { padding:18px; }
+  .tfk-active-work { display:grid;gap:10px;margin:14px 0;border:1px solid var(--tfk-border);border-radius:12px;background:var(--tfk-panel);padding:14px; }
+  .tfk-active-work-head,.tfk-lane-title { display:grid;gap:4px; }
+  .tfk-active-work-head>span,.tfk-lane-title>span { color:var(--tfk-primary);font-size:10px;font-weight:900;letter-spacing:.09em;text-transform:uppercase; }
+  .tfk-active-work-head h3,.tfk-lane-title h4 { margin:0;color:var(--tfk-navy);font-size:17px;line-height:1.2; }
+  .tfk-active-work-head small,.tfk-lane-title small,.tfk-job-stage-facts small { color:var(--tfk-muted-foreground);font-size:12px;line-height:1.45; }
+  .tfk-active-work-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start; }
+  .tfk-active-work-grid>section>button,.tfk-job-lane>section>button{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;text-align:left;padding:10px 12px;border:1px solid var(--tfk-border-strong);border-radius:8px;background:var(--tfk-panel);color:var(--tfk-foreground);font-weight:750;cursor:pointer;}
+  .tfk-job-stage-bar { margin:12px 0;display:grid;gap:9px;border:1px solid var(--tfk-border-strong);border-left:4px solid var(--tfk-primary);border-radius:9px;padding:12px;background:var(--tfk-panel); }
+  .tfk-job-stage-facts { display:flex;gap:8px;align-items:center;flex-wrap:wrap; }.tfk-job-stage-facts>strong { background:var(--tfk-primary-soft);color:var(--tfk-primary-hover);border-radius:6px;padding:5px 8px;text-transform:capitalize; }
+  .tfk-job-stage-links { display:flex;gap:6px;flex-wrap:wrap; }.tfk-job-stage-links a { display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 11px;border:1px solid var(--tfk-border);border-radius:7px;text-decoration:none;color:var(--tfk-navy);font-weight:750;font-size:12px; }.tfk-job-stage-links .tfk-stage-primary { background:var(--tfk-primary);color:var(--tfk-primary-foreground);border-color:var(--tfk-primary); }
+  .tfk-job-lane { display:grid;gap:10px;margin:12px 0;border:1px solid var(--tfk-border);border-radius:10px;background:var(--tfk-panel);padding:13px;min-width:0;scroll-margin-top:16px; }.tfk-job-lane>section { min-width:0; }
+  @media(max-width:700px){.tfk-active-work-grid{grid-template-columns:1fr}.tfk-job-stage-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.tfk-job-stage-links a{text-align:center}.tfk-job-lane{padding:10px}.tfk-job-stage-bar{padding:10px}}
   .tfk-dashboard-refresh { margin-block: 12px; }
   .tfk-dashboard-refresh button { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:8px 12px; cursor:pointer; }
   .tfk-ops[data-view="dashboard"] { border:0; padding:0; background:transparent; }
   @media(max-width:960px){.tfk-ops-metrics{grid-template-columns:repeat(3,1fr)}.tfk-settings{grid-template-columns:repeat(2,1fr)}.tfk-settings>div{grid-column:1/-1}.tfk-settings button{grid-column:auto}}
-  @media(max-width:700px){.tfk-ops-head{display:grid}.tfk-ops-toolbar,.tfk-ops-layout,.tfk-bulk-bar{grid-template-columns:1fr}.tfk-saved-views form{grid-template-columns:auto minmax(0,1fr)}.tfk-saved-views form button{grid-column:1/-1}.tfk-ops-layout aside{display:flex;overflow:auto}.tfk-job-choice{min-width:220px}.tfk-ops-layout aside button{min-width:190px}.tfk-task-title{display:grid}.tfk-task-form,.tfk-editor-grid,.tfk-editor-grid.task{grid-template-columns:1fr}.tfk-task{grid-template-columns:auto minmax(0,1fr)}.tfk-task>.tfk-record-actions{grid-column:1/-1}.tfk-settings{grid-template-columns:1fr}.tfk-ops-metrics{grid-template-columns:repeat(2,1fr)}.tfk-workday-slot,.tfk-workday-loading{min-height:820px}}
+  @media(max-width:700px){.tfk-ops-head{display:grid}.tfk-ops-toolbar,.tfk-ops-layout,.tfk-bulk-bar{grid-template-columns:1fr}.tfk-saved-views form{grid-template-columns:auto minmax(0,1fr)}.tfk-saved-views form button{grid-column:1/-1}.tfk-ops-layout aside{display:flex;overflow:auto}.tfk-job-choice{min-width:220px}.tfk-ops-layout aside button{min-width:190px}.tfk-task-title{display:grid}.tfk-task-form,.tfk-editor-grid,.tfk-editor-grid.task{grid-template-columns:1fr}.tfk-task{grid-template-columns:auto minmax(0,1fr)}.tfk-task>.tfk-record-actions{grid-column:1/-1}.tfk-settings{grid-template-columns:1fr}.tfk-ops-metrics{grid-template-columns:repeat(2,1fr)}.tfk-workday-slot{min-height:0}.tfk-workday-loading{min-height:180px}}
 `;

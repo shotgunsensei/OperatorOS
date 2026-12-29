@@ -59,6 +59,17 @@ const row = { display:'flex', alignItems:'start', gap:8, flexWrap:'wrap' } satis
 const input = { width:'100%', minHeight:44, boxSizing:'border-box', padding:8, color:semantic.text,
   background:semantic.bg, border:'1px solid '+semantic.border, borderRadius:6 } satisfies CSSProperties;
 const tiles = { display:'grid', gap:8, gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 130px),1fr))' } satisfies CSSProperties;
+const counterPanel={...section,border:'1px solid #52616d',borderRadius:12,background:'#131e29',color:'#f5f8fb',overflowWrap:'anywhere'} satisfies CSSProperties;
+const counterKey={...button,minHeight:48,border:'1px solid #697680',color:'#f5f8fb',background:'#233341',fontWeight:700} satisfies CSSProperties;
+const counterPrimary={...counterKey,border:'1px solid #d89443',background:'#ffbf6b',color:'#17202a',fontWeight:800} satisfies CSSProperties;
+const counterGrid={display:'grid',gap:8,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,112px),1fr))'} satisfies CSSProperties;
+// Navigation only: do not alter location.hash (the offline launcher requires
+// an exact workspace URL), dispatch a command, or remount any work form.
+function focusCounterDesk(id:string,openDetails=false){
+  const el=document.getElementById(id);if(!el)return;
+  if(openDetails){const d=el instanceof HTMLDetailsElement?el:el.querySelector(':scope > details');if(d instanceof HTMLDetailsElement)d.open=true;}
+  el.focus({preventScroll:true});el.scrollIntoView({block:'start'});
+}
 const currency = new Intl.NumberFormat('en-US',{ style:'currency',currency:'USD' });
 const usd = (cents:number) => currency.format(cents/100);
 function cents(value:string) {
@@ -135,12 +146,12 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
   const controlsBlocked=!openingChecked||closeBlocked||openingBlocked;
   const reload=()=>{setError('');setLoading(true);setSealedStation('');setEpoch(value=>value+1);};
   return <section style={section} aria-label="Mobile register">
-    <h2 style={{margin:0}}>Register</h2>
-    <p style={{margin:0}}>Cash only. An internet connection is required. Sales are tracked separately from the stop run sheet.</p>
-    {canWrite&&canManage&&!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
-      // Leave the cashier's current shift mounted; refresh the station list without
-      // resetting the selected drawer or the draft.
-      if(station)setStationId(station.id);
+    <header style={{...counterPanel,padding:'clamp(16px,4vw,30px)',borderTop:'3px solid #ffbf6b',background:'linear-gradient(90deg,#0b131df5,#101a24c9),url(/app-brand/food-truck-ops-hero.webp) center/cover'}}>
+      <small style={{fontWeight:900,letterSpacing:'.12em',color:'#ffbf6b'}}>FOOD TRUCK OPS / SERVICE COUNTER</small>
+      <h2 style={{margin:0,fontSize:'clamp(26px,5vw,38px)'}}>Register</h2>
+      <p style={{margin:0}}>Ring the order, review the exact ticket, record cash, then hand off. Cash only; internet required for the ordinary register.</p>
+    </header>
+    {canWrite&&canManage&&!controlsBlocked&&!station&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
       setEpoch(value=>value+1);
     }}/>}
     {loading&&<p role="status">Loading stations…</p>}
@@ -150,6 +161,35 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
+      <section aria-label="Counter work areas" style={counterPanel}>
+        <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}><span aria-hidden="true" style={{width:38,height:38,flexShrink:0,background:"url(/app-brand/food-truck-ops-mark.svg) center/contain no-repeat"}}/><div style={{minWidth:0}}><strong>{station.label}</strong><small style={{display:'block'}}>{station.assignedToYou&&canWrite?'Assigned cashier':canManage&&canWrite?'Manager review':'Authorized read-only view'}</small></div></div>
+        <div role="group" aria-label="Counter shortcuts" style={counterGrid}>
+          <button type="button" style={counterPrimary} onClick={()=>focusCounterDesk('counter-station-'+station.id)}>{station.assignedToYou&&canWrite?'Go to counter':'Go to drawer review'}</button>
+          {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk('pickup-close-desk-'+station.id)}>Go to pickup desk</button>}
+          {canManage&&canWrite&&!controlsBlocked&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk('counter-refunds-'+station.id,true)}>Go to refund decisions</button>}
+          {!controlsBlocked&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk('counter-history-'+station.id,true)}>Go to receipts and reports</button>}
+          {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk('counter-settings-'+station.id)}>Go to setup and menu</button>}
+        </div>
+        {controlsBlocked&&<p style={{margin:0,color:'#ffbf6b'}}>Resolve the original drawer reference before moving to other work areas.</p>}
+      </section>
+      {station.assignedToYou&&canWrite
+        ?<div id={'counter-station-'+station.id} tabIndex={-1} style={{minWidth:0,scrollMarginTop:16}}><Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
+          onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/></div>
+        :<div id={'counter-station-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Manager review — current drawer</h3>
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
+            tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckVoidRequestDesk key={'void-requests:'+station.activeDrawer.id} tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckPartialCash key={'partial:'+station.activeDrawer.id}
+            tenant={tenantId} station={station.id} drawer={station.activeDrawer.id}/>}
+          <p role="status">Only the assigned cashier can take orders on this register.</p>
+        </div>}
+      {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
+        <div id={'pickup-close-desk-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Customer pickup and handoff</h3><FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
+      {canManage&&canWrite&&!controlsBlocked&&<div id={'counter-refunds-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Manager cash exceptions</h3><FoodTruckStationRefundQueue key={'refund-queue:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
+      {!controlsBlocked&&<div id={'counter-history-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Receipts and shift reports</h3><RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} offlineActor={canWrite&&station.assignedToYou?station.cashierId:undefined} focusHistory={focusHistory&&station.id===initialStationId}/></div>}
+      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<section id={'counter-settings-'+station.id} tabIndex={-1} aria-label="Manager station setup and menu" style={{...counterPanel,scrollMarginTop:16}}>
+        <h3 style={{margin:0}}>Manager setup, pricing and stock</h3><p style={{margin:0}}>Set up the actual truck, program number, letter and icon quick picks, review menu pricing and configure station availability. No setup control is a sale.</p>
+        {!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{setStationId(station.id);setEpoch(value=>value+1);}}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
@@ -158,21 +198,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
-        <div id={'pickup-close-desk-'+station.id}><FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
-      {canManage&&canWrite&&!controlsBlocked&&<FoodTruckStationRefundQueue key={'refund-queue:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} offlineActor={canWrite&&station.assignedToYou?station.cashierId:undefined} focusHistory={focusHistory&&station.id===initialStationId}/>}
-      {station.assignedToYou&&canWrite
-        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
-          onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
-        :<>
-          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
-            tenant={tenantId} drawer={station.activeDrawer.id}/>}
-          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckVoidRequestDesk key={'void-requests:'+station.activeDrawer.id} tenant={tenantId} drawer={station.activeDrawer.id}/>}
-          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckPartialCash key={'partial:'+station.activeDrawer.id}
-            tenant={tenantId} station={station.id} drawer={station.activeDrawer.id}/>}
-          <p role="status">Only the assigned cashier can take orders on this register.</p>
-        </>}
+      </section>}
     </>)}
   </section>;
 }
@@ -1410,8 +1436,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(soldOut.has(hits[0].id)){setQuickPickStatus(hits[0].name+' is sold out. Nothing was added.');return;}
     startItem(hits[0],'keyboard');
   }
+  const recoveryNeeded=!!recovery.command||recovery.unreadable||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||closePending!==null;
+  const deskId=(area:string)=>'counter-'+drawer.id+'-'+area;
   return <div style={{display:'grid',gap:12,minWidth:0}}>
-    <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
+    <section aria-label="Current cash counter" style={{...counterPanel,borderTop:'3px solid #ffbf6b'}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'start',gap:10,flexWrap:'wrap'}}>
+        <div><small style={{fontWeight:800,color:'#ffbf6b'}}>CURRENT DRAWER</small><h3 style={{margin:'4px 0'}}>{closing?'Shift finished':recoveryNeeded?'Reconcile original reference':ticket?'Review cash payment':'Ring and serve'}</h3><p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p></div>
+        <div style={{display:'grid',gap:4,textAlign:'end'}}><small>{recoveryNeeded?'Original reference needs review':ticket?'Original balance due':pendingLoaded?'Verified held tickets':'Held tickets not verified'}</small><strong style={{fontSize:26,fontVariantNumeric:'tabular-nums'}}>{recoveryNeeded?'—':ticket?usd(ticket.remainingCents):pendingLoaded?orders.length:'—'}</strong></div>
+      </div>
+      <div role="group" aria-label="Current drawer shortcuts" style={counterGrid}>
+        {composing&&menu&&<button type="button" style={counterPrimary} onClick={()=>focusCounterDesk(deskId('menu'))}>Go to ring items</button>}
+        {composing&&touchPicks.length>0&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(deskId('quick'),true)}>Go to quick picks</button>}
+        {composing&&cart.length>0&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(ticketDraftId)}>Go to draft ({draftUnits})</button>}
+        {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<button type="button" style={counterPrimary} onClick={()=>focusCounterDesk(deskId('pay'))}>Go to cash payment</button>}
+        {!closing&&closePending===null&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(deskId('held'))}>Go to held tickets</button>}
+        {!closing&&!recovery.command&&!recovery.unreadable&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(deskId('close'))}>Go to shift close</button>}
+      </div>
+      {recoveryNeeded&&<small style={{color:'#ffbf6b'}}>A saved operation or cart needs review. Navigation does not confirm cash or clear a recovery marker.</small>}
+    </section>
     {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
       <FoodTruckDiscountDesk tenant={tenant} drawer={drawer.id} onApplied={discountApplied}/>}
     {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<FoodTruckVoidRequestDesk tenant={tenant} drawer={drawer.id} refresh={()=>void reloadHeldOrders()}/>}
@@ -1470,7 +1512,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
-    {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<section style={section} aria-label="Open ticket">
+    {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<section id={deskId('pay')} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}} aria-label="Open ticket">
       <h3 ref={paymentHeading} tabIndex={-1} style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
       {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
       {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
@@ -1512,8 +1554,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <p role="status" style={{margin:0}}>{choice.item.name} changed or is no longer available. It was not added.</p>
       <div><button type="button" style={button} onClick={cancelChoice}>Discard item choice</button></div>
     </div>}
-    {composing&&menu&&<div style={{display:'grid',gap:12}}>
-      <h3 style={{margin:0}}>{menu.definition.label}</h3>
+    {composing&&menu&&<div id={deskId('menu')} tabIndex={-1} style={{display:'grid',gap:12,minWidth:0,scrollMarginTop:16}}>
+      <header style={{...counterPanel,borderLeft:'4px solid #ffbf6b'}}><small style={{color:'#ffbf6b',fontWeight:900}}>RING ITEMS / CURRENT MENU</small><h3 style={{margin:0}}>{menu.definition.label}</h3></header>
       <section aria-label="Reviewed stop register" style={section}>
         <h4 style={{margin:0}}>Service stop</h4>
         {stopContext?<><p><strong>{stopContext.title}</strong> — exact reviewed plan {stopContext.planRevision}</p>
@@ -1532,10 +1574,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <button type="button" style={availableOnly?primary:button} aria-pressed={availableOnly}
           onClick={()=>{setAvailableMenu(availableOnly?null:menu.id);setQuickPickStatus('');}}>Show available items only</button>
       </div>
-      {touchPicks.length>0&&<details key={menu.id} style={{...section,padding:8}}>
-        <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10}}>Quick-pick pad · {visibleTouchPicks.length}</summary>
+      {touchPicks.length>0&&<details id={deskId('quick')} tabIndex={-1} key={menu.id} style={{...counterPanel,padding:10,borderLeft:'4px solid #ffbf6b',scrollMarginTop:16}}>
+        <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10,fontWeight:900,color:'#ffbf6b'}}>Quick-pick pad · {visibleTouchPicks.length}</summary>
         <div role="group" aria-label="Touch quick picks" style={{display:'grid',gap:6,
-          gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 96px),1fr))'}}>
+          gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 106px),1fr))'}}>
           {!visibleTouchPicks.length&&<p style={{margin:0,gridColumn:'1 / -1'}}>No quick picks are currently available.</p>}
           {visibleTouchPicks.map(({item,badge},index)=>{
             const unavailable=soldOut.has(item.id);
@@ -1543,13 +1585,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             const detail=preview.baseCents===null?'Price unavailable':
               (preview.review?(preview.from?'Base from ':'Base '):'')+usd(preview.baseCents);
             const description=unavailable?'Sold out':detail+' · '+(preview.review?'Review item choices':'Adds one');
-            return <button type="button" key={item.id} style={{...button,minHeight:44,minWidth:0,padding:6,overflowWrap:'anywhere'}}
+            return <button type="button" key={item.id} style={{...counterKey,minHeight:86,minWidth:0,padding:10,overflowWrap:'anywhere',opacity:unavailable?0.55:1,textAlign:'left'}}
               aria-label={['Add quick pick '+quickPickName(badge),item.name,unavailable?'Sold out':null].filter(Boolean).join(' · ')}
               aria-describedby={detailId}
               disabled={quickActionLocked||unavailable}
               onClick={event=>{setQuickPickStatus('');startItem(item,'pad',event.currentTarget);}}>
-              <FoodTruckQuickPick badge={badge}/>{item.name}
-              <small id={detailId} style={{display:'block',marginTop:3}}>{description}</small>
+              <FoodTruckQuickPick badge={badge} counter/><span style={{display:'block',marginTop:6,fontWeight:800}}>{item.name}</span>
+              <small id={detailId} style={{display:'block',marginTop:4,fontWeight:500,color:'#e6edf2'}}>{description}</small>
             </button>;
           })}
         </div>
@@ -1577,13 +1619,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           searchBox.current?.focus();
         }}>Reset menu filters</button>}
       </div>}
-      <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
+      <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...counterKey,minHeight:78,textAlign:'left',padding:10,overflowWrap:'anywhere'}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
         disabled={busy||!!choice||!!saveAttempt||outdatedDraft||stopMenuMismatch||soldOut.has(item.id)||cart.length>=50}
         onClick={()=>{setQuickPickStatus('');startItem(item,'tile');}}>
-        {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
-        {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
+        {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge} counter/>}
+        <strong style={{display:'block',marginTop:4}}>{item.name}</strong><span style={{display:'block',color:'#ffbf6b',marginTop:4,fontVariantNumeric:'tabular-nums'}}>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}</span>
       </button>)}</div>
       {activeChoice&&<ItemChoice item={activeChoice.item} key={activeChoice.item.id} cancel={cancelChoice}
         focusHeading={activeChoice.keyboard||!!activeChoice.pad||!!activeChoice.edit} blocked={busy||!!saveAttempt||stopMenuMismatch}
@@ -1601,7 +1643,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           if(!activeChoice.pad)setSearch('');
           returnFromChoice(activeChoice);
         }}/>}
-      {cart.length>0&&<section id={ticketDraftId} style={section} aria-label="Ticket draft">
+      {cart.length>0&&<section id={ticketDraftId} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}} aria-label="Ticket draft">
         <h3 ref={draftHeading} tabIndex={-1} style={{margin:0,scrollMarginTop:96}}>New ticket</h3>
         <div><button type="button" style={{...button,minHeight:44}} disabled={!!choice}
           onClick={()=>searchBox.current?.focus()}>Back to menu search</button></div>
@@ -1673,7 +1715,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {draftBlocked&&!savedDraft&&!saveAttempt&&!scheduledUnreadable&&<button type="button" style={button} disabled={busy} onClick={discardUnsentCart}>Discard unreadable unsent cart</button>}
     {saveAttempt&&!saveAttempt.pickup&&cart.length===0&&<section aria-label="Original held ticket recovery" style={section}><p>Original ticket hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={checkOriginalHold}>Check original hold</button><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry holding ticket</button></section>}
     {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
-    {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
+    {!closing&&closePending===null&&<section id={deskId('held')} tabIndex={-1} aria-label="Held tickets" style={{...counterPanel,scrollMarginTop:16}}>
       <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
       {heldRead==='loading'&&<p role="status">Checking this drawer’s held tickets…</p>}
       {heldRead==='unavailable'&&<p role="alert">Could not verify this drawer’s held tickets.</p>}
@@ -1711,7 +1753,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <div><button style={button} disabled={busy}>{movementPending?'Retry original cash movement':'Record cash movement'}</button></div>
       </form>
     </details>}
-    {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
+    {!closing&&!recovery.command&&!recovery.unreadable&&<form id={deskId('close')} tabIndex={-1} aria-label="Blind cash count" style={{...counterPanel,scrollMarginTop:16}} onSubmit={e=>void close(e)}>
       {closePending===null&&<section aria-label="Blind close readiness" style={{...section,gap:8}}>
         <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
         <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||cart.length>0}
