@@ -415,6 +415,19 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const visibleEdit=editing&&editing.kind!=='complete'&&editing.tenantId!==tenantId?null:editing;
   const editingVisible=visibleEdit!==null&&agenda.some(row=>row.id===visibleEdit.id);
 
+  function canOpenCareCompletion(row:Row){
+    if(!user||!canWrite||!ready||store.refreshRequired||store.error||editingVisible||adding||guide||editingProfile||getActiveTenantId()!==tenantId||
+      row.tenantId!==tenantId||row.status!=='arrived'||row.data.actualArrivalWorkerId!==user.id||typeof row.data.actualArrivedAt!=='string')return false;
+    const current=store.records.find(r=>r.id===row.id&&r.tenantId===tenantId&&r.kind==='service_booking'&&r.version===row.version&&r.status==='arrived');
+    const q=store.records.find(r=>r.id===current?.data.workerQualificationId&&r.tenantId===tenantId&&r.kind==='worker_qualification'&&r.status==='qualified');
+    return !!current&&current.data.actualArrivalWorkerId===user.id&&current.data.actualArrivedAt===row.data.actualArrivedAt&&q?.data.workerId===user.id&&
+      typeof q.data.effectiveFrom==='string'&&typeof q.data.validThrough==='string'&&q.data.effectiveFrom<=String(current.data.date)&&q.data.validThrough>=String(current.data.date);
+  }
+  function openCareCompletion(row:Row){
+    if(!canOpenCareCompletion(row))return;
+    setEditing({id:row.id,kind:'complete'});setWorkdayTarget({tenantId,id:row.id,version:row.version,action:'complete'});
+  }
+
   function openWorkdayVisit(row:Row,action:WorkdayAction){
     if(!canWrite||!user||!ready||store.refreshRequired||store.error||editingVisible||getActiveTenantId()!==tenantId)return;
     const match=petWorkdayVisits(store.records,tenantId,day,user.id,store.canManage).find(v=>v.id===row.id&&v.version===row.version&&v.status===row.status);
@@ -897,7 +910,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                       onClick={()=>void confirmCancellation(row)}>Confirm cancellation</button>
                   </div>
                 </section>}
-              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error}/>}
+              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error} allowCompletion={canOpenCareCompletion(row)} onOpenCompletion={()=>openCareCompletion(row)}/>}
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
@@ -925,6 +938,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <div style={css.row}><button disabled={!ready||visibleEdit.version!==row.version||store.refreshRequired||!!store.error} style={buttonStyles.primary}>Save new time</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
+                {row.data.workerQualificationId&&row.data.actualArrivedAt&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+                  const timeline=document.getElementById('pet-agenda-booking-'+row.id)?.querySelector<HTMLDetailsElement>('details[aria-label="In-service care timeline"]');
+                  if(timeline&&getActiveTenantId()===tenantId){timeline.open=true;timeline.querySelector('summary')?.focus();}
+                }}>Review recorded care activity without discarding this draft</button>}
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
                 <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
