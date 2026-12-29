@@ -420,9 +420,15 @@ test('phone capture selects a real attached guide step and creates exact offline
  const guide=page.getByTestId('snapproof-capture-guide');await guide.locator('summary').click();
  const steps=guide.getByRole('region',{name:'Capture step evidence'});
  await expect(steps).toContainText('No linked file for this exact step');
- await steps.getByRole('button',{name:'Capture for Before the install'}).click();
+ const coverage=page.getByRole('region',{name:'Exact guide capture coverage'});
+ await expect(coverage.getByRole('progressbar')).toHaveAttribute('aria-valuenow','0');
+ await coverage.getByRole('button',{name:'Capture next missing step: Before the install'}).click();
  await expect(page.getByRole('status').filter({hasText:'Selected capture step:'})).toContainText('Before the install');
+ await expect(page.getByLabel('Camera, file, or voice note')).toBeFocused();
  await page.getByLabel('Camera, file, or voice note').setInputFiles({name:'baseline.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 synthetic fixture')});
+ const draft=page.getByRole('region',{name:'Review local capture draft'});
+ await expect(draft).toContainText('baseline.pdf');await expect(draft).toContainText('Not uploaded, scanned, or independently approved yet');
+ await expect(coverage.getByRole('button',{name:'Capture next missing step: Before the install'})).toBeDisabled();
  await page.getByRole('button',{name:'Secure capture'}).click();
  await expect.poll(()=>page.evaluate(()=>Boolean((window as any).guidedQueued))).toBe(true);
  const queued=await page.evaluate(()=>(window as any).guidedQueued);
