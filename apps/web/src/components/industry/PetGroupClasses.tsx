@@ -1,4 +1,5 @@
 'use client';
+import {PetClassScheduleCorrection} from './PetClassScheduleCorrection';
 import {PetClassArrivalDesk} from './PetClassArrivalDesk';
 
 import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
@@ -254,6 +255,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
             }}>{petName?'Review elapsed offer for '+petName:'Review elapsed offer due '+at}{sameName?' (offer '+(index+1)+')':''}</button>;
         })}
         {selected===session.id&&<>
+          {store.canManage&&canWrite&&tenantId&&session.status==='open'&&!session.data.seriesId&&session.data.timeZone&&session.data.startsAtUtc&&<PetClassScheduleCorrection key={tenantId+':class-correction:'+session.id+':'+session.version} tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {canWrite&&tenantId&&session.status==='open'&&session.data.timeZone&&session.data.startsAtUtc&&<PetClassArrivalDesk key={tenantId+':class-arrival:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&canWrite&&tenantId&&session.data.timeZone&&session.data.startsAtUtc&&['open','completed'].includes(session.status)&&
             <PetClassCloseout key={tenantId+':class-closeout:'+session.id+':'+session.version} row={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
