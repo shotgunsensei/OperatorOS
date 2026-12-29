@@ -28,7 +28,7 @@ const missing=()=>new Refusal(404,'No eligible recorded business call is availab
 const stale=()=>new Refusal(409,'The source call changed. Load the current failure evidence again.');
 const key=(callId:string)=>callId+':manual-native-failure-followup:v1';
 const iso=(v:unknown)=>new Date(v instanceof Date?v:String(v)).toISOString();
-async function recorded(tx:Tx,a:Actor,callId:string){
+async function recorded(tx:Tx,a:Actor,callId:string,lock=true){
  const r=await tx.execute(sql`SELECT c.id,c.updated_at,c.realtime_status,c.realtime_connected_at,c.provider_outcome,c.terminal_reconciled_at,c.status,c.error_code,
    EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') AS signed_incoming,
    EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active') AS active_admission,
@@ -43,7 +43,7 @@ async function recorded(tx:Tx,a:Actor,callId:string){
    WHERE c.tenant_id=${a.tenantId} AND c.id=${callId} AND c.provider='twilio' AND c.direction='inbound'
    AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
    AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
-   FOR UPDATE OF c`);
+   ${lock?sql`FOR UPDATE OF c`:sql``}`);
  const row=r.rows[0];if(!row)throw missing();
  // Local refusal is a persisted signed inbound fact, not necessarily a
  // failed carrier or confirmed failed conversation. A carrier may complete
@@ -194,7 +194,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const facts={name:identity.name,company:identity.company,email:identity.email};
   return {...facts,digest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,routeDigest,matches.rows[0],facts])).digest('hex')};
  }
- async function nativeRoute(tx:Tx,a:Actor,callId:string){
+ async function nativeRoute(tx:Tx,a:Actor,callId:string,includeIdentity=true,lock=true){
   const r=await tx.execute(sql`SELECT ch.id AS line_id,ch.version AS line_version,f.id AS flow_id,f.active_version AS flow_version,i.id AS route_id,i.version AS route_version,i.data->>'destination' AS destination
    FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
    JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND f.product_mode='general' AND f.status='active' AND f.deleted_at IS NULL
@@ -202,11 +202,11 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    JOIN module_workflow_items i ON i.tenant_id=ch.tenant_id AND i.module_slug='callcommand-ticket-routing-private' AND i.item_type='ticket_route_v1' AND i.deleted_at IS NULL
     AND i.status='recorded' AND i.data->>'flowId'=f.id::text AND i.data->>'flowVersion'=f.active_version::text
    WHERE c.tenant_id=${a.tenantId} AND c.id=${callId} AND ch.deleted_at IS NULL AND ch.status='active' AND ch.lifecycle_state<>'RELEASED'
-   AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 2 FOR SHARE OF ch,f,i`);
+   AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 2 ${lock?sql`FOR SHARE OF ch,f,i`:sql``}`);
   if(r.rows.length!==1)return null;const row=r.rows[0],dest=nativeDestination.safeParse(row.destination);
   if(!dest.success||!await nativeAccess(a,dest.data))return null;
   const routeDigest=createHash('sha256').update(JSON.stringify([a.tenantId,callId,row.line_id,row.line_version,row.flow_id,row.flow_version,row.route_id,row.route_version,dest.data])).digest('hex');
-  return {destination:dest.data,digest:routeDigest,matchedIdentity:await matchedRoutingIdentity(tx,a,callId,routeDigest)};
+  return {destination:dest.data,digest:routeDigest,matchedIdentity:includeIdentity?await matchedRoutingIdentity(tx,a,callId,routeDigest):null};
  }
  // A genuine carrier-completed inbound call may need a human technician
  // ticket before an AI summary exists. This is a separate operator-authored
@@ -227,7 +227,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    return {destination:dest.data,recordId:found.rows.length===1?record.data:null,path:found.rows.length===1?'/modules/'+dest.data+'/'+kind.path+'/'+record.data:null,currentStatus:found.rows.length===1?String(found.rows[0].status):null,runId:String(row.id),externalDelivery:false,operatorReviewedOnly:true};
  }
  async function manualIntakeView(tx:Tx,a:Actor,callId:string,write=false){
-   const original=await recorded(tx,a,callId),receipt=await manualReceipt(tx,a,callId);
+   const original=await recorded(tx,a,callId,write),receipt=await manualReceipt(tx,a,callId);
    if(receipt)return {callId,sourceVersion:original.sourceVersion,eligible:false,destination:receipt.destination,routeDigest:null,receipt,reason:'Original reviewed native work already exists.'};
    const evidence=(await tx.execute(sql`SELECT c.status,c.analyzed_at,c.provider_outcome,c.terminal_reconciled_at,c.channel_id,
     EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') AS signed_incoming,
@@ -248,10 +248,37 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    }
    const eligibleEvidence=!!evidence&&evidence.signed_incoming===true&&evidence.open_admission===false&&evidence.current_line===true&&!!evidence.terminal_reconciled_at&&evidence.provider_outcome==='completed'
     &&['completed','failed','blocked','canceled'].includes(String(evidence.status))&&!evidence.analyzed_at&&evidence.existing_work===false;
-   const route=eligibleEvidence?await nativeRoute(tx,a,callId):null;
+   const route=eligibleEvidence?await nativeRoute(tx,a,callId,false,write):null;
    return {callId,sourceVersion:original.sourceVersion,eligible:eligibleEvidence&&!!route,destination:route?.destination??null,routeDigest:route?.digest??null,receipt:null,
      reason:!eligibleEvidence?'A signed terminal completed-carrier call without prior analysis or follow-up is required. Open existing work if present.':!route?'Choose an accessible current native ticket destination for this number first.':null};
  }
+ // The existing ticket review desk must find actual signed completed-carrier
+ // calls with absent analysis instead of forcing staff to search every call.
+ // Only a redacted current eligible native destination is returned.
+ app.get(base+'/manual-intake-workday',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+   const a=actor(req);
+   return await transaction(a,'manual-intake-workday',async tx=>{
+     const limit=25;
+     const candidates=await tx.execute(sql`SELECT c.id,c.created_at,ch.name AS line_name FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+       WHERE c.tenant_id=${a.tenantId} AND c.provider='twilio' AND c.direction='inbound' AND c.status IN ('completed','failed','blocked','canceled')
+       AND c.provider_outcome='completed' AND c.terminal_reconciled_at IS NOT NULL AND c.analyzed_at IS NULL
+       AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.deleted_at IS NULL AND ch.status='active' AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING')
+       AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
+       AND NOT EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')
+       AND EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed')
+       AND NOT EXISTS(SELECT 1 FROM callcommand_action_runs r WHERE r.tenant_id=c.tenant_id AND r.call_id=c.id AND (r.safe_result->>'callerRequestedFollowup'='true' OR r.safe_result->>'callerNativeDestination' IS NOT NULL OR r.safe_result->>'operatorReviewedNativeIntake'='true'))
+       ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit+1}`);
+     const work:{callId:string;lineName:string;createdAt:string;destination:NativeDestination}[]=[];
+     for(const row of candidates.rows.slice(0,limit)){
+       const callId=id.safeParse(row.id);if(!callId.success)continue;
+       // Reuse exact eligibility and all existing-work checks. This read has
+       // no call or route row write lock; the reviewed action rechecks them.
+       try{const v=await manualIntakeView(tx,a,callId.data);if(v.eligible&&v.destination)work.push({callId:callId.data,lineName:String(row.line_name??'Business number'),createdAt:iso(row.created_at),destination:v.destination});}
+       catch(e){if(!(e instanceof Refusal))throw e;}
+     }
+     return {items:work,truncated:candidates.rows.length>limit};
+   });
+ }catch(e){return fail(reply,e);}});
  app.get(base+'/:id/manual-native-intake',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,tx=>manualIntakeView(tx,a,callId));
