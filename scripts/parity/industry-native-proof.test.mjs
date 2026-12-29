@@ -5,13 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the forty-six declared native browser cases point to exact tracked fixture titles', () => {
+test('the forty-seven declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 46);
+  assert.equal(industryNativeProofCases.length, 47);
   const ids = new Set(industryNativeProofCases.map(({id}) => id));
-  assert.equal(ids.size, 46);
+  assert.equal(ids.size, 47);
   for (const id of ['church', 'consignment', 'food-truck', 'food-receipt-export-validation', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
-    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-cancellation-review', 'permit-project-site-search', 'consignment-current-holds', 'consignment-receiving-triage', 'consignment-checkout-exact-basket', 'consignment-checkout-release', 'consignment-bin-movement-history', 'consignment-archive-close-picker', 'consignment-drawer-exact-source-page', 'consignment-pickup-attestation', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-time-snapshot-exact-intent', 'pet-graduation-approval-receipt', 'pet-package-credit-ledger-filter', 'pet-care-sealed-restart', 'pet-booked-handoff-recovery', 'consignment-private-portal', 'permit-private-homeowner', 'hoa-resident-arc-intake', 'church-adult-interest', 'pet-owner-practice-progress', 'pet-owner-waiver', 'pet-owner-new-visit-request', 'food-native-pos-cap']) assert.ok(ids.has(id), id);
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-cancellation-review', 'permit-project-site-search', 'consignment-current-holds', 'consignment-receiving-triage', 'consignment-checkout-exact-basket', 'consignment-checkout-release', 'consignment-bin-movement-history', 'consignment-archive-close-picker', 'consignment-drawer-exact-source-page', 'consignment-pickup-attestation', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-time-snapshot-exact-intent', 'pet-graduation-approval-receipt', 'pet-package-credit-ledger-filter', 'pet-care-sealed-restart', 'pet-booked-handoff-recovery', 'consignment-private-portal', 'permit-private-homeowner', 'hoa-resident-arc-intake', 'church-adult-interest', 'pet-owner-practice-progress', 'pet-owner-waiver', 'pet-owner-new-visit-request', 'pet-owner-report-follow-up', 'food-native-pos-cap']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
@@ -41,7 +41,7 @@ test('native acceptance uses a complete, duplicate-free split below the real sha
   const ids=industryNativeProofGroups.flatMap(group=>group.ids);
   assert.equal(ids.length,industryNativeProofCases.length);
   assert.deepEqual([...new Set(ids)].sort(),industryNativeProofCases.map(({id})=>id).sort());
-  assert.equal(industryNativeProofGroups.length,8);
+  assert.equal(industryNativeProofGroups.length,9);
   assert.equal(nativeProofGroup('sealed-visit-restart').ordinal,3);
   assert.equal(nativeProofGroup('sealed-visit-restart').authentications,4);
   assert.deepEqual(nativeProofGroup('sealed-visit-restart').ids,['pet-care-sealed-restart','pet-booked-handoff-recovery']);
@@ -64,6 +64,10 @@ test('native acceptance uses a complete, duplicate-free split below the real sha
   assert.equal(nativeProofGroup('food-native-pos-cap').ordinal,8);
   assert.equal(nativeProofGroup('food-native-pos-cap').authentications,3);
   assert.deepEqual(nativeProofGroup('food-native-pos-cap').ids,['food-native-pos-cap']);
+  assert.equal(nativeProofGroup('private-pet-report-follow-up').ordinal,9);
+  assert.equal(nativeProofGroup('private-pet-report-follow-up').authentications,4);
+  assert.deepEqual(nativeProofGroup('private-pet-report-follow-up').ids,['pet-owner-report-follow-up']);
+  assert.deepEqual(nativeProofGroup('private-pet-report-follow-up').pilots,[{enabled:'OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED',tenant:'OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID'}]);
   const privateFlags=industryNativeProofGroups.flatMap(group=>(group.pilots??[]).flatMap(pilot=>[pilot.enabled,pilot.tenant]));
   assert.equal(new Set(privateFlags).size,14);
   for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);

@@ -353,6 +353,7 @@ try {
       'e2e/consignment-unpaid-hold-batch.spec.ts',
       'e2e/consignment-resume-holds.spec.ts',
       'e2e/consignment-return-counter.spec.ts',
+      'e2e/consignment-consignor-counter.spec.ts',
       'e2e/consignment-receipt-copy.spec.ts',
       'e2e/permit-preinspection-planning-work-mobile.spec.ts',
       'e2e/consignment-receiving-location.spec.ts',
