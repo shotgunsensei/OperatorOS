@@ -354,6 +354,8 @@ try {
       'e2e/consignment-resume-holds.spec.ts',
       'e2e/consignment-return-counter.spec.ts',
       'e2e/consignment-consignor-counter.spec.ts',
+      'e2e/consignment-own-drawer-history.spec.ts',
+      'e2e/property-preventive-program-component.spec.ts',
       'e2e/consignment-receipt-copy.spec.ts',
       'e2e/permit-preinspection-planning-work-mobile.spec.ts',
       'e2e/consignment-receiving-location.spec.ts',
