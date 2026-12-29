@@ -15,7 +15,7 @@ test('phone manager reviews every exact seat, confirms atomic closeout and recov
  const household={...base,id:house,kind:'household',status:'active',title:'Household A',data:{}};
  const seats=[{...base,id:first,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet1}},{...base,id:second,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet2}}];
  const records=[session,household,...pets,...seats];
- const preview={tenantId:tenant,classId,classVersion:1,reviewDigest,withdrawn:0,seats:[{seatId:first,version:1,petId:pet1,petLabel:'First pet',householdLabel:'Household A'},{seatId:second,version:1,petId:pet2,petLabel:'Second pet',householdLabel:'Household A'}]};
+ const preview={tenantId:tenant,classId,classVersion:1,reviewDigest,withdrawn:0,seats:[{seatId:first,version:1,petId:pet1,petLabel:'First pet',householdLabel:'Household A',arrival:{state:'recorded',recordedAt:'2026-01-01T08:55:00Z'}},{seatId:second,version:1,petId:pet2,petLabel:'Second pet',householdLabel:'Household A',arrival:{state:'none',recordedAt:null}}]};
  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:
   "import React from 'react';import {createRoot} from 'react-dom/client';import {PetGroupClasses} from './src/components/industry/PetGroupClasses';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");const records="+JSON.stringify(records)+";const pets="+JSON.stringify(pets)+";const store={canManage:true,records,refreshRequired:false,working:false,reload:()=>window.__reloads=(window.__reloads||0)+1};createRoot(document.getElementById('root')!).render(<PetGroupClasses store={store as any} pets={pets as any} tenantId="+JSON.stringify(tenant)+" canWrite ready/>);"},
   bundle:true,write:false,outfile:'pet-class-closeout-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
@@ -48,7 +48,7 @@ test('phone manager reviews every exact seat, confirms atomic closeout and recov
  await desk.getByRole('button',{name:'Review current roster for closeout'}).click();
  await expect(desk).toContainText('2 unresolved reservations');
  const commit=desk.getByRole('button',{name:'Record outcomes and complete class'});
- await expect(commit).toBeDisabled();await desk.getByRole('group',{name:'First pet · Household A'}).getByRole('radio',{name:'Attended'}).check();
+ await expect(commit).toBeDisabled();await expect(desk).toContainText('This is not proof of attendance.');await expect(desk.getByRole('group',{name:/First pet/}).getByRole('radio',{name:'No-show'})).toBeDisabled();await desk.getByRole('group',{name:'First pet · Household A'}).getByRole('radio',{name:'Attended'}).check();
  await expect(commit).toBeDisabled();await desk.getByRole('group',{name:'Second pet · Household A'}).getByRole('radio',{name:'No-show'}).check();
  await expect(commit).toBeDisabled();await desk.getByRole('checkbox').check();await commit.click();
  await expect(desk.getByRole('article')).toContainText('2 exact outcomes recorded; class completed.');

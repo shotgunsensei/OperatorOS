@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
@@ -31,6 +31,39 @@ async function cohort(tx:Tx,t:string,type:string,classId:string,max:number){
  if(rows.length>max)throw changed('This roster exceeds the bounded closeout desk. Use the individual roster actions.');
  return rows.sort((a,b)=>a.id.localeCompare(b.id));
 }
+const classArrivalKind='industry_v1:private_class_reservation_arrival',staffingKind='industry_v1:private_class_staffing',responseKind='industry_v1:private_class_staffing_response';
+const timestamp=z.string().datetime();
+const arrivalData=z.object({classId:id,classVersion:version,staffingId:id,membershipId:id,reservationId:id,reservationVersion:version,recordedAt:timestamp}).strict();
+const claimData=z.object({classId:id,classVersion:version,qualificationId:id,qualificationVersion:version,workerId:id,recordedAt:timestamp,replacesStaffingId:id.optional(),replacementReason:z.enum(['trainer_unavailable','schedule_change','qualification_change']).optional()}).strict();
+const responseData=z.object({classId:id,classVersion:version,staffingId:id,membershipId:id,decision:z.literal('acknowledged'),recordedAt:timestamp}).strict();
+async function arrivalEvidence(tx:Tx,t:string,session:Item,window:{start:number;end:number}){
+ // Historical observation: current trainer assignment may have changed. Validate
+ // the original same-class claim and acknowledged membership epoch, not current
+ // membership, and reveal only the bounded observed timestamp to the manager.
+ const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),inArray(items.itemType,[classArrivalKind,staffingKind,responseKind]),sql`${items.data}->>'classId'=${session.id}`)).limit(121).for('share');
+ if(history.length>120)throw changed('Arrival custody is too large for this closeout. Review individual reservations.');
+ const witnesses=history.filter(r=>r.itemType===classArrivalKind);
+ if(witnesses.some(r=>!id.safeParse(r.data.reservationId).success))throw changed('An arrival record is missing its reservation identity. Review the individual roster.');
+ const exact=(r:Item,status:string)=>r.version===1&&!r.deletedAt&&r.status===status;
+ const bySeat=(seat:Item):{state:'none'|'recorded'|'unverified';recordedAt:string|null}=>{
+  const rows=witnesses.filter(r=>r.data.reservationId===seat.id);
+  if(!rows.length)return {state:'none',recordedAt:null};
+  const unknown={state:'unverified' as const,recordedAt:null};
+  const current=rows.filter(r=>r.data.reservationVersion===seat.version);
+  if(rows.length!==1||current.length!==1)return unknown;
+  const w=current[0],a=arrivalData.safeParse(w.data);
+  if(!a.success||!exact(w,'recorded')||a.data.classVersion!==session.version||!w.createdByUserId)return unknown;
+  const claim=history.find(r=>r.id===a.data.staffingId&&r.itemType===staffingKind),c=claimData.safeParse(claim?.data);
+  const responses=history.filter(r=>r.itemType===responseKind&&r.data.staffingId===a.data.staffingId),response=responses[0],r=responseData.safeParse(response?.data);
+  const at=Date.parse(a.data.recordedAt);
+  if(!claim||!exact(claim,'confirmed')||!c.success||c.data.classVersion!==session.version||c.data.workerId!==w.createdByUserId||
+    responses.length!==1||!exact(response,'recorded')||!r.success||r.data.classVersion!==session.version||response.createdByUserId!==w.createdByUserId||
+    r.data.membershipId!==a.data.membershipId||Date.parse(c.data.recordedAt)>Date.parse(r.data.recordedAt)||Date.parse(r.data.recordedAt)>at||
+    at<window.start-30*60_000||at>=window.end)return unknown;
+  return {state:'recorded',recordedAt:a.data.recordedAt};
+ };
+ return {bySeat,history:history.sort((a,b)=>a.id.localeCompare(b.id)).map(r=>[stable(r),r.createdByUserId,r.deletedAt])};
+}
 async function plan(tx:Tx,t:string,p:Pin){
  const session=await find(tx,t,'industry_v1:group_class',p.classId);
  if(!session)throw missing();
@@ -43,17 +76,18 @@ async function plan(tx:Tx,t:string,p:Pin){
  if(roster.some(r=>!['reserved','attended','no_show','cancelled'].includes(r.status))||queue.some(r=>!['queued','offered','accepted','expired','withdrawn','deferred'].includes(r.status)))throw changed();
  const active=roster.filter(r=>r.status!=='cancelled');
  if(active.length>Number(session.data.capacity)||new Set(active.map(r=>r.data.petId)).size!==active.length)throw changed();
+ const arrival=await arrivalEvidence(tx,t,session,window);
  const seats=[];
  for(const r of roster.filter(r=>r.status==='reserved')){
   if(!id.safeParse(r.data.petId).success||!version.safeParse(r.version).success)throw changed();
   const pet=await find(tx,t,'industry_v1:pet_profile',String(r.data.petId));
   const house=pet&&id.safeParse(pet.data.householdId).success?await find(tx,t,'industry_v1:household',String(pet.data.householdId)):undefined;
   if(!pet||!house||!pet.title.trim()||!house.title.trim())throw changed('A reserved pet or household cannot be identified. Review the individual roster.');
-  seats.push({seatId:r.id,version:r.version,petId:pet.id,petLabel:pet.title,householdLabel:house.title,identity:[pet.id,pet.version,pet.title,house.id,house.version,house.title]});
+  seats.push({seatId:r.id,version:r.version,petId:pet.id,petLabel:pet.title,householdLabel:house.title,arrival:arrival.bySeat(r),identity:[pet.id,pet.version,pet.title,house.id,house.version,house.title]});
  }
  if(!seats.length||new Set(seats.map(s=>JSON.stringify([s.petLabel.trim().toLowerCase(),s.householdLabel.trim().toLowerCase()]))).size!==seats.length)throw changed('No unresolved seats or ambiguous pet names. Use individual roster actions.');
  const withdrawal=queue.filter(r=>['queued','offered'].includes(r.status));
- const reviewDigest=hash([stable(session),stable(series),roster.map(stable),queue.map(stable),seats]);
+ const reviewDigest=hash([stable(session),stable(series),roster.map(stable),queue.map(stable),seats,arrival.history]);
  return {session,roster,withdrawal,view:{tenantId:t,...p,reviewDigest,seats:seats.map(({identity:_,...s})=>s),withdrawn:withdrawal.length}};
 }
 async function receipt(tx:Tx,t:string,actor:string,p:Pin&{reviewDigest:string;commandId:string}){
@@ -109,6 +143,8 @@ export function registerPetClassCloseout(app:FastifyInstance,path:string,manager
    const review=await plan(tx,a.tenantId,p);
    if(review.view.reviewDigest!==p.reviewDigest||sorted.length!==review.view.seats.length||
     sorted.some((c,i)=>c.seatId!==review.view.seats[i].seatId||c.version!==review.view.seats[i].version))throw changed('Every exact current reserved seat needs an explicit outcome.');
+   if(sorted.some((choice,i)=>choice.outcome==='no_show'&&review.view.seats[i].arrival.state!=='none'))
+    throw changed('A recorded or unverified arrival conflicts with a no-show. Review this reservation individually before closing the class.');
    const update=async(row:Item,status:string)=>{
     await validate(tx,a.tenantId,a.userId,row,status);
     const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:new Date()})
