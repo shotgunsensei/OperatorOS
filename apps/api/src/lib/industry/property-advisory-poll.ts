@@ -33,6 +33,12 @@ const withdrawalEvidence=z.object({reason:z.string().trim().min(8).max(500),dige
 const storedDraft=pollInput.extend({followUpOf:followUpSource.optional(),reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   returned:returnEvidence.optional(),withdrawn:withdrawalEvidence.optional()}).strict().refine(uniquePoll);
 type DraftData=z.infer<typeof storedDraft>;
+const reviewerRecoveryKind='private_hoa_advisory_reviewer_recovery_v1';
+type ReviewerRecoveryInput={requestId:string;expectedVersion:number;expectedDigest:string;previousReviewerId:string;replacementReviewerId:string;reason:string};
+const reviewerRecoveryReceipt=z.object({draftId:z.string().uuid(),requestId:z.string().uuid(),previousVersion:z.number().int().positive(),previousDigest:z.string().regex(/^[a-f0-9]{64}$/),previousReviewerId:z.string().uuid(),replacementReviewerId:z.string().uuid(),newVersion:z.number().int().positive(),newDigest:z.string().regex(/^[a-f0-9]{64}$/),previousStatus:z.enum(['draft','reviewed']),reason:z.string().min(8).max(500),recordedAt:z.string().datetime()}).strict();
+type ReviewerRecoveryReceipt=z.infer<typeof reviewerRecoveryReceipt>;
+const recoveryHash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const recoveryKey=(tenant:string,actor:string,id:string,requestId:string)=>{const h=recoveryHash([reviewerRecoveryKind,tenant,actor,id,requestId]);return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);};
 type DraftRow={id:string;created_by_user_id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen'|'withdrawn';data:DraftData};
 const draftDigest=(row:DraftRow)=>createHash('sha256').update(JSON.stringify([draftKind,row.id,row.created_by_user_id,row.data.question,
   row.data.choices.map(c=>[c.id,c.label]),[...row.data.officerIds].sort(),row.data.reviewerId,...(row.data.followUpOf?[row.data.followUpOf.pollId,row.data.followUpOf.digest]:[])])).digest('hex');
@@ -198,6 +204,25 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
     }else if(parsed.data.returned)throw conflict();
     return saved;
   }
+  async function reviewerRecovery(db:Query,actor:PropertyActor,row:DraftRow,requestId:string){
+    const marker=(await db.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{receipt?:unknown;prior?:unknown;digest?:string}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[actor.tenantId,recoveryKey(actor.tenantId,actor.userId,row.id,requestId),propertyModuleSlug,reviewerRecoveryKind])).rows[0];
+    if(!marker)return null;const p=reviewerRecoveryReceipt.safeParse(marker.data.receipt),prior=storedDraft.safeParse(marker.data.prior);
+    if(!p.success||!prior.success||marker.created_by_user_id!==actor.userId||marker.status!=='recorded'||marker.version!==1||marker.deleted_at||prior.data.returned||prior.data.withdrawn||marker.data.digest!==recoveryHash([p.data,prior.data]))throw conflict();
+    const r=p.data,before:DraftRow={id:row.id,created_by_user_id:actor.userId,version:r.previousVersion,status:r.previousStatus,data:prior.data};
+    const next:DraftRow={...before,version:r.newVersion,status:'draft',data:{...prior.data,reviewerId:r.replacementReviewerId,approvedDigest:null}};
+    if(r.draftId!==row.id||r.requestId!==requestId||r.previousReviewerId!==prior.data.reviewerId||r.replacementReviewerId===r.previousReviewerId||r.replacementReviewerId===actor.userId||r.newVersion!==r.previousVersion+1||row.version<r.newVersion||draftDigest(before)!==r.previousDigest||draftDigest(next)!==r.newDigest||(r.previousStatus==='reviewed'?prior.data.approvedDigest!==r.previousDigest:prior.data.approvedDigest!==null))throw conflict();
+    return r;
+  }
+  async function reviewerRecoveryHistory(db:Query,actor:PropertyActor,row:DraftRow){
+    const records=(await db.query<{request_id:string}>(`SELECT data->'receipt'->>'requestId' AS request_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND created_by_user_id=$4 AND data->'receipt'->>'draftId'=$5 ORDER BY created_at,id LIMIT 21`,[actor.tenantId,propertyModuleSlug,reviewerRecoveryKind,actor.userId,row.id])).rows;
+    if(records.length>20)throw conflict();const retained:ReviewerRecoveryReceipt[]=[];
+    for(const entry of records){const receipt=await reviewerRecovery(db,actor,row,entry.request_id);if(!receipt)throw conflict();retained.push(receipt);}
+    return retained.sort((a,b)=>a.previousVersion-b.previousVersion);
+  }
+  async function canReplaceReviewer(db:Query,actor:PropertyActor,row:DraftRow){
+    return row.created_by_user_id===actor.userId&&['draft','reviewed'].includes(row.status)&&row.version<1000&&
+      !await selected(db,actor.tenantId,[row.data.reviewerId])&&await selected(db,actor.tenantId,[...new Set([actor.userId,...row.data.officerIds])].sort());
+  }
   async function lockDraft(db:Query,tenant:string,id:string){
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[draftKind+':'+tenant+':'+id]);
   }
@@ -233,7 +258,10 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
           AND item_type=$3 AND deleted_at IS NULL AND (created_by_user_id=$4 OR (status<>'withdrawn' AND data->>'reviewerId'=$4)) ORDER BY updated_at DESC,id LIMIT 100`,
           [actor.tenantId,propertyModuleSlug,draftKind,actor.userId]);
         const drafts=[];
-        for(const id of rows.rows){const row=await draft(db,actor.tenantId,id.id);if(row&&(row.created_by_user_id===actor.userId||row.status!=='withdrawn'&&row.data.reviewerId===actor.userId))drafts.push(draftView(row,actor));}
+        for(const id of rows.rows){const row=await draft(db,actor.tenantId,id.id);if(!row||!(row.created_by_user_id===actor.userId||row.status!=='withdrawn'&&row.data.reviewerId===actor.userId))continue;
+          const view=draftView(row,actor),history=row.created_by_user_id===actor.userId?await reviewerRecoveryHistory(db,actor,row):[],canRecover=history.length<20&&await canReplaceReviewer(db,actor,row);
+          drafts.push({...view,...(canRecover?{canFreeze:false,canReplaceUnavailable:true}:{}),...(history.length?{reviewerRecoveryHistory:history}:{})});}
+
         return {drafts};
       });
     },
@@ -245,6 +273,28 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         return {pollId:row.poll_id,digest:followUpDigest(row),question:row.question,choiceLabels:row.choices.map(c=>c.label),closedAt:row.closed_at};
       });
     },
+    replaceUnavailableReviewer(actor:PropertyActor,id:string,input:ReviewerRecoveryInput){
+      return managed(actor,async db=>{
+        await lockDraft(db,actor.tenantId,id);const row=await draft(db,actor.tenantId,id,true);
+        if(!row||row.created_by_user_id!==actor.userId)throw missing();
+        const original=await reviewerRecovery(db,actor,row,input.requestId);
+        if(original){if(original.previousVersion!==input.expectedVersion||original.previousDigest!==input.expectedDigest||original.previousReviewerId!==input.previousReviewerId||original.replacementReviewerId!==input.replacementReviewerId||original.reason!==input.reason)throw conflict();return {created:false,receipt:original};}
+        if((await reviewerRecoveryHistory(db,actor,row)).length>=20||row.version!==input.expectedVersion||draftDigest(row)!==input.expectedDigest||row.data.reviewerId!==input.previousReviewerId||
+          input.replacementReviewerId===actor.userId||input.replacementReviewerId===input.previousReviewerId||await poll(db,actor.tenantId,id,'plain')||!await canReplaceReviewer(db,actor,row)||
+          !await selected(db,actor.tenantId,[...new Set([...row.data.officerIds,actor.userId,input.replacementReviewerId])].sort()))throw conflict();
+        if(row.status!=='draft'&&row.status!=='reviewed'||row.status==='reviewed'&&row.data.approvedDigest!==input.expectedDigest)throw conflict();
+        const nextData:DraftData={...row.data,reviewerId:input.replacementReviewerId,approvedDigest:null};
+        const receipt:ReviewerRecoveryReceipt={draftId:id,requestId:input.requestId,previousVersion:row.version,previousDigest:input.expectedDigest,previousReviewerId:input.previousReviewerId,replacementReviewerId:input.replacementReviewerId,newVersion:row.version+1,newDigest:draftDigest({...row,data:nextData}),previousStatus:row.status,reason:input.reason,recordedAt:new Date().toISOString()};
+        await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='draft',version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id,JSON.stringify(nextData)]);
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private unavailable advisory reviewer recovery','recorded',$6::jsonb)`,[recoveryKey(actor.tenantId,actor.userId,id,input.requestId),actor.tenantId,actor.userId,propertyModuleSlug,reviewerRecoveryKind,JSON.stringify({receipt,prior:row.data,digest:recoveryHash([receipt,row.data])})]);
+        return {created:true,receipt};
+      });
+    },
+    recoverReviewerReplacement(actor:PropertyActor,id:string,requestId:string){return managed(actor,async db=>{
+      const row=await draft(db,actor.tenantId,id);
+      if(!row||row.created_by_user_id!==actor.userId)throw missing();
+      const receipt=await reviewerRecovery(db,actor,row,requestId);if(!receipt)throw missing();return receipt;
+    });},
     saveDraft(actor:PropertyActor,id:string,version:number,input:PollInput&{reviewerId:string;followUpOf?:FollowUpSource}){
       return managed(actor,async db=>{
         if(!uniquePoll(input)||input.reviewerId===actor.userId)throw conflict();
