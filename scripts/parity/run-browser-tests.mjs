@@ -433,6 +433,8 @@ try {
       'e2e/techdeck-native-followup-focus.spec.ts',
       'e2e/techdeck-native-runbook-focus.spec.ts',
       'e2e/pulsedesk-equipment-issue.spec.ts',
+      'e2e/pulsedesk-linked-facility-intake.spec.ts',
+      'e2e/brandforge-offer-workbench-component.spec.ts',
       'e2e/studyforge-plan-planner-component.spec.ts',
       'e2e/snapproof-share-controls-component.spec.ts',
       'e2e/pulsedesk-supply-followthrough.spec.ts',
