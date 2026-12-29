@@ -355,7 +355,7 @@ test('signed preventive action creates one ordinary internal work order with exa
       data:{unitId:unit.id,assetTag:'PHYSICAL-GATE',locationKind:'unit',locationDetail:'Gate',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}
     }).returning();
     const boundRoot='/v1/modules/'+slug+'/preventive-work-orders',atomicPlan=randomUUID();
-    const setupCall=(method:'GET'|'PUT',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:boundRoot+path,headers:signed(who),payload});
+    const setupCall=(method:'GET'|'PUT'|'POST',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:boundRoot+path,headers:signed(who),payload});
     const options=await setupCall('GET','/bound-plan-options?unitId='+unit.id,manager);
     assert.equal(options.statusCode,200,options.body);assert.ok(options.json().assets.some((a:any)=>a.id===physicalAsset.id&&a.version===physicalAsset.version));
     const setup={unitId:unit.id,assetId:physicalAsset.id,assetVersion:physicalAsset.version,assetLabel:'Independent gate scope',checkScope:'Inspect the synthetic gate hinge manually.',intervalDays:7,firstDue:days(0),confirmed:true};
@@ -463,10 +463,10 @@ test('signed preventive action creates one ordinary internal work order with exa
     const pBind=(await scopedCall('GET','/asset-binding',reviewer)).json();
     assert.equal((await scopedCall('PUT','/asset-binding',reviewer,{assetId:priorAsset.id,assetVersion:priorAsset.version,planDigest:pBind.planDigest,confirmed:true})).statusCode,201);
     assert.equal((await scopedCall('GET','/replacement-plan',reviewer)).statusCode,409);
-    const replacement=await api.inject({method:'POST',url:'/v1/modules/'+slug+'/industry-operations/asset-intake/replacement',headers:signed(reviewer),payload:{requestId:randomUUID(),unitId:unit.id,unitVersion:unit.version,oldAssetId:priorAsset.id,oldVersion:priorAsset.version,reason:'Verified original fan was physically replaced.',replacementConfirmed:true,replacement:{title:'Synthetic replacement fan',assetTag:'NEW-FAN',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:'Physically verified equipment.'}}});
-    assert.equal(replacement.statusCode,201,replacement.body);
+    const physicalReplacementResponse=await api.inject({method:'POST',url:'/v1/modules/'+slug+'/industry-operations/asset-intake/replacement',headers:signed(reviewer),payload:{requestId:randomUUID(),unitId:unit.id,unitVersion:unit.version,oldAssetId:priorAsset.id,oldVersion:priorAsset.version,reason:'Verified original fan was physically replaced.',replacementConfirmed:true,replacement:{title:'Synthetic replacement fan',assetTag:'NEW-FAN',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:'Physically verified equipment.'}}});
+    assert.equal(physicalReplacementResponse.statusCode,201,physicalReplacementResponse.body);
     const review=await scopedCall('GET','/replacement-plan',reviewer);assert.equal(review.statusCode,200,review.body);
-    const candidate=review.json().replacement;assert.equal(candidate.id,replacement.json().receipt.newAssetId);assert.equal(candidate.oldNextDue,priorDue);
+    const candidate=review.json().replacement;assert.equal(candidate.id,physicalReplacementResponse.json().receipt.newAssetId);assert.equal(candidate.oldNextDue,priorDue);
     const cmd={newPlanId:randomUUID(),sourceDigest:review.json().sourceDigest,replacementAssetId:candidate.id,replacementAssetVersion:candidate.version,assetLabel:'Replacement fan',firstDue:days(0),confirmed:true};
     assert.equal((await scopedCall('PUT','/replacement-plan',vendor,cmd)).statusCode,403);
     assert.equal((await scopedCall('PUT','/replacement-plan',reviewer,{...cmd,replacementAssetVersion:candidate.version+1})).statusCode,409);
@@ -480,8 +480,8 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(nativeQueue.find((p:any)=>p.id===cmd.newPlanId).nextDue,days(0));
     assert.equal((await call('PUT','/'+priorPlan+'/completions/'+priorDue,manager,{observation:'This must not complete retired equipment.'})).statusCode,409);
     const newBase='/v1/modules/'+slug+'/preventive-work-orders/'+cmd.newPlanId;
-    const due=await api.inject({method:'GET',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer)});assert.equal(due.statusCode,200,due.body);assert.equal(due.json().canCreate,true);
-    const newOrder=await api.inject({method:'PUT',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer),payload:{sourceDigest:due.json().sourceDigest,internalOrderConfirmed:true}});assert.equal(newOrder.statusCode,201,newOrder.body);
+    const replacementOccurrenceDue=await api.inject({method:'GET',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer)});assert.equal(replacementOccurrenceDue.statusCode,200,replacementOccurrenceDue.body);assert.equal(replacementOccurrenceDue.json().canCreate,true);
+    const newOrder=await api.inject({method:'PUT',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer),payload:{sourceDigest:replacementOccurrenceDue.json().sourceDigest,internalOrderConfirmed:true}});assert.equal(newOrder.statusCode,201,newOrder.body);
     const actualNew=(await databasePool.query('SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,newOrder.json().workOrderId])).rows[0].data;assert.equal(actualNew.assetId,candidate.id);assert.equal(actualNew.assetVersion,candidate.version);
     const [retiringAsset]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:reviewer.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Decommissioned synthetic alarm',status:'active',data:{unitId:unit.id,assetTag:'DECOMMISSIONED-ALARM',locationKind:'unit',locationDetail:'Fixture alarm',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}).returning();
     const retiringPlan=randomUUID(),retiringDue=days(-1);assert.equal((await call('PUT','/'+retiringPlan,manager,{...seed,assetLabel:'Standalone alarm',firstDue:retiringDue,intervalDays:7})).statusCode,201);
@@ -500,6 +500,24 @@ test('signed preventive action creates one ordinary internal work order with exa
     const retiredSchedule=(await call('GET','',manager)).json().plans.find((r:any)=>r.id===retiringPlan);assert.equal(retiredSchedule.retired,true);assert.equal(retiredSchedule.timing,'blocked');assert.equal(retiredSchedule.nextDue,retiringDue);
     assert.equal((await call('PUT','/'+retiringPlan+'/completions/'+retiringDue,manager,{observation:'Retired schedule cannot be completed.'})).statusCode,409);
     assert.equal((await retiringCall('GET','/occurrences/'+retiringDue,reviewer)).json().canCreate,false);
+    const equipmentBatch=await db.insert(moduleWorkflowItems).values(['A','B'].map(label=>({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic batch equipment '+label,status:'active',data:{unitId:unit.id,assetTag:'BOUND-BATCH-'+label,locationKind:'unit',locationDetail:'Synthetic current equipment location',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}))).returning();
+    const boundBatchPath='/bound-plan-batches/'+randomUUID(),boundBatch={unitId:unit.id,checkScope:'Inspect the verified batch equipment hardware for observed condition.',intervalDays:14,firstDue:days(0),confirmed:true,
+      assets:equipmentBatch.map(a=>({planId:randomUUID(),assetId:a.id,assetVersion:a.version,assetLabel:a.title}))};
+    assert.equal((await setupCall('PUT',boundBatchPath,vendor,boundBatch)).statusCode,403);
+    assert.equal((await setupCall('POST',boundBatchPath+'/recover',manager,boundBatch)).statusCode,409);
+    assert.equal((await setupCall('PUT',boundBatchPath,manager,{...boundBatch,assets:[boundBatch.assets[0],{...boundBatch.assets[1],assetVersion:boundBatch.assets[1].assetVersion+1}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,boundBatch.assets.map(a=>a.planId)])).rowCount,0);
+    const boundBatchRace=await Promise.all([setupCall('PUT',boundBatchPath,manager,boundBatch),setupCall('PUT',boundBatchPath,manager,boundBatch)]);
+    assert.deepEqual(boundBatchRace.map(r=>r.statusCode).sort(),[200,201],boundBatchRace.map(r=>r.body).join('\n'));assert.deepEqual(boundBatchRace[0].json(),boundBatchRace[1].json());
+    const boundBatchProof=boundBatchRace[0].json();assert.equal(boundBatchProof.receipts.length,2);
+    for(const entry of boundBatch.assets){const binding=(await setupCall('GET','/'+entry.planId+'/asset-binding',manager)).json().binding,receipt=boundBatchProof.receipts.find((r:{planId:string})=>r.planId===entry.planId);assert.equal(binding.planDigest,receipt.bindingDigest);assert.equal(binding.assetId,entry.assetId);assert.equal(binding.assetVersion,entry.assetVersion);}
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,boundBatch.assets.map(a=>a.planId)])).rowCount,0);
+    assert.equal((await setupCall('PUT','/bound-plan-batches/'+randomUUID(),manager,{...boundBatch,assets:boundBatch.assets.map(a=>({...a,planId:randomUUID()}))})).statusCode,409);
+    assert.equal((await setupCall('PUT',boundBatchPath,manager,{...boundBatch,checkScope:'Different scope must not overwrite exact batch.'})).statusCode,409);
+    assert.equal((await call('PUT','/'+boundBatch.assets[0].planId+'/completions/'+boundBatch.firstDue,manager,{observation:'Actual synthetic inspection of first batch asset was performed.'})).statusCode,201);
+    assert.deepEqual((await setupCall('POST',boundBatchPath+'/recover',manager,{...boundBatch,assets:[...boundBatch.assets].reverse()})).json(),boundBatchProof);
+    assert.equal((await setupCall('POST',boundBatchPath+'/recover',reviewer,boundBatch)).statusCode,409);
+
 
 
   } finally {
