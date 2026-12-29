@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../AuthProvider';
+import { brand } from '@/lib/brand';
 import { colors } from '../SaasLayout';
 import AccountFlowFrame from './AccountFlowFrame';
 
@@ -38,7 +39,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
   };
 
   return (
-    <AccountFlowFrame title="Create your OperatorOS account" description="Set up one account for your organization and connected apps.">
+    <AccountFlowFrame title="Create your OperatorOS account" description={submitted ? "Your request has been processed. Follow the next steps if a verification message arrives." : "Set up one account for your organization and connected apps."} step={submitted ? "2 · Check email" : "1 · Account details"}>
 
         {submitted ? (
           <div data-testid="register-success" role="status" style={{ textAlign: 'center' }}>
@@ -50,9 +51,10 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
             />
             <p style={{ color: colors.text, fontSize: 14, marginBottom: 24 }}>
               If this email is new, your account has been created. Check your inbox for the verification link, then sign in to continue.
+            </p><p style={{color:colors.textMuted,fontSize:13,lineHeight:1.6}}>No message yet? Check junk mail or try again later. If you already have an account, sign in or use password recovery.
             </p>
             <button data-testid="button-go-login" onClick={() => onSwitch('login')}
-              style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: colors.accent, color: '#fff', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+              style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
               Sign in
             </button>
           </div>
@@ -66,7 +68,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
           }}>{error}</div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} aria-busy={loading}>
           <div style={{ marginBottom: 16 }}>
             <label htmlFor="register-name" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Full name</label>
             <input id="register-name" autoComplete="name" data-testid="input-name" type="text" value={name} onChange={e => setName(e.target.value)} required
@@ -81,12 +83,13 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
           </div>
           <div style={{ marginBottom: 24 }}>
             <label htmlFor="register-password" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Password</label>
-            <input id="register-password" autoComplete="new-password" data-testid="input-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8}
+            <input id="register-password" autoComplete="new-password" data-testid="input-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} aria-describedby="register-password-help"
               style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bg, color: colors.text, fontSize: 14, outline: 'none', boxSizing: 'border-box' }}
               placeholder="At least 8 characters" />
+            <small id="register-password-help" style={{display:'block',marginTop:7,color:colors.textMuted,lineHeight:1.5}}>Use at least 8 characters. Prefer a unique password for this account.</small>
           </div>
           <button type="submit" data-testid="button-register" disabled={loading}
-            style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: loading ? colors.textDim : colors.accent, color: '#fff', fontSize: 14, fontWeight: 600, cursor: loading ? 'default' : 'pointer' }}>
+            style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: loading ? colors.textDim : `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: loading ? 'default' : 'pointer' }}>
             {loading ? 'Creating account...' : 'Create OperatorOS account'}
           </button>
         </form>
