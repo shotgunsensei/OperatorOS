@@ -203,5 +203,19 @@ test('signed preferred published workflow route and reviewed external ticket que
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
   assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
+  const oldRoute=route+'/flows/'+another+'/1',newRoute=route+'/flows/'+another+'/2';
+  await call('PUT',oldRoute,200,config(0,'techdeck'));
+  await call('GET',newRoute+'/prior-destination',404);
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${another},2,'{}'::jsonb)`);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${tenant} AND id=${another}`);
+  await call('GET',newRoute+'/prior-destination',403,undefined,staff);await call('GET',newRoute+'/prior-destination',404,undefined,foreign,foreign.currentTenantId);
+  const earlier=await call('GET',newRoute+'/prior-destination',200);
+  assert.equal(earlier.prior.flowVersion,1);assert.equal(earlier.prior.configuration.destination,'techdeck');assert.equal(earlier.prior.configuration.revision,0);
+  assert.equal((await call('GET',newRoute,200)).configuration.destination,'none');
+  await call('PUT',newRoute,200,config(0,'email','new@example.invalid'));
+  assert.equal((await call('GET',newRoute+'/prior-destination',200)).reason,'already-configured');
+  assert.equal((await call('GET',c,200)).destination,'webhook');
+  assert.deepEqual(await call('GET',c+'/receipt',200),saved);
+
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
