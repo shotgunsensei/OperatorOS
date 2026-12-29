@@ -37,6 +37,18 @@ test('signed assigned trainer records exact physical class arrival without chang
   const initial=check(await req('GET',path,trainer),200);assert.equal(initial.entries[0].canRecord,false);
   check(await req('POST',arrival,trainer,command),409);
   check(await req('POST',endpoint+'/mine',trainer,{...key,staffingId:claim.staffingId,decision:'acknowledged',confirmed:true}),200);
+  const minePath=endpoint+'/mine?date='+date;
+  const upcoming=check(await req('GET',minePath,trainer),200).assignments[0];assert.equal(upcoming.classId,cls.id);assert.equal(upcoming.arrivalWindow,true);assert.equal(upcoming.responseOpen,true);
+  assert.equal(check(await req('GET',minePath,other),200).assignments.length,0);
+  const realNow=Date.now;
+  try{
+   Date.now=()=>future.getTime()+60_000;
+   const active=check(await req('GET',minePath,trainer),200).assignments[0];assert.equal(active.staffingId,claim.staffingId);assert.equal(active.arrivalWindow,true);assert.equal(active.responseOpen,false);
+   assert.doesNotMatch(JSON.stringify(active),/PRIVATE|householdId|reservationId|workerId/);
+   check(await req('POST',endpoint+'/mine',trainer,{...key,staffingId:claim.staffingId,decision:'acknowledged',confirmed:true}),409);
+   Date.now=()=>future.getTime()+31*60_000;
+   assert.equal(check(await req('GET',minePath,trainer),200).assignments.length,0);
+  }finally{Date.now=realNow;}
   const ready=check(await req('GET',path,trainer),200);assert.equal(ready.entries[0].canRecord,true);
   const arrived=check(await req('POST',arrival,trainer,command),200);assert.ok(arrived.entries[0].arrival.id);
   assert.deepEqual(check(await req('POST',arrival,trainer,command),200),arrived);
