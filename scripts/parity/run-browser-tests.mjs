@@ -678,6 +678,10 @@ try {
         'pet owner report downloads pinned approved practice without staff notes',
         'pet assigned care checklist is timestamped and only explicitly shared observations export',
         'Pet signed worker cannot download cached owner report or handout after exact visit access or revision changes',
+        'mobile workday opens exact native completion and training panels without discarding another draft or showing other worker assignments',
+        'mobile manager handles actual access blocker from workday, then opens exact native scheduling form without changing appointment',
+        'mobile assigned worker records actual arrival directly in workday through the native visit transition',
+        'mobile worker finishes observed activity then opens actual completion without submitting or discarding report',
       ];
       const receiptReportPath = join(BUILD_ROOT, 'receipt-component-results.json');
       rmSync(receiptReportPath, { force: true });
