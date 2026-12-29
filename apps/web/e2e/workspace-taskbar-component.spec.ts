@@ -54,6 +54,11 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   const secondary = page.getByRole('region', { name: 'Secondary modules' });
   await expect(secondary.getByText('FieldNode', { exact: true })).toBeVisible();
   await expect(secondary.getByText('Operator Pool Hall', { exact: true })).toHaveCount(0);
+  const deskSearch=page.getByRole('searchbox',{name:'Find apps on this desktop'});
+  await deskSearch.fill('FieldNode');await expect(secondary.getByText('FieldNode',{exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Business operations'})).toHaveCount(0);
+  await deskSearch.fill('not an actual app');await expect(page.getByText('No apps match this search in All apps.')).toBeVisible();
+  await page.getByRole('button',{name:'Clear search and show all'}).click();await expect(deskSearch).toHaveValue('');
   const taskbar = page.getByRole('navigation',{name:'Workspace taskbar'});
   const start = taskbar.getByRole('button',{name:'Start'});
   const pin = page.getByRole('button',{name:'Pin PulseDesk to taskbar'});
@@ -102,6 +107,7 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   const pulseGallery=gallery.getByRole('link',{name:'PulseDesk',exact:true});await expect(pulseGallery).toHaveAttribute('href','/open/pulse');
   const pulseArt=pulseGallery.getByTestId('catalog-app-artwork-pulsedesk');await expect(pulseArt).toHaveAttribute('src','/app-brand/pulsedesk-thumbnail.webp');
   await expect.poll(()=>pulseArt.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await deskSearch.fill('PulseDesk');await expect(pulseGallery).toBeVisible();await expect(gallery.getByRole('region',{name:'Industry apps'})).toHaveCount(0);await deskSearch.press('Escape');await expect(deskSearch).toHaveValue('');
   await page.getByRole('button',{name:'Industry apps',exact:true}).click();
   const native=gallery.getByRole('link',{name:'Church Ops'});await expect(native).toHaveAttribute('href','/app/apps/church-ops');await expect(native.getByTestId('catalog-app-artwork-church-ops')).toBeVisible();
   await expect(pulseGallery).toHaveCount(0);await page.getByRole('button',{name:'All apps',exact:true}).click();
@@ -140,7 +146,8 @@ test('catalog opens entitled native apps and keeps an unknown module from crashi
   });
   const errors:string[]=[]; page.on('pageerror',e=>errors.push(e.message));
   const site='http://operatoros-catalog.test/';
-  await page.route('**/*',r=>r.request().url()===site?r.fulfill({contentType:'text/html',body:'<main></main>'}):r.abort());
+  await page.route('**/*',r=>{const u=new URL(r.request().url());if(r.request().url()===site)return r.fulfill({contentType:'text/html',body:'<main></main>'});if(u.origin===new URL(site).origin&&/^\/(app-brand|app-logos)\/[a-z0-9-]+\.(webp|png|svg)$/.test(u.pathname))return r.fulfill({path:resolve(web,'public',u.pathname.slice(1))});return r.abort();});
+  await page.setViewportSize({width:390,height:844});
   await page.goto(site);
   await page.addScriptTag({content:'globalThis.process={env:{NODE_ENV:"production"}};'+bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
   await expect(page.getByTestId('button-launch-consignment')).toHaveAttribute('href','/app/apps/consignment',{timeout:5000});
@@ -148,5 +155,9 @@ test('catalog opens entitled native apps and keeps an unknown module from crashi
   await expect(page.getByTestId('button-launch-pulsedesk')).toHaveAttribute('href','https://pulsedesk.operatoros.net/dashboard');
   await expect(page.getByTestId('module-card-unknown-fixture')).toContainText('Launch unavailable');
   await expect(page.getByTestId('button-launch-church-ops')).toHaveCount(0);
+  const catalogPulse=page.getByTestId('module-card-pulsedesk');await expect(catalogPulse.getByTestId('img-app-logo-pulsedesk')).toHaveAttribute('data-app-brand','logo');
+  const approvedArt=catalogPulse.getByTestId('catalog-app-artwork-pulsedesk');await expect(approvedArt).toHaveAttribute('src','/app-brand/pulsedesk-thumbnail.webp');await expect.poll(()=>approvedArt.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await expect(page.getByTestId('module-card-unknown-fixture').getByTestId('img-app-logo-unknown-fixture')).toHaveAttribute('data-app-brand','monogram');
+  expect(await page.locator('html').evaluate(root=>root.scrollWidth)).toBeLessThanOrEqual(390);
   expect(errors).toEqual([]);
 });
