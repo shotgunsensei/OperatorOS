@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState} from 'react';
+import {Bot,GitBranch,PhoneCall,ShieldCheck,CheckCircle2,FileText} from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './CallCommandRoutingControls';
@@ -19,7 +20,13 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
 }){
   const tenant=getActiveTenantId()??'',eligible=lines.filter(assignableLine);
   const [selection,setSelection]=useState(''),[stage,setStage]=useState<Stage|null>(null);
-  useEffect(()=>{setSelection('');setStage(null);},[tenant]);
+  useEffect(()=>{
+    // Deep links select only an existing current line; they cannot change
+    // routing, provision a number, or commit an action.
+    const query=new URLSearchParams(window.location.search),lineId=query.get('line')??'',requested=query.get('stage');
+    setSelection(/^[a-f0-9-]{36}$/i.test(lineId)?lineId:'');
+    setStage(/^[a-f0-9-]{36}$/i.test(lineId)&&['assignment','receptionist','answering','destination','security','evidence'].includes(requested??'')?requested as Stage:null);
+  },[tenant]);
   const line=eligible.find(l=>String(l.id)===selection)??(!selection&&eligible.length===1?eligible[0]:undefined);
   const profile=line&&profiles.find(p=>p.id===line.profileId&&p.status==='active');
   const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
@@ -30,15 +37,15 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   const canEdit=current&&canAdmin;
   if(!eligible.length)return null;
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
-    <h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2>
+    <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{flexShrink:0,width:44,height:44,background:'center / contain no-repeat url(/app-brand/callcommand-ai-mark.svg)'}}/><div><small style={{color:'#99f6e4',fontWeight:800,letterSpacing:'.08em'}}>EXACT BUSINESS LINE SETUP</small><h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2></div></div>
     <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app and optional caller identity codes, then review actual inbound evidence. No additional number is needed.</p>
     <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);}}>
       <option value="">Choose a saved business number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select></label>
     {!line?<p>Select a number before editing or reviewing its current settings.</p>:<>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
-        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default receptionist</strong><div>{profile?.name??'No available assigned receptionist'}</div></div>
-        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
-        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Saved connection checks</strong><div>{!current?'Refresh required':savedReady?'Saved number, routing and billing checks passed':'Saved number, routing or billing checks need attention'}</div><small>{runtimeConfigured?'Realtime configuration present':'Realtime configuration not confirmed'}. Not a live call result.</small></div>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><Bot aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Current default receptionist</strong><div>{profile?.name??'No available assigned receptionist'}</div></div>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><GitBranch aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
+        <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><PhoneCall aria-hidden="true" size={18} color="#5eead4"/><strong style={{display:'block'}}>Saved connection checks</strong><div>{!current?'Refresh required':savedReady?'Saved number, routing and billing checks passed':'Saved number, routing or billing checks need attention'}</div><small>{runtimeConfigured?'Realtime configuration present':'Realtime configuration not confirmed'}. Not a live call result.</small></div>
       </div>
       <div style={{border:'1px solid #39716d',borderRadius:10,padding:12,display:'grid',gap:8}}>
         <strong>Next step for {lineLabel(line)}</strong>
@@ -51,14 +58,14 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <small>Saved routing is not proof of a successful call, live activation, or external ticket delivery.</small>
       </div>
       <div role="group" aria-label="Saved number setup sections" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
-        {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
-          {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
-          {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow},
-          {id:'destination',label:'2. Choose the ticket destination',ready:!!flow},
-          {id:'security',label:'Optional: configure caller identity codes',ready:!!flow},
-          {id:'evidence',label:'3. Review actual calls and readiness',ready:true}] as const).map(item=><button type="button" key={item.id}
-          style={{...button,...(stage===item.id?{background:'#126a58'}:{})}} aria-pressed={stage===item.id}
-          disabled={!current||!canAdmin||item.id!=='assignment'&&!item.ready} onClick={()=>setStage(item.id)}>{item.label}</button>)}
+        {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow,icon:GitBranch},
+          {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile,icon:Bot},
+          {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow,icon:PhoneCall},
+          {id:'destination',label:'2. Choose the ticket destination',ready:!!flow,icon:FileText},
+          {id:'security',label:'Optional: configure caller identity codes',ready:!!flow,icon:ShieldCheck},
+          {id:'evidence',label:'3. Review actual calls and readiness',ready:true,icon:CheckCircle2}] as const).map(item=><button type="button" key={item.id}
+          style={{...button,display:'flex',alignItems:'center',gap:9,minHeight:60,...(stage===item.id?{background:'#126a58',borderColor:'#5eead4'}:{})}} aria-pressed={stage===item.id}
+          disabled={!current||!canAdmin||item.id!=='assignment'&&!item.ready} onClick={()=>setStage(item.id)}><item.icon aria-hidden="true" size={19} style={{flexShrink:0}}/><span>{item.label}</span></button>)}
       </div>
       {!canAdmin&&<p>An organization administrator must change these assignments and review exact line evidence.</p>}
       {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId} style={{display:'grid',gap:8}}>

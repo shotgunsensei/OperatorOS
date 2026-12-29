@@ -175,6 +175,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},securityEnabled=false,securityRevision=0;
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
    if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+   if(url.pathname==='/app-brand/callcommand-ai-mark.svg')return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42"><circle cx="21" cy="21" r="20" fill="#0f766e"/></svg>'});
    expect(req.headers()['x-tenant-id']).toBe(tenant);
    const securityPath='/api/modules/callcommand-ai/product/security-confirmation';
    if(url.pathname===securityPath&&req.method()==='GET'){
@@ -272,6 +273,16 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await expect(policy.getByRole('status')).toContainText('Saved exact weekly business hours');
  expect(policyWrites[1]).toEqual({digest:'e'.repeat(64),confirmed:true,schedule:{always:false,timezone:'America/New_York',weekly:{mon:[{open:'09:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}}});
 
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ // Line-first navigation selects the exact current number and existing editor,
+ // without an implicit mutation or unrelated provider/read request.
+ const readsBeforeLink=reads.length,writesBeforeLink=writes.length;
+ await page.goto(origin+'?line='+lineB+'&stage=assignment');await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByLabel('Existing business number')).toHaveValue(lineB);
+ await expect(desk.getByRole('button',{name:'1. Set the answering defaults'})).toHaveAttribute('aria-pressed','true');
+ await expect(desk.getByLabel('Receptionist for this number')).toHaveValue(pA);
+ expect(reads.length).toBe(readsBeforeLink);expect(writes.length).toBe(writesBeforeLink);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
