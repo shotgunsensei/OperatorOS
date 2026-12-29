@@ -46,6 +46,8 @@ export async function recordOwnedMovement(tx:Tx,{tenantId,actorId}:{tenantId:str
     if(receipt.status==='recorded'&&receipt.version===1&&Array.isArray(rows)&&Array.isArray(requested)&&rows.length===requested.length&&rows.length===receipt.data.itemCount&&new Set(rows.map(r=>r.id)).size===rows.length&&rows.every((r,i)=>Object.entries(requested[i]).every(([k,v])=>r[k]===v)))original=rows.find(r=>r.id===item.id);
   }catch{/* Source missing or malformed means no mutation. */}
   if(!original||item.createdByUserId!==receipt.createdByUserId||!ownedIntakeBasisMatches(item,receipt.id,receipt.data,original)||item.version!==d.expectedVersion||item.status!==d.expectedStatus||item.data.binCode!==d.expectedBin||item.data.condition!==d.expectedCondition)throw conflict('Original ownership or observed physical state changed. Refresh and recheck the exact tag.');
+  const tags=await tx.select({id:items.id}).from(items).where(and(...scope,inArray(items.itemType,[stock,'industry_v1:stock_item']),sql`upper(btrim(${items.data}->>'sku'))=upper(btrim(${String(item.data.sku)}))`)).limit(2);
+  if(tags.length!==1||tags[0].id!==item.id)throw conflict('The original owned physical tag is ambiguous. No stock action was recorded.');
   if(item.version>1){
     const last=item.data.lastOwnedMovementId;
     if(!validId(last))throw conflict('Current physical state has no retained movement receipt.');
@@ -136,6 +138,17 @@ const movementProjection=(r:RowForMovement)=>({id:r.id,stockId:r.data.stockId,re
 type RowForMovement={id:string;data:Data};
 export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
  registerOwnedInspection(app,manager,lock);
+ app.post('/v1/modules/consignment/industry-operations/owned-movement-receipt',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)],bodyLimit:3000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}},tenant=context.tenantContext.tenantId,user=context.user.id;
+  try{
+   const c=parseOwnedMovement(request.body),rows=await db.select().from(items).where(and(...lane(tenant),eq(items.itemType,event),sql`${items.data}->>'reference'=${c.reference}`)).limit(2),r=rows[0];
+   const status=c.action==='quarantine'?'quarantined':c.action==='release'?'received':c.action==='retire'?'retired':c.expectedStatus;
+   if(rows.length!==1||!r||r.status!=='recorded'||r.version!==1||r.createdByUserId!==user||!Object.entries(c).every(([k,v])=>r.data[k]===v)||r.data.newVersion!==Number(c.expectedVersion)+1||r.data.newStatus!==status)return reply.code(404).send({error:'Exact original stock action not confirmed; no action was attempted.'});
+   return {id:r.id,data:r.data};
+  }catch{return reply.code(400).send({error:'Original stock action request could not be verified.'});}
+ });
+
  // Readback is a separate read-only operation, never another movement submission.
  app.post('/v1/modules/consignment/industry-operations/owned-movement-batch/receipt',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)],bodyLimit:8000},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
