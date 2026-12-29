@@ -54,7 +54,7 @@ export async function revokeSecurityAssociation(tenant:string,actor:string,id:st
   if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);
 });}
 
-export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)};}));}
+export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
 export async function setSecurityLine(tenant:string,actor:string,id:string,raw:unknown){
   if(!exact(raw,['enabled','expectedRevision','flowId','flowVersion'])||typeof raw.enabled!=='boolean'||!Number.isSafeInteger(raw.expectedRevision)||!securityUuid(raw.flowId)||!Number.isSafeInteger(raw.flowVersion))return null;
   return db.transaction(async tx=>{await lock(tx,tenant);
@@ -71,10 +71,28 @@ export async function setSecurityLine(tenant:string,actor:string,id:string,raw:u
 type Call={id:string;tenant_id:string;channel_id:string;provider_call_sid:string;phone_fingerprint:string;status:string;direction:string};
 function state(row:Item):SecurityConfirmationState{return {attempt:row.data.attempt===2?2:1,outcome:row.data.outcome==='code_matched'?'code_matched':row.data.outcome==='guest'?'guest':'pending',associationId:typeof row.data.associationId==='string'?row.data.associationId:null,associationVersion:typeof row.data.associationVersion==='number'?row.data.associationVersion:null};}
 export async function beginSecurityConfirmation(call:Call){return db.transaction(async tx=>{await lock(tx,call.tenant_id);
+  const row=(await tx.execute(sql`SELECT status,error_code FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND channel_id=${call.channel_id} AND provider='twilio' AND direction='inbound' AND provider_call_sid=${call.provider_call_sid}`)).rows[0];
+  if(row?.status==='blocked'&&row.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')return {requiresConfigurationReview:true as const};
   const prior=await one(tx,call.tenant_id,sessionKind,'callId',call.id);if(prior)return state(prior);
   const config=await one(tx,call.tenant_id,configKind,'channelId',call.channel_id);if(!config||config.data.enabled!==true)return null;
   const current=await tx.execute(sql`SELECT c.id FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.channel_id} AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.deleted_at IS NULL AND f.status='active' AND f.deleted_at IS NULL AND f.id=${config.data.flowId} AND f.active_version=${config.data.flowVersion}`);
-  if(!current.rows[0])return null;const initial=initialSecurityConfirmation();
+  // An enabled policy pinned to another revision is not the same as a
+  // disabled policy. The caller must not bypass configured confirmation.
+  if(!current.rows[0]){
+    // Keep the security-policy lock while recording the local refusal and
+    // releasing only this unconnected admission. Do not invent carrier usage.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+call.tenant_id},0))`);
+    await tx.execute(sql`UPDATE callcommand_calls SET status='blocked',error_code='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED',updated_at=NOW()
+      WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND status='in_progress' AND realtime_connected_at IS NULL`);
+    await tx.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),updated_at=NOW()
+      WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL
+      AND EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND status='blocked' AND error_code='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')`);
+    await tx.execute(sql`UPDATE callcommand_lane_leases SET status='released',released_at=NOW(),release_reason='security_confirmation_review_required',updated_at=NOW()
+      WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND status='active'
+      AND EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND status='blocked' AND error_code='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')`);
+    return {requiresConfigurationReview:true as const};
+  }
+  const initial=initialSecurityConfirmation();
   const [saved]=await tx.insert(items).values({tenantId:call.tenant_id,createdByUserId:config.createdByUserId,moduleSlug:lane,itemType:sessionKind,status:'recorded',title:'Security Confirmation result',data:{callId:call.id,channelId:call.channel_id,providerSid:call.provider_call_sid,flowId:String(config.data.flowId),flowVersion:Number(config.data.flowVersion),...initial}}).returning();return state(saved);
 });}
 

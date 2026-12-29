@@ -855,6 +855,16 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const ticket=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${t} AND id=${native.references[0].resourceId}`)).rows[0];assert.match(String(ticket.description),/Caller: Synthetic Caller/);assert.match(String(ticket.description),/Company: Fixture Company/);assert.match(String(ticket.description),/Contact email: caller@example.invalid/);
   const revoked=await req('POST',base+'/associations/'+saved.json().id+'/revoke',{expectedRevision:saved.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
   const withheld=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withheld.statusCode,409);
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES(${t},${f},2,'{}'::jsonb)`);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${t} AND id=${f}`);
+  const changed=await req('GET',base);assert.equal(changed.json().lines.find((line:Row)=>line.id===channelId).configurationState,'workflow-changed');
+  const stalePayload={CallSid:callSid('l'),From:'+15550107123',To:GENERAL_PHONE};
+  const staleIncoming=await injectSigned(INCOMING_PATH,stalePayload);
+  assert.equal(staleIncoming.statusCode,200);assert.match(staleIncoming.body,/configuration review/i);assert.doesNotMatch(staleIncoming.body,/Lifecycle Works|Security confirmation/i);
+  const blocked=(await db.execute(sql`SELECT c.id,c.status,c.error_code,c.terminal_reconciled_at,l.status AS lease_status,l.release_reason FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id WHERE c.tenant_id=${t} AND c.provider_call_sid=${stalePayload.CallSid}`)).rows[0];
+  assert.equal(blocked.status,'blocked');assert.equal(blocked.error_code,'CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED');assert.equal(blocked.lease_status,'released');assert.equal(blocked.release_reason,'security_confirmation_review_required');assert.equal(blocked.terminal_reconciled_at,null);
+  assert.equal((await injectSigned(INCOMING_PATH,stalePayload)).body,staleIncoming.body);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=1 WHERE tenant_id=${t} AND id=${f}`);
   const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222/);
 });
 
