@@ -428,7 +428,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     setCheckoutDraft({...draft,tender:'',verified:false});
   }
   async function addToCheckout(record:typeof stock[number]){
-    if(!canEdit||checkoutBlocked||restoreBasket||basketIds.includes(record.id)||basketIds.length>=8||
+    if(!canEdit||checkoutBlocked||restoreBasket||draft.tender||draft.verified||basketIds.includes(record.id)||basketIds.length>=8||
       record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return false;
     setFormError('');
     try{
@@ -450,7 +450,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');return false;}
   }
   async function releaseFromCheckout(record:typeof stock[number]){
-    if(!canEdit||checkoutBlocked||record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+    if(!canEdit||checkoutBlocked||draft.tender||draft.verified||record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
     setFormError('');
     try {
       if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'},saved=>{
@@ -777,17 +777,18 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {canWrite&&!checkoutBlocked&&!restoreBasket&&basketIds.length===0&&<ConsignmentResumeHolds key={'ConsignmentResumeHolds:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} onResume={ids=>{if(getActiveTenantId()!==tenantId||!canEdit||basketIds.length!==0)return;setBasketIds(ids);setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice('Resumed exact active unpaid holds. No tender restored.');}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentUnpaidHoldBatch key={'ConsignmentUnpaidHoldBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEditBase} empty={basketIds.length===0} onBusy={setBatchHolding} onRefresh={ops.reload} onStaged={ids=>{if(getActiveTenantId()!==tenantId||basketIds.length!==0)return;setBasketIds(ids);ops.reload();}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentCheckoutTagScanner key={'ConsignmentCheckoutTagScanner:'+tenantId} tenantId={tenantId} stock={stock}
-          basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
+          basketIds={basketIds} canEdit={canEdit&&!draft.tender&&!draft.verified} onAdd={addToCheckout}/>}
         <button type="button" style={buttonStyles.secondary} disabled={basketCancelling} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
         {!basket.length&&<p>No items in this basket. Review your active holds above, or scan the next tag.</p>}
         <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
           {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
             <span>{String(r.data.sku)} · {money(Number(r.data.askingPriceCents))} · {r.status==='held'&&!holdExpired(r)?'held':'not held'}</span>
-            <button type="button" style={buttonStyles.secondary} disabled={!canEdit||checkoutBlocked} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
+            <button type="button" style={buttonStyles.secondary} disabled={!canEdit||checkoutBlocked||!!draft.tender||draft.verified} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
           </li>)}
         </ul>
-        {!checkoutBlocked&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        {!checkoutBlocked&&!draft.tender&&!draft.verified&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
         <ConsignmentUnpaidHoldRelease key={'ConsignmentUnpaidHoldRelease:'+tenantId} tenantId={tenantId} basket={basket} canEdit={canWrite&&!checkoutBlocked&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired&&!restoreBasket&&!draft.tender&&!draft.verified&&basket.length===basketIds.length} onBusy={setBasketCancelling} onReleased={ids=>{setBasketIds(current=>current.filter(id=>!ids.includes(id)));setCheckoutDraft(null);setPricingDraft(null);setRecoveredNotice(`Confirmed ${ids.length} unpaid holds released. No sale or tender recorded.`);ops.reload();}} onReload={()=>ops.reload()}/>
+        {(draft.tender||draft.verified)&&<p role="status">Basket editing is paused while accepted tender is entered. Keep the exact basket for the original payment; clear tender only if you verified none was accepted.</p>}
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
         {cashPreviewReady&&!checkoutBlocked&&(ops.canManage||reviewDraft.enabled)&&<section style={panel} aria-label="Manager checkout pricing">
