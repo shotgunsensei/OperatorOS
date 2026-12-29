@@ -423,6 +423,7 @@ export default function SnapProofFieldWorkspace({
           bindCapture={bindCapture}
           bindDownload={(jobId)=>{const binding=bindCapture();return ()=>Boolean(binding?.current()&&reportView.current.tab==='capture'&&reportView.current.selectedJobId===jobId);}}
           reconcile={reconcile}
+          queuedCaptureCount={queued}
           mutate={mutate}
           canWrite={canWrite && Boolean(captureScope)}
         />
@@ -980,6 +981,7 @@ function Capture({
   bindCapture,
   bindDownload,
   reconcile,
+  queuedCaptureCount,
   mutate,
   canWrite,
 }: {
@@ -991,6 +993,7 @@ function Capture({
   bindCapture: () => CaptureBinding | null;
   bindDownload:(jobId:string)=>()=>boolean;
   reconcile: () => Promise<void>;
+  queuedCaptureCount:number;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
 }) {
@@ -1020,7 +1023,33 @@ function Capture({
   // Actual stored evidence, not an approval or a completed inspection claim.
   const coverage=currentPins.map(pin=>({pin,step:steps.find(step=>step.key===pin.stepKey)!,files:currentFiles.filter((f:Row)=>f.caseId===captureJobId&&f.deletedAt==null&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin))}));
   const cleanCoverage=coverage.filter(row=>row.files.some((f:Row)=>f.scanStatus==='clean')).length;
-  const nextMissing=coverage.find(row=>row.files.length===0);
+  const [localRevision,setLocalRevision]=useState(0),[localCoverage,setLocalCoverage]=useState<{scope:string;counts:Record<string,number>;unavailable:boolean}>(),[checkingLocal,setCheckingLocal]=useState(false);
+  useEffect(()=>{
+    let live=true;const binding=bindCapture();setLocalCoverage(undefined);
+    if(!binding?.current()||!captureJobId||!guideScope||!currentPins.length){setCheckingLocal(false);return;}
+    setCheckingLocal(true);
+    void listSnapProofCaptures(binding.scope).then(q=>{
+      if(!live||!binding.current()||currentGuide.current!==guideScope)return;
+      const counts:Record<string,number>=Object.create(null);
+      if(!Array.isArray(q.items))throw Error('Queue unavailable');
+      for(const item of q.items){
+        if(item.jobId!==captureJobId||item.payload.clientMutationId!==item.id)continue;
+        const original=item.payload.guideStep as CaptureGuidePin|undefined;
+        if(!original)continue;
+        const review=item.guideRecovery;
+        const effective=review&&exactSnapProofGuidePin(review.original,original)&&recoverableSnapProofGuidePin(original,review.reviewed)?review.reviewed:original;
+        const pin=currentPins.find(p=>matchingCaptureGuide(effective,p));
+        if(pin)counts[pin.stepKey]=(counts[pin.stepKey]??0)+1;
+      }
+      setLocalCoverage({scope:guideScope,counts,unavailable:false});
+    }).catch(()=>{if(live&&binding.current()&&currentGuide.current===guideScope)setLocalCoverage({scope:guideScope,counts:Object.create(null),unavailable:true});}).finally(()=>{if(live)setCheckingLocal(false);});
+    return()=>{live=false;};
+  },[guideScope,pins,captureJobId,bindCapture,queuedCaptureCount,localRevision]);
+  const local=localCoverage?.scope===guideScope?localCoverage:undefined;
+  const localCount=(key:string)=>local?.counts[key]??0;
+  const queuedSteps=coverage.filter(row=>localCount(row.pin.stepKey)>0).length;
+  const nextMissing=coverage.find(row=>row.files.length===0&&localCount(row.pin.stepKey)===0);
+
   const [draftPreview,setDraftPreview]=useState<{file:File;jobId:string;url:string}|null>(null);
   useEffect(()=>{
     if(!file||!captureJobId||draftJobId!==captureJobId||!exactJob||!['image/jpeg','image/png','image/webp'].includes(file.type)||!bindCapture()?.current()){setDraftPreview(null);return;}
@@ -1051,7 +1080,7 @@ function Capture({
     setHeldBusy(true);setHeldConfirm(false);setCaptureError(null);
     try{await prepareSnapProofGuideRecovery(item.id,captureJobId,binding.scope,item.original,reviewed);
       if(!binding.current()||currentGuide.current!==guideScope)return;
-      setHeldReview(null);setHeldSelection('');await reconcile();
+      setHeldReview(null);setHeldSelection('');await reconcile();setLocalRevision(n=>n+1);
     }catch{if(binding.current())setCaptureError('Exact held capture recovery could not be confirmed. Original file and replay key remain on this device.');}finally{setHeldBusy(false);}
   }
   const submit = async (event: FormEvent) => {
@@ -1094,7 +1123,7 @@ function Capture({
       setCaption('');
       setFile(null);
       setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';
-      await reconcile();
+      await reconcile();setLocalRevision(n=>n+1);
     } catch (reason) {
       if (binding.current()) setCaptureError(errorText(reason));
     } finally {
@@ -1112,8 +1141,14 @@ function Capture({
         <div style={{display:'flex',alignItems:'center',gap:12}}><span aria-hidden="true" style={{display:'grid',placeItems:'center',width:48,height:48,flexShrink:0,borderRadius:10,background:colors.redSoft,color:'#fda4af'}}><Camera size={26}/></span><div style={{minWidth:0}}><strong>{cleanCoverage} of {coverage.length} steps have a linked clean-scanned file</strong><p style={{margin:'4px 0',color:colors.muted,fontSize:13}}>Current attached guide revision {templateVersion}; file coverage, not approval.</p></div></div>
         <div role="progressbar" aria-label="Clean-scanned guide file coverage" aria-valuemin={0} aria-valuemax={coverage.length} aria-valuenow={cleanCoverage} style={{display:'grid',gridTemplateColumns:`repeat(${coverage.length},minmax(0,1fr))`,gap:3,height:10}}>{coverage.map(row=><span key={row.pin.stepKey} style={{borderRadius:3,background:row.files.some((f:Row)=>f.scanStatus==='clean')?colors.green:row.files.length?'#d97706':colors.line}}/>)}</div>
         <div style={{display:'flex',flexWrap:'wrap',gap:12,fontSize:13,color:colors.muted}}><span><span aria-hidden="true" style={{color:colors.green}}>●</span> Clean file</span><span><span aria-hidden="true" style={{color:'#f59e0b'}}>●</span> Not clean-scanned</span><span><span aria-hidden="true" style={{color:colors.line}}>●</span> No linked file</span></div>
-        {canWrite&&nextMissing&&<button type="button" style={{...button,minHeight:44,justifyContent:'flex-start',textAlign:'left'}} disabled={capturing||saving||Boolean(file)||Boolean(caption.trim())||Boolean(title.trim()&&selectedStep?.key!==nextMissing.step.key)} onClick={()=>chooseStep(nextMissing.step)}><Camera size={18}/>Capture next missing step: {nextMissing.step.label}</button>}
-        {!nextMissing&&<p style={{margin:0,color:colors.muted}}>Every exact step has a linked file. Confirm scan status and review evidence separately.</p>}
+        <div style={{display:'grid',gap:6,minWidth:0}}>
+          <strong>{checkingLocal||!local?'Checking your device queue...':local.unavailable?'Local queue check unavailable':queuedSteps+' exact guide step'+(queuedSteps===1?' has':'s have')+' original captures waiting on this device'}</strong>
+          <small style={{color:colors.muted}}>Local captures are not uploaded or clean-scanned. Quick next skips exact queued steps to avoid accumulating duplicate files; an additional distinct capture remains available under the guide.</small>
+          <button type="button" style={quiet} disabled={checkingLocal||capturing||saving} onClick={()=>setLocalRevision(n=>n+1)}>Refresh local guide queue</button>
+          {canWrite&&queuedSteps>0&&<button type="button" style={quiet} disabled={capturing||saving||checkingLocal||!navigator.onLine} onClick={()=>void reconcile().finally(()=>setLocalRevision(n=>n+1))}>Retry original owned queued captures</button>}
+        </div>
+        {canWrite&&nextMissing&&<button type="button" style={{...button,minHeight:44,justifyContent:'flex-start',textAlign:'left'}} disabled={capturing||saving||checkingLocal||!local||local.unavailable||Boolean(file)||Boolean(caption.trim())||Boolean(title.trim()&&selectedStep?.key!==nextMissing.step.key)} onClick={()=>chooseStep(nextMissing.step)}><Camera size={18}/>Capture next missing step: {nextMissing.step.label}</button>}
+        {!nextMissing&&<p style={{margin:0,color:colors.muted}}>{queuedSteps?'No additional missing step suggested; some originals remain only on this device. Sync and confirm stored evidence separately.':'Every exact step has a linked file. Confirm scan status and review evidence separately.'}</p>}
       </section>}
       {Array.isArray(guide) && (
         <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
@@ -1124,6 +1159,7 @@ function Capture({
             {steps.map(step=>{const pin=currentPins.find(x=>x.stepKey===step.key),linked=pin?currentFiles.filter((f:Row)=>f.caseId===captureJobId&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin)):[];return <div key={step.key} style={{...card,display:'grid',gap:6,minWidth:0,overflowWrap:'anywhere'}}>
               <strong>{step.label}</strong>
               <span>{linked.length?linked.filter((f:Row)=>f.scanStatus==='clean').length+' clean-scanned, '+linked.filter((f:Row)=>f.scanStatus!=='clean').length+' not clean-scanned':'No linked file for this exact step'}</span>
+              {localCount(step.key)>0&&<span>{localCount(step.key)} original capture{localCount(step.key)===1?'':'s'} on this device, awaiting confirmed upload</span>}
               {linked.map((f:Row)=><span key={f.id}>{f.title} — {String(f.scanStatus||'not verified')}</span>)}
               {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>chooseStep(step)}>Capture for {step.label}</button>}
             </div>;})}
