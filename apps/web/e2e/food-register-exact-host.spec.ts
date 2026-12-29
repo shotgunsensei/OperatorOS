@@ -942,6 +942,23 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await planningStop.getByRole('button',{name:'Save planned stop'}).click();
   await expect(capacitySection.getByRole('heading',{name:'Exact return pickup stop'})).toBeVisible();
   await expect(capacitySection).toContainText('No prep lines yet.');
+  await capacitySection.getByRole('button',{name:'Add prep item',exact:true}).click();
+  const prepTask=capacitySection.getByRole('form',{name:'Add prep item'});
+  await prepTask.getByLabel('Item or task').fill('Pack fixture cooler');
+  await prepTask.getByLabel('Prep quantity').fill('2');
+  await prepTask.getByLabel('Unit',{exact:true}).fill('tubs');
+  await prepTask.getByLabel('Crew owner').fill('Return fixture lead');
+  await prepTask.getByLabel('Handoff (optional)').fill('Keep actual packing note');
+  await prepTask.getByRole('button',{name:'Save prep item'}).click();
+  const taskRow=capacitySection.getByRole('article').filter({hasText:'Pack fixture cooler'});
+  await taskRow.getByRole('button',{name:'Mark Pack fixture cooler physically packed and ready'}).click();
+  await expect(taskRow).toContainText('Packed and ready');
+  await expect(taskRow).toContainText('2 tubs');
+  await expect(taskRow).toContainText('Keep actual packing note');
+  await taskRow.getByRole('button',{name:'Return Pack fixture cooler to prep'}).click();
+  await expect(taskRow).toContainText('To prep');
+  await expect(taskRow).toContainText('Keep actual packing note');
+
   page.once('dialog',dialog=>void dialog.accept());
   await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();
   const stopSchedule=page.getByRole('region',{name:'Stop schedule'});

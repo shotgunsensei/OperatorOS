@@ -155,6 +155,16 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       if (status === 'cancelled') { setEventId(selected.id); setStopView('history'); }
     } catch { /* Shared record operation reports error. */ }
   }
+  async function quickPrepOutcome(row:Row,status:'ready'|'pending'){
+    if(!ready||!canWrite||!allowPrep||!selected||store.refreshRequired||row.kind!=='prep_item'||row.data.eventId!==selected.id||
+      (status==='ready'?row.status!=='pending':row.status!=='ready'))return;
+    const exact=records.find(current=>current.id===row.id&&current.version===row.version&&current.status===row.status);
+    if(!exact)return;
+    try{
+      await store.update(exact,{status},saved=>saved.id===exact.id&&saved.kind==='prep_item'&&saved.status===status&&saved.version===exact.version+1&&
+        saved.title===exact.title&&Object.entries(exact.data).every(([key,value])=>saved.data[key]===value));
+    }catch{/* Keep current visible state; shared signed record operation reports failure and requires refresh as appropriate. */}
+  }
   async function savePrep(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = stop(event);
     try {
@@ -306,7 +316,13 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
             </div>
             <Field label="Crew handoff (required if blocked)"><textarea name="handoff" defaultValue={str(row, 'handoff')} maxLength={700} style={css.input} /></Field>
             <div style={css.pills}><button style={buttonStyles.primary} disabled={!ready}>Save prep outcome</button><button type="button" style={buttonStyles.secondary} onClick={() => setEdit('')}>Cancel</button></div>
-          </form> : <div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={() => setEdit(row.id)}>Update {row.title}</button></div>)}
+          </form> : <div style={css.pills}>
+            {row.status==='pending'&&<button type="button" style={{...buttonStyles.primary,minHeight:46}} disabled={!ready||store.refreshRequired}
+              aria-label={'Mark '+row.title+' physically packed and ready'} onClick={()=>void quickPrepOutcome(row,'ready')}>Physically packed and ready</button>}
+            {row.status==='ready'&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={!ready||store.refreshRequired}
+              aria-label={'Return '+row.title+' to prep'} onClick={()=>void quickPrepOutcome(row,'pending')}>Return to prep</button>}
+            <button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={!ready} onClick={() => setEdit(row.id)}>Update {row.title}</button>
+          </div>)}
         </article>)}
         {canWrite && <div style={css.pills}>
           {selected.status === 'planned' && <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void progress('prepping')}>Start prep</button>}
