@@ -43,6 +43,7 @@ import {
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
+import TorqueShedDiagnosticCloseout from './TorqueShedDiagnosticCloseout';
 import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
@@ -1058,7 +1059,10 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </>}
             {diagnosticDetail && (
               <DiagnosticDetail
+                key={creditScope+':'+diagnosticDetail.diagnostic.id}
                 detail={diagnosticDetail}
+                tenant={activeTenant?.id??user?.currentTenantId??''}
+                actor={user?.id??''}
                 busy={busy}
                 canWrite={canWriteModule}
                 canManageTraining={canManageModule}
@@ -1671,7 +1675,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin,
 }
 
 function DiagnosticDetail({
-  detail,
+  detail,tenant,actor,
   busy,
   canWrite,
   canManageTraining,
@@ -1681,7 +1685,7 @@ function DiagnosticDetail({
   assistHref,
   creditsHref,
 }: {
-  detail: Record<string, any>;
+  detail: Record<string, any>;tenant:string;actor:string;
   busy: string;
   canWrite: boolean;
   canManageTraining: boolean;
@@ -1712,6 +1716,7 @@ function DiagnosticDetail({
           <Bot size={16} /> Open Torque Assist for this diagnostic
         </Link>
       )}
+      {!showAssist&&<TorqueShedDiagnosticCloseout key={diagnostic.id+':'+diagnostic.version} diagnostic={diagnostic} tenant={tenant} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       <label style={label}>
         Workflow status
         <select
