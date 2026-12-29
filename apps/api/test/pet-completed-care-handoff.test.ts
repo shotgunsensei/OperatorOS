@@ -200,6 +200,21 @@ test('signed Pet in-service operational support keeps exact worker manager ackno
   const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(unchanged.version,arrived.version);assert.deepEqual(unchanged.data,arrived.data);assert.equal(unchanged.status,'arrived');
   const done=check(await req('PATCH',base+'/'+arrived.id,worker,{expectedVersion:arrived.version,status:'completed',data:{followUp:'No further operational action'}}),200);const current=check(await req('GET',path+query(done.version),worker),200);assert.equal(current.canAcknowledge,true);assert.equal(current.canRequest,false);
   const ack={visitId:done.id,visitVersion:done.version,action:'acknowledge',commandId:randomUUID(),requestId:id,responseId:resolved.requests[0].response.id,confirmed:true};check(await req('POST',path,manager,ack),409);const acknowledged=check(await req('POST',path,worker,ack),200);assert.deepEqual(check(await req('POST',path,worker,ack),200),acknowledged);assert.ok(acknowledged.requests[0].acknowledgment);check(await req('POST',path,worker,{...cmd,commandId:randomUUID(),visitVersion:done.version}),409);
+  assert.equal(acknowledged.canRecordResult,true);
+  const observed={visitId:done.id,visitVersion:done.version,action:'record_result',commandId:randomUUID(),requestId:id,ackId:acknowledged.requests[0].acknowledgment.id,result:'still_unresolved',confirmed:true};
+  check(await req('POST',path,manager,observed),409);check(await req('POST',path,other,observed),404);
+  check(await req('POST',path,worker,{...observed,ackId:randomUUID()}),409);
+  const observedRace=await Promise.all([req('POST',path,worker,observed),req('POST',path,worker,observed)]),recorded=check(observedRace[0],200);assert.deepEqual(check(observedRace[1],200),recorded);
+  assert.equal(recorded.requests[0].result.result,'still_unresolved');assert.equal(recorded.canRecordResult,false);
+  check(await req('POST',path,worker,{...observed,result:'operational_issue_resolved'}),409);
+  const disposition={...observed,commandId:randomUUID(),action:'review_result',resultId:recorded.requests[0].result.id,decision:'followup_required'};
+  const {ackId:_ackId,result:_result,...reviewCommand}=disposition;void _ackId;void _result;
+  check(await req('POST',path,worker,reviewCommand),409);
+  check(await req('POST',path,manager,{...reviewCommand,decision:'record_reviewed'}),409);
+  const resolvedReview=check(await req('POST',path,manager,reviewCommand),200);
+  assert.equal(resolvedReview.requests[0].resultReview.decision,'followup_required');assert.equal(resolvedReview.canReviewResult,false);
+  assert.deepEqual(check(await req('POST',path,manager,reviewCommand),200),resolvedReview);
+  check(await req('POST',path,manager,{...reviewCommand,decision:'record_reviewed'}),409);
   assert.equal(check(await req('GET',base,worker),200).records.some((r:any)=>String(r.kind).startsWith('private_in_service_support')),false);const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,done.id));assert.deepEqual(same.data,done.data);assert.equal(same.version,done.version);
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });
