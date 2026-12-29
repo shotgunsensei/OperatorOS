@@ -25,7 +25,7 @@ test('signed coordinator adds exact reviewed cue batch atomically and recovers o
   const service=check(await call(owner,'POST','',{kind:'service',title:'Synthetic set',data:{date:'2027-12-19',time:'09:00',location:'Fixture hall',handoff:'Private original note'}}),201);
   const path='/cue-batch/'+service.id;
   const basis=()=>call(owner,'GET',path).then(r=>check(r,200));
-  const lines=[{time:'09:00',title:'Welcome',owner:'Host desk',instruction:'Open service.'},{time:'09:05',title:'Music',owner:'Sound desk',instruction:'Prepare next cue.'}];
+  const lines=[{time:'09:00',title:'Welcome',owner:'Host desk',instruction:'Open service.',durationMinutes:5},{time:'09:05',title:'Music',owner:'Sound desk',instruction:'Prepare next cue.',durationMinutes:5}];
   const make=async()=>{const b=await basis();return {requestId:randomUUID(),serviceVersion:b.serviceVersion,sheetSha256:b.sheetSha256,confirmed:true,lines};};
   const native=async()=>{const rows=check(await call(owner,'GET',''),200).records;return rows.filter((r:any)=>r.kind==='service_cue'&&r.data.serviceId===service.id);};
   const first=await make();assert.equal((await native()).length,0);denied(await call(staff,'GET',path));denied(await call(other,'GET',path));
@@ -35,11 +35,14 @@ test('signed coordinator adds exact reviewed cue batch atomically and recovers o
   const manual=check(await call(owner,'POST','',{kind:'service_cue',title:'Manual cue',data:{serviceId:service.id,time:'09:10',owner:'Desk',instruction:'Manual step'}}),201);
   check(await call(owner,'POST',path,first),409);assert.equal((await native()).length,1);
   const current=await make();check(await call(owner,'POST',path,{...current,serviceVersion:current.serviceVersion+1}),409);
+ check(await call(owner,'POST',path,{...current,lines:[{...lines[0],durationMinutes:6},lines[1]]}),409);
+ check(await call(owner,'POST',path,{...current,lines:[lines[0],{...lines[1],time:'23:59',durationMinutes:2}]}),409);
+ assert.equal((await native()).length,1);
   const race=await Promise.all([call(owner,'POST',path,current),call(owner,'POST',path,current)]);
   assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201],race.map(r=>r.body).join(' / '));const saved=race[0].json();assert.deepEqual(race[1].json(),saved);
   assert.equal(saved.tenantId,tenant);assert.equal(saved.serviceId,service.id);assert.equal(saved.requestId,current.requestId);
   assert.deepEqual(saved.lines.map(({id:_,version:__,status:___,...l}:any)=>l),lines);
-  const rows=await native();assert.equal(rows.length,3);assert.ok(rows.every((r:any)=>r.status==='waiting'&&r.version===1));
+  const rows=await native();assert.equal(rows.length,3);assert.ok(rows.every((r:any)=>r.status==='waiting'&&r.version===1));assert.equal(rows.find((r:any)=>r.title==='Welcome').data.durationMinutes,'5');assert.equal(rows.find((r:any)=>r.title==='Music').data.durationMinutes,'5');
   assert.deepEqual(rows.find((r:any)=>r.id===manual.id),manual);
   const recovery=path+'/receipts/'+current.requestId;const read=await call(owner,'GET',recovery);assert.equal(read.headers['cache-control'],'private, no-store');assert.deepEqual(check(read,200),saved);
   denied(await call(manager,'GET',recovery));denied(await call(other,'GET',recovery));
