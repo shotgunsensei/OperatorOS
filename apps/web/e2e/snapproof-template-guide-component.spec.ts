@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { build } from 'esbuild';
+import {createHash} from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { resolveCoreModuleDeepLink } from '../src/app/modules/[slug]/[...path]/route-map';
@@ -91,6 +92,7 @@ test.beforeAll(async () => {
             },
             createReportExport:async (reportId,format)=>{
               if(reportId!=='approved-boiler'||format!=='pdf')throw Error('Unexpected export request');
+              if(location.hash==='#report-recovery'){window.recoveryCreates=(window.recoveryCreates??0)+1;throw Error('Synthetic export response lost');}
               const blob=new Blob(['%PDF-1.4 synthetic unit fixture'],{type:'application/pdf'});
               const bytes=await blob.arrayBuffer();
               const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -279,6 +281,19 @@ for(const mode of ['exact','wrong-report','wrong-bytes'] as const)test('390px ap
   const requests=await page.evaluate(()=>Number((window as unknown as { exportRequests?: number }).exportRequests??0));
   expect(requests).toBe(mode==='wrong-report'?0:1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('interrupted report generation recovers a selected exact stored export without creating a duplicate',async({page})=>{
+  await page.setViewportSize({width:390,height:844});await mount(page,'#report-recovery');
+  const content='%PDF-1.4 synthetic unit fixture',hash=createHash('sha256').update(content).digest('hex');let reads=0;
+  await page.route(/\/api\/modules\/snapproofos\/reports\/approved-boiler\/exports\?expectedVersion=3$/,async route=>{
+    reads++;expect(route.request().method()).toBe('GET');expect(route.request().headers()['x-tenant-id']).toBe('fixture-tenant');
+    return route.fulfill({headers:{'cache-control':'private, no-store'},json:{reportId:'approved-boiler',jobId:'boiler',reportVersion:3,truncated:false,exports:[{id:'a9000000-0000-4000-8000-000000000001',caseId:'boiler',reportId:'approved-boiler',format:'pdf',filename:'approved-boiler.pdf',contentType:'application/pdf',byteLength:Buffer.byteLength(content),exportHash:hash,createdAt:'2026-12-29T12:00:00Z'}]}});
+  });
+  const launch=page.getByRole('button',{name:'Create / download PDF',exact:true});await launch.click();await expect(page.getByRole('alert')).toContainText('Synthetic export response lost');await expect(launch).toBeDisabled();
+  const recovery=page.getByRole('region',{name:'Recover stored approved report exports'});await recovery.getByRole('button',{name:'Find stored files for this report'}).click();await expect(recovery).toContainText(hash);
+  const [download]=await Promise.all([page.waitForEvent('download'),recovery.getByRole('button',{name:'Recover stored PDF file'}).click()]);expect(download.suggestedFilename()).toBe('approved-boiler.pdf');
+  await expect(launch).toBeEnabled();expect(reads).toBe(1);expect(await page.evaluate(()=>Number((window as any).recoveryCreates))).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('stored exports require the same checksum and omit other jobs',async({page})=>{

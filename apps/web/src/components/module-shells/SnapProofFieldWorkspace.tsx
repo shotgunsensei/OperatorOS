@@ -1846,6 +1846,27 @@ function Branding({
   );
 }
 
+function ReportExportRecovery({jobId,report,bindDownload,downloadStored,blocked,onSeparate,busy}:{jobId:string;report:Row;bindDownload:(jobId:string)=>()=>boolean;downloadStored:(row:Row)=>Promise<boolean>;blocked:ExportFormat[];onSeparate:(format:ExportFormat)=>void;busy:boolean}){
+ const [rows,setRows]=useState<Row[]>(),[truncated,setTruncated]=useState(false),[working,setWorking]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const active=useRef<AbortController>();useEffect(()=>()=>active.current?.abort(),[jobId,report.id,report.version]);
+ async function find(){if(active.current||busy||!Number.isSafeInteger(report.version)||report.version<1)return;const tenant=getActiveTenantId(),owns=bindDownload(jobId);if(!tenant||!owns())return;
+  const c=new AbortController();active.current=c;setWorking(true);setRows(undefined);setNotice('');setError('');
+  try{const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(report.id)+'/exports?expectedVersion='+report.version,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenant}});const result=await response.json();
+   if(c.signal.aborted||!owns())return;
+   if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')||result.reportId!==report.id||result.jobId!==jobId||result.reportVersion!==report.version||!Array.isArray(result.exports)||result.exports.length>100||typeof result.truncated!=='boolean'||result.exports.some((r:Row)=>r.caseId!==jobId||!exactExportReceipt(r,report.id,r.format)||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))))throw Error('Exact saved report exports could not be confirmed. No new file was created.');
+   setRows(result.exports);setTruncated(result.truncated);setNotice('Existing stored exports checked. Nothing new was created.');
+  }catch(e){if(!c.signal.aborted&&owns())setError(errorText(e));}finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}
+ }
+ return <section aria-label="Recover stored approved report exports" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',marginTop:12}}>
+  <strong>Recover an existing approved PDF or DOCX</strong><p style={{margin:0,color:colors.muted,fontSize:13}}>Read only, exact report revision. If generation was interrupted, choose an already saved file by its recorded time and fingerprint instead of creating a duplicate.</p>
+  {!!blocked.length&&<p style={{color:'#fcd34d'}}>A prior {blocked.join(' or ').toUpperCase()} request was not confirmed. Check stored exports before generating another.</p>}
+  <button type="button" style={quiet} disabled={busy||working} onClick={()=>void find()}>Find stored files for this report</button>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {rows&&<><p>{rows.length} exact stored exports.{truncated?' First 100 shown.':''}</p>{rows.map(r=><div key={r.id} style={{...card,display:'grid',gap:6,minWidth:0}}><strong>{r.filename}</strong><span>{new Date(r.createdAt).toLocaleString()} / {r.byteLength} bytes</span><small style={{fontFamily:'monospace'}}>SHA-256: {r.exportHash}</small><button type="button" style={quiet} disabled={busy||working} onClick={()=>void downloadStored(r)}>Recover stored {r.format.toUpperCase()} file</button></div>)}
+  {blocked.map(format=><button key={format} type="button" style={quiet} disabled={busy||working} onClick={()=>onSeparate(format)}>Allow a separate new {format.toUpperCase()} export</button>)}
+  </>}
+ </section>;
+}
+
 function Reports({
   bindDownload,
   detail,
@@ -1886,10 +1907,10 @@ function Reports({
     );
   };
   const downloadLock=useRef(false);
-  const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState('');
+  const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState(''),[recoveryRequired,setRecoveryRequired]=useState<Record<string,ExportFormat[]>>({});
   const exportReport = (reportId: string, format: ExportFormat) => {
     if (!canWrite) return;
-    if (!job||downloadLock.current||saving) return;
+    if (!job||downloadLock.current||saving||recoveryRequired[reportId]?.includes(format)) return;
     const owns=bindDownload(job.id,true);
     if(!owns())return;
     downloadLock.current=true;
@@ -1900,16 +1921,16 @@ function Reports({
         if(!exactExportReceipt(result?.export,reportId,format))
           throw new Error('The export receipt did not match this approved report. Check export history before creating another file.');
         await saveExactExport(result.export,owns);
-      }finally{downloadLock.current=false;}
+      }catch(reason){if(owns())setRecoveryRequired(old=>({...old,[reportId]:[...new Set([...(old[reportId]??[]),format])]}));throw reason;}finally{downloadLock.current=false;}
     });
   };
-  async function downloadStored(row:Row){
-    if(!job||row.caseId!==job.id||downloadLock.current||saving||!exactExportReceipt(row,row.reportId,row.format))return;
+  async function downloadStored(row:Row):Promise<boolean>{
+    if(!job||row.caseId!==job.id||downloadLock.current||saving||!exactExportReceipt(row,row.reportId,row.format))return false;
     const owns=bindDownload(job.id);
-    if(!owns())return;
+    if(!owns())return false;
     downloadLock.current=true;setReadingExport(true);setDownloadError('');
-    try{await saveExactExport(row,owns);}
-    catch(reason){setDownloadError(errorText(reason));}
+    try{await saveExactExport(row,owns);if(owns())setRecoveryRequired(old=>({...old,[row.reportId]:(old[row.reportId]??[]).filter(format=>format!==row.format)}));return true;}
+    catch(reason){setDownloadError(errorText(reason));return false;}
     finally{downloadLock.current=false;setReadingExport(false);}
   }
   const share = (reportId: string) => {
@@ -1971,11 +1992,11 @@ function Reports({
                 )}
                 {canWrite && item.status === 'approved' && (
                   <>
-                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'pdf')}>
+                    <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('pdf')} onClick={() => exportReport(item.id, 'pdf')}>
                       <Download size={14} />
                       Create / download PDF
                     </button>
-                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'docx')}>
+                    <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('docx')} onClick={() => exportReport(item.id, 'docx')}>
                       <Download size={14} />
                       DOCX
                     </button>
@@ -1986,6 +2007,7 @@ function Reports({
                   </>
                 )}
               </div>
+              {item.status==='approved'&&job&&<ReportExportRecovery key={'recover:'+item.id+':'+item.version} jobId={job.id} report={item} bindDownload={bindDownload} downloadStored={downloadStored} blocked={recoveryRequired[item.id]??[]} busy={saving||readingExport} onSeparate={format=>setRecoveryRequired(old=>({...old,[item.id]:(old[item.id]??[]).filter(x=>x!==format)}))}/>}
               {item.status === 'approved' && (() => {
                 const hasVerifiedPdf = verifiedExports.some(exported => exported.format === 'pdf');
                 if (!tradeFlowJobId) {

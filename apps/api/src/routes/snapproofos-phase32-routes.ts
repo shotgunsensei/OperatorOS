@@ -1642,6 +1642,20 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       return fail(reply, error);
     }
   });
+  // Recover existing report-specific artifacts even when the organization-wide 100-row history is full.
+  app.get(`${base}/reports/:id/exports`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    try {
+      const reportId=identifier(request),q=request.query as Row;
+      if(Object.keys(q).length!==1||typeof q.expectedVersion!=='string'||!/^\d{1,10}$/.test(q.expectedVersion)||Number(q.expectedVersion)<1||Number(q.expectedVersion)>2147483647)throw new InputError('Review an exact approved report version.');
+      const expectedVersion=Number(q.expectedVersion);
+      const found=await db.execute(sql`SELECT id,case_id,version,content_hash FROM snapproof_reports WHERE tenant_id=${tenant(request)} AND id=${reportId} AND status='approved' AND version=${expectedVersion} LIMIT 1`);
+      const report=found.rows[0] as Row|undefined;
+      if(!report)return reply.code(404).send({error:'Exact approved report not found.',code:'SNAPPROOF_APPROVED_REPORT_NOT_FOUND'});
+      const records=await db.execute(sql`SELECT id,case_id,report_id,format,export_hash,content_type,filename,byte_length,created_at FROM snapproof_exports WHERE tenant_id=${tenant(request)} AND case_id=${report.case_id} AND report_id=${reportId} AND format IN ('pdf','docx') AND content IS NOT NULL AND provenance->>'reportContentHash'=${report.content_hash} ORDER BY created_at DESC,id DESC LIMIT 101`);
+      return {reportId,jobId:report.case_id,reportVersion:report.version,exports:list(records.rows.slice(0,100)),truncated:records.rows.length>100};
+    }catch(error){return fail(reply,error);}
+  });
   app.get(`${base}/exports`, { preHandler: readGuards }, async (request) => {
     const result = await db.execute(
       sql`SELECT id,case_id,report_id,format,export_hash,content_type,filename,byte_length,created_at FROM snapproof_exports WHERE tenant_id=${tenant(request)} ORDER BY created_at DESC LIMIT 100`,

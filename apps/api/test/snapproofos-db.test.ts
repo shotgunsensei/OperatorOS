@@ -835,6 +835,14 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
       assert.equal(download.rawPayload.subarray(0, 5).toString('ascii'), '%PDF-');
     else assert.equal(download.rawPayload.readUInt32LE(0), 0x04034b50);
   }
+  const approvedVersion=reportApprove.json().version,recoveryPath=`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion}`;
+  const exactRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(viewer,ownerA.currentTenantId)});
+  assert.equal(exactRecovery.statusCode,200,exactRecovery.body);assert.equal(exactRecovery.headers['cache-control'],'private, no-store');
+  assert.equal(exactRecovery.json().reportId,reportId);assert.equal(exactRecovery.json().jobId,jobId);assert.equal(exactRecovery.json().reportVersion,approvedVersion);
+  assert.deepEqual(exactRecovery.json().exports.map((r:any)=>r.format).sort(),['docx','pdf']);assert.ok(exactRecovery.json().exports.every((r:any)=>r.caseId===jobId&&r.reportId===reportId&&/^[a-f0-9]{64}$/.test(r.exportHash)));
+  assert.equal((await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/exports?expectedVersion=${approvedVersion+1}`,headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,404);
+  const repeatRecovery=await app.inject({method:'GET',url:recoveryPath,headers:headers(ownerA,ownerA.currentTenantId)});assert.deepEqual(repeatRecovery.json().exports,exactRecovery.json().exports);
   const shared = await app.inject({
     method: 'POST',
     url: `/v1/modules/snapproofos/reports/${reportId}/share-links`,
