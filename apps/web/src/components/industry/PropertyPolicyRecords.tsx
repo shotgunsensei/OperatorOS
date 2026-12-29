@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyPolicyIndexIntake from './PropertyPolicyIndexIntake';
+import PropertyPolicyEditionBatch from './PropertyPolicyEditionBatch';
 import PropertyPolicyPreparationStart from './PropertyPolicyPreparationStart';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -447,6 +448,7 @@ function Desk({tenantId}:{tenantId:string}){
     <button type="button" style={buttonStyles.secondary} disabled={locked}
       onClick={()=>{setDoc(null);setDetail(null);setDrafting('new');}}>Index a new policy record</button>
     <PropertyPolicyIndexIntake tenantId={tenantId} disabled={locked} onChanged={refresh}/>
+    <PropertyPolicyEditionBatch tenantId={tenantId} documents={overview?.documents??[]} disabled={locked} onChanged={refresh}/>
     <label style={field}>Open policy record<select style={{width:'100%',minWidth:0}} value={latest?.id??''} disabled={locked} onChange={e=>chooseDoc(e.target.value)}>
       <option value="">Select a document</option>{overview?.documents.map(item=><option value={item.id} key={item.id}>{item.title}</option>)}
     </select></label>
