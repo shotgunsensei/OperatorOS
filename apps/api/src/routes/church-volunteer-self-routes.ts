@@ -482,6 +482,43 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       });
     } catch(error) {return failure(reply,error);}
   });
+  // A coordinator can atomically replace the exact private instruction with
+  // a new membership-pinned guide; the old acknowledgment and preparation
+  // history never certify the new guide. Do not hide outstanding help.
+  const replaceBrief=z.object({coverageId:uuid,coverageVersion:version,serviceVersion:version,previousBriefId:uuid,steps:materialSteps,materialPackId:z.enum(churchRoleMaterialIds),adultRoleAttested:z.literal(true),confirmed:z.literal(true),requestId:uuid}).strict();
+  app.post(base+'/brief-replacement',manager,async(req,reply)=>{try{
+    const a=batchBriefActor(req),p=replaceBrief.parse(req.body);
+    if(!await tenantHasModuleEntitlement(a.tenantId,slug))throw notFound();
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const membershipId=await member(tx,a);
+      const {coverage,service}=await currentRole(tx,a,p.coverageId);
+      if(coverage.version!==p.coverageVersion||service.version!==p.serviceVersion)throw badState('The exact service or accepted role changed.');
+      const binding=await packAuthority(tx,a,coverage,service),material=churchRoleMaterialPack(p.materialPackId);
+      if(!material)throw notFound();
+      const commandHash=createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      const previous=await tx.select().from(items).where(and(...scope(a.tenantId,materialKind),sql`${items.data}->>'replacementRequestId'=${p.requestId}`)).limit(2);
+      if(previous.length){
+        const row=previous[0];
+        if(previous.length!==1||row.createdByUserId!==a.userId||row.data.replacementMembershipId!==membershipId||row.data.replacementHash!==commandHash||!matchesPackBinding(row,binding))throw badState('The replacement request changed.');
+        return {briefId:row.id,previousBriefId:p.previousBriefId,published:true};
+      }
+      const current=await latestBrief(tx,a,coverage.id);
+      if(!current||current.id!==p.previousBriefId||!applies(current,coverage.version,service.version)||current.data.adultRoleAttested!==true||
+        current.data.materialPackId&&!matchesPackBinding(current,binding))throw badState('Review the exact currently published brief.');
+      if(current.data.steps===p.steps.join(',')&&current.data.materialPackId===p.materialPackId)throw badState('Choose changed steps or a different guide.');
+      const ack=await briefAcknowledgment(tx,a,current.id);
+      if(ack){
+        const preparation=await preparationDesk(tx,a,coverage.id,p,true);
+        if([...preparation.latest.values()].some(r=>r.data.state!=='ready'))throw badState('Finish unresolved volunteer preparation or help before replacing the guide.');
+      }
+      const [saved]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+materialKind,
+        title:'Adult role brief',status:'recorded',version:current.version+1,data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:service.version,
+          steps:p.steps.join(','),adultRoleAttested:true,materialPackId:material.id,materialPackSnapshot:JSON.stringify(material),...binding,
+          previousBriefId:current.id,replacementRequestId:p.requestId,replacementMembershipId:membershipId,replacementHash:commandHash}}).returning();
+      if(!saved)throw badState('Exact replacement could not be saved.');
+      return {briefId:saved.id,previousBriefId:current.id,published:true};
+    });
+  }catch(e){return failure(reply,e);}});
   // Publish shared fixed checklist to individually selected, currently accepted
   // adult roles. No group disclosure, new access, guide attachments or notices.
   const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);

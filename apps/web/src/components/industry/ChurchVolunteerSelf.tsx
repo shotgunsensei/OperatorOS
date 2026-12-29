@@ -257,6 +257,7 @@ export function ChurchServicePrepWorkday({tenantId,service,disabled}:{tenantId:s
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');
+  const [replacing,setReplacing]=useState(false);
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
   const busy=useRef(false);
   const loadExact=async ()=>{
@@ -270,7 +271,7 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     }
     return result;
   };
-  function show(result:Brief){setReview(result);setSteps(result.steps);setPackId(result.materialPack?.id??'');setAdult(false);}
+  function show(result:Brief){setReview(result);setSteps(result.steps);setPackId(result.materialPack?.id??'');setAdult(false);setReplacing(false);}
   const reload=async ()=>show(await loadExact());
   async function run(action:()=>Promise<void>){
     if(disabled||busy.current)return;
@@ -294,24 +295,38 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     show(current);
     setMessage(action==='publish'?'Role brief published privately. Nothing was sent.':'Role brief withdrawn. The previous record was kept.');
   }
+  async function replace(){
+    if(!review?.briefId||!steps.length||!adult||!packId||!replacing)return;
+    const prior=review.briefId;
+    const saved=await request<{briefId:string;previousBriefId:string;published:boolean}>(tenantId,'/brief-replacement',
+      {coverageId:slot.id,coverageVersion:slot.version,serviceVersion:service.version,previousBriefId:prior,steps,materialPackId:packId,adultRoleAttested:true,confirmed:true,requestId:crypto.randomUUID()});
+    const current=await loadExact();
+    if(saved.published!==true||saved.previousBriefId!==prior||saved.briefId===prior||current.briefId!==saved.briefId||current.materialPack?.id!==packId||current.materialCurrent!==true||
+      current.steps.length!==steps.length||current.steps.some((step,index)=>step!==steps[index]))throw Error('Exact replacement not confirmed. Reload the role brief before acting.');
+    show(current);setMessage('Replacement published privately. Previous acknowledgment and preparation history retained; the assigned adult must review the new guide.');
+  }
   return <details>
     <summary>Private role brief</summary>
     <p>Share a short operational checklist and optional versioned role guide only with the adult volunteer who signed their own current acceptance. Older acceptances may need to be refreshed. No message is sent.</p>
     <button type="button" disabled={working||disabled} onClick={()=>void run(reload)}>Load role brief</button>
-    {review&&<fieldset disabled={working||disabled||!!review.briefId}>
+    {review&&<fieldset disabled={working||disabled||!!review.briefId&&!replacing}>
       <legend>Operational steps</legend>
       {(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}>
         <input type="checkbox" checked={steps.includes(step)} onChange={e=>setSteps(e.target.checked?[...steps,step]:steps.filter(value=>value!==step))}/>{label}
       </label>)}
-      {!review.briefId&&<label style={{display:'block'}}><input type="checkbox" checked={adult}
+      {(!review.briefId||replacing)&&<label style={{display:'block'}}><input type="checkbox" checked={adult}
         onChange={e=>setAdult(e.target.checked)}/>I verified this is an adult volunteer assignment</label>}
     </fieldset>}
-    {review&&<><label>Optional operational role guide <select value={packId} disabled={working||disabled||!!review.briefId} onChange={e=>{setPackId(e.target.value as ChurchRoleMaterialId|'');setAdult(false);}}>
+    {review&&<><label>Optional operational role guide <select value={packId} disabled={working||disabled||!!review.briefId&&!replacing} onChange={e=>{setPackId(e.target.value as ChurchRoleMaterialId|'');setAdult(false);}}>
       <option value="">Checklist only</option>{churchRoleMaterialIds.map(id=><option key={id} value={id}>{churchRoleMaterialPack(id)?.title}</option>)}
     </select></label>{churchRoleMaterialPack(packId)&&<RoleMaterial pack={churchRoleMaterialPack(packId)!}/>}
     {review.materialCurrent===false&&<p>Published guide no longer matches current adult acceptance. Withdraw it before sharing a new guide.</p>}</>}
     {review?.briefId&&<p>{review.acknowledgment?'Reviewed by assigned adult · Receipt '+review.acknowledgment.id:'No current volunteer acknowledgment.'}</p>}
-    {review&&(review.briefId?
+    {review?.briefId&&!replacing&&review.materialCurrent!==false&&<button type="button" disabled={working||disabled} onClick={()=>{setReplacing(true);setAdult(false);}}>Review replacing current role guide</button>}
+    {review?.briefId&&replacing&&<div><p>Choose the revised checklist and a specific versioned guide. The old record and acknowledgment stay in history. Any unresolved preparation or help must be completed separately first.</p>
+      <button type="button" disabled={working||disabled||!adult||!packId||!steps.length||(review.materialPack?.id===packId&&JSON.stringify(review.steps)===JSON.stringify(steps))} onClick={()=>void run(replace)}>Publish reviewed replacement guide</button>
+      <button type="button" disabled={working} onClick={()=>show(review)}>Cancel guide replacement</button></div>}
+    {review&&!replacing&&(review.briefId?
       <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
       <button type="button" disabled={working||disabled||!steps.length||!adult} onClick={()=>void run(()=>change('publish'))}>Publish checked steps</button>)}
     {review?.briefId&&review.acknowledgment&&<RolePreparationDesk key={tenantId+':'+review.briefId+':manager'} tenantId={tenantId} coverageId={slot.id} coverageVersion={slot.version} serviceVersion={service.version} briefId={review.briefId} managerView disabled={working||disabled}/>}
