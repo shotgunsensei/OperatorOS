@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers} from '../src/schema.js';
+import {signToken} from '../src/lib/auth.js';
+import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('signed assigned trainer records exact physical class arrival without changing seat or attendance',async()=>{
+ await ensureSchemaReady();const app=fastify(),people:Awaited<ReturnType<typeof createTestUser>>[]=[];
+ const create=async()=>{const u=await createTestUser();people.push(u);return u;};let moduleId:string|undefined;
+ try{
+  const manager=await create(),trainer=await create(),other=await create();
+  const tenant=manager.currentTenantId,mod=await createTestModule('pet-service-manager');moduleId=mod.id;
+  await db.insert(tenantModules).values({tenantId:tenant,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:true});
+  await db.insert(tenantUsers).values([{tenantId:tenant,userId:trainer.id,role:'member'},{tenantId:tenant,userId:other.id,role:'member'}]);
+  await app.register(cookie);await registerIndustryOperationsRoutes(app);
+  const ops='/v1/modules/pet-service-manager/industry-operations',endpoint=ops+'/class-staffing',arrival=endpoint+'/check-in';
+  const req=(method:'GET'|'POST'|'PATCH',url:string,a=manager,payload?:Record<string,unknown>)=>app.inject({method,url,payload,headers:{'x-tenant-id':tenant,authorization:'Bearer '+signToken({userId:a.id,email:a.email,role:a.role,tokenVersion:a.tokenVersion,sessionType:'platform'})}});
+  const check=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+  const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await req('POST',ops,manager,{kind,title,data}),201);
+  const hour=new Date().getUTCHours(),offset=12-hour,zone=offset===0?'UTC':'Etc/GMT'+(offset<0?'+':'-')+Math.abs(offset);
+  const future=new Date(Math.floor(Date.now()/60000)*60000+12*60000),civil=new Date(future.getTime()+offset*3600000).toISOString(),date=civil.slice(0,10),startTime=civil.slice(11,16);
+  const qualification=await post('worker_qualification','Assigned trainer',{workerId:trainer.id,effectiveFrom:date,validThrough:date});
+  const series=await post('class_series','Synthetic arrival class',{classLabel:'Synthetic arrival class',startsOn:date,startTime,duration:30,capacity:2,sessions:2,timeZone:zone});
+  check(await req('PATCH',ops+'/'+series.id,manager,{expectedVersion:series.version,status:'published'}),200);
+  const cls=check(await req('GET',ops),200).records.find((x:any)=>x.kind==='group_class'&&x.data.seriesId===series.id&&x.data.date===date);
+  const key={classId:cls.id,classVersion:cls.version},claim=check(await req('POST',endpoint,manager,{...key,action:'confirm',qualificationId:qualification.id,qualificationVersion:qualification.version}),201);
+  const house=await post('household','Synthetic household',{handoff:'PRIVATE HOUSEHOLD NOTES'}),pet=await post('pet_profile','Moss',{householdId:house.id,species:'Dog',handling:'PRIVATE PET NOTES'});
+  const seat=await post('class_enrollment','Reserved seat',{classId:cls.id,petId:pet.id});
+  const path=arrival+'?'+new URLSearchParams({classId:cls.id,classVersion:String(cls.version)});
+  const command={...key,staffingId:claim.staffingId,reservationId:seat.id,reservationVersion:seat.version,confirmed:true};
+  check(await req('GET',path,other),404);check(await req('POST',arrival,manager,command),404);
+  const initial=check(await req('GET',path,trainer),200);assert.equal(initial.entries[0].canRecord,false);
+  check(await req('POST',arrival,trainer,command),409);
+  check(await req('POST',endpoint+'/mine',trainer,{...key,staffingId:claim.staffingId,decision:'acknowledged',confirmed:true}),200);
+  const ready=check(await req('GET',path,trainer),200);assert.equal(ready.entries[0].canRecord,true);
+  const arrived=check(await req('POST',arrival,trainer,command),200);assert.ok(arrived.entries[0].arrival.id);
+  assert.deepEqual(check(await req('POST',arrival,trainer,command),200),arrived);
+  check(await req('POST',arrival,trainer,{...command,reservationVersion:seat.version+1}),409);
+  const reviewed=check(await req('GET',path,manager),200);assert.equal(reviewed.entries[0].arrival.id,arrived.entries[0].arrival.id);assert.equal(reviewed.entries[0].canRecord,false);
+  assert.doesNotMatch(JSON.stringify(reviewed),/PRIVATE|householdId|membershipId|workerId|qualificationId/);
+  const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,seat.id));assert.equal(unchanged.status,'reserved');assert.equal(unchanged.version,seat.version);assert.deepEqual(unchanged.data,seat.data);
+  const [classUnchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,cls.id));assert.equal(classUnchanged.status,'open');assert.equal(classUnchanged.version,cls.version);
+  assert.equal(check(await req('GET',ops),200).records.some((x:any)=>x.kind==='private_class_reservation_arrival'),false);
+ }finally{
+  await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));}
+  for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);
+ }
+});

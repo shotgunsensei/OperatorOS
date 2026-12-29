@@ -4,6 +4,8 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {moduleWorkflowItems as rows} from '../schema.js';
 import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
+import {verifyCurrentManager} from './pet-owner-report-routes.js';
 import {activePetWorker} from '../lib/industry/pet-workers.js';
 import {assertPetWorkerNotAbsent} from '../lib/industry/pet-worker-time-off.js';
 import {assertClassTrainerSchedule,exactStaffingClass,petClassScope,petClassStaffingKind,petClassStaffingReleaseKind} from '../lib/industry/pet-class-staffing.js';
@@ -189,6 +191,56 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       return {status:200,body:{tenantId:t,assignments:views.sort((a,b)=>a.time.localeCompare(b.time))}};
     });
   }
+  // Physical arrival is independent of attended/no-show disposition or seat issuance.
+  const checkInKind='industry_v1:private_class_reservation_arrival';
+  const checkInCommand=z.object({classId:id,classVersion:version,staffingId:id,reservationId:id,reservationVersion:version,confirmed:z.literal(true)}).strict();
+  async function checkIn(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof checkInCommand>){
+    const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string;status?:string;viaPlatformRole?:boolean};user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+    const c=r.tenantContext,actor=r.user?.id,manager=canManage(request);
+    if(!c||c.viaPlatformRole||c.status!=='active'||!actor||!id.safeParse(actor).success||!r.authTokenFingerprint||!['owner','admin','member'].includes(String(c.membershipRole))||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!=='pet-service-manager')))return {status:404,body:missing};
+    const t=c.tenantId,write='reservationId' in input;
+    return db.transaction(async tx=>{
+      await lock(tx,t);if(manager)await verifyCurrentManager(tx,t,actor);
+      const [cls]=await tx.select().from(rows).where(and(petClassScope(t,'industry_v1:group_class'),eq(rows.id,input.classId),eq(rows.version,input.classVersion),eq(rows.status,'open'))).limit(1).for('share');
+      const slot=cls&&exactStaffingClass(cls.data);if(!cls||!slot)return {status:404,body:missing};
+      const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(t,'industry_v1:class_series'),eq(rows.id,String(cls.data.seriesId)),eq(rows.status,'published'))).limit(1).for('share');
+      if(!series)return {status:409,body:stale};
+      const history=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),inArray(rows.itemType,[petClassStaffingKind,petClassStaffingReleaseKind]),sql`${rows.data}->>'classId'=${cls.id}`)).limit(41).for('share');
+      if(history.length>40||history.some(x=>x.deletedAt||x.version!==1||x.data.classVersion!==cls.version))return {status:409,body:stale};
+      const claims=history.filter(x=>x.itemType===petClassStaffingKind&&x.status==='confirmed'),released=history.filter(x=>x.itemType===petClassStaffingReleaseKind&&x.status==='released');
+      if(claims.length+released.length!==history.length||released.some(x=>!claims.some(y=>y.id===x.data.staffingId))||new Set(released.map(x=>x.data.staffingId)).size!==released.length)return {status:409,body:stale};
+      for(const rel of released){if(rel.data.replacementStaffingId!==undefined&&!claims.some(x=>x.id===rel.data.replacementStaffingId&&x.data.replacesStaffingId===rel.data.staffingId&&x.data.replacementReason===rel.data.replacementReason&&replacementReason.safeParse(rel.data.replacementReason).success))return {status:409,body:stale};}
+      if(claims.some(x=>x.data.replacesStaffingId!==undefined&&!released.some(y=>y.data.replacementStaffingId===x.id&&y.data.staffingId===x.data.replacesStaffingId)))return {status:409,body:stale};
+      const active=claims.filter(x=>!released.some(y=>y.data.staffingId===x.id));
+      if(active.length!==1||typeof active[0].data.workerId!=='string')return {status:409,body:stale};
+      const claim=active[0],worker=String(claim.data.workerId);if(!manager&&actor!==worker||write&&actor!==worker)return {status:404,body:missing};
+      const member=await workerMembership(tx,t,worker);
+      const [q]=await tx.select().from(rows).where(and(petClassScope(t,'industry_v1:worker_qualification'),eq(rows.id,String(claim.data.qualificationId)),eq(rows.status,'qualified'))).limit(1).for('share');
+      if(!member||!q||q.data.workerId!==worker||q.version!==claim.data.qualificationVersion||String(q.data.effectiveFrom)>slot.date||String(q.data.validThrough)<slot.date)return {status:409,body:stale};
+      try{await assertPetWorkerNotAbsent(tx,t,worker,slot.date,slot.localTime,slot.duration,conflict);await assertClassTrainerSchedule(tx,t,cls.id,worker,slot,conflict);}catch(e){if(e instanceof CoverageConflict)return {status:409,body:stale};throw e;}
+      const response=await currentResponse(tx,t,claim.id,cls.id,cls.version,worker,member);
+      const now=Date.now(),within=now>=slot.start-30*60_000&&now<slot.end;
+      const readiness=await readPetClassReadiness(tx,t,cls.id,cls.version);if(readiness.state!=='checked')return {status:409,body:stale};
+      const witness=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,checkInKind),sql`${rows.data}->>'classId'=${cls.id}`)).limit(41).for('share');
+      if(witness.length>40||witness.some(x=>x.deletedAt||x.status!=='recorded'||x.version!==1||x.data.classVersion!==cls.version||!id.safeParse(x.data.reservationId).success||typeof x.data.recordedAt!=='string'||!Number.isFinite(Date.parse(x.data.recordedAt))||!claims.some(y=>y.id===x.data.staffingId&&y.data.workerId===x.createdByUserId)||!id.safeParse(x.data.membershipId).success))return {status:409,body:stale};
+      const keys=witness.map(x=>String(x.data.reservationId)+':'+String(x.data.reservationVersion));if(new Set(keys).size!==keys.length)return {status:409,body:stale};
+      const view=()=>({tenantId:t,classId:cls.id,classVersion:cls.version,staffingId:claim.id,withinCheckInWindow:within,trainerAcknowledged:response?.decision==='acknowledged',entries:readiness.entries.map(e=>{
+        const prior=witness.find(x=>x.data.reservationId===e.reservationId&&x.data.reservationVersion===e.reservationVersion);
+        return {...e,arrival:prior?{id:prior.id,recordedAt:String(prior.data.recordedAt)}:null,canRecord:actor===worker&&within&&response?.decision==='acknowledged'&&e.verdict==='checks_passed'&&!prior};
+      })});
+      if(write){
+        if(input.staffingId!==claim.id)return {status:409,body:stale};
+        const e=view().entries.find(x=>x.reservationId===input.reservationId&&x.reservationVersion===input.reservationVersion);if(!e)return {status:409,body:stale};
+        if(e.arrival){const old=witness.find(x=>x.id===e.arrival!.id);if(old?.createdByUserId!==actor||old.data.staffingId!==claim.id||old.data.membershipId!==member)return {status:409,body:stale};return {status:200,body:view()};}
+        if(!e.canRecord||witness.length>=40)return {status:409,body:stale};
+        const [saved]=await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:checkInKind,status:'recorded',title:'Internal class arrival observed',createdByUserId:actor,data:{classId:cls.id,classVersion:cls.version,staffingId:claim.id,membershipId:member,reservationId:e.reservationId,reservationVersion:e.reservationVersion,recordedAt:new Date(now).toISOString()}}).returning();
+        witness.push(saved);
+      }
+      return {status:200,body:view()};
+    });
+  }
+  app.get(path+'/check-in',{preHandler:guards},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=query.safeParse(req.query);if(!p.success)return reply.code(400).send({error:'Choose the exact class.'});try{const result=await checkIn(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
+  app.post(path+'/check-in',{preHandler:guards,bodyLimit:1024},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=checkInCommand.safeParse(req.body);if(!p.success)return reply.code(400).send({error:'Confirm the exact observed reservation arrival.'});try{const result=await checkIn(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
   app.get(path+'/mine',{preHandler:guards},async(req,reply)=>{
     reply.header('Cache-Control','private, no-store');const p=z.object({date:day}).strict().safeParse(req.query);if(!p.success)return reply.code(400).send({error:'Choose a service date.'});
     try{const result=await mine(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}
