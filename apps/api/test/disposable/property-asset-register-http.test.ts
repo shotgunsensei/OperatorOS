@@ -147,6 +147,29 @@ test('signed manager registers and retires a verified shared-area asset after ac
     assert.equal(rows.find(row=>row.id===order.id)?.data.assetId,asset.id);
     assert.equal(rows.find(row=>row.id===order.id)?.status,'accepted');
     assert.equal((await call('PATCH','/'+asset.id,manager,{expectedVersion:retired.json().version,title:'Rewritten retirement'})).statusCode,409);
+    const closeout='/asset-intake/accepted-work-observation';
+    let filterWork=inspectionWork;
+    const closeoutBody={requestId:randomUUID(),unitId:area.id,unitVersion:area.version,assetId:imported[1].id,assetVersion:2,workId:filterWork.id,workVersion:filterWork.version,condition:'attention',observation:'Filter still shows a mild fictional pressure deviation after completed work.',observedAfterAcceptedWork:true};
+    assert.equal((await call('POST',closeout,manager,closeoutBody)).statusCode,409);
+    for(const [status,data] of [['assigned',{assignee:'Verified maintenance staff'}],['scheduled',{scheduledDate:'2026-12-30'}],['awaiting_acceptance',{resolution:'Completed filter pressure inspection and adjustment.'}],['accepted',{reviewNote:'Independent manager reviewed exact completed adjustment.'}]] as const){
+      const changed=await call('PATCH','/'+filterWork.id,status==='accepted'?manager:staff,{expectedVersion:filterWork.version,status,data});
+      assert.equal(changed.statusCode,200,changed.body);filterWork=changed.json();
+    }
+    const pinned={...closeoutBody,workVersion:filterWork.version};
+    assert.equal((await call('POST',closeout,staff,pinned)).statusCode,403);
+    assert.equal((await call('POST',closeout+'/recover',manager,pinned)).statusCode,409);
+    assert.equal((await call('POST',closeout,manager,{...pinned,assetVersion:1})).statusCode,409);
+    assert.equal((await call('POST',closeout,manager,{...pinned,assetId:imported[0].id})).statusCode,409);
+    const observedWork=await Promise.all([call('POST',closeout,manager,pinned),call('POST',closeout,manager,pinned)]);
+    assert.deepEqual(observedWork.map(r=>r.statusCode).sort(),[200,201],observedWork.map(r=>r.body).join('\n'));
+    assert.deepEqual(observedWork[0].json(),observedWork[1].json());assert.equal(observedWork[0].json().afterVersion,3);
+    assert.equal(observedWork[0].json().condition,'attention');assert.doesNotMatch(observedWork[0].body,/fictional pressure deviation/);
+    assert.deepEqual((await call('POST',closeout+'/recover',manager,pinned)).json(),observedWork[0].json());
+    assert.equal((await call('POST',closeout,manager,{...pinned,requestId:randomUUID(),assetVersion:3,condition:'good'})).statusCode,409);
+    const afterCloseout=(await call('GET','',manager)).json().records;
+    const currentAsset=afterCloseout.find((r:any)=>r.id===imported[1].id);
+    assert.equal(currentAsset.version,3);assert.equal(currentAsset.data.condition,'attention');assert.equal(currentAsset.data.conditionNote,pinned.observation);
+    assert.deepEqual(afterCloseout.find((r:any)=>r.id===filterWork.id).data,filterWork.data);
   }finally{
     await app?.close();
     if(tenants.length){
