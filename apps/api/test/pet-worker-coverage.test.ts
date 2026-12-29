@@ -83,6 +83,20 @@ test('signed Pet manager queues only verified current coverage gaps in native di
     const final=check(await req('GET',url),200).evidence;
     assert.equal(final[0].dispatch,'already_open');
     assert.equal(final[0].proof,null);
+    const nextWorker=await post('worker_qualification','Second assigned account',{workerId:otherWorker.id,effectiveFrom:date,validThrough:date});
+    const nextVisit=(startTime:string)=>post('service_booking','PRIVATE customer appointment',{petId:pet.id,date,startTime,duration:30,staff:otherWorker.name,location:'PRIVATE home location',instruction:'PRIVATE visit notes',followUp:'',workerQualificationId:nextWorker.id});
+    const first=await nextVisit('11:00'),second=await nextVisit('12:00');await patch(nextWorker,{status:'revoked'});
+    const pins=check(await req('GET',url),200).evidence.filter((e:any)=>[first.id,second.id].includes(e.visitId)).map((e:any)=>({visitId:e.visitId,visitVersion:e.visitVersion,proof:e.proof}));
+    assert.equal(pins.length,2);assert.ok(pins.every((e:any)=>e.proof));
+    const batch={date,commandId:'4b2aec3c-587b-48a2-b0d8-c1be908cda34',selection:pins,confirmed:true},cohort=endpoint+'/cohort';
+    check(await req('POST',cohort,otherWorker,batch),404);
+    check(await req('POST',cohort,manager,{...batch,selection:[pins[0],{...pins[1],proof:'f'.repeat(64)}]}),409);
+    assert.equal(check(await req('GET',url),200).evidence.filter((e:any)=>[first.id,second.id].includes(e.visitId)&&e.dispatch==='ready').length,2);
+    const batchReceipt=check(await req('POST',cohort,manager,batch),200).receipt;
+    assert.equal(batchReceipt.entries.length,2);assert.deepEqual(check(await req('POST',cohort,manager,batch),200).receipt,batchReceipt);
+    assert.deepEqual(check(await req('GET',cohort+'/receipt?commandId='+batch.commandId,manager),200).receipt,batchReceipt);
+    for(const original of [first,second]){const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(same.version,original.version);assert.deepEqual(same.data,original.data);}
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
