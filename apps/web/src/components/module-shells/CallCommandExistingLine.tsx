@@ -369,7 +369,14 @@ function CopyNativeTicketPreference({tenant,lineId,flowId,flowVersion,choices,di
     const current=await response(flowId,flowVersion,lineId);if(c.signal.aborted||getActiveTenantId()!==tenant)return;setSource(current);setSelected([]);setReviewed([]);setConfirmed(false);
    }else if(stage==='review'){
     if(!source||!selected.length||selected.length>12)return;
-    const rows=await Promise.all(selected.map(id=>{const target=choices.find(x=>x.id===id);if(!target)throw Error('A selected workflow changed.');return response(target.id,target.version,target.lineId);}));
+    // Exact workflow reads share the tenant's nonblocking routing lock.
+    // Review serially; parallel requests race each other and fail closed.
+    const rows:NativeRouteReview[]=[];
+    for(const id of selected){
+     if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+     const target=choices.find(x=>x.id===id);if(!target)throw Error('A selected workflow changed.');
+     rows.push(await response(target.id,target.version,target.lineId));
+    }
     if(c.signal.aborted||getActiveTenantId()!==tenant)return;setReviewed(rows);setConfirmed(false);
    }else{
     const r=await fetch(path(flowId,flowVersion)+'/copy-native-destination',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({sourceLineId:lineId,sourceLineReviewDigest:source!.lineReview.reviewDigest,sourceRevision:source!.configuration.revision,destination:source!.configuration.destination,targets:reviewed.map(v=>({flowId:v.flowId,flowVersion:v.flowVersion,lineId:choices.find(x=>x.id===v.flowId)!.lineId,reviewDigest:v.lineReview.reviewDigest})),confirmed:true})});
@@ -412,7 +419,16 @@ function CopySavedBusinessHours({tenant,source,lines,disabled,onSaved}:{tenant:s
    setNote('Saved the reviewed weekly schedule for '+reviewed.length+' other number(s). Their receptionist, workflow, recording and answering choices remain unchanged.');setSelected([]);setReviewed([]);setConfirmed(false);await onSaved();
   }else{
    if(!selected.length||selected.length>12)throw Error('Select one to twelve exact saved numbers.');
-   const result=await Promise.all(selected.map(async id=>{const r=await fetch(endpoint(id,'answering-policy'),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});const v=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!validTarget(v,id))throw Error('A selected number changed or is unavailable. Refresh the saved numbers.');return v as AnsweringView;}));
+   // Exact answering-policy reads take the same tenant routing lock, so
+   // concurrent requests from this review would conflict with one another.
+   const result:AnsweringView[]=[];
+   for(const id of selected){
+    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    const r=await fetch(endpoint(id,'answering-policy'),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});
+    const v=await r.json();
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!validTarget(v,id))throw Error('A selected number changed or is unavailable. Refresh the saved numbers.');
+    result.push(v as AnsweringView);
+   }
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;setReviewed(result);setConfirmed(false);
   }}catch(e){if(!c.signal.aborted){setReviewed([]);setConfirmed(false);setNote(e instanceof Error?e.message:'Exact copy unconfirmed; reload before another request.');}}
   finally{if(work.current===c)work.current=null;if(!c.signal.aborted)setBusy(false);}

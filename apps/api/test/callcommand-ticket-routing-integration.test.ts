@@ -728,7 +728,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   const sourceBefore=await call('GET',sourcePolicyPath,200);
   const copiedHours={always:false,timezone:'America/New_York',weekly:{mon:[{open:'08:00',close:'12:00'},{open:'13:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[{open:'09:00',close:'16:00'}],sat:[],sun:[]}};
   const sourceSaved=await call('PATCH',route+'/lines/'+emptyLine+'/business-hours',200,{digest:sourceBefore.digest,schedule:copiedHours,confirmed:true});
-  const destinations=[firstRun.id,separateFlowLine.id],beforeCopies=await Promise.all(destinations.map(id=>call('GET',route+'/lines/'+id+'/answering-policy',200)));
+  // The real UI reads exact destinations serially because the same-tenant
+  // nonblocking routing lock rejects overlapping reviews by design.
+  const destinations=[firstRun.id,separateFlowLine.id],beforeCopies:any[]=[];
+  for(const id of destinations)beforeCopies.push(await call('GET',route+'/lines/'+id+'/answering-policy',200));
   const copyPath=route+'/lines/'+emptyLine+'/copy-business-hours',copyCommand={sourceDigest:sourceSaved.digest,targets:beforeCopies.map(v=>({id:v.lineId,digest:v.digest})),confirmed:true};
   await call('POST',copyPath,403,copyCommand,staff);
   await call('POST',copyPath,409,{...copyCommand,targets:[copyCommand.targets[0],{...copyCommand.targets[1],digest:'0'.repeat(64)}]});
