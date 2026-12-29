@@ -634,6 +634,23 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   assert.equal(production.json().tasks.length, 1);
   assert.equal(production.json().comments.length, 1);
   assert.equal(production.json().landingPages.length, 1);
+  const draftCreate=await app.inject({method:'POST',url:`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages`,headers:headers(ownerA,ownerA.currentTenantId),
+    payload:{title:'Private visual draft',slug:'private-draft',status:'draft',content:{headline:'Old headline',retained:{block:'keep'}},seo:{title:'Old SEO',canonical:'retained'}}});
+  assert.equal(draftCreate.statusCode,201,draftCreate.body);const draft=draftCreate.json();
+  const draftPath=`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages/${draft.id}`,own=headers(ownerA,ownerA.currentTenantId);
+  const clean=await app.inject({method:'GET',url:draftPath,headers:own});assert.equal(clean.statusCode,200,clean.body);assert.equal(clean.headers['cache-control'],'no-store');
+  const edit={expectedVersion:draft.version,title:'New private draft',headline:'Updated headline',subheadline:'Clear value proposition',body:'Native saved copy',ctaLabel:'Learn more',seoTitle:'Updated SEO',seoDescription:'Description'};
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:headers(viewer,ownerA.currentTenantId),payload:edit})).statusCode,403);
+  assert.equal((await app.inject({method:'GET',url:draftPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:own,payload:{...edit,status:'published'}})).statusCode,400);
+  const publishedEdit=await app.inject({method:'PATCH',url:`/v1/modules/brandforgeos/campaigns/${campaignId}/landing-pages/${landing.json().id}`,headers:own,payload:{...edit,expectedVersion:landing.json().version}});
+  assert.equal(publishedEdit.statusCode,409,publishedEdit.body);
+  const savedDraft=await app.inject({method:'PATCH',url:draftPath,headers:own,payload:edit});assert.equal(savedDraft.statusCode,200,savedDraft.body);
+  assert.equal(savedDraft.json().version,draft.version+1);assert.equal(savedDraft.json().status,'draft');assert.equal(savedDraft.json().published_at,null);
+  assert.equal(savedDraft.json().content.headline,edit.headline);assert.deepEqual(savedDraft.json().content.retained,{block:'keep'});assert.equal(savedDraft.json().seo.canonical,'retained');
+  assert.equal((await app.inject({method:'PATCH',url:draftPath,headers:own,payload:edit})).statusCode,409);
+  assert.deepEqual((await app.inject({method:'GET',url:draftPath,headers:own})).json(),savedDraft.json());
+
 
   const templates = await app.inject({
     method: 'GET',

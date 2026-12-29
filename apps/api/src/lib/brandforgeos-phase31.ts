@@ -60,6 +60,12 @@ export const landingPageInput = z.object({
   content: jsonObject, seo: jsonObject,
 }).strict();
 
+export const landingDraftEdit=z.object({
+  expectedVersion:z.number().int().positive().max(2147483646),
+  title:bounded(200),headline:bounded(300),subheadline:z.string().trim().max(500),body:z.string().trim().max(8000),
+  ctaLabel:z.string().trim().max(160),seoTitle:z.string().trim().max(200),seoDescription:z.string().trim().max(320),
+}).strict();
+
 export const workflowInput = z.object({
   workflowType: z.enum(BRANDFORGE_WORKFLOWS), name: bounded(200),
   brandId: id.nullable().optional(), campaignId: id.nullable().optional(), inputs: jsonObject,

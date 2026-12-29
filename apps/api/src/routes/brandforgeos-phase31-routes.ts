@@ -45,6 +45,7 @@ import {
   commentInput,
   exportInput,
   landingPageInput,
+  landingDraftEdit,
   leadInput,
   offerInput,
   parsePhase31,
@@ -590,6 +591,33 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       return reply.code(201).send(result.rows[0]);
     },
   );
+
+  app.get(`${base}/campaigns/:campaignId/landing-pages/:pageId`,{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const found=await db.execute(sql`SELECT page.* FROM brandforge_landing_pages page JOIN brandforge_campaigns campaign
+      ON campaign.id=page.campaign_id AND campaign.tenant_id=page.tenant_id AND campaign.deleted_at IS NULL
+      WHERE page.tenant_id=${tenant(request)} AND page.campaign_id=${param(request,'campaignId')} AND page.id=${param(request,'pageId')}`);
+    if(!found.rows[0])return reply.code(404).send({error:'Landing draft not found',code:'BRANDFORGE_LANDING_NOT_FOUND'});
+    return found.rows[0];
+  });
+  app.patch(`${base}/campaigns/:campaignId/landing-pages/:pageId`,{preHandler:writeGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    let input;try{input=parsePhase31(landingDraftEdit,body(request));}catch(error){return failure(reply,error);}
+    const tenantId=tenant(request),campaignId=param(request,'campaignId'),pageId=param(request,'pageId');
+    const content={headline:input.headline,subheadline:input.subheadline,body:input.body,ctaLabel:input.ctaLabel};
+    const seo={title:input.seoTitle,description:input.seoDescription};
+    const saved=await db.transaction(async tx=>{
+      const c=await tx.execute(sql`SELECT id FROM brandforge_campaigns WHERE tenant_id=${tenantId} AND id=${campaignId} AND deleted_at IS NULL FOR SHARE`);
+      if(!c.rows[0])return null;
+      const result=await tx.execute(sql`UPDATE brandforge_landing_pages SET title=${input.title},
+        content=content||${JSON.stringify(content)}::jsonb,seo=seo||${JSON.stringify(seo)}::jsonb,version=version+1,updated_at=NOW()
+        WHERE tenant_id=${tenantId} AND campaign_id=${campaignId} AND id=${pageId} AND version=${input.expectedVersion}
+          AND status='draft' AND published_at IS NULL AND jsonb_typeof(content)='object' AND jsonb_typeof(seo)='object' RETURNING *`);
+      return result.rows[0]??null;
+    });
+    if(!saved)return reply.code(409).send({error:'Draft changed or is no longer editable',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return saved;
+  });
 
   app.get(`${base}/workflows`, { preHandler: readGuards }, async (request) => ({
     workflows: (
