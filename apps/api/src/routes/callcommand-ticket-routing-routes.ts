@@ -171,30 +171,35 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  app.post(root+'/lines/:id/public-faq',{preHandler:admin,bodyLimit:4000},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body as Record<string,unknown>;
-  const create=exact(raw,['digest','action','question','answer','confirmed'])&&raw.action==='create',archive=exact(raw,['digest','action','faqId','faqVersion','confirmed'])&&raw.action==='disable';
+  const create=exact(raw,['digest','action','question','answer','confirmed'])&&raw.action==='create',archive=exact(raw,['digest','action','faqId','faqVersion','confirmed'])&&raw.action==='disable',replace=exact(raw,['digest','action','faqId','faqVersion','question','answer','confirmed'])&&raw.action==='replace';
   const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=3&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
-  if(!uuid(params.id)||(!create&&!archive)||!raw||typeof raw!=='object'||!('digest' in raw)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
-    !('confirmed' in raw)||raw.confirmed!==true||create&&(!text(raw.question,160)||!text(raw.answer,500))||archive&&(!uuid(raw.faqId)||!version(raw.faqVersion)))return reply.code(400).send({error:'Review a short public business FAQ or exact current FAQ retirement.'});
+  if(!uuid(params.id)||(!create&&!archive&&!replace)||!raw||typeof raw!=='object'||!('digest' in raw)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !('confirmed' in raw)||raw.confirmed!==true||(create||replace)&&(!text(raw.question,160)||!text(raw.answer,500))||(archive||replace)&&(!uuid(raw.faqId)||!version(raw.faqVersion)))return reply.code(400).send({error:'Review a short public business FAQ or exact current FAQ retirement.'});
   try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
     const before=await faqView(tx,tenant,params.id,true);if(!before||before.digest!==raw.digest)return null;
     const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
       WHERE c.tenant_id=${tenant} AND (c.profile_id=${before.profileId} OR ch.profile_id=${before.profileId}) AND c.provider='twilio' AND c.status IN ('queued','ringing','in_progress') LIMIT 1`);
     if(open.rows[0])return null;
-    let faqId:string;
-    if(create){
-      if(before.knowledgeCount>=100||before.enabledKnowledgeCount>=50||before.faqs.some(r=>r.enabled&&r.question.toLowerCase()===String(raw.question).toLowerCase()))return null;
-      const saved=await tx.execute(sql`INSERT INTO callcommand_agent_knowledge(tenant_id,profile_id,created_by_user_id,updated_by_user_id,knowledge_type,title,content,enabled,priority,source_label)
-        VALUES(${tenant},${before.profileId},${actor},${actor},'faq',${String(raw.question)},${String(raw.answer)},TRUE,100,'Reviewed public business FAQ') RETURNING id`);
-      if(!saved.rows[0])return null;faqId=String(saved.rows[0].id);
-    }else{
-      const faq=before.faqs.find(r=>r.id===raw.faqId&&r.version===raw.faqVersion&&r.enabled);if(!faq)return null;
-      const disabled=await tx.execute(sql`UPDATE callcommand_agent_knowledge SET enabled=FALSE,version=version+1,updated_by_user_id=${actor},updated_at=NOW()
-        WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND id=${faq.id} AND version=${faq.version} AND enabled=TRUE RETURNING id`);
-      if(!disabled.rows[0])return null;faqId=faq.id;
+    let faqId:string,previousId:string|null=null;
+    const prior=archive||replace?before.faqs.find(r=>r.id===raw.faqId&&r.version===raw.faqVersion&&r.enabled):undefined;
+    if((archive||replace)&&!prior)return null;
+    if(create||replace){
+      if(before.knowledgeCount>=100||create&&before.enabledKnowledgeCount>=50||before.faqs.some(r=>r.enabled&&r.id!==prior?.id&&r.question.toLowerCase()===String(raw.question).toLowerCase())||
+        replace&&prior?.question===raw.question&&prior?.answer===raw.answer)return null;
     }
+    if(prior){
+      const disabled=await tx.execute(sql`UPDATE callcommand_agent_knowledge SET enabled=FALSE,version=version+1,updated_by_user_id=${actor},updated_at=NOW()
+        WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND id=${prior.id} AND version=${prior.version} AND enabled=TRUE RETURNING id`);
+      if(!disabled.rows[0])return null;previousId=prior.id;
+    }
+    if(create||replace){
+      const saved=await tx.execute(sql`INSERT INTO callcommand_agent_knowledge(tenant_id,profile_id,created_by_user_id,updated_by_user_id,knowledge_type,title,content,enabled,priority,source_label)
+        VALUES(${tenant},${before.profileId},${actor},${actor},'faq',${String(raw.question)},${String(raw.answer)},TRUE,${prior?.priority??100},'Reviewed public business FAQ') RETURNING id`);
+      if(!saved.rows[0])throw Error('New FAQ not recorded.');faqId=String(saved.rows[0].id);
+    }else faqId=prior!.id;
     await tx.execute(sql`UPDATE callcommand_profiles SET version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion}`);
-    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:create?'callcommand.public_faq.created':'callcommand.public_faq.disabled',entityType:'agent_knowledge',entityId:faqId,metadata:{profileId:before.profileId,lineVersion:before.lineVersion}});
-    const view=await faqView(tx,tenant,params.id);if(!view)throw Error('Saved FAQ readback unavailable.');return {faqId,view};
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:create?'callcommand.public_faq.created':replace?'callcommand.public_faq.replaced':'callcommand.public_faq.disabled',entityType:'agent_knowledge',entityId:faqId,metadata:{profileId:before.profileId,lineVersion:before.lineVersion,previousId}});
+    const view=await faqView(tx,tenant,params.id);if(!view)throw Error('Saved FAQ readback unavailable.');return {faqId,view,previousId};
   });return result??reply.code(409).send({error:'Saved receptionist, FAQ, affected lines or open calls changed; review again. Duplicate questions are not added.'});}
   catch{return reply.code(409).send({error:'Exact FAQ update unconfirmed; reload saved FAQs before trying again.'});}
  });
