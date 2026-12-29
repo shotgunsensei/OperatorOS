@@ -1726,6 +1726,21 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           VALUES (${call.tenant_id},${call.id},'provider.twilio.transfer_result',
             ${JSON.stringify({carrierConnectionConfirmed:connected,humanConnectionConfirmed:false,outcome})}::jsonb)
         `);
+        // A configured callback fallback offers an explicit caller choice;
+        // a failed transfer alone never authorizes outreach or creates a task.
+        if(!connected&&outcome!=='canceled'){
+          const policy=(await tx.execute(sql`SELECT p.id,p.version FROM callcommand_profiles p
+            JOIN callcommand_channels ch ON ch.tenant_id=p.tenant_id AND ch.profile_id=p.id
+            JOIN modules m ON m.slug='callcommand-ai' AND m.status='live'
+            JOIN tenant_modules access ON access.tenant_id=ch.tenant_id AND access.module_id=m.id AND access.status='enabled'
+            WHERE p.tenant_id=${call.tenant_id} AND p.id=${call.profile_id} AND ch.id=${call.channel_id}
+            AND p.status='active' AND p.deleted_at IS NULL AND p.product_mode='general' AND p.fallback_behavior='callback'
+            AND ch.status='active' AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+            AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts x WHERE x.tenant_id=ch.tenant_id AND x.call_id=${call.id})
+            LIMIT 1 FOR SHARE OF p,ch`)).rows[0];
+          if(policy)await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+            VALUES (${call.tenant_id},${call.id},'provider.twilio.transfer_callback_offered',${JSON.stringify({transferId,profileId:policy.id,profileVersion:policy.version})}::jsonb)`);
+        }
         await tx.execute(sql`
           UPDATE callcommand_calls SET status='completed',disposition=${connected ? 'transferred' : 'follow_up_required'},realtime_status='completed',
             completed_at=COALESCE(completed_at,NOW()),ended_at=COALESCE(ended_at,NOW()),updated_at=NOW()
@@ -1738,11 +1753,75 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       });
       closeCallCommandRealtimeSideband(String(call.id));
       await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'realtime_transfer_finished'});
-      return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response>${connected ? '' : '<Say>The person you requested is unavailable. Your call details have been saved for follow-up. Goodbye.</Say>'}<Hangup/></Response>`);
+      const offer=!connected&&(await db.execute(sql`SELECT 1 FROM callcommand_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id}
+        AND event_type='provider.twilio.transfer_callback_offered' AND safe_payload->>'transferId'=${transferId}
+        AND created_at>NOW()-INTERVAL '5 minutes' LIMIT 1`)).rows[0];
+      if(offer){
+        const path=`/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id=${encodeURIComponent(String(call.id))}&transfer_id=${encodeURIComponent(transferId)}`;
+        return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response><Gather input="dtmf" numDigits="1" timeout="8" action="${xml(path)}" method="POST"><Say>The person you requested is unavailable. Press 1 to record a request for human follow-up, or press 2 to end this call. A response time cannot be promised.</Say></Gather><Hangup/></Response>`);
+      }
+      return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response>${connected ? '' : '<Say>The person you requested is unavailable. The unsuccessful transfer was recorded. Goodbye.</Say>'}<Hangup/></Response>`);
     } catch (error) {
       if ((error as any)?.code === 'CALLCOMMAND_SIGNATURE_INVALID') return reply.code(403).send({code:'CALLCOMMAND_SIGNATURE_INVALID'});
       return reply.code(Number((error as any)?.statusCode) || 503).send({code:safeFailureCode(error,'CALLCOMMAND_TRANSFER_FAILED')});
     }
+  });
+
+
+  app.post('/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice',async(request,reply)=>{
+    try{
+      const value=await signedTwilio(request),query=(request.query??{}) as Row,callId=String(query.call_id??''),transferId=String(query.transfer_id??'');
+      if(!/^[a-f0-9-]{36}$/i.test(callId)||!/^[a-f0-9-]{36}$/i.test(transferId))
+        throw new CallCommandPhase35Error('Exact transfer reference required','CALLCOMMAND_TRANSFER_NOT_FOUND',404);
+      const call=await loadProviderCall(parseTwilioCallSid(value.CallSid),callId);
+      if(!call||call.direction!=='inbound')throw new CallCommandPhase35Error('Call was not found','CALLCOMMAND_CALL_NOT_FOUND',404);
+      const recorded=await db.transaction(async tx=>{
+        const current=(await tx.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} FOR UPDATE`)).rows[0];
+        if(!current)return false;
+        const offer=(await tx.execute(sql`SELECT e.safe_payload,e.created_at FROM callcommand_events e JOIN callcommand_transfer_logs t
+          ON t.tenant_id=e.tenant_id AND t.call_id=e.call_id AND t.id=${transferId} AND t.provider='openai' AND t.status='failed' AND t.completed_at IS NOT NULL
+          WHERE e.tenant_id=${call.tenant_id} AND e.call_id=${call.id} AND e.event_type='provider.twilio.transfer_callback_offered'
+          AND e.safe_payload->>'transferId'=${transferId} LIMIT 2`)).rows;
+        if(offer.length!==1)return false;
+        const choice=String(value.Digits??'');
+        if(!['1','2'].includes(choice))return false;
+        const eventKey=`${String(call.provider_call_sid)}:callback-choice:${transferId}`;
+        const key=`${String(call.id)}:${transferId}:caller-requested-transfer-fallback:v1`;
+        const prior=(await tx.execute(sql`SELECT run.id,task.id AS task_id FROM callcommand_action_runs run
+          JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+          WHERE run.tenant_id=${call.tenant_id} AND run.call_id=${call.id} AND run.idempotency_key=${key} AND run.provider='operatoros' AND run.status='completed'
+          LIMIT 2`)).rows;
+        if(prior.length>1)throw new CallCommandPhase35Error('Callback request is ambiguous','CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT',409);
+        if(prior.length===1&&choice==='1'){
+          const signed=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_transfer_callback_choice',eventId:eventKey,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
+          // A previously saved exact command is read back, not repeated.
+          if(signed.duplicate)return true;
+          throw new CallCommandPhase35Error('Prior callback request receipt is missing','CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT',409);
+        }
+        const offeredAt=new Date(String(offer[0].created_at)).getTime();
+        if(!Number.isFinite(offeredAt)||Date.now()-offeredAt>5*60_000||offeredAt>Date.now()+5_000)return false;
+        const basis=offer[0].safe_payload as Row;
+        const profile=(await tx.execute(sql`SELECT 1 FROM callcommand_profiles p JOIN callcommand_channels ch ON ch.tenant_id=p.tenant_id AND ch.profile_id=p.id
+          JOIN modules m ON m.slug='callcommand-ai' AND m.status='live' JOIN tenant_modules access ON access.tenant_id=ch.tenant_id AND access.module_id=m.id AND access.status='enabled'
+          WHERE p.tenant_id=${call.tenant_id} AND p.id=${basis.profileId} AND p.version=${basis.profileVersion}
+          AND p.status='active' AND p.deleted_at IS NULL AND p.fallback_behavior='callback' AND p.product_mode='general'
+          AND ch.id=${call.channel_id} AND ch.status='active' AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+          AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts x WHERE x.tenant_id=ch.tenant_id AND x.call_id=${call.id}) LIMIT 1 FOR SHARE OF p,ch`)).rows[0];
+        if(!profile)return false;
+        const signed=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_transfer_callback_choice',eventId:eventKey,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
+        if(choice!=='1'||signed.duplicate)return false;
+        const run=(await tx.execute(sql`INSERT INTO callcommand_action_runs(tenant_id,call_id,action_type,status,idempotency_key,provider,safe_result,reservation_status,completed_at)
+          VALUES (${call.tenant_id},${call.id},'task','completed',${key},'operatoros',${JSON.stringify({objectType:'task',callerRequestedFollowup:true,externalDelivery:false})}::jsonb,'completed',NOW()) RETURNING id`)).rows[0];
+        const task=(await insertGeneratedObject(tx,'task',{tenantId:String(call.tenant_id),call,actionRunId:String(run.id),title:'Caller requested human follow-up',
+          description:"Review this recorded unsuccessful inbound transfer and the caller's explicit follow-up request. No outbound contact or response time is confirmed.",priority:'high'})).rows[0];
+        if(!task)throw new Error('Native callback review task unavailable.');
+        await tx.execute(sql`UPDATE callcommand_action_runs SET provider_reference=${task.id},safe_result=${JSON.stringify({objectType:'task',objectId:String(task.id),callerRequestedFollowup:true,externalDelivery:false})}::jsonb
+          WHERE tenant_id=${call.tenant_id} AND id=${run.id}`);
+        return true;
+      });
+      return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response><Say>${recorded?'Your request for human follow-up has been recorded. No response time is promised.':'No follow-up request was recorded.'} Goodbye.</Say><Hangup/></Response>`);
+    }catch(error){if((error as any)?.code==='CALLCOMMAND_SIGNATURE_INVALID')return reply.code(403).send({code:'CALLCOMMAND_SIGNATURE_INVALID'});
+      return reply.code(Number((error as any)?.statusCode)||503).send({code:safeFailureCode(error,'CALLCOMMAND_TRANSFER_FAILED')});}
   });
 
   app.post('/v1/modules/callcommand-ai/twilio/voice/status', async (request, reply) => {
