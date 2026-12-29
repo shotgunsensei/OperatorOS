@@ -356,3 +356,64 @@ export async function convertIntakeWithKickoff(s:Scope,id:string,c:KickoffComman
  const raw=JSON.stringify(payload),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kickoffType,title:'Accepted intake native job kickoff plan',status:'recorded',createdByUserId:s.userId,data:{leadId:id,jobId,requestId:c.requestId,commandDigest:binding,payload:raw,sha256:createHash('sha256').update(raw).digest('hex')}}).returning();await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:kickoffType,entityId:saved.id,action:'permit_job_kickoff_recorded',metadata:{jobId,leadId:id}});
  return {...await readKickoffLocked(tx,s,id,c.requestId),replayed:false};
 });}
+
+// Private manager-maintained site contacts: no portal/login grants, messages,
+// automatic recipient resolution, or access secrets. Only an explicit lead
+// selection modifies the existing native project owner/name field.
+const siteContactType='construction_site_contact_v1',siteContactEvent='construction_site_contact_history_v1';
+const contactId=z.string().uuid(),contactVersion=z.number().int().positive().max(2147483646);
+const contactFields=z.object({role:z.enum(['project_lead','site_supervisor','owner_representative','trade_lead','supplier','inspection_coordination','other']),name:z.string().trim().min(2).max(120),organization:z.string().trim().max(120),businessPhone:z.string().trim().max(40).refine(v=>!v||/^[0-9+(). xX-]{5,40}$/.test(v)),businessEmail:z.string().trim().max(160).refine(v=>!v||/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)),coordinationNote:z.string().trim().max(300)}).strict();
+const contactBase=z.object({requestId:contactId,expectedProjectVersion:contactVersion});
+export const siteContactCommand=z.discriminatedUnion('action',[
+ contactBase.extend({action:z.literal('add'),contact:contactFields,confirmedActual:z.literal(true)}).strict(),
+ contactBase.extend({action:z.literal('revise'),id:contactId,expectedVersion:contactVersion,contact:contactFields,reason:z.string().trim().min(4).max(300),confirmedActual:z.literal(true)}).strict(),
+ contactBase.extend({action:z.literal('archive'),id:contactId,expectedVersion:contactVersion,reason:z.string().trim().min(4).max(300)}).strict(),
+ contactBase.extend({action:z.literal('set_project_lead'),id:contactId,expectedVersion:contactVersion,reason:z.string().trim().min(4).max(300),confirmedNativeLead:z.literal(true)}).strict(),
+]);
+type SiteContactCommand=z.infer<typeof siteContactCommand>;
+type ContactFields=z.infer<typeof contactFields>;
+type ContactView=ContactFields&{id:string;version:number;status:'active'|'archived'};
+const contactScope=(s:Scope,projectId:string,type:string)=>and(scoped(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${projectId}`);
+function contactView(row:Lead,projectId:string):ContactView{
+ const {role,name,organization,businessPhone,businessEmail,coordinationNote}=row.data,parsed=contactFields.safeParse({role,name,organization,businessPhone,businessEmail,coordinationNote});
+ if(!parsed.success||row.data.projectId!==projectId||!['active','archived'].includes(row.status)||row.title!==parsed.data.name)throw conflict('The private contact row could not be verified.');
+ return {id:row.id,version:row.version,status:row.status as ContactView['status'],...parsed.data};
+}
+type ContactEvent={projectId:string;actorId:string;command:SiteContactCommand;before:ContactView|null;after:ContactView;ownerBefore:string;ownerAfter:string;projectVersionAfter:number};
+async function siteContext(tx:Tx,s:Scope,projectId:string){
+ await verifyDispositionManager(tx,s);const access=await resolveTenantModuleAccess(s.userId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole)throw unknown();
+ const [job]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,jobType),eq(items.id,projectId))).limit(1);if(!job)throw unknown();
+ const rows=await tx.select().from(items).where(contactScope(s,projectId,siteContactType)).orderBy(items.title,items.id).limit(61);if(rows.length>60)throw conflict('The private contact register exceeds its supported limit.');
+ const contacts=rows.map(r=>contactView(r,projectId)),events=await tx.select().from(items).where(contactScope(s,projectId,siteContactEvent)).orderBy(items.createdAt,items.id).limit(121);if(events.length>120)throw conflict('Contact work history exceeds its supported limit.');
+ const history=events.map(r=>{const p=r.data.payload;if(typeof p!=='string'||createHash('sha256').update(p).digest('hex')!==r.data.sha256||r.version!==1)throw conflict('Stored contact history invalid.');
+  let f:ContactEvent;try{f=JSON.parse(p);}catch{throw conflict('Stored contact history invalid.');}const cmd=siteContactCommand.safeParse(f?.command);
+  if(!cmd.success||f.projectId!==projectId||f.actorId!==r.createdByUserId||r.status!==cmd.data.action||r.data.requestId!==cmd.data.requestId||!f.after?.id||f.projectVersionAfter!==cmd.data.expectedProjectVersion+(cmd.data.action==='set_project_lead'?1:0))throw conflict('Stored contact history invalid.');return {id:r.id,at:r.createdAt.toISOString(),fact:f};});
+ if(new Set(history.map(e=>e.fact.command.requestId)).size!==history.length)throw conflict('Duplicate contact history requests.');
+ for(const c of contacts){const current=history.filter(e=>e.fact.after.id===c.id&&e.fact.command.action!=='set_project_lead').sort((a,b)=>b.fact.after.version-a.fact.after.version)[0];if(!current||digest(current.fact.after)!==digest(c))throw conflict('Current private contact does not match its recorded edition.');}
+ return {job,contacts,history,canWrite:['active','on_hold'].includes(job.status)&&history.length<120};
+}
+function siteView(s:Scope,b:Awaited<ReturnType<typeof siteContext>>){return {projectId:b.job.id,projectTitle:b.job.title,projectVersion:b.job.version,owner:str(b.job.data,'owner'),site:str(b.job.data,'site'),canWrite:b.canWrite,contacts:b.contacts,history:b.history.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.userId,command:{...e.fact.command,requestId:e.fact.actorId===s.userId?e.fact.command.requestId:null},afterId:e.fact.after.id,afterVersion:e.fact.after.version,ownerBefore:e.fact.ownerBefore,ownerAfter:e.fact.ownerAfter,projectVersionAfter:e.fact.projectVersionAfter}))};}
+export function readSiteContacts(s:Scope,projectId:string){return db.transaction(async tx=>{await locked(tx,s);return siteView(s,await siteContext(tx,s,projectId));});}
+export function writeSiteContact(s:Scope,projectId:string,c:SiteContactCommand){return db.transaction(async tx=>{await locked(tx,s);const b=await siteContext(tx,s,projectId),prior=b.history.find(e=>e.fact.command.requestId===c.requestId);
+ if(prior){if(prior.fact.actorId!==s.userId||digest(prior.fact.command)!==digest(c))throw conflict('Original contact request differs.');return siteView(s,b);}
+ if(!b.canWrite||b.job.version!==c.expectedProjectVersion)throw conflict('Current project changed. Reload before recording contact work.');
+ const before=c.action==='add'?null:b.contacts.find(r=>r.id===c.id);if(c.action!=='add'&&(!before||before.status!=='active'||before.version!==c.expectedVersion))throw conflict('Current contact changed. Reload first.');
+ const ownerBefore=str(b.job.data,'owner');let ownerAfter=ownerBefore,projectVersionAfter=b.job.version,after:ContactView;
+ if(c.action==='add'||c.action==='revise'){
+  if(b.contacts.some(r=>r.id!==before?.id&&r.status==='active'&&r.role===c.contact.role&&normal(r.name)===normal(c.contact.name)&&normal(r.organization)===normal(c.contact.organization)))throw conflict('This active site contact already exists for that role and organization.');
+  if(c.action==='add'){if(b.contacts.length>=60)throw conflict('Site contact register limit reached.');const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:siteContactType,title:c.contact.name,status:'active',createdByUserId:s.userId,data:{projectId,...c.contact}}).returning();after=contactView(row,projectId);}
+  else{const existing=before!;if(digest(c.contact)===digest(Object.fromEntries(Object.keys(c.contact).map(k=>[k,existing[k as keyof ContactFields]]))))throw conflict('No actual contact detail changed.');
+   const [row]=await tx.update(items).set({title:c.contact.name,data:{projectId,...c.contact},version:existing.version+1,updatedAt:new Date()}).where(and(contactScope(s,projectId,siteContactType),eq(items.id,existing.id),eq(items.version,existing.version),eq(items.status,'active'))).returning();if(!row)throw conflict('Current contact changed.');after=contactView(row,projectId);}
+ }else if(c.action==='archive'){
+  if(before!.role==='project_lead'&&normal(before!.name)===normal(ownerBefore))throw conflict('Choose and record the actual replacement native project lead before archiving the current name.');
+  const [row]=await tx.update(items).set({status:'archived',version:before!.version+1,updatedAt:new Date()}).where(and(contactScope(s,projectId,siteContactType),eq(items.id,before!.id),eq(items.version,before!.version),eq(items.status,'active'))).returning();if(!row)throw conflict('Current contact changed.');after=contactView(row,projectId);
+ }else{
+  if(before!.role!=='project_lead'||before!.name===ownerBefore)throw conflict('Choose a different actual recorded project lead.');
+  const data=constructionContract.project.parse({...b.job.data,owner:before!.name});const [updated]=await tx.update(items).set({data,version:b.job.version+1,updatedAt:new Date()}).where(and(scoped(s),eq(items.itemType,jobType),eq(items.id,projectId),eq(items.version,b.job.version))).returning();if(!updated)throw conflict('Current project changed.');ownerAfter=String(updated.data.owner);projectVersionAfter=updated.version;after=before!;
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:jobType,entityId:projectId,action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,status:updated.status}});
+ }
+ const fact:ContactEvent={projectId,actorId:s.userId,command:c,before:before??null,after,ownerBefore,ownerAfter,projectVersionAfter},payload=JSON.stringify(fact);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:siteContactEvent,title:'Private site contact operation',status:c.action,createdByUserId:s.userId,data:{projectId,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:siteContactEvent,entityId:saved.id,action:'permit_site_contact_'+c.action,metadata:{projectId,contactId:after.id}});
+ return siteView(s,await siteContext(tx,s,projectId));
+});}
