@@ -35,9 +35,10 @@ export function TicketRoutingSettings({flows,lines,canAdmin}:{flows:Flow[];lines
 }
 export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flowId:string;flowVersion:number}){
  const [config,setConfig]=useState<Config|null>(null),[saved,setSaved]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [prior,setPrior]=useState<{flowVersion:number;configuration:Config}|null>(null);
  const ctl=useRef<AbortController|null>(null),path='/flows/'+encodeURIComponent(flowId)+'/'+flowVersion;
  const load=useCallback(async()=>{
-  if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setConfig(null);setSaved(null);setNote('');
+  if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setConfig(null);setSaved(null);setPrior(null);setNote('');
   try{const data=await request(tenant,path,'GET',undefined,c.signal);
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration))throw new Error('Could not verify this workflow revision.');
@@ -49,17 +50,30 @@ export function TicketRouteEditor({tenant,flowId,flowVersion}:{tenant:string;flo
  async function save(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
   try{const data=await request(tenant,path,'PUT',{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null},c.signal);
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||data.configuration.destination!==config.destination)throw new Error('Could not verify this saved ticket destination.');
-   setConfig(data.configuration);setSaved(data.configuration);setNote('Preferred destination saved. No ticket or message was created.');
+   setConfig(data.configuration);setSaved(data.configuration);setPrior(null);setNote('Preferred destination saved. No ticket or message was created.');
   }catch(e){if(!c.signal.aborted){setConfig(null);setSaved(null);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
  async function refreshEndpoints(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');try{const data=await request(tenant,path,'GET',undefined,c.signal);if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||!Array.isArray(data.endpoints))throw Error('Could not verify refreshed endpoints.');
    if(JSON.stringify(data.configuration)!==JSON.stringify(saved)){setSaved(data.configuration);setConfig(data.configuration);setNote('The saved route changed. Review this current configuration.');}else setNote('Endpoint list refreshed. Select the exact current endpoint and save the preference.');setEndpoints(data.endpoints);
  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Could not verify endpoints.');}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
+ async function reviewPrior(){if(ctl.current||!saved||saved.revision!==0)return;const c=new AbortController();ctl.current=c;setBusy(true);setPrior(null);setNote('');
+  try{const data=await request(tenant,path+'/prior-destination','GET',undefined,c.signal);if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(data.flowId!==flowId||data.flowVersion!==flowVersion)throw Error('Could not verify the prior routing configuration.');
+   if(data.prior===null){setNote(data.reason==='already-configured'?'This workflow now has a saved destination. Reload it before editing.':data.reason==='prior-destination-unavailable'?'The previous destination is no longer eligible. Choose a current destination.':'No previously configured destination is available for this workflow.');return;}
+   const p=data.prior;if(!p||!Number.isSafeInteger(p.flowVersion)||p.flowVersion<1||p.flowVersion>=flowVersion||!configValid(p.configuration)||p.configuration.revision!==0||p.configuration.destination==='none'||
+     p.configuration.destination==='email'&&typeof p.configuration.email!=='string'||p.configuration.destination==='webhook'&&!endpoints.some(e=>e.id===p.configuration.endpointId&&e.version===p.configuration.endpointVersion))throw Error('The prior destination cannot be safely reviewed. Reload current settings.');
+   setPrior(p);
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Prior route unavailable.');}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
  const label=(d:TicketDestination)=>options.find(x=>x[0]===d)?.[1];
  const changed=!!config&&!!saved&&JSON.stringify(config)!==JSON.stringify(saved);
  const select=(d:TicketDestination)=>{if(config)setConfig({...config,destination:d,email:d===saved?.destination?saved.email:null,endpointId:d===saved?.destination?saved.endpointId:null,endpointVersion:d===saved?.destination?saved.endpointVersion:null});};
  return <div style={{display:'grid',gap:8,minWidth:0}}>
   {saved?<div style={{...cardStyle,padding:10,overflowWrap:'anywhere'}}><strong>Current saved destination: {label(saved.destination)}</strong>{saved.destination==='email'&&<div>{saved.email}</div>}{saved.destination==='webhook'&&<div>{endpoints.find(e=>e.id===saved.endpointId&&e.version===saved.endpointVersion)?.label??'Saved endpoint is unavailable or changed'}</div>}</div>:busy?<p role="status">Loading current ticket destination…</p>:<button type="button" style={button} onClick={()=>void load()}>Reload destination settings</button>}
+  {saved?.revision===0&&flowVersion>1&&!changed&&<><p style={{margin:0}}>This published revision does not inherit the previous destination automatically.</p><button type="button" style={button} disabled={busy} onClick={()=>void reviewPrior()}>Review previous workflow ticket destination</button>
+   {prior&&<div role="group" aria-label="Review previous workflow destination" style={{...cardStyle,padding:10}}><strong>Revision {prior.flowVersion}: {label(prior.configuration.destination)}</strong>
+    {prior.configuration.destination==='email'&&<p>{prior.configuration.email}</p>}{prior.configuration.destination==='webhook'&&<p>{endpoints.find(e=>e.id===prior.configuration.endpointId&&e.version===prior.configuration.endpointVersion)?.label}</p>}
+    <p>Use these settings in this revision's unsaved form, then review before saving. The previous workflow and all ticket history remain unchanged.</p><button type="button" style={button} disabled={busy} onClick={()=>{setConfig(prior.configuration);setPrior(null);}}>Use previous destination in this draft</button><button type="button" style={button} disabled={busy} onClick={()=>setPrior(null)}>Keep current empty preference</button></div>}</>}
   {config&&<><label>Where should reviewed ticket requests go?<select style={field} value={config.destination} disabled={busy} onChange={e=>{if(validDestination(e.target.value))select(e.target.value);}}>{options.map(([id,text])=><option key={id} value={id}>{text}</option>)}</select></label>
    <small>{config.destination==='none'?'Choose a destination when reviewing a call.':external(config.destination)?'External delivery requires a separate review and confirmation.':'A native OperatorOS app; its existing access and review requirements still apply.'}</small>
    {config.destination==='email'&&<label>External ticket intake email<input type="email" style={field} disabled={busy} value={config.email??''} onChange={e=>setConfig({...config,email:e.target.value})}/></label>}

@@ -253,6 +253,31 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
+ // The latest published revision starts with no preference. Explicitly inspect
+ // the prior same-flow configuration; never copy implicitly or deliver anything.
+ app.get(root+'/flows/:id/:version/prior-destination',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version);
+  if(!uuid(params.id)||!version(v))return reply.code(404).send({error:'Published general workflow revision unavailable.'});
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    if(!await flow(tx,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision unavailable.'});
+    const current=await config(tx,tenant,params.id,v);
+    if(current)return {flowId:params.id,flowVersion:v,prior:null,reason:'already-configured'};
+    const r=await tx.execute(sql`SELECT fv.version FROM callcommand_flow_versions fv WHERE fv.tenant_id=${tenant} AND fv.flow_id=${params.id}
+      AND fv.version<${v} AND EXISTS(SELECT 1 FROM ${items} i WHERE i.tenant_id=${tenant} AND i.module_slug=${lane}
+      AND i.item_type=${configKind} AND i.deleted_at IS NULL AND i.data->>'flowId'=${params.id} AND i.data->>'flowVersion'=fv.version::text)
+      ORDER BY fv.version DESC LIMIT 1`);
+    const priorVersion=Number(r.rows[0]?.version);
+    if(!version(priorVersion))return {flowId:params.id,flowVersion:v,prior:null,reason:'no-prior-destination'};
+    const prior=await config(tx,tenant,params.id,priorVersion),choice=configView(prior);
+    const unavailable=(reason:string)=>({flowId:params.id,flowVersion:v,prior:null,reason});
+    if(!prior||!destinations.includes(choice.destination as Destination)||choice.destination==='none')return unavailable('no-prior-destination');
+    if(choice.destination==='email'&&!validEmail(choice.email))return unavailable('prior-destination-unavailable');
+    if(choice.destination==='webhook'&&!(await endpointOptions(tx,tenant)).some(e=>e.id===choice.endpointId&&e.version===choice.endpointVersion))return unavailable('prior-destination-unavailable');
+    if(!external(choice.destination)){const access=await resolveTenantModuleAccess(actor,tenant,choice.destination);if(!access.hasAccess||!['user','manager'].includes(String(access.accessLevel)))return unavailable('prior-destination-unavailable');}
+    return {flowId:params.id,flowVersion:v,prior:{flowVersion:priorVersion,configuration:{...choice,revision:0}},reason:null};
+  });
+ });
  app.put(root+'/flows/:id/:version',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version),raw=req.body;
   if(!uuid(params.id)||!version(v)||!exact(raw,['expectedRevision','destination','email','endpointId','endpointVersion'])||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<0||!destinations.includes(raw.destination as Destination))return reply.code(400).send({error:'Choose an exact published workflow and ticket destination.'});
   const dest=raw.destination as Destination;if((dest==='email'?!validEmail(raw.email):raw.email!==null)||(dest==='webhook'?!uuid(raw.endpointId)||!version(raw.endpointVersion):raw.endpointId!==null||raw.endpointVersion!==null))return reply.code(400).send({error:'Review the exact destination settings.'});

@@ -171,6 +171,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
      ]}});
    }
    if(url.pathname===securityPath+'/lines/'+lineB&&req.method()==='PUT'){securityWrites.push(req.postDataJSON());securityEnabled=true;securityRevision=1;return r.fulfill({json:{id:lineB,revision:securityRevision,enabled:securityEnabled}});}
+   if(url.pathname===root+'/flows/'+fB+'/4/prior-destination'){reads.push(url.pathname);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{flowId:fB,flowVersion:4,prior:{flowVersion:3,configuration:{...config,destination:'techdeck'}},reason:null}});}
    if(url.pathname===root+'/flows/'+fB+'/4'){
      if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
      else reads.push(url.pathname);
@@ -216,14 +217,18 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await expect(security.getByRole('button',{name:'Review disabling Security Confirmation'})).toBeVisible();
  expect(securityWrites).toEqual([{enabled:true,expectedRevision:0,flowId:fB,flowVersion:4}]);
  await desk.getByRole('button',{name:'Review the ticket destination for these callers'}).click();
- await desk.getByLabel('Where should reviewed ticket requests go?').selectOption('techdeck');
+ await desk.getByRole('button',{name:'Review previous workflow ticket destination'}).click();
+ await expect(desk.getByRole('group',{name:'Review previous workflow destination'})).toContainText('Revision 3: TechDeck support ticket');
+ await desk.getByRole('button',{name:'Use previous destination in this draft'}).click();
+ expect(writes).toHaveLength(0);
+ await expect(desk.getByLabel('Where should reviewed ticket requests go?')).toHaveValue('techdeck');
  await desk.getByRole('button',{name:'Save preferred ticket destination'}).click();
  await expect(desk).toContainText('Current saved destination: TechDeck support ticket');
  await desk.getByRole('button',{name:'3. Review actual calls and readiness'}).click();
  await desk.getByText("Verify this number's route and last inbound call",{exact:true}).click();
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
  await expect(desk).toContainText('No real inbound provider call has been recorded');
- expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist','/api/modules/callcommand-ai/product/security-confirmation','/api/modules/callcommand-ai/product/security-confirmation',root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
+ expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist','/api/modules/callcommand-ai/product/security-confirmation','/api/modules/callcommand-ai/product/security-confirmation',root+'/flows/'+fB+'/4',root+'/flows/'+fB+'/4/prior-destination',root+'/lines/'+lineB+'/evidence']);
  expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
  await desk.getByRole('button',{name:'Set how this number answers and transfers'}).click();
