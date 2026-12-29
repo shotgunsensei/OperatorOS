@@ -5,8 +5,9 @@ import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel} from './CallCommandRoutingControls';
 import {TicketRouteEditor} from './CallCommandTicketRouting';
+import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 type Row=Record<string,any>;
-type Stage='assignment'|'receptionist'|'destination'|'evidence';
+type Stage='assignment'|'receptionist'|'destination'|'security'|'evidence';
 const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,borderRadius:8,padding:10,textAlign:'left' as const,whiteSpace:'normal' as const,cursor:'pointer'};
 const field={width:'100%',minHeight:44,boxSizing:'border-box' as const,border:'1px solid #39716d',background:semantic.bg,color:semantic.text,padding:9,borderRadius:8};
 
@@ -27,7 +28,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   if(!eligible.length)return null;
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2>
-    <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app, then review actual inbound evidence. No additional number is needed.</p>
+    <p style={{margin:0,color:semantic.textMuted}}>Choose the exact saved number, set its default receptionist and workflow, choose the ticket app and optional caller identity codes, then review actual inbound evidence. No additional number is needed.</p>
     <label>Existing business number<select style={field} value={line?.id??''} disabled={!current} onChange={e=>{setSelection(e.target.value);setStage(null);}}>
       <option value="">Choose a saved business number</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)}</option>)}</select></label>
     {!line?<p>Select a number before editing or reviewing its current settings.</p>:<>
@@ -40,6 +41,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
           {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
           {id:'destination',label:'2. Choose the ticket destination',ready:!!flow},
+          {id:'security',label:'Optional: configure caller identity codes',ready:!!flow},
           {id:'evidence',label:'3. Review actual calls and readiness',ready:true}] as const).map(item=><button type="button" key={item.id}
           style={{...button,...(stage===item.id?{background:'#126a58'}:{})}} aria-pressed={stage===item.id}
           disabled={!current||!canAdmin||item.id!=='assignment'&&!item.ready} onClick={()=>setStage(item.id)}>{item.label}</button>)}
@@ -54,6 +56,10 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
         <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}/>
+      </div>}
+      {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
+        <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
+        <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
       </div>}
       {stage==='evidence'&&canAdmin&&current&&<div style={{display:'grid',gap:8}}>
         <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor}/>
