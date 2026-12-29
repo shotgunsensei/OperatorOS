@@ -42,5 +42,18 @@ test('signed location cohort seals only complete exact tags and records independ
   delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;assert.deepEqual(await call('POST',200,correctionPath,correction,reviewer),corrected);assert.deepEqual(await call('GET',200,correctionPath+'?requestId='+correction.requestId,undefined,reviewer),corrected);await call('GET',404,correctionPath+'?requestId='+correction.requestId,undefined,owner);
   const retained=(await call('GET',200,'',undefined,reviewer)).records;assert.deepEqual(retained.find((r:any)=>r.id===finding.id),finding);assert.equal(retained.find((r:any)=>r.id===second.id).data.observations,second.data.observations);
 
+  process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT='1';const thirdCohort=await call('GET',200,preview);
+  const third=await call('POST',201,'',post('location_cycle_count',{bin:thirdCohort.bin,stage:thirdCohort.stage,cohortDigest:thirdCohort.digest,reference:'LOC-COUNT-03',reason:'Two original discrepancies independently investigated',observations:JSON.stringify(thirdCohort.rows.map((r:any)=>[r.id,r.version,r.sku,r.sku==='LOC-B'?'misplaced':r.sku==='LOC-C'?'missing':'seen',r.sku==='LOC-B'?'RECV/B3':r.sku==='LOC-C'?null:thirdCohort.bin])),verified:true}));
+  const batchPath='/location-count-variance-batch',batchRows=thirdCohort.rows.filter((r:any)=>['LOC-B','LOC-C'].includes(r.sku));
+  const batch={requestId:randomUUID(),countId:third.id,cohortDigest:thirdCohort.digest,verified:true,lines:batchRows.map((r:any)=>({stockId:r.id,expectedVersion:r.version,sku:r.sku,outcome:r.sku==='LOC-B'?'located_elsewhere':'still_missing',observedBin:r.sku==='LOC-B'?'RECV/B3':null,reason:'Independent physical search and exact original tag verified'}))};
+  const beforeBatch=(await call('GET',200)).records.filter((r:any)=>r.kind==='stock_item');
+  await call('POST',403,batchPath,batch,clerk);await call('POST',409,batchPath,batch,owner);await call('POST',409,batchPath,batch,foreign,foreign.currentTenantId);
+  await call('POST',409,batchPath,{...batch,lines:[batch.lines[0],{...batch.lines[1],expectedVersion:99}]},reviewer);
+  assert.equal((await call('GET',200,'',undefined,reviewer)).records.filter((r:any)=>r.kind==='location_count_review'&&r.data.countId===third.id).length,0);
+  const done=await call('POST',201,batchPath,batch,reviewer);assert.equal(done.lines.length,2);assert.deepEqual(await call('POST',200,batchPath,batch,reviewer),done);
+  await call('GET',404,batchPath+'?requestId='+batch.requestId,undefined,owner);
+  assert.deepEqual((await call('GET',200)).records.filter((r:any)=>r.kind==='stock_item'),beforeBatch);
+  delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;assert.deepEqual(await call('GET',200,batchPath+'?requestId='+batch.requestId,undefined,reviewer),done);assert.deepEqual(await call('POST',200,batchPath,batch,reviewer),done);
+
  }finally{if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT;else process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT=old;await app?.close();for(const p of people){await db.delete(activityFeed).where(eq(activityFeed.tenantId,p.currentTenantId));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,p.currentTenantId));await cleanupUser(p.id);}if(moduleId)await cleanupModule(moduleId);await databasePool.end();}
 });
