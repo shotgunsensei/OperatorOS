@@ -173,6 +173,38 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       save(async()=>{await api.createCateringInquiry(tenant,id,input);},async()=>{setEpoch(i=>i+1);await reload();await open(id);});
     }catch(e){setError(e instanceof Error?e.message:'Check the inquiry fields.');}
   }
+  function repeatInquiry(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(disabled||!selected?.quote||selected.withdrawal||selected.closure||getActiveTenantId()!==tenant)return;
+    try{
+      const form=new FormData(event.currentTarget),source=selected,quote=selected.quote,id=crypto.randomUUID();
+      const input={reference:val(form,'repeatReference').toUpperCase(),serviceAt:utc(val(form,'repeatServiceAt')),headcount:whole(val(form,'repeatHeadcount'),1,5000)};
+      if(!form.get('repeatConfirmed')||!source.currentManagerId||!validLines(quote.lines)||quote.subtotalCents!==subtotal(quote.lines)||
+        !/^[A-Z0-9][A-Z0-9-]{1,39}$/.test(input.reference)||input.reference===source.inquiry.reference||input.serviceAt===source.inquiry.serviceAt)
+        throw Error('Review the exact prior quote and enter a distinct new reference and service time.');
+      let verified=false;
+      save(async()=>{
+        if(!verified){
+          const prior=await api.cateringInquiry(tenant,source.inquiry.id);
+          if(getActiveTenantId()!==tenant||prior.currentManagerId!==source.currentManagerId||prior.inquiry.id!==source.inquiry.id||
+            prior.inquiry.reference!==source.inquiry.reference||prior.inquiry.serviceAt!==source.inquiry.serviceAt||prior.inquiry.headcount!==source.inquiry.headcount||
+            prior.closure||prior.withdrawal||!prior.quote||prior.quote.requestId!==quote.requestId||prior.quote.subtotalCents!==quote.subtotalCents||
+            !validLines(prior.quote.lines)||prior.quote.lines.length!==quote.lines.length||
+            prior.quote.lines.some((line,i)=>{const expected=quote.lines[i];return line.item!==expected.item||line.lane!==expected.lane||line.quantity!==expected.quantity||line.unitCents!==expected.unitCents;}))
+            throw Error('Prior approved quote changed or is unavailable. Reopen the original before preparing a repeat inquiry.');
+          verified=true;
+        }
+        if(getActiveTenantId()!==tenant)throw Error('Organization changed. Reopen the original inquiry.');
+        await api.createCateringInquiry(tenant,id,input);
+      },async()=>{
+        const current=await api.cateringInquiry(tenant,id);
+        if(getActiveTenantId()!==tenant||current.currentManagerId!==source.currentManagerId||current.inquiry.id!==id||
+          current.inquiry.reference!==input.reference||Date.parse(current.inquiry.serviceAt)!==Date.parse(input.serviceAt)||current.inquiry.headcount!==input.headcount||
+          current.quote||current.closure||current.withdrawal)throw Error('The new original inquiry could not be verified. Refresh inquiries before continuing.');
+        setSelected(current);setRows(quote.lines.map(line=>({item:line.item,lane:line.lane,quantity:'',unitCents:''})));
+        setApproved(false);setSourceId('');setSourceQuote(null);setSourceReviewed(false);await reload();
+      });
+    }catch(e){setError(e instanceof Error?e.message:'Check the repeat catering inquiry fields.');}
+  }
   function closeInquiry(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!selected||selected.quote||selected.closure||disabled)return;
     const form=new FormData(event.currentTarget),reason=val(form,'reason') as FoodCateringClosureInput['reason'];
@@ -293,6 +325,15 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       <h3>{selected.inquiry.reference}</h3>
       <p>{selected.inquiry.headcount} guests · Service {time(selected.inquiry.serviceAt)}</p>
       {selected.closure&&<section aria-label="Closed catering inquiry"><h4>{selected.closure.reason==='inquiry_revised'?'Superseded inquiry':'Closed without quote'}</h4><p>{selected.closure.reason==='inquiry_revised'?'Revised service details':closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p>{selected.closure.replacementId&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(selected.closure!.replacementId!))}>Open exact replacement inquiry</button>}</section>}
+      {selected.quote&&!selected.closure&&!selected.withdrawal&&<details><summary>Plan a repeat catering request</summary>
+       <form aria-label="Create a separate repeat catering inquiry" style={panel} onSubmit={repeatInquiry}>
+        <p>Keep this approved original intact. Create a distinct inquiry for a new service date, then begin its editable quote using only the old item names and prep lanes. Quantities and prices start blank; no approval, acceptance, deposit, balance or prep outcome is copied.</p>
+        <label style={label}>Repeat inquiry reference<input style={field} name="repeatReference" required maxLength={40} disabled={disabled}/></label>
+        <FoodTruckCateringTimeField name="repeatServiceAt" label="New repeat service date (UTC)" disabled={disabled}/>
+        <label style={label}>Repeat guest count<input style={field} name="repeatHeadcount" required inputMode="numeric" defaultValue={selected.inquiry.headcount} disabled={disabled}/></label>
+        <label><input type="checkbox" name="repeatConfirmed" required disabled={disabled}/> I reviewed this distinct request and will reprice its new quote.</label>
+        <button style={button} disabled={disabled}>Create repeat inquiry and item draft</button>
+       </form></details>}
       {!selected.quote&&!selected.closure&&<details><summary>Revise service date or guest count</summary>
         <form aria-label="Replace unquoted catering inquiry" style={panel} onSubmit={reviseInquiry}>
           <p>Keep the original inquiry as an immutable record and open a replacement ready for quoting. Nothing is booked or communicated.</p>
