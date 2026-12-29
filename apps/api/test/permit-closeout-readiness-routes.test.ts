@@ -230,6 +230,23 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     const afterResume=expectStatus(await call(owner,'GET',holdPath),200);
     assert.equal(afterResume.current.status,'active');assert.deepEqual(afterResume.current.commitments,freshHold.current.commitments);
     assert.equal(afterResume.history.length,2);assert.ok(afterResume.current.commitments.some((r:any)=>r.id===newlyRecorded.id&&r.status==='pending'));
+    const turnoverDesk='/turnover-planning-work';
+    expectStatus(await call(staff,'GET',turnoverDesk),404);
+    const work=expectStatus(await call(owner,'GET',turnoverDesk),200).work;
+    const a=work.find((r:any)=>r.projectId===setupJob.id),b=work.find((r:any)=>r.projectId===neighborJob.id);
+    assert.ok(a&&b);assert.ok(!work.some((r:any)=>r.projectId===foreign.id));
+    const makeSelection=(r:any,due:string)=>({projectId:r.projectId,command:{requestId:randomUUID(),expectedProjectVersion:r.projectVersion,expectedSha256:r.sha256,requirements:[{title:'Actual group O&M manuals',due,note:'Contract requires actual manuals, not delivered.'}]}});
+    const group={confirmedActualRequirements:true,selections:[makeSelection(a,'2027-01-09'),makeSelection(b,'2027-01-12')]};
+    expectStatus(await call(staff,'POST',turnoverDesk,group),404);
+    expectStatus(await call(owner,'POST',turnoverDesk,{...group,selections:[group.selections[0],{...group.selections[1],command:{...group.selections[1].command,expectedSha256:'f'.repeat(64)}}]}),409);
+    const unchanged=expectStatus(await call(owner,'GET',setupPath),200);assert.ok(!unchanged.current.some((r:any)=>r.title==='Actual group O&M manuals'));
+    const createdGroup=expectStatus(await call(owner,'POST',turnoverDesk,group),201);
+    assert.deepEqual(createdGroup.results.map((r:any)=>[r.projectId,r.receipt.requirements[0].due,r.receipt.requirements[0].status]),[[setupJob.id,'2027-01-09','open'],[neighborJob.id,'2027-01-12','open']]);
+    assert.deepEqual(expectStatus(await call(owner,'POST',turnoverDesk,group),200).results,createdGroup.results);
+    expectStatus(await call(owner,'POST',setupPath,{...group.selections[0].command,confirmedMissingRequirements:true}),409);
+    expectStatus(await call(reviewer,'POST',turnoverDesk,group),409);
+    const afterGroup=expectStatus(await call(owner,'GET',setupPath),200);assert.equal(afterGroup.current.filter((r:any)=>r.title==='Actual group O&M manuals').length,1);
+
   }finally{
     await app.close();
     for(const membership of memberships){
