@@ -93,10 +93,14 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     // Refresh confirms the canonical draft route, not just a transient selected panel.
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('#ninjamation-editor')).toContainText(name);
+    await page.getByLabel('Review note (optional)',{exact:true}).fill('Prepared synthetic inert source for review.');
     await page.getByTestId('button-ninjamation-submit-review').click();
     await expect(page.getByTestId('button-ninjamation-approve')).toBeEnabled();
     await expect(page.getByTestId('button-ninjamation-download')).toHaveCount(0);
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Prepared synthetic inert source for review.');
+    await page.getByLabel('Review note (optional)',{exact:true}).fill('Reviewed synthetic immutable bytes.');
     await page.getByTestId('button-ninjamation-approve').click();
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Reviewed synthetic immutable bytes.');
     await expect(page.getByTestId('button-ninjamation-download')).toBeEnabled();
     const downloadEvent = page.waitForEvent('download');
     await page.getByTestId('button-ninjamation-download').click();
