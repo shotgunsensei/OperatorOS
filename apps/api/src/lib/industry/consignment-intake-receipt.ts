@@ -1,8 +1,11 @@
 import type {FastifyInstance} from 'fastify';
-import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {createHash} from 'node:crypto';
+import {and,asc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
+import {consignmentCsvCell} from './consignment-stock-csv.js';
+import {consignmentReportWindow} from './consignment-stock-report.js';
 import {BATCH_CONDITIONS} from './consignment-batch-intake.js';
 import {parseOwnedMovement} from './consignment-owned-movement.js';
 import {ownedIntakeBasisMatches,parseConsignmentOwnedIntake,type OwnedIntakeLine} from './consignment-owned-intake.js';
@@ -92,6 +95,37 @@ async function ownedCustodyDocument(tx:Parameters<Parameters<typeof db.transacti
  }catch{return {status:409 as const};}
 }
 export function registerConsignmentIntakeReceipt(app:FastifyInstance,isManager:(r:unknown)=>boolean){
+ // Shop-owned acquisition aging is an operational stock review, never a
+ // consignor payable, valuation, or sell-through estimate.
+ for(const download of [false,true])app.get('/v1/modules/consignment/industry-operations/owned-stock-worklist'+(download?'.csv':''),{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');
+  if(!isManager(request))return reply.code(403).send({error:'Owned stock worklists require manager access.'});
+  const q=(request.query??{}) as Record<string,unknown>,today=new Date().toISOString().slice(0,10),range=Object.keys(q).length===(download?3:2)&&Object.keys(q).every(k=>['from','through','digest'].includes(k))?consignmentReportWindow(q.from,q.through,today):null;
+  if(!range||(download?typeof q.digest!=='string'||!/^[a-f0-9]{64}$/.test(q.digest):q.digest!==undefined))return reply.code(400).send({error:'Choose a recorded acquisition period and exact reviewed worklist digest.'});
+  const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+  const result=await db.transaction(async tx=>{
+   const rows=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:owned_stock_item'),isNull(items.deletedAt),sql`${items.data}->>'acquiredOn' >= ${range.start}`,sql`${items.data}->>'acquiredOn' <= ${range.end}`)).orderBy(asc(sql`${items.data}->>'acquiredOn'`),asc(items.id)).limit(101);
+   if(rows.length>100)return null;
+   const lines=[];
+   for(const row of rows){
+    const sku=typeof row.data.sku==='string'?row.data.sku:'',duplicates=sku?await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),isNull(items.deletedAt),sql`upper(btrim(${items.data}->>'sku'))=${sku.trim().toUpperCase()}`)).limit(2):[];
+    const proof=duplicates.length===1&&duplicates[0].id===row.id?await ownedCustodyDocument(tx,tenantId,row.id,row.version):null,base={id:row.id,version:row.version,sku,title:row.title};
+    if(proof?.status!==200||proof.body.acquiredOn!==row.data.acquiredOn||typeof proof.body.acquiredOn!=='string'||proof.body.acquiredOn<range.start||proof.body.acquiredOn>range.end){lines.push({...base,verified:false,acquiredOn:null,ageDays:null,stage:null,bin:null,condition:null,lastEventOn:null});continue;}
+    const d=proof.body,acquiredOn=String(d.acquiredOn),ageDays=Math.round((Date.parse(today)-Date.parse(acquiredOn))/86400000);
+    lines.push({...base,verified:true,acquiredOn,ageDays,stage:d.status,bin:d.bin,condition:d.condition,lastEventOn:d.history.at(-1)?.recordedOn??null});
+   }
+   const counts={received:lines.filter(l=>l.verified&&l.stage==='received').length,quarantined:lines.filter(l=>l.verified&&l.stage==='quarantined').length,retired:lines.filter(l=>l.verified&&l.stage==='retired').length,unresolved:lines.filter(l=>!l.verified).length,active90:lines.filter(l=>l.verified&&l.stage==='received'&&Number(l.ageDays)>=90).length};
+   const digest=createHash('sha256').update(JSON.stringify([tenantId,today,range,counts,lines])).digest('hex');
+   return {asOf:today,range,counts,lines,digest};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  if(!result)return reply.code(409).send({error:'More than 100 recorded acquisitions match. Choose a smaller acquisition period; no partial worklist is produced.'});
+  if(!download)return result;
+  if(q.digest!==result.digest)return reply.code(409).send({error:'The current owned-stock worklist changed. Review the exact records again before exporting.'});
+  const header=['snapshot_utc','stock_id','revision','sku','title','acquired_utc','age_days','recorded_state','recorded_bin','condition','last_movement_utc','custody_proof'];
+  const csv=[header.map(consignmentCsvCell).join(','),...result.lines.map(l=>[result.asOf,l.id,l.version,l.sku,l.title,l.acquiredOn,l.ageDays,l.stage,l.bin,l.condition,l.lastEventOn,l.verified?'verified retained history':'unresolved custody'].map(consignmentCsvCell).join(','))].join('\r\n')+'\r\n';
+  return reply.header('Content-Disposition','attachment; filename="owned-stock-worklist.csv"').type('text/csv; charset=utf-8').send(csv);
+ });
+
  app.get('/v1/modules/consignment/industry-operations/owned-custody-document/:stockId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');if(!isManager(request))return reply.code(403).send({error:'Custody documents require existing manager access.'});
   const {stockId}=request.params as {stockId:string},q=(request.query??{}) as Record<string,unknown>;
