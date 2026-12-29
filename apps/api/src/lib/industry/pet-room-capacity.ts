@@ -32,6 +32,30 @@ export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badS
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
   const bookings=(roomId:string)=>and(scope('service_booking'),sql`${items.data}->>'roomId'=${roomId}`);
+  const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+  const closureLimit=256;
+  const closures=async(roomId:string)=>{
+    const rows=await tx.select().from(items).where(and(scope('pet_room_closure'),eq(items.status,'closed_for_booking'),sql`${items.data}->>'roomId'=${roomId}`)).limit(closureLimit+1);
+    if(rows.length>closureLimit||rows.some(r=>!date(r.data.fromDate)||!date(r.data.throughDate)||String(r.data.fromDate)>String(r.data.throughDate)||r.version!==1))throw badState('Managed room closure evidence needs review.');
+    return rows;
+  };
+  if(kind==='pet_room_closure'){
+    const roomId=String(next.data.roomId);
+    const [room]=await tx.select().from(items).where(and(scope('pet_room'),eq(items.id,roomId))).limit(1);
+    if(!room)throw notFound();
+    if(room.status!=='available'||room.version!==next.data.roomVersion)throw badState('Select the exact current available room.');
+    if(current)return; // Contract verifies immutable dates and exact release transition.
+    const from=next.data.fromDate,through=next.data.throughDate;
+    const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`);
+    if(!date(from)||!date(through)||!date(clock.rows[0]?.today)||from<=clock.rows[0].today)throw badState('Choose future full room dates beyond the current UTC date.');
+    const active=await closures(roomId);
+    if(active.some(r=>String(r.data.fromDate)<=through&&String(r.data.throughDate)>=from))throw badState('Release the existing overlapping room closure before changing its dates.');
+    if(active.length>=closureLimit)throw badState('Release existing room closures before adding another.');
+    const openLimit=500;
+    const open=await tx.select({id:items.id,data:items.data}).from(items).where(and(bookings(roomId),sql`${items.status} in ('booked','arrived')`)).limit(openLimit+1);
+    if(open.length>openLimit||open.some(r=>!date(r.data.date)||r.data.date>=from&&r.data.date<=through))throw badState('Move or finish open visits on the affected room dates before closing them.');
+    return;
+  }
   // The enclosing tenant/module transaction locks the room command and all visits together.
   if(kind==='pet_room') {
     if(!current) {
@@ -43,6 +67,7 @@ export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badS
         sql`lower(btrim(${items.data}->>'location'))=lower(${next.data.roomLabel})`)).limit(1);
       if(unlinked)throw badState('Resolve open visits using this location name before turning it into a room.');
     } else if(next.status==='retired') {
+      if((await closures(current.id)).length)throw badState('Release active room closures before retiring this room.');
       const [open]=await tx.select({id:items.id}).from(items).where(and(bookings(current.id),
         sql`${items.status} in ('booked','arrived')`)).limit(1);
       if(open)throw badState('Move or finish open visits before retiring this room.');
@@ -61,6 +86,8 @@ export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badS
     .where(and(scope('pet_room'),eq(items.id,roomId))).limit(1);
   if(!room)throw notFound();
   if(room.status!=='available')throw badState('This room is retired. Choose an available room.');
+  const day=next.data.date;
+  if(!date(day)|| (await closures(roomId)).some(r=>String(r.data.fromDate)<=day&&String(r.data.throughDate)>=day))throw badState('This managed room is closed for booking on the selected service date.');
   if(next.data.location!==room.data.roomLabel)throw badState('Use the selected room name as the visit location.');
   const turnaroundMinutes=Number(room.data.turnaroundMinutes);
   const candidate=petRoomInterval(String(next.data.startTime),Number(next.data.duration),turnaroundMinutes);
