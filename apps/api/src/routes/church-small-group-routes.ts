@@ -1,10 +1,10 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers,users } from '../schema.js';
-import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/small-groups';
@@ -113,8 +113,8 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
   // Exact lookup only, no directory enumeration or account invitation.
   app.post(base+'/coordinator/leader-lookup',{...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
     try{
-      const r=request as {authTokenFingerprint?:string;tenantContext:{viaPlatformRole?:boolean;status:string;membershipRole?:string}};
-      if(!hasManagerAccess(request)||!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw new Refusal(403,'Church manager access required.');
+      const r=request as FastifyRequest & {authTokenFingerprint?:string;tenantContext?:TenantContext};
+      if(!hasManagerAccess(request)||!r.authTokenFingerprint||!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw new Refusal(403,'Church manager access required.');
       const actor=auth(request),input=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);await member(tx,actor);
