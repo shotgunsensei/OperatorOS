@@ -952,6 +952,68 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     }catch(error){return failure(reply,error);}
   });
 
+  // A completed self-rated round can produce actual next practice work. This
+  // does not turn the learner's rating into a quiz score or repeat activity.
+  app.get(`${base}/study-sets/:id/flashcard-sessions/completed`,{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request);
+      const result=await db.transaction(async tx=>{
+        await loadStudySet(tenantId,userId,setId,tx,true);
+        const found=await tx.execute(sql`SELECT id,tenant_id,user_id,study_set_id,session_type,client_mutation_id,started_at,completed_at,cards_seen,cards_known,cards_learning,duration_seconds
+          FROM studyforge_learning_sessions WHERE tenant_id=${tenantId} AND user_id=${userId} AND study_set_id=${setId}
+          AND session_type='flashcards' AND completed_at IS NOT NULL AND activity_counted_at IS NOT NULL AND cards_seen>0 ORDER BY completed_at DESC,id LIMIT 21 FOR SHARE`);
+        return {studySetId:setId,sessions:found.rows.slice(0,20).map(flashcardSessionReceipt),more:found.rows.length>20};
+      });
+      return result;
+    }catch(error){return failure(reply,error);}
+  });
+  async function flashcardReviewPlan(request:FastifyRequest,reply:FastifyReply,write:boolean){
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),roundId=identifier(request,'roundId');
+      const input=write?body(request):null;
+      if(input&&(input.confirmed!==true||typeof input.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(input.expectedDigest)||Object.keys(input).some(k=>!['confirmed','expectedDigest','scheduledFor'].includes(k))))throw new InputError('Review exact self-rated round before adding practice');
+      const scheduledFor=input?date(input.scheduledFor,'scheduledFor',true):null;
+      const conflict=()=>new InputError('Exact completed round, unchanged flashcards or native study plan unavailable','STUDYFORGE_FLASHCARD_REVIEW_CONFLICT',409);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        const round=(await tx.execute(sql`SELECT * FROM studyforge_learning_sessions WHERE tenant_id=${tenantId} AND user_id=${userId} AND study_set_id=${setId} AND id=${roundId} AND session_type='flashcards' FOR SHARE`)).rows[0] as Row|undefined;
+        if(!round)throw new InputError('Flashcard round not found','STUDYFORGE_SESSION_NOT_FOUND',404);
+        if(set.status!=='active'||!round.completed_at||!round.activity_counted_at)throw conflict();
+        const reviews=(await tx.execute(sql`SELECT id,card_id,learning_state,created_at FROM studyforge_session_card_reviews WHERE tenant_id=${tenantId} AND user_id=${userId} AND session_id=${roundId} ORDER BY created_at,id LIMIT 1001 FOR SHARE`)).rows as Row[];
+        if(!reviews.length||reviews.length>1000||reviews.length!==Number(round.cards_seen)||reviews.filter(r=>r.learning_state==='learning').length!==Number(round.cards_learning)||reviews.filter(r=>r.learning_state==='known').length!==Number(round.cards_known))throw conflict();
+        const ids=[...new Set(reviews.filter(r=>r.learning_state==='learning').map(r=>String(r.card_id)))];
+        if(ids.length>50)throw conflict();
+        const originalCards=(await tx.execute(sql`SELECT id,position,question,version FROM studyforge_cards WHERE tenant_id=${tenantId} AND deck_id=${set.deck_id} AND deleted_at IS NULL AND updated_at<=${round.started_at} ORDER BY position FOR SHARE`)).rows as Row[];
+        const targets=originalCards.filter(c=>ids.includes(c.id));if(targets.length!==ids.length)throw conflict();
+        const cards=targets.map(c=>({id:c.id,number:Number(c.position)+1,question:String(c.question),version:Number(c.version),alsoMarkedKnown:reviews.some(r=>r.card_id===c.id&&r.learning_state==='known')}));
+        const digest=createHash('sha256').update(JSON.stringify(['studyforge-flashcard-review-v1',tenantId,userId,setId,roundId,round.completed_at,reviews.map(r=>[r.id,r.card_id,r.learning_state]),cards.map(c=>[c.id,c.version,c.number,c.question])])).digest('hex');
+        if(input&&input.expectedDigest!==digest)throw conflict();
+        if(!cards.length){if(write)throw conflict();return {studySetId:setId,roundId,completedAt:round.completed_at,cards,digest,sessionId:null,session:null,estimatedMinutes:0};}
+        const title='Revisit self-rated flashcards ('+cards.length+')';
+        const focus='Revisit the saved cards marked learning at least once in your completed flashcard round, not an independent grade. Card numbers: '+cards.map(c=>c.number).join(', ')+'.\n'+cards.slice(0,8).map(c=>'Card '+c.number+': '+c.question.slice(0,150)).join('\n')+(cards.length>8?'\nReview remaining listed card numbers in the same current deck.':'');
+        const minutes=Math.max(10,Math.min(90,cards.length*3));
+        const key=createHash('sha256').update(JSON.stringify(['studyforge-flashcard-review-plan-v1',tenantId,userId,setId,roundId])).digest('hex');
+        const sessionId=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
+        if(!plan.rows[0])throw conflict();
+        let session=(await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`)).rows[0] as Row|undefined;
+        if(session&&(session.title!==title||session.focus!==focus))throw conflict();
+        if(write&&!session){
+          const count=(await tx.execute(sql`SELECT count(*)::int AS total,COALESCE(MAX(position),-1)+1 AS position FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id}`)).rows[0] as Row;
+          if(Number(count.total)>=200)throw conflict();
+          session=(await tx.execute(sql`INSERT INTO studyforge_plan_sessions(id,tenant_id,plan_id,position,title,focus,scheduled_for,estimated_minutes) VALUES(${sessionId},${tenantId},${set.plan_id},${Number(count.position)},${title},${focus},${scheduledFor},${minutes}) ON CONFLICT DO NOTHING RETURNING *`)).rows[0] as Row|undefined;
+          if(!session)throw conflict();
+        }
+        return {studySetId:setId,roundId,completedAt:round.completed_at,cards,digest,sessionId,session:session?camel(session):null,estimatedMinutes:minutes};
+      });
+      return result;
+    }catch(error){return failure(reply,error);}
+  }
+  app.get(`${base}/study-sets/:setId/flashcard-sessions/:roundId/review-plan`,{preHandler:readGuards},(request,reply)=>flashcardReviewPlan(request,reply,false));
+  app.put(`${base}/study-sets/:setId/flashcard-sessions/:roundId/review-plan`,{preHandler:writeGuards},(request,reply)=>flashcardReviewPlan(request,reply,true));
+
   app.post(`${base}/study-sets/:id/flashcard-sessions`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const tenantId = tenant(request), userId = actor(request), setId = identifier(request);
