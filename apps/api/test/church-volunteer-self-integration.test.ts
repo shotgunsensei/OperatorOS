@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import { and, inArray, eq } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
@@ -103,6 +104,22 @@ test('Linked Church volunteer account can act only on exact current own assignme
     assert.equal(savedDecline.receiptId,declined.receiptId);assert.equal(savedDecline.response,'decline');
     assert.equal(savedDecline.resultingCoverageVersion,a.version+2);
     assert.deepEqual(check(await request('GET',staff,receiptPath(answer)),200),readback);
+    const extraService=check(await post('service','Other Sunday',{date:'2027-12-12',time:'09:00',location:'Sanctuary',handoff:'Private other notes'}),201);
+    const firstDuty=await assignment(alice,'New sound duty');
+    const openDuty=check(await post('coverage','New separate duty',{serviceId:extraService.id,volunteerId:'',assignment:'',handoff:'Private instructions'}),201);
+    const secondDuty=check(await app.inject({method:'PATCH',url:base+'/'+openDuty.id,headers:headers(owner),payload:{status:'assigned',expectedVersion:openDuty.version,data:{assignment:alice.title,volunteerId:alice.id}}}),200);
+    const responses=[{coverageId:firstDuty.id,coverageVersion:firstDuty.version,serviceVersion:service.version,response:'decline',requestId:randomUUID()},
+      {coverageId:secondDuty.id,coverageVersion:secondDuty.version,serviceVersion:extraService.version,response:'accept',requestId:randomUUID()}];
+    const batch={batchId:randomUUID(),confirmed:true,responses};
+    check(await request('POST',staff,'/respond-batch',{...batch,responses:[responses[0],{...responses[1],coverageVersion:secondDuty.version+1}]}),409);
+    assert.equal(check(await request('GET',staff),200).assignments.length,2);
+    check(await request('POST',second,'/respond-batch',batch),404);
+    const savedBatch=check(await request('POST',staff,'/respond-batch',batch),200);assert.equal(savedBatch.results.length,2);
+    assert.deepEqual(check(await request('POST',staff,'/respond-batch',batch),200),savedBatch);
+    assert.deepEqual(check(await request('GET',staff,'/batch-response-receipts/'+batch.batchId),200),savedBatch);
+    check(await request('GET',second,'/batch-response-receipts/'+batch.batchId),404);
+    check(await request('POST',staff,'/respond-batch',{...batch,responses:[responses[0],{...responses[1],response:'decline'}]}),409);
+    const remaining=check(await request('GET',staff),200).assignments;assert.equal(remaining.length,1);assert.equal(remaining[0].coverageId,secondDuty.id);assert.equal(remaining[0].status,'confirmed');
     // Same user rejoining cannot read or replay an old exact response. Revoke
     // and relink may restore new work, not prior receipt authority.
     const [membership]=await db.select({id:tenantUsers.id}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
@@ -110,11 +127,13 @@ test('Linked Church volunteer account can act only on exact current own assignme
     await db.delete(tenantUsers).where(eq(tenantUsers.id,membership.id));
     await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
     check(await request('GET',staff,receiptPath(decline)),404);
+    check(await request('GET',staff,'/batch-response-receipts/'+batch.batchId),404);
     check(await request('POST',staff,'/respond',decline),404);
     check(await link(owner,staff,alice.id),409);
     check(await link(owner,staff,alice.id,'revoke'),200);
     check(await link(owner,staff,alice.id),200);
     check(await request('GET',staff,receiptPath(decline)),404);
+    check(await request('GET',staff,'/batch-response-receipts/'+batch.batchId),404);
     check(await request('POST',staff,'/respond',decline),404);
     const visible=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;
     assert.equal(visible.find(row=>row.id===a.id)?.status,'open');
