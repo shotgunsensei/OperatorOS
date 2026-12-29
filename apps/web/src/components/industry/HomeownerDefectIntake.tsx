@@ -51,7 +51,7 @@ export function HomeownerDefectIntake({tenantId,projectId,canWrite,reloadNative}
   const body={action:'callback',grantId:r.grant!.id,recipientId:r.recipientId,reportId:row.id,reportDigest:row.reportDigest,reviewId:row.review.id,commandId:crypto.randomUUID(),title:value(f,'title'),contact:value(f,'contact'),note:value(f,'note'),due:value(f,'due'),confirmed:true};
   void run(r.recipientId,body,async v=>{const x=v.reports.find(x=>x.id===row.id),h=x?.handoff;return v.state==='released'&&v.grant?.id===body.grantId&&x?.reportDigest===body.reportDigest&&x.review?.id===body.reviewId&&h?.commandId===body.commandId&&!!h.commandSalt&&h.commandDigest===await hash([h.commandSalt,body]);});
  }
- function callbackGroup(items:CallbackItem[]){if(!data?.grant||!canWrite||items.length<2)return;const r=data,grantId=r.grant.id;
+ function callbackGroup(items:CallbackItem[]){if(!data?.grant||!canWrite||items.length<2)return;const r=data,grantId=data.grant.id;
   const input={grantId,recipientId:r.recipientId,items,confirmedInternalCallbacks:true};
   void run(r.recipientId,input,async v=>{
    if(v.state!=='released'||v.grant?.id!==grantId)return false;
