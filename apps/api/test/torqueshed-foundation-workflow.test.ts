@@ -317,6 +317,11 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   assert.equal(taskResponse.statusCode, 201, taskResponse.body);
   const task = taskResponse.json();
   const nextStageResponse=await inject('POST',`/v1/modules/torqueshed/builds/${build.id}/stages`,ownerA,{title:'Road verification',position:2});assert.equal(nextStageResponse.statusCode,201,nextStageResponse.body);const nextStage=nextStageResponse.json();
+  const sequencePath=`/v1/modules/torqueshed/builds/${build.id}/stage-sequence`,sequence={expectedBuildVersion:build.version,stages:[{id:nextStage.id,version:nextStage.version},{id:stage.id,version:stage.version}]};
+  assert.equal((await inject('PUT',sequencePath,member,sequence)).statusCode,409);assert.equal((await inject('PUT',sequencePath,ownerB,sequence)).statusCode,409);assert.equal((await inject('PUT',sequencePath,viewer,sequence)).statusCode,403);
+  assert.equal((await inject('PUT',sequencePath,ownerA,{...sequence,stages:[sequence.stages[0],sequence.stages[0]]})).statusCode,400);
+  const reordered=await inject('PUT',sequencePath,ownerA,sequence);assert.equal(reordered.statusCode,200,reordered.body);assert.deepEqual(reordered.json().stages.map((r:any)=>[r.id,r.position,r.status]),[[nextStage.id,0,'open'],[stage.id,1,'open']]);assert.equal((await inject('PUT',sequencePath,ownerA,sequence)).statusCode,409);
+  const orderedRead=await inject('GET',`/v1/modules/torqueshed/builds/${build.id}`,ownerA);assert.equal(orderedRead.statusCode,200,orderedRead.body);assert.deepEqual(orderedRead.json().stages.map((r:any)=>r.id),[nextStage.id,stage.id]);assert.equal(orderedRead.json().tasks.find((r:any)=>r.id===task.id).stageId,stage.id);
   const taskPath=`/v1/modules/torqueshed/build-tasks/${task.id}`,revision={expectedVersion:task.version,title:'Verify fuel pressure under road load',notes:'Revised test plan',dueAt:'2026-04-01T12:00:00.000Z',stageId:nextStage.id,costMinor:15000};
   assert.equal((await inject('PATCH',taskPath,member,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,ownerB,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,viewer,revision)).statusCode,403);
   assert.equal((await inject('PATCH',taskPath,ownerA,{...revision,stageId:randomUUID()})).statusCode,409);
