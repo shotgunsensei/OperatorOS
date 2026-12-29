@@ -12,6 +12,8 @@ const create=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),lo
   trade:z.string().trim().min(1).max(120),assigneeId:uuid,beforeEvidenceId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const revision=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const change=z.discriminatedUnion('action',[
+  z.object({action:z.literal('report_blocker'),expectedVersion:revision,reason:z.string().trim().min(4).max(750)}).strict(),
+  z.object({action:z.literal('resolve_blocker'),expectedVersion:revision,expectedBlockerId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reassign'),expectedVersion:revision,expectedAssigneeId:uuid,assigneeId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('reopen'),expectedVersion:revision,expectedAcceptanceId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('submit'),expectedVersion:revision,afterEvidenceId:uuid}).strict(),
@@ -114,6 +116,7 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
   app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=item.safeParse(r.params),c=change.safeParse(r.body);
     if(!p.success||!c.success||!queries.safeParse(r.query).success)return invalid(reply);
+    if((c.data.action==='report_blocker'||c.data.action==='resolve_blocker')&&(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(403).send({error:'Assigned punch blocker work not available.'});
     try{return reply.send({record:await changePunch(scope(r,p.data.projectId),p.data.id,c.data)});}
     catch(e){return failure(reply,e);}
   });

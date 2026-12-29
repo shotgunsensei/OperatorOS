@@ -348,6 +348,32 @@ test('signed field punch list preserves before and after references with indepen
     const returnedBatchItem=expectStatus(await call(staff,'GET',otherPunch),200).records.find((r:any)=>r.id===batchB.id);
     assert.equal(returnedBatchItem.canSubmit,true);
     expectStatus(await call(staff,'PATCH',otherPunch+'/'+batchB.id,{action:'submit',expectedVersion:returnedBatchItem.version,afterEvidenceId:proofB.id}),409);
+    const blockerItem=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Blocked hardware repair'}),201).record;
+    const blockerPath=punch+'/'+blockerItem.id;
+    const blockedInput={action:'report_blocker',expectedVersion:blockerItem.version,reason:'Replacement fitting is not available.'};
+    expectStatus(await call(owner,'PATCH',blockerPath,blockedInput),403);
+    expectStatus(await call(unassigned,'PATCH',blockerPath,blockedInput),404);
+    expectStatus(await call(other,'PATCH',blockerPath,blockedInput),404);
+    const blockerSaved=expectStatus(await call(staff,'PATCH',blockerPath,blockedInput),200).record;
+    assert.equal(blockerSaved.status,'open');assert.equal(blockerSaved.canSubmit,false);
+    assert.equal(blockerSaved.data.beforeEvidenceId,before.id);
+    expectStatus(await call(staff,'PATCH',blockerPath,blockedInput),409);
+    expectStatus(await call(staff,'PATCH',blockerPath,{action:'submit',expectedVersion:blockerSaved.version,afterEvidenceId:proofA.id}),409);
+    expectStatus(await call(staff,'GET',blockerPath+'/agenda-proof?version='+blockerSaved.version),409);
+    const blockerQueue=expectStatus(await call(owner,'GET',desk),200).rows.find((r:any)=>r.id===blockerItem.id);
+    assert.equal(blockerQueue.canResolveBlocker,true);assert.equal(blockerQueue.blockerReason,blockedInput.reason);
+    const clearedInput={action:'resolve_blocker',expectedVersion:blockerSaved.version,expectedBlockerId:blockerSaved.data.openBlockerId,reason:'Correct fitting arrived and was inspected.'};
+    expectStatus(await call(staff,'PATCH',blockerPath,clearedInput),403);
+    expectStatus(await call(owner,'PATCH',blockerPath,{...clearedInput,expectedBlockerId:randomUUID()}),409);
+    const blockerCleared=expectStatus(await call(owner,'PATCH',blockerPath,clearedInput),200).record;
+    assert.equal(blockerCleared.status,'open');assert.equal(blockerCleared.data.openBlockerId,undefined);
+    assert.equal(blockerCleared.data.blockerResolution,clearedInput.reason);
+    expectStatus(await call(staff,'PATCH',blockerPath,{action:'submit',expectedVersion:blockerCleared.version,afterEvidenceId:proofA.id}),409);
+    const freshBlockerProof=expectStatus(await evidence(staff,inspectionId,'FRESH-BLOCKER-REPAIR','2026-12-09'),201);
+    const repairedBlocked=expectStatus(await call(staff,'PATCH',blockerPath,{action:'submit',expectedVersion:blockerCleared.version,afterEvidenceId:freshBlockerProof.id}),200).record;
+    expectStatus(await call(owner,'PATCH',blockerPath,{action:'accept',expectedVersion:repairedBlocked.version,acceptance:'Actual completed fitting verified.'}),200);
+    const blockerEvents=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'construction_punch_blocker_v1')));
+    assert.equal(blockerEvents.length,2);assert.deepEqual(blockerEvents.map(r=>r.status).sort(),['reported','resolved']);
   }finally{
     await app.close();
     for(const membership of memberships){
