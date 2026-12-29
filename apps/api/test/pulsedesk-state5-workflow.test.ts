@@ -281,6 +281,23 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
    if(status==='ordered'){const refused=await inject('POST',lp+'/cancellation',member,{...cancel,commandId:randomUUID(),expectedVersion:lifecycle.version});assert.equal(refused.statusCode,409,refused.body);}
   }
   const reopenReceipt=await inject('PATCH',lp,member,{expectedVersion:lifecycle.version,status:'ordered'});assert.equal(reopenReceipt.statusCode,409,reopenReceipt.body);
+  const legacyDelivery=await inject('GET',lp+'/delivery',member);assert.equal(legacyDelivery.statusCode,200,legacyDelivery.body);assert.equal(legacyDelivery.json().countVerified,false);assert.equal(legacyDelivery.json().received,null);
+  const deliverySource=await inject('POST','/v1/modules/pulsedesk/supply-requests',member,{ticketId:ticket.id,departmentId:department.id,itemName:'Synthetic staged delivery',quantity:5,urgency:'high',phiAcknowledged:true});assert.equal(deliverySource.statusCode,201,deliverySource.body);
+  let delivery=deliverySource.json();const dp='/v1/modules/pulsedesk/supply-requests/'+delivery.id;
+  for(const status of ['approved','ordered']){const result=await inject('PATCH',dp,member,{expectedVersion:delivery.version,status});assert.equal(result.statusCode,200,result.body);delivery=result.json();}
+  const initialDelivery=await inject('GET',dp+'/delivery',member);assert.equal(initialDelivery.statusCode,200,initialDelivery.body);assert.equal(initialDelivery.json().received,0);
+  const cmd={commandId:randomUUID(),expectedVersion:delivery.version,priorReceived:0,units:2,confirmedObserved:true};
+  const partial=await inject('POST',dp+'/delivery',member,cmd);assert.equal(partial.statusCode,200,partial.body);const part=partial.json();assert.equal(part.request.status,'ordered');assert.equal(part.received,2);assert.equal(part.remaining,3);
+  const duplicate=await inject('POST',dp+'/delivery',member,cmd);assert.equal(duplicate.statusCode,200,duplicate.body);assert.deepEqual(duplicate.json().receipt,part.receipt);
+  const changedDelivery=await inject('POST',dp+'/delivery',member,{...cmd,units:1});assert.equal(changedDelivery.statusCode,409,changedDelivery.body);
+  const hiddenReceipt=await inject('GET',dp+'/delivery?commandId='+cmd.commandId,ownerA);assert.equal(hiddenReceipt.statusCode,404,hiddenReceipt.body);
+  const legacyBypass=await inject('PATCH',dp,member,{expectedVersion:part.request.version,status:'received'});assert.equal(legacyBypass.statusCode,409,legacyBypass.body);
+  const finish={commandId:randomUUID(),expectedVersion:part.request.version,priorReceived:2,units:3,confirmedObserved:true};
+  const tooMany=await inject('POST',dp+'/delivery',member,{...finish,units:4});assert.equal(tooMany.statusCode,409,tooMany.body);
+  const wrongPrior=await inject('POST',dp+'/delivery',member,{...finish,priorReceived:1});assert.equal(wrongPrior.statusCode,409,wrongPrior.body);
+  const received=await inject('POST',dp+'/delivery',member,finish);assert.equal(received.statusCode,200,received.body);const done=received.json();assert.equal(done.request.status,'received');assert.equal(done.received,5);assert.equal(done.remaining,0);assert.equal(done.request.quantity,5);assert.equal(done.request.ticketId,ticket.id);
+  const originalPart=await inject('GET',dp+'/delivery?commandId='+cmd.commandId,member);assert.equal(originalPart.statusCode,200,originalPart.body);assert.deepEqual(originalPart.json().receipt,part.receipt);assert.equal(originalPart.json().received,5);
+
 
   const facilityResponse = await inject('POST', '/v1/modules/pulsedesk/facility-requests', member, {
     ticketId: ticket.id, directorySiteId: site.id, departmentId: department.id, requestType: 'electrical_inspection',
