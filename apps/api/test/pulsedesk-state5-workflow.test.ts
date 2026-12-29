@@ -3,11 +3,13 @@ process.env.APP_ENV ||= 'test';
 process.env.NODE_ENV ||= 'test';
 
 import { after, before, test } from 'node:test';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
+  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -369,4 +371,32 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const viewerKnowledge = await inject('GET', '/v1/modules/pulsedesk/knowledge', viewer);
   assert.equal(viewerKnowledge.statusCode, 200, viewerKnowledge.body);
   assert.equal(viewerKnowledge.json().articles.length, 1);
+});
+
+
+test('PulseDesk exact operational review closes verified resolution or returns remaining work without changing unrelated scope',async()=>{
+ const t=ownerA.currentTenantId;
+ const seed=async(number:number)=> (await db.insert(pulsedeskRequests).values({tenantId:t,number,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic operational request '+number,description:'Private operational context',category:'it_infrastructure',priority:'normal',status:'resolved',resolvedAt:new Date(),resolutionDueAt:new Date(Date.now()+86400000)}).returning())[0];
+ const one=await seed(900001),two=await seed(900002);
+ const path=(id:string)=>'/v1/modules/pulsedesk/tickets/'+id+'/resolution-review';
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const initial=check(await inject('GET',path(one.id),member),200);assert.equal(initial.canReview,true);assert.equal(initial.review,null);
+ assert.equal((await inject('GET',path(one.id),viewer)).statusCode,403);assert.equal((await inject('GET',path(one.id),ownerB)).statusCode,404);
+ const close={expectedVersion:one.version,commandId:randomUUID(),decision:'verified_close',evidence:'functional_check',confirmed:true};
+ check(await inject('POST',path(one.id),member,{...close,evidence:'issue_persists'}),400);
+ check(await inject('POST',path(one.id),member,{...close,expectedVersion:one.version+1}),409);
+ assert.equal((await inject('POST',path(one.id),viewer,close)).statusCode,403);
+ const both=await Promise.all([inject('POST',path(one.id),member,close),inject('POST',path(one.id),member,close)]);
+ const closed=check(both[0],200);assert.deepEqual(check(both[1],200),closed);assert.equal(closed.currentStatus,'closed');assert.equal(closed.currentVersion,one.version+1);
+ assert.equal(closed.review.evidence,'functional_check');assert.equal(closed.review.commandId,close.commandId);
+ const stored=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,one.id));
+ assert.equal(stored.length,2);const privateReview=stored.find(x=>x.visibility==='internal')!,requesterEvent=stored.find(x=>x.visibility==='requester')!;
+ assert.equal(privateReview.metadata?.action,'exact_resolution_review');assert.doesNotMatch(JSON.stringify(requesterEvent.metadata),/functional_check|commandId/);
+ const [terminal]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,one.id));assert.equal(terminal.status,'closed');assert.equal(terminal.assignedToUserId,one.assignedToUserId);assert.equal(terminal.priority,one.priority);assert.deepEqual(terminal.resolvedAt,one.resolvedAt);assert.deepEqual(terminal.resolutionDueAt,one.resolutionDueAt);
+ const reopen={expectedVersion:two.version,commandId:randomUUID(),decision:'return_to_triage',evidence:'issue_recurred',confirmed:true};
+ const returned=check(await inject('POST',path(two.id),ownerA,reopen),200);assert.equal(returned.currentStatus,'triage');assert.equal(returned.review.evidence,'issue_recurred');
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,two.id));assert.equal(actual.status,'triage');assert.equal(actual.resolvedAt,null);assert.ok(actual.reopenedAt);assert.equal(actual.assignedToUserId,two.assignedToUserId);
+ const sla=await db.select().from(pulsedeskSlaEvents).where(eq(pulsedeskSlaEvents.ticketId,two.id));assert.equal(sla.length,1);assert.equal(sla[0].eventType,'reopened');
+ check(await inject('POST',path(two.id),ownerA,{...reopen,evidence:'required_work_missing'}),409);
+ const final=check(await inject('GET',path(two.id),member),200);assert.equal(final.review.id,returned.review.id);assert.equal(final.review.commandId,null);
 });

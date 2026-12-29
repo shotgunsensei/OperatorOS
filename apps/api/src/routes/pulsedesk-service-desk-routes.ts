@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import { createHash,randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -743,6 +744,55 @@ async function transitionTicket(request: FastifyRequest, reply: FastifyReply, fo
   }
 }
 
+// Optional explicit operational resolution review, not a mandatory approval gate.
+const resolutionReviewAction='exact_resolution_review';
+const reviewEvidence=z.enum(['functional_check','requester_confirmation','recorded_operational_evidence','issue_persists','issue_recurred','required_work_missing']);
+const resolutionReviewCommand=z.object({expectedVersion:z.number().int().min(1).max(2147483646),commandId:z.string().uuid(),decision:z.enum(['verified_close','return_to_triage']),evidence:reviewEvidence,confirmed:z.literal(true)}).strict().refine(v=>(v.decision==='verified_close')===['functional_check','requester_confirmation','recorded_operational_evidence'].includes(v.evidence));
+const resolutionReviewStored=z.object({action:z.literal(resolutionReviewAction),expectedVersion:z.number().int().min(1).max(2147483646),reviewedVersion:z.number().int().positive(),commandId:z.string().uuid(),decision:z.enum(['verified_close','return_to_triage']),evidence:reviewEvidence}).strict();
+async function reviewTicketResolution(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request),parsed=write?resolutionReviewCommand.safeParse(request.body):null;
+ if(!z.string().uuid().safeParse(id).success||Object.keys(request.query as object).length||parsed&&!parsed.success)return reply.code(400).send({code:'PULSEDESK_RESOLUTION_REVIEW_REQUIRED',error:'Review the exact resolved ticket and choose the operational evidence.'});
+ const result=await db.transaction(async tx=>{
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+  if(!ticket)return {state:'missing' as const};
+  const eventScope=and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'status_changed'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${resolutionReviewAction}`);
+  const render=(event:typeof pulsedeskRequestEvents.$inferSelect)=>{
+   const info=resolutionReviewStored.safeParse(event.metadata);if(!info.success||info.data.reviewedVersion!==info.data.expectedVersion+1||event.fromStatus!=='resolved'||event.toStatus!==(info.data.decision==='verified_close'?'closed':'triage')||
+   (info.data.decision==='verified_close')!==['functional_check','requester_confirmation','recorded_operational_evidence'].includes(info.data.evidence))throw new PulseDeskServiceDeskError('Exact resolution review evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   const mine=event.actorUserId===actor;return {id:event.id,expectedVersion:info.data.expectedVersion,reviewedVersion:info.data.reviewedVersion,decision:info.data.decision,evidence:info.data.evidence,recordedAt:event.createdAt,commandId:mine?info.data.commandId:null};
+  };
+  const base={tenantId:t,ticketId:id,currentVersion:ticket.version,currentStatus:ticket.status,canReview:ticket.status==='resolved'&&!!ticket.resolvedAt};
+  if(!parsed){
+   const [last]=await tx.select().from(pulsedeskRequestEvents).where(eventScope).orderBy(desc(pulsedeskRequestEvents.createdAt),desc(pulsedeskRequestEvents.id)).limit(1);
+   return {state:'ok' as const,body:{...base,review:last?render(last):null}};
+  }
+  if(!parsed.success)return {state:'changed' as const};
+  const p=parsed.data,duplicates=await tx.select().from(pulsedeskRequestEvents).where(and(eventScope,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${p.commandId}`)).limit(2);
+  if(duplicates.length){
+   const review=render(duplicates[0]);
+   if(duplicates.length!==1||review.commandId!==p.commandId||review.expectedVersion!==p.expectedVersion||review.decision!==p.decision||review.evidence!==p.evidence)return {state:'changed' as const};
+   return {state:'ok' as const,body:{...base,review}};
+  }
+  if(ticket.status!=='resolved'||ticket.version!==p.expectedVersion||!ticket.resolvedAt)return {state:'changed' as const};
+  const target=p.decision==='verified_close'?'closed':'triage';
+  assertPulseDeskTicketTransition(ticket.status,target);
+  const now=new Date();
+  const [updated]=await tx.update(pulsedeskRequests).set({status:target,...(target==='closed'?{closedAt:now}:{reopenedAt:now,resolvedAt:null,closedAt:null}),updatedByUserId:actor,updatedAt:now,version:ticket.version+1}).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),eq(pulsedeskRequests.version,p.expectedVersion),eq(pulsedeskRequests.status,'resolved'),isNull(pulsedeskRequests.archivedAt))).returning();
+  if(!updated)return {state:'changed' as const};
+  // The normal requester-visible state event contains no private review
+  // evidence. Internal metadata pins only the finite operator observation.
+  await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:target==='closed'?'status_changed':'reopened',visibility:'requester',fromStatus:'resolved',toStatus:target,metadata:{action:target==='closed'?'close':'reopen'}});
+  const [saved]=await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'status_changed',visibility:'internal',fromStatus:'resolved',toStatus:target,metadata:resolutionReviewStored.parse({action:resolutionReviewAction,expectedVersion:p.expectedVersion,reviewedVersion:updated.version,commandId:p.commandId,decision:p.decision,evidence:p.evidence})}).returning();
+  if(target==='triage')await tx.insert(pulsedeskSlaEvents).values({tenantId:t,ticketId:id,slaPolicyId:ticket.slaPolicyId,eventType:'reopened',targetAt:ticket.resolutionDueAt,metadata:{}});
+  await audit(tx,{tenantId:t,userId:actor,action:resolutionReviewAction,entityType:'ticket',entityId:id,metadata:{reviewId:saved.id,fromStatus:'resolved',toStatus:target}});
+  return {state:'ok' as const,body:{...base,currentVersion:updated.version,currentStatus:updated.status,canReview:false,review:render(saved)}};
+ });
+ if(result.state==='missing')return notFound(reply,'ticket');
+ if(result.state==='changed')return reply.code(409).send({error:'Resolved ticket or review changed. Reopen the current ticket.',code:'PULSEDESK_VERSION_CONFLICT'});
+ return result.body;
+}
+
 async function evaluateSla(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
   const ticket = await ticketRow(tenant(request), id);
@@ -1452,6 +1502,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
   app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
+  app.get('/v1/modules/pulsedesk/tickets/:id/resolution-review',{preHandler:internalGuards},async(req,reply)=>{try{return await reviewTicketResolution(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/:id/resolution-review',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await reviewTicketResolution(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/transitions', { preHandler: internalGuards }, transitionTicket);
   app.post('/v1/modules/pulsedesk/tickets/:id/actions/:action', { preHandler: internalGuards }, transitionTicket);
   app.post('/v1/modules/pulsedesk/tickets/:id/sla/evaluate', { preHandler: internalGuards }, evaluateSla);
