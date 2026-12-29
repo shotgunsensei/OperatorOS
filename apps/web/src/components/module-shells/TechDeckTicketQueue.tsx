@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CoreSuiteSection from './CoreSuiteSection';
 import TechDeckDispatchDesk from './TechDeckDispatchDesk';
 import TechDeckWorkLog from './TechDeckWorkLog';
+import TechDeckRecurrence from './TechDeckRecurrence';
 import TechDeckFollowupDesk from './TechDeckFollowupDesk';
 import TechDeckTicketRunbooks from './TechDeckTicketRunbooks';
 import {
@@ -717,6 +718,7 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
+                {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
                     <AlertTriangle size={16} aria-hidden="true" />
