@@ -121,6 +121,7 @@ test('signed preferred published workflow route and reviewed external ticket que
    VALUES (${tenant},${unchangedWebhookCall},${flowId},1,1,'fixture','action','recorded')`);
   const evidence=await call('GET',lineEvidence,200);
   assert.equal(evidence.lineId,channel);assert.equal(evidence.profileId,profile);assert.equal(evidence.flowId,flowId);assert.equal(evidence.flowVersion,1);
+  assert.equal(evidence.callerConfirmationState,'not-configured');
   assert.equal(evidence.ticketDestination,'webhook');assert.equal(evidence.ticketDestinationState,'configuration-incomplete');
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
@@ -363,6 +364,12 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('GET',separateFlowPath,404,undefined,foreign,foreign.currentTenantId);
   const initialReview=await call('GET',separateFlowPath,200);assert.equal(initialReview.eligible,true);assert.equal(initialReview.affectedLines.length,2);
   const [security]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_config_v1',title:'Synthetic confirmation policy',status:'recorded',data:{channelId:emptyLine,enabled:true,flowId:dedicated.workflow.id,flowVersion:1}}).returning();
+  const exactEvidencePath=route+'/lines/'+emptyLine+'/evidence';
+  assert.equal((await call('GET',exactEvidencePath,200)).callerConfirmationState,'enabled-no-active-codes');
+  await db.update(moduleWorkflowItems).set({data:{...security.data,flowVersion:2},version:security.version+1}).where(eq(moduleWorkflowItems.id,security.id));
+  const staleEvidence=await call('GET',exactEvidencePath,200);assert.equal(staleEvidence.callerConfirmationState,'workflow-changed');
+  assert.doesNotMatch(JSON.stringify(staleEvidence),/Synthetic confirmation policy|codeDigest|caller association/);
+  assert.equal((await call('GET',route+'/lines/'+separateFlowLine.id+'/evidence',200)).callerConfirmationState,'not-configured');
   const blockedWorkflow=await call('GET',separateFlowPath,200);assert.equal(blockedWorkflow.eligible,false);
   const flowCommand={name:'Dedicated basic follow-up',requestId:randomUUID(),digest:initialReview.digest,confirmed:true};
   await call('POST',separateFlowPath,409,flowCommand);

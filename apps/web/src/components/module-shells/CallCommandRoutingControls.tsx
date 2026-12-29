@@ -77,10 +77,13 @@ const destinationStates:Record<string,string>={'manual':'No preferred follow-up 
  'native-write-access-unavailable':'Current account lacks write access to the preferred native module. Review module access before creating work.',
  'configuration-incomplete':'Saved destination is unavailable or changed; open workflow ticket settings and review it.',
  'no-published-flow':'Assign an active published workflow before setting the destination.'};
-type Evidence={lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
+const confirmationStates:Record<string,string>={'not-configured':'Not configured; callers use the normal workflow.',disabled:'Disabled by saved policy; callers use the normal workflow.',enabled:'Enabled for the current published workflow; matching codes or guest continuation.',
+ 'enabled-no-active-codes':'Enabled for the current revision, but no active caller codes exist. Guests can continue. Add codes or explicitly review the policy.',
+ 'workflow-changed':'Caller reception is blocked: an enabled identity policy refers to a different workflow revision. Review the current policy before calling.',ambiguous:'Multiple saved identity policies; current readiness is not verified.'};
+type Evidence={callerConfirmationState?:string;lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
  ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
  lastInbound:(Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string})|null};
-export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string}){
+export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor,onReviewSecurity}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string;onReviewSecurity?:()=>void}){
  const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setBusy(false);setValue(null);setMessage('');};
@@ -96,7 +99,7 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor}:{line:Row;
    if(c.signal.aborted||getActiveTenantId()!==tenant||document.visibilityState!=='visible')return;
    if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
      data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
-     !Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
+     data.callerConfirmationState!==undefined&&!Object.hasOwn(confirmationStates,data.callerConfirmationState)||!Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
      !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&(!/^[a-f0-9-]{36}$/.test(data.lastInbound.callId)||
        !['matches-id','different-id','unconfirmed'].includes(data.lastInbound.profileMatch)||!['matches-revision','different-revision','unconfirmed'].includes(data.lastInbound.workflowTrace)))
     throw Error('The phone line assignment changed or the response could not be verified. Refresh phone numbers before relying on this review.');
@@ -113,10 +116,12 @@ export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor}:{line:Row;
    <strong>Current saved assignment</strong><p style={{margin:0}}>Receptionist {value.profileReady?'available and assigned':'unassigned or unavailable'}{value.profileVersion?' (current revision '+value.profileVersion+')':''}<br/>Workflow {value.flowReady?'published revision '+value.flowVersion:'unassigned or unavailable'}</p>
    <p style={{margin:0}}><strong>Preferred ticket destination:</strong> {value.ticketDestination?destinationLabels[value.ticketDestination]:'Unavailable'}<br/>{destinationStates[value.ticketDestinationState]}</p>
    <a href={hrefFor('/workflows')}>Review assigned workflow and preferred ticket destination</a>
+   <div><strong>Current caller confirmation:</strong> {value.callerConfirmationState?confirmationStates[value.callerConfirmationState]:'Not verified by this server response.'}
+     {onReviewSecurity&&value.flowReady&&<button type="button" style={button} onClick={onReviewSecurity}>Review this number's current caller confirmation</button>}</div>
    <strong>Last actual inbound call for this number</strong>
    {call?<><p style={{margin:0}}>{call.createdAt?new Date(call.createdAt).toLocaleString():'Call time unavailable'}<br/>{carrierHistoryOutcome(call)}<br/>{aiHistoryOutcome(call)}</p>
      {reference&&<div>Diagnostic reference: <code>{reference}</code></div>}
-     {call.setupBlockReason==='security-confirmation-review-required'&&<p role="status">Caller verification was not bypassed. This line's enabled Security Confirmation references a different workflow revision. Review and enable the exact current revision under Security Confirmation before another test call. The local call admission was released; carrier completion is not confirmed.</p>}
+     {call.setupBlockReason==='security-confirmation-review-required'&&<p role="status">Caller verification was not bypassed. At the time of this historical call, the enabled Security Confirmation referred to a different workflow revision. Review the current policy above before another test call. The local call admission was released; carrier completion is not confirmed.</p>}
      <p style={{margin:0}}>Receptionist evidence: {call.profileMatch==='matches-id'?'Recorded profile ID matches the current assignment; historical profile revisions are not captured.':call.profileMatch==='different-id'?'This historical call recorded a different receptionist.':'No exact current receptionist match verified.'}<br/>
       Workflow evidence: {call.workflowTrace==='matches-revision'?'Stored workflow trace matches the current published revision; this is post-call evidence, not proof of the AI conversation.':call.workflowTrace==='different-revision'?'Stored workflow trace references a different revision.':'No matching stored workflow trace verified.'}</p>
      <a href={hrefFor('/calls/'+encodeURIComponent(call.callId))}>Open this exact inbound call in history</a>
