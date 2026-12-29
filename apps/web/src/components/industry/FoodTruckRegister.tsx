@@ -1700,7 +1700,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
         {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
       </section>}
-      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
+      {closePending===null&&<CashDenominationCounter touchCount key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
         disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null||voidBlocked||(blindRequested&&!blindReview?.ready)} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
