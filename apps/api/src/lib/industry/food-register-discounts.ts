@@ -10,11 +10,12 @@ const evidence=z.object({
   expectedVersion:z.number().int().min(1).max(2147483646),
   reason:z.string().trim().min(1).max(240).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),
 }).strict();
+const approvalEvidence=evidence.extend({expectedActorId:z.string().uuid().optional()});
 export const registerDiscountInput=z.union([
-  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
-  evidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
-  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),requestId:z.string().uuid()}),
-  evidence.extend({compLineIndex:z.number().int().min(0).max(49),requestId:z.string().uuid()}),
+  approvalEvidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
+  approvalEvidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
+  approvalEvidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),requestId:z.string().uuid()}),
+  approvalEvidence.extend({compLineIndex:z.number().int().min(0).max(49),requestId:z.string().uuid()}),
 ]);
 type Command=z.infer<typeof registerDiscountInput>;
 type ErrorCode='REGISTER_DISCOUNT_NOT_FOUND'|'REGISTER_DISCOUNT_CONFLICT'|'REGISTER_DISCOUNT_TENDER_PRESENT'|
@@ -54,6 +55,7 @@ async function authorize(tx:Tx,s:Scope,write:boolean){
 
 export async function approveRegisterDiscount(s:Scope,order:string,id:string,input:Command){
   return db.transaction(async tx=>{
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw unavailable();
     const drawer=await authorize(tx,s,true);
     const prior=(await tx.execute<Audit>(sql`SELECT ${auditColumns} FROM food_register_order_discounts
       WHERE ${forDrawer(s)} AND operation_id=${id}::uuid`)).rows[0];
