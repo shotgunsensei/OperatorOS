@@ -881,7 +881,25 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   assert.equal((await injectSigned(INCOMING_PATH,stalePayload)).body,staleIncoming.body);
   await db.execute(sql`UPDATE callcommand_flows SET active_version=1 WHERE tenant_id=${t} AND id=${f}`);
 
-  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974/);
+  const enrollmentBase=base+'/associations/enroll';
+  const enrollment={requestId:randomUUID(),associations:[
+    {name:'Synthetic enrolled A',email:'enroll-a@example.invalid',company:'Fixture Company',code:'037492',expectedRevision:0},
+    {name:'Synthetic enrolled B',email:'enroll-b@example.invalid',company:'Fixture Company',code:'079183',expectedRevision:0}]};
+  assert.equal((await req('POST',enrollmentBase,{...enrollment,associations:[enrollment.associations[0],{...enrollment.associations[1],code:'037492'}]})).statusCode,400);
+  const enrollmentRace=await Promise.all([req('POST',enrollmentBase,enrollment),req('POST',enrollmentBase,enrollment)]);
+  assert.deepEqual(enrollmentRace.map(r=>r.statusCode).sort(),[201,409]);
+  const enrolled=enrollmentRace.find(r=>r.statusCode===201)!;
+  assert.doesNotMatch(enrolled.body,/037492|079183|codeDigest/);
+  assert.equal(enrolled.json().associations.length,2);
+  const original=await req('GET',enrollmentBase+'/'+enrollment.requestId);
+  assert.equal(original.statusCode,200);assert.deepEqual(original.json(),enrolled.json());
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId,undefined,ownerB)).statusCode,404);
+  assert.equal((await req('POST',enrollmentBase,{requestId:randomUUID(),associations:[
+    {...enrollment.associations[0],email:'fresh-enroll@example.invalid',code:'054123'},enrollment.associations[1]]})).statusCode,409);
+  assert.ok(!(await req('GET',base)).json().associations.some((a:Row)=>a.email==='fresh-enroll@example.invalid'));
+  for(const a of enrolled.json().associations)assert.equal((await req('POST',base+'/associations/'+a.id+'/revoke',{expectedRevision:a.revision})).statusCode,200);
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,404);
+  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974|037492|079183|054123/);
 });
 
 test('expired rejected realtime parent requires exact provider terminal evidence, then next signed inbound continues without changing unknown billing',async()=>{

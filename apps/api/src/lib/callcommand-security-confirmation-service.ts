@@ -51,6 +51,49 @@ export async function saveSecurityAssociation(tenant:string,actor:string,id:stri
     return publicAssociation(saved);
   });
 }
+const enrollmentKind='security_confirmation_enrollment_batch_v1';
+export function parseSecurityEnrollment(raw:unknown){
+  if(!exact(raw,['requestId','associations'])||!securityUuid(raw.requestId)||!Array.isArray(raw.associations)||raw.associations.length<2||raw.associations.length>12)return null;
+  const associations=[];
+  for(const value of raw.associations){const parsed=parseSecurityAssociation(value);if(!parsed||parsed.expectedRevision!==0)return null;associations.push(parsed);}
+  if(new Set(associations.map(a=>a.code)).size!==associations.length||new Set(associations.map(a=>a.email)).size!==associations.length)return null;
+  return {requestId:raw.requestId,associations};
+}
+export async function enrollSecurityAssociations(tenant:string,actor:string,input:NonNullable<ReturnType<typeof parseSecurityEnrollment>>){
+  const candidates=input.associations.map(({code,expectedRevision:_,...identity})=>({...identity,codeDigest:securityCodeDigest(tenant,code)}));
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    // A lost response is recovered only by reading the original actor-bound
+    // receipt. Never resend/recover a raw PIN or persist a request payload.
+    if(await one(tx,tenant,enrollmentKind,'requestId',input.requestId))return null;
+    const rows=await tx.select().from(items).where(and(...scope(tenant,assocKind))).limit(500);
+    if(rows.length+candidates.length>500||candidates.some(candidate=>rows.some(row=>row.status==='active'&&
+      (row.data.codeDigest===candidate.codeDigest||String(row.data.email).toLowerCase()===candidate.email))))return null;
+    const saved=await tx.insert(items).values(candidates.map(data=>({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:assocKind,status:'active',title:'Caller association',data}))).returning();
+    if(saved.length!==candidates.length)throw new Error('Security enrollment incomplete.');
+    await tx.insert(activityFeed).values(saved.map(a=>({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_saved',entityType:assocKind,entityId:a.id,metadata:{revision:a.version}})));
+    const refs=saved.map(a=>({id:a.id,revision:a.version}));
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:enrollmentKind,status:'recorded',title:'Caller enrollment receipt',data:{requestId:input.requestId,refsJson:JSON.stringify(refs)}});
+    return {requestId:input.requestId,associations:saved.map(publicAssociation)};
+  });
+}
+export async function securityEnrollmentReceipt(tenant:string,actor:string,requestId:string){
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    const row=await one(tx,tenant,enrollmentKind,'requestId',requestId);
+    if(!row||row.createdByUserId!==actor||typeof row.data.refsJson!=='string')return null;
+    const refs:unknown=JSON.parse(row.data.refsJson);
+    if(!Array.isArray(refs)||refs.length<2||refs.length>12)return null;
+    const associations=[];
+    for(const ref of refs){
+      if(!ref||typeof ref!=='object'||!securityUuid(ref.id)||!Number.isSafeInteger(ref.revision))return null;
+      const [found]=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.id,ref.id),eq(items.version,Number(ref.revision)),eq(items.status,'active'))).limit(1);
+      if(!found)return null;
+      associations.push(publicAssociation(found));
+    }
+    return {requestId,associations};
+  });
+}
 export async function revokeSecurityAssociation(tenant:string,actor:string,id:string,revision:number){return db.transaction(async tx=>{await lock(tx,tenant);
   const [row]=await tx.update(items).set({status:'revoked',data:sql`${items.data}-'codeDigest'`,version:revision+1,updatedAt:new Date()}).where(and(...scope(tenant,assocKind),eq(items.id,id),eq(items.version,revision),eq(items.status,'active'))).returning();
   if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);

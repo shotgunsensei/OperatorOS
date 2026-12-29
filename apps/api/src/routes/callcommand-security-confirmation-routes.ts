@@ -1,6 +1,6 @@
 import type {FastifyInstance} from 'fastify';
 import {requireTenantModuleAccess,requireTenantModuleWriteAccess,requireTenantAdmin} from '../lib/tenant-auth.js';
-import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine} from '../lib/callcommand-security-confirmation-service.js';
+import {listSecurityAssociations,listSecurityLines,parseSecurityAssociation,saveSecurityAssociation,revokeSecurityAssociation,securityUuid,setSecurityLine,parseSecurityEnrollment,enrollSecurityAssociations,securityEnrollmentReceipt} from '../lib/callcommand-security-confirmation-service.js';
 
 const base='/v1/modules/callcommand-ai/product/security-confirmation';
 const admins=[requireTenantModuleAccess('callcommand-ai'),requireTenantModuleWriteAccess,requireTenantAdmin];
@@ -12,6 +12,17 @@ export function registerCallCommandSecurityConfirmationRoutes(app:FastifyInstanc
     try{const saved=await saveSecurityAssociation(tenant,actor,id??null,input);return saved?reply.code(id?200:201).send(saved):reply.code(409).send({error:'Code unavailable or association changed. Review and choose a different code.'});}
     catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing must be configured before codes can be saved.'});throw error;}};
   app.post(base+'/associations',{preHandler:admins,bodyLimit:1500},save);
+  app.post(base+'/associations/enroll',{preHandler:admins,bodyLimit:16384},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenant,actor}=auth(req),input=parseSecurityEnrollment(req.body);
+    if(!input)return reply.code(400).send({error:'Review 2 to 12 separate callers with distinct emails and six-digit codes.'});
+    try{const result=await enrollSecurityAssociations(tenant,actor,input);return result?reply.code(201).send(result):reply.code(409).send({error:'Enrollment not saved or reference already used. Check the original receipt and current associations before starting again.'});}
+    catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing must be configured before codes can be saved.'});throw error;}
+  });
+  app.get(base+'/associations/enroll/:id',{preHandler:admins},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req);
+    if(!securityUuid(id))return reply.code(400).send({error:'Invalid enrollment reference.'});
+    return await securityEnrollmentReceipt(tenant,actor,id)??reply.code(404).send({error:'No current exact enrollment receipt is available. Refresh the caller directory before making changes.'});
+  });
   app.put(base+'/associations/:id',{preHandler:admins,bodyLimit:1500},save);
   app.post(base+'/associations/:id/revoke',{preHandler:admins,bodyLimit:500},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req),raw=req.body as {expectedRevision?:unknown};if(!securityUuid(id)||!raw||Object.keys(raw).length!==1||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<1)return reply.code(400).send({error:'Select the exact association revision.'});return await revokeSecurityAssociation(tenant,actor,id,Number(raw.expectedRevision))??reply.code(409).send({error:'Association changed or unavailable.'});});
   app.put(base+'/lines/:id',{preHandler:admins,bodyLimit:1000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,id}=auth(req);if(!securityUuid(id))return reply.code(400).send({error:'Select a published line.'});try{return await setSecurityLine(tenant,actor,id,req.body)??reply.code(409).send({error:'Line, workflow revision or settings changed, or no active code exists. Refresh and review.'});}catch(error){if(['SHARED_SECRET_ENCRYPTION_UNAVAILABLE','SHARED_SECRET_ENCRYPTION_INVALID'].includes(String((error as {code?:string}).code)))return reply.code(503).send({error:'Secure association indexing is unavailable.'});throw error;}});
