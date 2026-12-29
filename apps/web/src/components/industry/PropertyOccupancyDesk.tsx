@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {PropertyOccupancyMove} from './PropertyOccupancyMove';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Event={id:string;accountId:string;kind:'start'|'end';effectiveOn:string;priorId:string|null;recordedAt:string};
@@ -12,7 +13,7 @@ const field={display:'grid',gap:5,minWidth:0} as const;
 const dateOk=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'));
 const validId=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9-]{36}$/i.test(v);
 const exact=(e:Event,c:Command)=>e.id===c.id&&e.accountId===c.accountId&&e.kind===c.kind&&e.effectiveOn===c.effectiveOn&&e.priorId===c.priorId&&Number.isFinite(Date.parse(e.recordedAt));
-export default function PropertyOccupancyDesk({tenantId,unitId,principals,disabled}:{tenantId:string;unitId:string;principals:{id:string;name:string}[];disabled:boolean}){
+export default function PropertyOccupancyDesk({tenantId,unitId,principals,units=[],disabled}:{tenantId:string;unitId:string;principals:{id:string;name:string}[];units?:{id:string;name:string}[];disabled:boolean}){
  const [asOf,setAsOf]=useState(new Date().toISOString().slice(0,10)),[view,setView]=useState<View|null>(null),[kind,setKind]=useState<'start'|'end'>('start'),[account,setAccount]=useState(''),[pending,setPending]=useState<Command|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [cohortAccounts,setCohortAccounts]=useState<string[]>([]),[cohortPending,setCohortPending]=useState<Cohort|null>(null);
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
@@ -55,6 +56,7 @@ export default function PropertyOccupancyDesk({tenantId,unitId,principals,disabl
    <label><input type="checkbox" name="cohortConfirmed" required disabled={busy||disabled}/> I verified each exact account, its start or end, and this same date from association source records.</label>
    <button style={{...buttonStyles.primary,minHeight:44}} disabled={busy||disabled||cohortAccounts.length<2}>Record {cohortAccounts.length} exact same-date changes</button>
  </form>}
+ {!pending&&!cohortPending&&<PropertyOccupancyMove tenantId={tenantId} unitId={unitId} units={units.filter(u=>u.id!==unitId)} accounts={view.latest.filter(e=>e.kind==='start'&&principals.some(p=>p.id===e.accountId)).map(e=>({id:e.accountId,name:name(e.accountId),priorId:e.id,firstDate:e.effectiveOn}))} disabled={disabled||busy} onChanged={load}/>}
  <section aria-label="Immutable occupancy designation history" style={card}><h4 style={{margin:0}}>Immutable relationship history</h4>{view.events.length?view.events.map(e=><p key={e.id} style={{margin:0}}>{name(e.accountId)} · {e.kind==='start'?'Started':'Ended (exclusive)'} {e.effectiveOn} / {e.id}</p>):<p>No events recorded.</p>}</section></>}
  </section>;
 }

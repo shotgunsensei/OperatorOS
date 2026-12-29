@@ -160,6 +160,18 @@ test('manager-only effective ownership history remains non-overlapping under con
       tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic second unit',status:'active',
       data:{propertyName:'Synthetic property',unitCode:'TEST-2'},
     }).returning();
+    const movePin={destinationUnitId:otherUnit.id,accountId:resident.id,effectiveOn:'2026-06-01'},movePreviewPath=occupancy+'/move-preview';
+    assert.equal((await call('POST',movePreviewPath,vendor,movePin)).statusCode,403);
+    assert.equal((await call('POST',movePreviewPath,manager,{...movePin,destinationUnitId:unit.id})).statusCode,409);
+    const moveReview=await call('POST',movePreviewPath,manager,movePin);assert.equal(moveReview.statusCode,200,moveReview.body);assert.equal(moveReview.json().sourcePriorId,household.entries[1].id);assert.equal(moveReview.json().destinationPriorId,null);
+    const moveCommand={...movePin,sourcePriorId:moveReview.json().sourcePriorId,destinationPriorId:null,sourceDigest:moveReview.json().sourceDigest,endId:randomUUID(),startId:randomUUID(),sourceConfirmed:true},occupancyMovePath=occupancy+'/moves/'+randomUUID();
+    assert.equal((await call('POST',occupancyMovePath+'/recover',manager,moveCommand)).statusCode,409);
+    assert.equal((await call('PUT',occupancyMovePath,manager,{...moveCommand,destinationPriorId:randomUUID()})).statusCode,409);
+    assert.equal((await call('GET',occupancy+'?asOf=2026-06-01',manager)).json().active[0].accountId,resident.id);assert.deepEqual((await call('GET','/'+otherUnit.id+'/occupancy?asOf=2026-06-01',manager)).json().active,[]);
+    const moveResults=await Promise.all([1,2].map(()=>call('PUT',occupancyMovePath,manager,moveCommand)));assert.deepEqual(moveResults.map(r=>r.statusCode).sort(),[200,201],moveResults.map(r=>r.body).join('\n'));assert.deepEqual(moveResults[0].json(),moveResults[1].json());
+    assert.deepEqual((await call('POST',occupancyMovePath+'/recover',manager,moveCommand)).json(),moveResults[0].json());
+    assert.deepEqual((await call('GET',occupancy+'?asOf=2026-06-01',manager)).json().active,[]);assert.equal((await call('GET','/'+otherUnit.id+'/occupancy?asOf=2026-06-01',manager)).json().active[0].accountId,resident.id);
+    assert.deepEqual((await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant])).rows,portalBefore.rows);
     const rows=[
       {transferId:randomUUID(),unitId:unit.id,ownerAccountId:vendor.id,effectiveOn:'2026-11-01'},
       {transferId:randomUUID(),unitId:otherUnit.id,ownerAccountId:reviewer.id,effectiveOn:'2026-11-01'},
