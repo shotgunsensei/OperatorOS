@@ -11,7 +11,7 @@ type Correction={original:Work;instructions:string};
 type ScopeCorrection=Correction&{reason:string};
 type Dispatch={id:string;body:{unitId:string;vendorId:string;instructions:string}};
 type Choice={id:string;name:string};
-type Directory={units:Choice[];vendors:Choice[]};
+type Directory={units:Choice[];vendors:Choice[];pausedVendorIds?:string[]};
 type Mode='manager'|'vendor';
 const root='/api/modules/hoa-property-management/vendor-work';
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
@@ -110,6 +110,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     if(mode!=='manager'||active.current||!directory)return;
     if(event&&!pending.current){
       const data=new FormData(event.currentTarget);
+      if(directory.pausedVendorIds?.includes(String(data.get('vendor')??'')))return;
       pending.current={id:crypto.randomUUID(),body:{unitId:String(data.get('unit')??''),vendorId:String(data.get('vendor')??''),
         instructions:String(data.get('instructions')??'').trim()}};
     }
@@ -374,8 +375,8 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       <button style={buttonStyles.primary} disabled={busy||cohortSelection.size<2}>Accept selected reviewed vendor work</button>
       <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>setCohortSelection(new Map())}>Clear selected proofs</button>
     </form>}
-    {mode==='manager'&&directory&&<PropertyVendorDirectory tenantId={tenantId} vendors={directory.vendors} onChoose={id=>{
-      if(busy||retry)return;
+    {mode==='manager'&&directory&&<PropertyVendorDirectory tenantId={tenantId} vendors={directory.vendors} onAvailabilityChanged={refresh} onChoose={id=>{
+      if(busy||retry||directory.pausedVendorIds?.includes(id))return;
       const selector=form.current?.elements.namedItem('vendor');
       if(selector instanceof HTMLSelectElement){selector.value=id;selector.focus();}
     }}/>}
@@ -386,7 +387,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </select></label>
       <label style={field}>Authorized vendor account<select name="vendor" required defaultValue="" disabled={busy||retry}>
         <option value="" disabled>Select a vendor</option>
-        {directory.vendors.map(vendor=><option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+        {directory.vendors.map(vendor=><option key={vendor.id} value={vendor.id} disabled={directory.pausedVendorIds?.includes(vendor.id)}>{vendor.name}{directory.pausedVendorIds?.includes(vendor.id)?' · routing paused':''}</option>)}
       </select></label>
       <label style={field}>Vendor instructions<textarea name="instructions" minLength={10} maxLength={1500} required rows={4} disabled={busy||retry}/></label>
       <small>The vendor sees these instructions. Do not include door codes, resident contact details, or private case notes.</small>

@@ -121,6 +121,18 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.deepEqual((await apiCall('GET','/mine',reviewer)).json(),{work:[]});
     assert.equal((await apiCall('GET','/mine',resident)).statusCode,404);
     assert.equal((await apiCall('GET','/routing',vendor)).statusCode,403);
+    const vendorHoldPath=directoryPath+'/routing-hold';
+    const pauseVendor={expectedVersion:0,paused:true,reason:'Verified vendor is temporarily unavailable for new assignments.',requestId:randomUUID(),confirmed:true};
+    assert.equal((await apiCall('PUT',vendorHoldPath,vendor,pauseVendor)).statusCode,403);
+    const heldVendor=await apiCall('PUT',vendorHoldPath,manager,pauseVendor);assert.equal(heldVendor.statusCode,200,heldVendor.body);
+    assert.equal(heldVendor.json().paused,true);assert.equal(heldVendor.json().version,1);
+    assert.deepEqual((await apiCall('PUT',vendorHoldPath,manager,pauseVendor)).json(),heldVendor.json());
+    assert.equal((await apiCall('PUT',vendorHoldPath,manager,{...pauseVendor,reason:'Changed private reason.'})).statusCode,409);
+    assert.ok((await apiCall('GET','/routing-options',manager)).json().pausedVendorIds.includes(vendor.id));
+    assert.equal((await apiCall('PUT','/'+randomUUID(),manager,details)).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+id,manager,details)).statusCode,200);
+    assert.equal((await apiCall('GET','/mine',vendor)).json().work.length,1);
+    assert.doesNotMatch((await apiCall('GET','/mine',vendor)).body,/temporarily unavailable|routing hold/);
     const proof={proof:'Exterior latch resecured and cycled twice.'};
     assert.equal((await apiCall('PUT','/'+id+'/proof',reviewer,proof)).statusCode,404);
     assert.equal((await apiCall('PUT','/'+id+'/proof',outsider,proof,outsider.currentTenantId)).statusCode,404);
@@ -128,6 +140,12 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     const first=await apiCall('PUT','/'+id+'/proof',vendor,proof);
     assert.equal(first.statusCode,200,first.body);
     assert.equal(first.json().state,'proof_submitted');
+    const resumeVendor={expectedVersion:1,paused:false,reason:'Verified vendor available again for new work.',requestId:randomUUID(),confirmed:true};
+    const resumedVendor=await apiCall('PUT',vendorHoldPath,manager,resumeVendor);assert.equal(resumedVendor.statusCode,200,resumedVendor.body);
+    assert.equal(resumedVendor.json().paused,false);assert.equal(resumedVendor.json().version,2);
+    assert.equal((await apiCall('PUT',vendorHoldPath,manager,pauseVendor)).statusCode,409);
+    assert.equal((await apiCall('GET','/routing-options',manager)).json().pausedVendorIds,undefined);
+
     assert.deepEqual((await apiCall('PUT','/'+id+'/proof',vendor,proof)).json(),first.json());
     assert.equal((await apiCall('PUT','/'+id+'/proof',vendor,{proof:'Cannot replace the original evidence'})).statusCode,409);
     assert.equal(Object.hasOwn(first.json(),'proofDigest'),false);

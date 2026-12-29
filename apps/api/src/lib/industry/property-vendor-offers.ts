@@ -3,6 +3,7 @@ import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {assertVendorRoutingOpen,heldVendorIds} from './property-vendor-routing-hold.js';
 
 type Query=Pick<PoolClient,'query'>;
 type Work={job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;state:'dispatched'|'proof_submitted'|'accepted';
@@ -187,7 +188,8 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           const grants=await Promise.all(batch.map(({id})=>hasVendorWriteGrant(actor.tenantId,id)));
           vendors.push(...batch.filter((_,index)=>grants[index]));
         }
-        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors};
+        const held=new Set(await heldVendorIds(db,actor.tenantId,vendors.map(v=>v.id)));
+        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors:vendors.filter(v=>!held.has(v.id))};
       });
     },
     detail(actor:PropertyActor,id:string){
@@ -250,6 +252,7 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
         if(!matches||(current?.revision??0)!==input.revision||input.revision>=100||input.nextVendorId===r.vendor_id
           ||await hasQuote(db,actor.tenantId,id)||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
         await liveUnit(db,actor.tenantId,r.unit_id);
+        await assertVendorRoutingOpen(db,actor.tenantId,input.nextVendorId);
         const event=await append(db,actor,r,key,input.revision+1,'reassigned',input.nextVendorId,input.reason,inputDigest);
         await db.query(`
           UPDATE hoa_vendor_work SET vendor_id=$3,revoked_at=NULL,revoked_by=NULL WHERE tenant_id=$1 AND job_id=$2
