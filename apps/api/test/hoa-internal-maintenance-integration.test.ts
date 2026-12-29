@@ -140,15 +140,19 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
 
   const bulkOne=await make('Synthetic east unit workload');
   const unitTwo=await create('unit','Synthetic second unit',{propertyName:'Synthetic association',unitCode:'UNIT-02'});
-  const workTwo=await schedule(await create('maintenance','Synthetic west unit workload',{unitId:unitTwo.id,category:'common_area',priority:'standard',description:'Synthetic distinct unit assignment',dueDate:today,assignee:null,scheduledDate:null,resolution:null,reviewNote:null}));
+  const workTwo=check(await patch(manager,await create('maintenance','Synthetic west unit workload',{unitId:unitTwo.id,category:'common_area',priority:'standard',description:'Synthetic distinct unit assignment',dueDate:today,assignee:null,scheduledDate:null,resolution:null,reviewNote:null}),'assigned',{assignee:'Internal staff pending verification'}),200);
   const bulkTwo={work:workTwo,source:{unitId:unitTwo.id,unitVersion:unitTwo.version,workVersion:workTwo.version},url:internal+'/'+workTwo.id};
-  const input={ownerUserId:who.id,ownerMembershipId:who.membershipId,orders:[bulkOne,bulkTwo].map(b=>({...b.source,workId:b.work.id}))};
+  const input={ownerUserId:who.id,ownerMembershipId:who.membershipId,orders:[{...bulkOne.source,workId:bulkOne.work.id},{...bulkTwo.source,workId:bulkTwo.work.id,newScheduledDate:today}]};
   const bulkReview=internal+'/batch-review',bulkBind=internal+'/batch-bind';
   check(await call(staff,'POST',bulkReview,input),404);
   check(await call(portal,'POST',bulkReview,input),403);
   check(await call(manager,'POST',bulkReview,{...input,orders:[input.orders[0],input.orders[0]]}),409);
+  check(await call(manager,'POST',bulkReview,{...input,orders:[input.orders[0],{...bulkTwo.source,workId:bulkTwo.work.id}]}),409);
+  check(await call(manager,'POST',bulkReview,{...input,orders:[{...input.orders[0],newScheduledDate:today},input.orders[1]]}),409);
   const reviewBulk=check(await call(manager,'POST',bulkReview,input),200).review;
   assert.equal(reviewBulk.selected.length,2);
+  assert.equal(reviewBulk.selected.find((r:any)=>r.workId===bulkTwo.work.id).newScheduledDate,today);
+  assert.equal(reviewBulk.selected.find((r:any)=>r.workId===bulkOne.work.id).newScheduledDate,undefined);
   assert.equal(JSON.stringify(reviewBulk).includes('Synthetic distinct unit assignment'),false);
   const staleBulk={...input,requestId:randomUUID(),expectedDigest:'0'.repeat(64),internalStaffOnlyConfirmed:true};
   check(await call(manager,'POST',bulkBind,staleBulk),409);
@@ -159,6 +163,8 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.deepEqual(bulkRace.map(r=>r.statusCode).sort(),[200,201]);
   const batchReceipt=bulkRace[0].json().receipt;assert.deepEqual(bulkRace[1].json().receipt,batchReceipt);
   assert.equal(batchReceipt.assigned.length,2);
+  assert.equal(batchReceipt.assigned.find((r:any)=>r.workId===bulkTwo.work.id).scheduledDate,today);
+  assert.equal(batchReceipt.assigned.find((r:any)=>r.workId===bulkOne.work.id).scheduledDate,undefined);
   assert.deepEqual(check(await call(manager,'GET',internal+'/batch-receipts/'+exactBulk.requestId),200).receipt,batchReceipt);
   check(await call(reviewer,'GET',internal+'/batch-receipts/'+exactBulk.requestId),404);
   for(const b of [bulkOne,bulkTwo]){
