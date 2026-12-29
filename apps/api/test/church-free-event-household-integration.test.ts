@@ -138,6 +138,10 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     assert.equal((await zMe(b)).registrationId,bOriginal.registrationId);
     assert.equal((await zMe(b)).household,true);
     assert.equal((await zMe(c)).registrationStatus,'waitlisted');
+    const blockedIncrease={...zBase(),action:'increase-cohort',registrationId:aOriginal.registrationId,registrationVersion:aOriginal.registrationVersion,
+      expectedStatus:'confirmed',seatCount:3,newSeatCount:4,adultLeadAttested:true,confirmed:true};
+    check(await request(a,blockedIncrease),409);
+    assert.equal((await zMe(a)).seatCount,3);
     const shrinkA={...zBase(),action:'reduce-cohort',registrationId:aOriginal.registrationId,registrationVersion:aOriginal.registrationVersion,
       expectedStatus:'confirmed',seatCount:3,newSeatCount:1,adultLeadAttested:true,confirmed:true};
     assert.equal(check(await request(a,shrinkA),200).seatCount,1);
@@ -151,6 +155,17 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     const one=await zMe(b);
     check(await request(b,{...zBase(),action:'cancel-cohort',registrationId:one.registrationId,registrationVersion:one.registrationVersion,
       expectedStatus:'confirmed',seatCount:1,confirmed:true}),200);
+    const aSmall=await zMe(a);
+    const grow={...zBase(),action:'increase-cohort',registrationId:aSmall.registrationId,registrationVersion:aSmall.registrationVersion,
+      expectedStatus:'confirmed',seatCount:1,newSeatCount:2,adultLeadAttested:true,confirmed:true};
+    check(await request(b,grow),404);check(await request(outsider,grow),404);
+    check(await request(a,{...grow,newSeatCount:3}),409);
+    const growth=await Promise.all([request(a,grow),request(a,grow)]);
+    const expanded=check(growth[0],200);assert.deepEqual(check(growth[1],200),expanded);assert.equal(expanded.seatCount,2);
+    const expandedRow=await zMe(a);assert.equal(expandedRow.registrationId,aSmall.registrationId);assert.equal(expandedRow.registrationVersion,aSmall.registrationVersion+1);
+    const recoveredGrowth=check(await api(a,self+'/household-receipt/'+grow.requestId),200);assert.equal(recoveredGrowth.previousSeatCount,1);assert.equal(recoveredGrowth.seatCount,2);
+    check(await api(b,self+'/household-receipt/'+grow.requestId),404);
+    check(await request(a,{...grow,requestId:randomUUID()}),409);
     check(await api(owner,base+'/volunteer-self/link',{action:'revoke',userId:a.id,volunteerId:rosterA.id}),200);
     const staleCount=check(await api(owner,countPath),200);
     assert.equal(staleCount.observedOccupied,0);assert.equal(staleCount.unobserved,1);assert.equal(staleCount.eligible.length,0);
