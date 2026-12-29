@@ -2142,7 +2142,17 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     // form submission. Verify the UI guard and the authoritative stale-writer
     // rejection independently against the same signed-in disposable fixture.
     await expect(assigning.getByRole('region',{name:'Current native pickup slot admission'})).toContainText('1/1 reserved');
-    await expect(assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).locator('option[value="17:15"]')).toBeDisabled();
+    const blockedSlot=assigning.getByRole('combobox',{name:'Pickup slot',exact:true});
+    // Verify the native option, not the Playwright accessibility matcher which
+    // can report enabled for a DOM option that already has disabled=true.
+    await expect(blockedSlot.locator('option[value="17:15"]')).toHaveJSProperty('disabled',true);
+    expect(await blockedSlot.evaluate(node=>{
+      const select=node as HTMLSelectElement;
+      return {value:select.value,required:select.required,valueMissing:select.validity.valueMissing,
+        selectable:[...select.options].filter(option=>option.value&&!option.matches(':disabled')).map(option=>option.value)};
+    })).toEqual({value:'',required:true,valueMissing:true,selectable:[]});
+    await expect(assigning.getByRole('status').filter({hasText:'No eligible pickup window for this ticket at the last check.'})).toBeVisible();
+    await expect(assigning.getByRole('button',{name:'Assign pickup slot',exact:true})).toBeDisabled();
     const rejectedCommand=planPath+'/allocations/'+staffDrawer+'/'+staffOrderB+'/'+randomUUID();
     const rejected=await page.evaluate(async({path,tenant,actorId})=>{
       const headers={'X-Tenant-Id':tenant,'Content-Type':'application/json'};
@@ -2158,7 +2168,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await assigning.getByRole('button',{name:'Release pickup slot',exact:true}).click();
     await expect(assigning.getByText('Internal slot released.',{exact:true})).toBeVisible();
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
-    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await expect(blockedSlot.locator('option[value="17:15"]')).toHaveJSProperty('disabled',false);
+    await expect(assigning.getByRole('button',{name:'Assign pickup slot',exact:true})).toBeEnabled();
+    await blockedSlot.selectOption('17:15');
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
     await expect(assigning.getByText('Private test note')).toHaveCount(0);

@@ -57,6 +57,10 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
   const disabled=!!pending||busy||batchBlocked||cancelBlocked||storageBlocked;
   const occupancy=desk?currentPickupOccupancy(desk):null;
   const ticket=desk?.tickets.find(t=>t.drawerId+':'+t.orderId===selected);
+  // Only a validated current occupancy read may disable every choice. A
+  // missing/invalid read leaves the existing authoritative write check intact.
+  const noEligibleWindow=!!desk&&!!ticket&&!!occupancy&&desk.choices.length>0&&
+    desk.choices.every(slot=>pickupChoiceAvailability(occupancy,slot,ticket)?.eligible===false);
   const run=async(work:Work)=>{
     if(lock.current||getActiveTenantId()!==tenant||!navigator.onLine)return;lock.current=true;setBusy(true);setError('');
     try{await work();}catch(e){setError(allocationErrorText(e));}
@@ -164,7 +168,8 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
             {slot.start}–{slot.end} local · Limit {slot.limit}{current?current.row.future?' · '+current.remaining+' open for this ticket at check':' · Elapsed':''}
           </option>;})}
         </select></label>
-        <button style={button} disabled={disabled}>{ticket.allocation?'Move pickup slot':'Assign pickup slot'}</button>
+        {noEligibleWindow&&<p role="status">No eligible pickup window for this ticket at the last check. Refresh held pickup tickets before trying again.</p>}
+        <button style={button} disabled={disabled||noEligibleWindow}>{ticket.allocation?'Move pickup slot':'Assign pickup slot'}</button>
       </form>}
       {ticket.allocation&&!ticket.stockClaimPending&&<button type="button" style={button} disabled={disabled} onClick={()=>save(ticket,{
         action:'release',revision:ticket.revision,orderVersion:ticket.version})}>Release pickup slot</button>}
