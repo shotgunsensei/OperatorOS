@@ -1,3 +1,4 @@
+import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -98,6 +99,14 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    const p=projectPath.safeParse(r.params),b=dueRequest.safeParse(r.body);if(!p.success||!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{const {confirmedInternalDates:_,...c}=b.data,result=await applyTurnoverDueRevision(scope(r,p.data.projectId),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
+  const fieldWorkPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-work/:itemId';
+  for(const method of ['GET','POST'] as const)app.route({method,url:fieldWorkPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
+   const p=projectPath.extend({itemId:z.string().uuid()}).safeParse(r.params),c=method==='POST'?turnoverFieldCommand.safeParse(r.body):undefined;
+   if(!p.success||!noQuery.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const audience={...scope(r,p.data.projectId),itemId:p.data.itemId,manager:canSetup(r)};
+   try{return c?.success?await saveTurnoverFieldWork(audience,c.data):await readTurnoverFieldWork(audience);}catch(e){return failure(reply,e);}
+  }});
   const signoffPath='/v1/modules/permit-warranty/projects/:projectId/turnover-signoff/:itemId';
   for(const method of ['GET','POST'] as const)app.route({method,url:signoffPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
    if(!canSetup(r))return reply.code(404).send({error:'Current turnover sign-off intake not found.'});
