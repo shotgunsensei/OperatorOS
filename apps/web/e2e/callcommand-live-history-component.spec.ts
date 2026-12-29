@@ -156,12 +156,21 @@ test('390px existing-number setup uses one selected line through defaults, ticke
    return <Existing lines={lines} profiles={${JSON.stringify(profiles)}} flows={${JSON.stringify(flows)}} numbers={lines} canAdmin disabled={false} runtimeConfigured={true} isSavedReady={()=>false} onSave={save} hrefFor={p=>p}/>;}
    createRoot(document.getElementById('root')).render(<Host/>);
  `},bundle:true,write:false,outfile:'existing-line.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
- const writes:unknown[]=[],reads:string[]=[],behaviorWrites:unknown[]=[];
+ const writes:unknown[]=[],reads:string[]=[],behaviorWrites:unknown[]=[],securityWrites:unknown[]=[];
  const root='/api/modules/callcommand-ai/product/ticket-routing';
- let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null};
+ let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},securityEnabled=false,securityRevision=0;
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
    if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
    expect(req.headers()['x-tenant-id']).toBe(tenant);
+   const securityPath='/api/modules/callcommand-ai/product/security-confirmation';
+   if(url.pathname===securityPath&&req.method()==='GET'){
+     reads.push(url.pathname);
+     return r.fulfill({json:{name:'Security Confirmation',associations:[{id:'association',revision:1,status:'active',name:'Existing caller',email:'caller@example.invalid',company:'Synthetic business'}],lines:[
+       {id:lineA,name:'North business',phoneMasked:'***1111',flowId:fA,flowName:'North Workflow',flowVersion:2,revision:0,enabled:false},
+       {id:lineB,name:'South business',phoneMasked:'***2222',flowId:fB,flowName:'South Workflow',flowVersion:4,revision:securityRevision,enabled:securityEnabled}
+     ]}});
+   }
+   if(url.pathname===securityPath+'/lines/'+lineB&&req.method()==='PUT'){securityWrites.push(req.postDataJSON());securityEnabled=true;securityRevision=1;return r.fulfill({json:{id:lineB,revision:securityRevision,enabled:securityEnabled}});}
    if(url.pathname===root+'/flows/'+fB+'/4'){
      if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
      else reads.push(url.pathname);
@@ -189,7 +198,19 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  const behavior=desk.getByRole('region',{name:'Current receptionist behavior'});await behavior.getByRole('button',{name:'Load current receptionist behavior'}).click();
  await expect(behavior.getByRole('list',{name:'Affected saved business lines'})).toContainText('South business');await behavior.getByLabel('Greeting callers hear').fill('New synthetic greeting');
  await expect(behavior.getByRole('button',{name:'Save current receptionist behavior'})).toBeDisabled();await behavior.getByRole('checkbox').check();await behavior.getByRole('button',{name:'Save current receptionist behavior'}).click();await expect(behavior.getByRole('status')).toContainText('Saved receptionist behavior');expect(behaviorWrites).toHaveLength(1);
- await desk.getByRole('button',{name:'2. Choose the ticket destination'}).click();
+ await desk.getByRole('button',{name:'Optional: configure caller identity codes'}).click();
+ const security=desk.getByRole('region',{name:'Security Confirmation'});
+ await security.getByRole('button',{name:'Load Security Confirmation settings'}).click();
+ await expect(security).toContainText('Codes are organization-wide');
+ await expect(security).toContainText('South business');
+ await expect(security).not.toContainText('North business');
+ await security.getByRole('button',{name:'Review enabling Security Confirmation'}).click();
+ expect(securityWrites).toHaveLength(0);
+ await expect(security.getByRole('group',{name:'Review exact selected number security setting'})).toContainText('South Workflow revision 4');
+ await security.getByRole('button',{name:'Confirm selected number security setting'}).click();
+ await expect(security.getByRole('button',{name:'Review disabling Security Confirmation'})).toBeVisible();
+ expect(securityWrites).toEqual([{enabled:true,expectedRevision:0,flowId:fB,flowVersion:4}]);
+ await desk.getByRole('button',{name:'Review the ticket destination for these callers'}).click();
  await desk.getByLabel('Where should reviewed ticket requests go?').selectOption('techdeck');
  await desk.getByRole('button',{name:'Save preferred ticket destination'}).click();
  await expect(desk).toContainText('Current saved destination: TechDeck support ticket');
@@ -197,7 +218,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await desk.getByText("Verify this number's route and last inbound call",{exact:true}).click();
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
  await expect(desk).toContainText('No real inbound provider call has been recorded');
- expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist',root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
+ expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist','/api/modules/callcommand-ai/product/security-confirmation','/api/modules/callcommand-ai/product/security-confirmation',root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
  expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
