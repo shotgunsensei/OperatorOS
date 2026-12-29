@@ -11,7 +11,7 @@ import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-s
 import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
 import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
-  createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
+  reviewStockThreshold,reviseStockThreshold,stockThresholdInput,createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
   readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,recordReceiptCostBatch,receiptCostBatchInput,
 } from '../lib/industry/food-register-stock.js';
@@ -104,6 +104,18 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await createIngredient(scope(request,path.data.stationId),path.data.ingredientId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  app.get(ingredientPath+'/:ingredientId/threshold',guard,async(request,reply)=>{
+    const p=ingredient.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_NOT_FOUND'));
+    try{return await reviewStockThreshold(scope(request,p.data.stationId),p.data.ingredientId);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(ingredientPath+'/:ingredientId/threshold/:commandId',guard,async(request,reply)=>{
+    const p=ingredient.extend({commandId:stockId}).safeParse(request.params),b=stockThresholdInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_NOT_FOUND'));
+    try{const r=await reviseStockThreshold(scope(request,p.data.stationId),p.data.ingredientId,p.data.commandId,b.data);
+      return reply.code(r.created?201:200).send(r.value);}catch(error){return fail(request,reply,error);}
   });
   const reorderScope=(request:FastifyRequest,stationId:string,ingredientId:string)=>{
     if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)return null;

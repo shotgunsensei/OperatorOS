@@ -3849,6 +3849,8 @@ export const foodRegisterApi = {
   pickupCapacity:(tenant:string,stop:string,station:string)=>foodRegisterFetch<FoodPickupCapacity>(tenant,pickupCapacityPath(stop,station)),
   reviewPickupCapacity:(tenant:string,stop:string,station:string,id:string,input:FoodPickupCapacityReview)=>
     foodRegisterFetch<{revision:number}>(tenant,pickupCapacityPath(stop,station)+'/'+encodeURIComponent(id),'PUT',input),
+  stockThresholdReview:(tenant:string,station:string,ingredient:string)=>foodRegisterFetch<{stationId:string;ingredient:FoodStockIngredient;thresholdRevision:number}>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/ingredients/'+encodeURIComponent(ingredient)+'/threshold'),
+  reviseStockThreshold:(tenant:string,station:string,ingredient:string,command:string,input:{expectedStockRevision:number;expectedThresholdRevision:number;expectedLowStockAt:number|null;lowStockAt:number|null;reason:string;reviewed:true})=>foodRegisterFetch<{stationId:string;ingredientId:string;actorId:string;commandId:string;thresholdRevision:number;input:{expectedStockRevision:number;expectedThresholdRevision:number;expectedLowStockAt:number|null;lowStockAt:number|null;reason:string;reviewed:true};recordedAt:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/ingredients/'+encodeURIComponent(ingredient)+'/threshold/'+encodeURIComponent(command),'PUT',input),
   stockIngredients:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>

@@ -93,16 +93,63 @@ export async function authorizeFoodStockManager(tx:Executor,s:Scope,lock:boolean
 
 const authorize=authorizeFoodStockManager;
 
+const thresholdKind='private_food_stock_threshold_revision_v1';
+const lowThreshold=z.number().int().min(0).max(max).nullable();
+export const stockThresholdInput=z.object({expectedStockRevision:z.number().int().min(0).max(2147483646),expectedThresholdRevision:z.number().int().min(0).max(2147483646),
+ expectedLowStockAt:lowThreshold,lowStockAt:lowThreshold,reason:bounded(200),reviewed:z.literal(true)}).strict().refine(x=>x.expectedLowStockAt!==x.lowStockAt);
+const thresholdReceipt=z.object({stationId:stockId,ingredientId:stockId,actorId:stockId,commandId:stockId,thresholdRevision:z.number().int().min(1),
+ input:stockThresholdInput,recordedAt:z.string().datetime()}).strict();
+const thresholdScope=(s:Scope,id:string)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${thresholdKind}
+ AND data->>'stationId'=${s.station} AND data->>'ingredientId'=${id} AND status='recorded' AND version=1 AND deleted_at IS NULL`;
+async function readThresholdRevision(tx:Executor,s:Scope,id:string,first=false){
+ const row=(await tx.execute<{data:unknown}>(sql`SELECT data FROM module_workflow_items WHERE ${thresholdScope(s,id)}
+    ORDER BY (data->>'thresholdRevision')::int ${first?sql`ASC`:sql`DESC`} LIMIT 1`)).rows[0];
+ return row?thresholdReceipt.parse(row.data):null;
+}
+export async function reviewStockThreshold(s:Scope,ingredient:string){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,false);
+  const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i WHERE ${scoped(s)} AND id=${ingredient}::uuid`)).rows[0];
+  if(!current)throw notFound();
+  return {stationId:s.station,ingredient:current,thresholdRevision:(await readThresholdRevision(tx,s,ingredient))?.thresholdRevision??0};
+ },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
+export async function reviseStockThreshold(s:Scope,ingredient:string,commandId:string,input:z.infer<typeof stockThresholdInput>){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,true);
+  const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i WHERE ${scoped(s)} AND id=${ingredient}::uuid FOR UPDATE`)).rows[0];
+  if(!current)throw notFound();
+  const conflict=()=>new RegisterStockError('REGISTER_STOCK_CONFLICT');
+  const prior=(await tx.execute<{data:unknown;actorId:string}>(sql`SELECT data,created_by_user_id AS "actorId" FROM module_workflow_items WHERE ${thresholdScope(s,ingredient)} AND id=${commandId}`)).rows[0];
+  if(prior){const r=thresholdReceipt.safeParse(prior.data);
+   if(!r.success||prior.actorId!==s.actor||r.data.actorId!==s.actor||r.data.commandId!==commandId||r.data.stationId!==s.station||r.data.ingredientId!==ingredient||JSON.stringify(r.data.input)!==JSON.stringify(input))throw conflict();
+   return {created:false,value:r.data};}
+  const revision=(await readThresholdRevision(tx,s,ingredient))?.thresholdRevision??0;
+  if(current.revision!==input.expectedStockRevision||current.lowStockAt!==input.expectedLowStockAt||revision!==input.expectedThresholdRevision)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+  const updated=await tx.execute(sql`UPDATE food_register_ingredients SET low_stock_at=${input.lowStockAt} WHERE ${scoped(s)} AND id=${ingredient}::uuid
+    AND revision=${current.revision} RETURNING id`);
+  if(!updated.rows.length)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+  const value=thresholdReceipt.parse({stationId:s.station,ingredientId:ingredient,actorId:s.actor,commandId,thresholdRevision:revision+1,input,recordedAt:new Date().toISOString()});
+  const saved=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${thresholdKind},'Private ingredient low-stock threshold revision','recorded',${JSON.stringify(value)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING id`);
+  if(!saved.rows.length)throw conflict();
+  return {created:true,value};
+ });
+}
+
 export async function createIngredient(s:Scope,id:string,input:IngredientInput) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
     const prior=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
       WHERE ${scoped(s)} AND id=${id}::uuid`)).rows[0];
     if(prior){
-      if(prior.name!==input.name||prior.unit!==input.unit||prior.lowStockAt!==input.lowStockAt||prior.createdBy!==s.actor)
+      const first=await readThresholdRevision(tx,s,id,true);
+      const originalLow=first?first.input.expectedLowStockAt:prior.lowStockAt;
+      if(prior.name!==input.name||prior.unit!==input.unit||originalLow!==input.lowStockAt||prior.createdBy!==s.actor)
         throw new RegisterStockError('REGISTER_INGREDIENT_CONFLICT');
       // Return the original create response, not a later counted balance.
-      return {created:false,value:{...prior,onHand:null,revision:0}};
+      return {created:false,value:{...prior,lowStockAt:originalLow,onHand:null,revision:0}};
     }
     const inserted=(await tx.execute<Ingredient>(sql`INSERT INTO food_register_ingredients AS i
       (tenant_id,station_id,id,name,unit,low_stock_at,created_by)

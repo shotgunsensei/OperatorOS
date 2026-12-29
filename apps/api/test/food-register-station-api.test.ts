@@ -2957,6 +2957,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',reviewPath+'/'+randomUUID(),manager,{...input,expectedCashierId:coworker.id,cashierId:cashier.id}),409);
     }
     {
+      const st='/stations/'+randomUUID();check(await call('PUT',st,manager,{...setup,label:'Synthetic low-stock planning'}),201);
+      const ingredient=st+'/stock/ingredients/'+randomUUID(),initial={name:'Synthetic flour threshold',unit:'g',lowStockAt:200};
+      const created=check(await call('PUT',ingredient,manager,initial),201);
+      check(await call('PUT',move(ingredient),manager,{kind:'count',quantity:500,revision:0,reason:'Actual opening count'}),201);
+      const path=ingredient+'/threshold',review=check(await call('GET',path,manager),200);
+      assert.equal(review.ingredient.onHand,500);assert.equal(review.thresholdRevision,0);
+      const command=path+'/'+randomUUID(),input={expectedStockRevision:1,expectedThresholdRevision:0,expectedLowStockAt:200,lowStockAt:600,reason:'High-volume dinner service',reviewed:true};
+      check(await call('PUT',command,cashier,input),403);check(await call('PUT',command,outsider,input,outsider.currentTenantId),404);
+      const priorHistory=check(await call('GET',ingredient+'/movements',manager),200);
+      check(await call('PUT',command,manager,{...input,expectedStockRevision:0}),409);
+      const saved=check(await call('PUT',command,manager,input),201);
+      const revised=check(await call('GET',path,manager),200);
+      assert.equal(revised.ingredient.onHand,500);assert.equal(revised.ingredient.revision,1);
+      assert.equal(revised.ingredient.lowStockAt,600);assert.equal(revised.thresholdRevision,1);
+      assert.deepEqual(check(await call('GET',ingredient+'/movements',manager),200),priorHistory);
+      assert.deepEqual(check(await call('PUT',ingredient,manager,initial),200),created);
+      check(await call('PUT',path+'/'+randomUUID(),manager,{...input,expectedLowStockAt:600,lowStockAt:null}),409);
+      check(await call('PUT',path+'/'+randomUUID(),manager,{...input,expectedThresholdRevision:1,expectedLowStockAt:600,lowStockAt:null}),201);
+      assert.deepEqual(check(await call('PUT',command,manager,input),200),saved);
+    }
+    {
       const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
       check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
       check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);

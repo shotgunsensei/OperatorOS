@@ -11,6 +11,7 @@ import FoodTruckStockWasteBatch from './FoodTruckStockWasteBatch';
 import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
 import FoodTruckModifierRecipe from './FoodTruckModifierRecipe';
+import FoodTruckStockThreshold from './FoodTruckStockThreshold';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -73,7 +74,9 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [formEpoch,setFormEpoch]=useState(0);
   const lock=useRef(false);
   const current=stock?.ingredients.find(i=>i.id===selected);
-  const disabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker||deliveryBatchBlocked;
+  const [thresholdPending,setThresholdPending]=useState(false);
+  const otherDisabled=busy||!!pending||!!recountReceipt||!!wasteMarker||!!countMarker||deliveryBatchBlocked;
+  const disabled=otherDisabled||thresholdPending;
   const [itemId,variantId]=pair.split(':');
   const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
   const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
@@ -328,6 +331,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <h3>{current.name}</h3>
           <p>{current.onHand===null?'Not counted yet':current.onHand+' '+current.unit+' on hand'}
             {current.onHand!==null&&current.lowStockAt!==null&&current.onHand<=current.lowStockAt?' · Low stock':''}</p>
+          <FoodTruckStockThreshold key={current.id} tenant={tenant} station={station} ingredient={current.id} disabled={otherDisabled} onPending={setThresholdPending}
+            onUpdated={change=>{setStock(prev=>prev?{...prev,ingredients:prev.ingredients.map(i=>i.id===change.id?change:i)}:prev);setWaste(null);}}/>
           <form key={current.id+formEpoch} aria-label="Record stock movement" style={panel} onSubmit={movement}>
             <label>Stock action<select style={field} value={kind} disabled={disabled}
               onChange={event=>setKind(event.currentTarget.value as FoodStockMovementInput['kind'])}>
@@ -338,7 +343,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
             <label>Stock reason<input style={field} name="reason" maxLength={200} required disabled={disabled} placeholder="No personal details"/></label>
             <button style={button} disabled={disabled}>Save stock movement</button>
           </form>
-          <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision}
+          <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision+':'+current.lowStockAt}
             tenant={tenant} station={station} ingredient={current.id}/>
           <button type="button" style={button} disabled={disabled} onClick={()=>showHistory()}>View stock movement history</button>
           {history?.movements.length===0&&<p>No stock movements recorded.</p>}
