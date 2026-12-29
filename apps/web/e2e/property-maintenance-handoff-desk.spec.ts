@@ -295,3 +295,20 @@ test('390px manager reschedules unstarted private maintenance to an existing eli
  const form=page.getByRole('form',{name:'Reschedule unstarted internal maintenance'});await form.getByLabel('Internal officer').selectOption(newOfficer);await form.getByLabel('New work due date').fill(next.dueOn);await form.getByLabel('Operational reschedule reason').fill('Original officer unavailable.');await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Save replacement maintenance assignment'}).click();
  await expect(page.getByText('Internal work rescheduled. Prior assignment retained in history; no notice sent.')).toBeVisible();expect(writes).toBe(1);
 });
+
+
+test('390px original manager atomically replaces stale maintenance from exact current reviewed source',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const officer=randomUUID(),successor=randomUUID(),sourceDigest='c'.repeat(64);
+ const old={id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),sourceVersion:3,replacesId:null,title:'Changed fixture concern',scope:'Inspect exterior latch.',dueOn:'2027-01-04',state:'evidence_recorded',snapshotDigest:'a'.repeat(64),assignedOfficerId:officer,evidenceRef:'ORIGINAL-LOG'};
+ const next={...old,id:successor,replacesId:old.id,sourceVersion:4,sourceDigest,scope:'Inspect both sides of exterior latch.',state:'routed',evidenceRef:null,snapshotDigest:'b'.repeat(64)};let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{sources:[],queue:[{...(writes?next:old),yourRole:'author'}],officers:[{id:officer,name:'Eligible officer'}]}};
+  if(path==='/'+old.id&&method==='GET')return {status:200,body:{handoff:old,sourceCurrent:false,canRecord:false,canAccept:false,canSupersede:true,canReplace:false,rebaseSource:{version:4,digest:sourceDigest,earliestDue:'2027-01-01'}}};
+  if(path==='/'+old.id+'/rebase-source'&&method==='PUT'){writes++;expect(body).toEqual({snapshotDigest:old.snapshotDigest,sourceVersion:4,sourceDigest,scope:next.scope,assigneeId:officer,dueOn:next.dueOn,reason:'Reviewed changed scope.',currentSourceConfirmed:true});return {status:201,body:{handoff:next}};}
+  if(path==='/'+next.id&&method==='GET')return {status:200,body:{handoff:next,sourceCurrent:true,canRecord:false,canAccept:false,canSupersede:true,canReplace:false}};
+  return {status:404};
+ });await openFixture(page);await page.getByRole('combobox',{name:'Open my handoff',exact:true}).selectOption(old.id);
+ const form=page.getByRole('form',{name:'Replace stale maintenance source'});await form.getByLabel('Replacement internal scope').fill(next.scope);await form.getByLabel('Reason for replacing stale source').fill('Reviewed changed scope.');await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Replace from current reviewed concern'}).click();
+ await expect(page.getByText('Replacement work assigned from the newly reviewed source. Original assignment and evidence retained; no notice sent.')).toBeVisible();expect(writes).toBe(1);
+ await expect(form).toHaveCount(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
