@@ -70,6 +70,18 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
       return await service.saveDirectory(actor(request),vendorId,expectedVersion,profile);}
     catch(error){return sendError(reply,request,error);}
   });
+  const directoryBatch=z.object({entries:z.array(z.object({vendorId:uuid,profile:vendorDirectoryInput}).strict()).min(2).max(10),verifiedEachContact:z.literal(true)}).strict();
+  const directoryBatchPath=z.object({requestId:uuid}).strict();
+  app.put(base+'/directory-intake-batches/:requestId',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=directoryBatch.parse(request.body),{requestId}=directoryBatchPath.parse(request.params);
+      const result=await service.intakeDirectoryBatch(actor(request),requestId,p.entries);return reply.code(result.created?201:200).send({requestId:result.requestId,cards:result.cards});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/directory-intake-batches/:requestId/recover',{...read,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=directoryBatch.parse(request.body),{requestId}=directoryBatchPath.parse(request.params);
+      const result=await service.intakeDirectoryBatch(actor(request),requestId,p.entries,true);return {requestId:result.requestId,cards:result.cards};}
+    catch(error){return sendError(reply,request,error);}
+  });
   const dispatchGroup=z.object({vendorId:uuid,instructions:text,units:z.array(z.object({unitId:uuid,jobId:uuid}).strict()).min(2).max(8),eachUnitReviewed:z.literal(true)}).strict();
   const dispatchGroupPath=z.object({requestId:uuid}).strict();
   app.put(base+'/dispatch-cohorts/:requestId',{...write,bodyLimit:16384},async(request,reply)=>{
