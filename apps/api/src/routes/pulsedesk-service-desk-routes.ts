@@ -1681,6 +1681,48 @@ async function saveNotificationPreferences(request: FastifyRequest, reply: Fasti
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+const bulkRouteId=z.string().uuid(),bulkRouteVersion=z.number().int().positive().max(2147483646);
+const bulkRouteFields=z.object({assignedToUserId:bulkRouteId.nullable(),queueId:bulkRouteId.nullable(),teamId:bulkRouteId.nullable()}).strict();
+const bulkRoutePin=z.object({id:bulkRouteId,expectedVersion:bulkRouteVersion}).strict();
+const bulkRouteCommand=bulkRouteFields.extend({commandId:bulkRouteId,tickets:z.array(bulkRoutePin).min(2).max(20),confirmed:z.literal(true)}).strict().refine(c=>new Set(c.tickets.map(p=>p.id)).size===c.tickets.length);
+const bulkRouteReceipt=bulkRouteFields.extend({commandId:bulkRouteId,tickets:z.array(bulkRoutePin.extend({savedVersion:bulkRouteVersion,assignmentId:bulkRouteId})).min(2).max(20),recordedAt:z.string().datetime()}).strict();
+const bulkRouteAction='exact_bulk_assignment';
+async function exactBulkAssignment(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const t=tenant(request),actor=user(request),parsed=write?bulkRouteCommand.safeParse(request.body):null,q=request.query as Record<string,unknown>;
+ if(write&&(!parsed?.success||Object.keys(q).length)||!write&&(Object.keys(q).length!==1||!bulkRouteId.safeParse(q.commandId).success))return reply.code(400).send({error:'Choose exact current tickets and destination.'});
+ const cmd=parsed?.success?parsed.data:null,key=cmd?.commandId??String(q.commandId);
+ const conflict=(message='A selected ticket or destination changed. No batch changes were applied.')=>new PulseDeskServiceDeskError(message,'PULSEDESK_VERSION_CONFLICT','tickets',409);
+ const result=await db.transaction(async tx=>{
+  const [member]=await tx.execute<{role:string}>(sql`select m.role from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${actor} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null for share of m,u`).then(r=>r.rows);
+  await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${actor} and mod.slug='pulsedesk' for share of a`);
+  const access=await resolveTenantModuleAccess(actor,t,'pulsedesk');if(!member||!access.hasAccess||access.viaPlatformRole||!['manager','user'].includes(access.accessLevel)||member.role==='member'&&access.accessLevel!=='manager')return null;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'pulsedesk:bulk-route:'+t+':'+key},0))`);
+  const prior=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.action,bulkRouteAction),eq(activityFeed.entityType,'pulsedesk_bulk_assignment'),eq(activityFeed.entityId,key))).limit(2);
+  if(prior.length){const r=bulkRouteReceipt.safeParse(prior[0].metadata);if(prior.length!==1||!r.success||r.data.commandId!==key||r.data.tickets.some(p=>p.savedVersion!==p.expectedVersion+1))throw conflict('Batch receipt could not be verified.');if(prior[0].userId!==actor){if(cmd)throw conflict();return null;}
+   if(cmd&&(r.data.assignedToUserId!==cmd.assignedToUserId||r.data.queueId!==cmd.queueId||r.data.teamId!==cmd.teamId||JSON.stringify(r.data.tickets.map(({id,expectedVersion})=>({id,expectedVersion})).sort((a,b)=>a.id.localeCompare(b.id)))!==JSON.stringify([...cmd.tickets].sort((a,b)=>a.id.localeCompare(b.id)))))throw conflict();
+   return {tenantId:t,receipt:r.data,replayed:true};
+  }
+  if(!cmd)return null;
+  if(!cmd.assignedToUserId&&!cmd.queueId&&!cmd.teamId)throw conflict('Choose an operator, queue or team; empty batch routing is not supported.');
+  if(cmd.assignedToUserId){const m=await tx.execute<{role:string}>(sql`select m.role from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${cmd.assignedToUserId} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null for share of m,u`);await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${cmd.assignedToUserId} and mod.slug='pulsedesk' for share of a`);const a=await resolveTenantModuleAccess(cmd.assignedToUserId,t,'pulsedesk');if(m.rows.length!==1||!a.hasAccess||a.viaPlatformRole||!['manager','user'].includes(a.accessLevel))throw conflict('Eligible current operator unavailable.');}
+  if(cmd.queueId){const [q]=await tx.select().from(pulsedeskQueues).where(and(eq(pulsedeskQueues.tenantId,t),eq(pulsedeskQueues.id,cmd.queueId),eq(pulsedeskQueues.active,true),isNull(pulsedeskQueues.archivedAt))).limit(1).for('share');if(!q)throw conflict('Current queue unavailable.');}
+  if(cmd.teamId){const [team]=await tx.select().from(pulsedeskTeams).where(and(eq(pulsedeskTeams.tenantId,t),eq(pulsedeskTeams.id,cmd.teamId),eq(pulsedeskTeams.active,true),isNull(pulsedeskTeams.archivedAt))).limit(1).for('share');if(!team||team.queueId&&team.queueId!==cmd.queueId)throw conflict('Current team and linked queue must match.');}
+  const pins=[...cmd.tickets].sort((a,b)=>a.id.localeCompare(b.id)),rows=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),inArray(pulsedeskRequests.id,pins.map(p=>p.id)),isNull(pulsedeskRequests.archivedAt))).orderBy(asc(pulsedeskRequests.id)).for('update');
+  if(rows.length!==pins.length||rows.some(r=>!pins.some(p=>p.id===r.id&&p.expectedVersion===r.version)||['resolved','closed'].includes(r.status)||r.assignedToUserId===cmd.assignedToUserId&&r.queueId===cmd.queueId&&r.teamId===cmd.teamId))throw conflict('Every selected ticket must be open, current and actually change destination.');
+  const now=new Date(),receipts=[];for(const before of rows){
+   const [saved]=await tx.update(pulsedeskRequests).set({assignedToUserId:cmd.assignedToUserId,queueId:cmd.queueId,teamId:cmd.teamId,status:before.status==='new'?'assigned':before.status,version:before.version+1,updatedAt:now,updatedByUserId:actor}).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,before.id),eq(pulsedeskRequests.version,before.version))).returning();if(!saved)throw conflict();
+   await tx.update(pulsedeskTicketAssignments).set({endedAt:now}).where(and(eq(pulsedeskTicketAssignments.tenantId,t),eq(pulsedeskTicketAssignments.ticketId,before.id),isNull(pulsedeskTicketAssignments.endedAt)));
+   const [assignment]=await tx.insert(pulsedeskTicketAssignments).values({tenantId:t,ticketId:before.id,assignedToUserId:cmd.assignedToUserId,queueId:cmd.queueId,teamId:cmd.teamId,assignedByUserId:actor}).returning();
+   await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:before.id,actorUserId:actor,eventType:'assignment_changed',visibility:'requester',fromStatus:before.status,toStatus:saved.status,metadata:{assignmentId:assignment.id,assignedToUserId:cmd.assignedToUserId,queueId:cmd.queueId,teamId:cmd.teamId,bulk:true}});
+   await audit(tx,{tenantId:t,userId:actor,action:'bulk_assign',entityType:'ticket',entityId:before.id,metadata:{assignmentId:assignment.id,commandId:key,expectedVersion:before.version,savedVersion:saved.version}});
+   receipts.push({id:before.id,expectedVersion:before.version,savedVersion:saved.version,assignmentId:assignment.id});
+  }
+  const receipt=bulkRouteReceipt.parse({commandId:key,assignedToUserId:cmd.assignedToUserId,queueId:cmd.queueId,teamId:cmd.teamId,tickets:receipts,recordedAt:now.toISOString()});await audit(tx,{tenantId:t,userId:actor,action:bulkRouteAction,entityType:'bulk_assignment',entityId:key,metadata:receipt});return {tenantId:t,receipt,replayed:false};
+ });
+ return result?reply.code(result.replayed?200:201).send(result):notFound(reply,'exact assignment batch');
+}
+
 async function bulkTickets(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body);
@@ -1710,6 +1752,10 @@ async function bulkTickets(request: FastifyRequest, reply: FastifyReply) {
           updatedByUserId: user(request), updatedAt: now, version: sql`${pulsedeskRequests.version} + 1`,
         }).where(and(eq(pulsedeskRequests.tenantId, tenant(request)), eq(pulsedeskRequests.id, item.id), eq(pulsedeskRequests.version, item.expectedVersion), isNull(pulsedeskRequests.archivedAt))).returning();
         if (!updated) throw new PulseDeskServiceDeskError('A ticket changed; no bulk changes were applied', 'PULSEDESK_VERSION_CONFLICT', 'tickets', 409);
+        if(action==='assign'){
+          await tx.update(pulsedeskTicketAssignments).set({endedAt:now}).where(and(eq(pulsedeskTicketAssignments.tenantId,tenant(request)),eq(pulsedeskTicketAssignments.ticketId,item.id),isNull(pulsedeskTicketAssignments.endedAt)));
+          await tx.insert(pulsedeskTicketAssignments).values({tenantId:tenant(request),ticketId:item.id,assignedToUserId,queueId,teamId,assignedByUserId:user(request)});
+        }
         await tx.insert(pulsedeskRequestEvents).values({ tenantId: tenant(request), requestId: item.id, actorUserId: user(request), eventType: action === 'archive' ? 'archived' : action === 'assign' ? 'assignment_changed' : 'status_changed', visibility: 'requester', fromStatus: before.status, toStatus: updated.status, metadata: { bulk: true, action } });
         await audit(tx, { tenantId: tenant(request), userId: user(request), action: `bulk_${action}`, entityType: 'ticket', entityId: item.id, metadata: { fromStatus: before.status, toStatus: updated.status } });
         output.push(ticketView(updated));
@@ -1792,6 +1838,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets', { preHandler: writeGuards }, createTicket);
   app.patch('/v1/modules/pulsedesk/tickets/:id', { preHandler: internalGuards }, updateTicket);
   app.post('/v1/modules/pulsedesk/tickets/bulk', { preHandler: managerGuards }, bulkTickets);
+  app.get('/v1/modules/pulsedesk/tickets/bulk-assignment', {preHandler:managerGuards}, async(req,reply)=>{try{return await exactBulkAssignment(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/bulk-assignment', {preHandler:managerGuards,bodyLimit:8192}, async(req,reply)=>{try{return await exactBulkAssignment(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id', { preHandler: readGuards }, ticketDetail);
   app.post('/v1/modules/pulsedesk/tickets/:id/replies', { preHandler: writeGuards }, (request, reply) => addMessage(request, reply, 'requester'));
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
