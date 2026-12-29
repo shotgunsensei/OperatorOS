@@ -46,7 +46,7 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
       <h4 ref={exact&&target?.blockerId===row.id?destination:undefined} tabIndex={-1}>{row.title}</h4><p>{String(row.data.owner)} · due <time>{String(row.data.due)}</time> · {row.status==='exception'?'Manager exception signed':row.status}</p>
       <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.detail)}</p>
       {row.status!=='open'&&<p style={{whiteSpace:'pre-wrap'}}><strong>Locked decision:</strong> {String(row.data.decision)}</p>}
-      {canWrite&&<ChurchBlockerWork service={service} blocker={row} canManage={canManage} disabled={disabled} onResolved={id=>{setResolvedReceipt({serviceId:service.id,receiptId:id});reload?.();}}/>}
+      {canWrite&&<ChurchBlockerWork service={service} blocker={row} canManage={canManage} disabled={disabled} onChanged={reload} onResolved={id=>{setResolvedReceipt({serviceId:service.id,receiptId:id});reload?.();}}/>}
       {canWrite&&service.status==='planned'&&row.status==='open'&&<form onSubmit={e=>{
         e.preventDefault();
         const f=new FormData(e.currentTarget);
