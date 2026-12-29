@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listMyCorrectionWork,listManagerCorrectionReviewWork,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,captureAndSubmitCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listMyCorrectionWork,listManagerCorrectionReviewWork,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
 
 import {getAttachmentServiceStatus} from '../lib/shared-attachments.js';
 import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
@@ -147,6 +147,13 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
     if(!p.success||!b.success||!query.safeParse(r.query).success)return bad(reply);
     try{return reply.code(201).send({record:await commandConstructionCorrection(scope(r,p.data.projectId),undefined,b.data)});}
     catch(err){return failure(reply,err);}
+  });
+  const observedDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;});
+  const actualReference=z.object({requestId:uuid,expectedVersion:version,inspectionId:uuid,failureId:uuid,title:z.string().trim().min(2).max(160),category:z.enum(['photo_reference','report_reference','correction']),observed:observedDay,reference:z.string().trim().min(2).max(240),observation:z.string().trim().min(6).max(750),confirmedActualReference:z.literal(true)}).strict();
+  app.post(base+'/:id/capture-and-submit',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=change.safeParse(r.params),b=actualReference.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return bad(reply);
+    const audience=scope(r,p.data.projectId);if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned correction unavailable.'});
+    try{const {confirmedActualReference:_,...c}=b.data,result=await captureAndSubmitCorrection(audience,p.data.id,c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
   app.patch(base+'/:id',{onRequest,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     const p=change.safeParse(r.params),b=update.safeParse(r.body);
