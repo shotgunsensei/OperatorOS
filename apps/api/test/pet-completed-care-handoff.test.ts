@@ -326,6 +326,22 @@ test('signed Pet in-service operational support keeps exact worker manager ackno
   assert.equal(resolvedReview.requests[0].resultReview.decision,'followup_required');assert.equal(resolvedReview.canReviewResult,false);
   assert.deepEqual(check(await req('POST',path,manager,reviewCommand),200),resolvedReview);
   check(await req('POST',path,manager,{...reviewCommand,decision:'record_reviewed'}),409);
+  const nextBooked=await post('service_booking','Synthetic later appointment',{petId:p.id,date:day,startTime:'10:00',duration:30,staff:worker.name,location:'Synthetic',instruction:'',followUp:'',workerQualificationId:q.id});
+  const nextArrived=check(await req('PATCH',base+'/'+nextBooked.id,worker,{expectedVersion:nextBooked.version,status:'arrived'}),200);
+  const nextPin={visitId:nextArrived.id,visitVersion:nextArrived.version},nextQuery='?'+new URLSearchParams({visitId:nextArrived.id,visitVersion:String(nextArrived.version)});
+  const nextRequest=check(await req('POST',path,worker,{...cmd,...nextPin,commandId:randomUUID()}),200);
+  assert.equal(nextRequest.canWithdraw,true);
+  const remove={...nextPin,action:'withdraw',requestId:nextRequest.requests[0].id,commandId:randomUUID(),withdrawalReason:'request_entered_in_error',confirmed:true};
+  check(await req('POST',path,manager,remove),409);check(await req('POST',path,other,remove),404);
+  check(await req('POST',path,worker,{...remove,requestId:randomUUID()}),409);
+  const withdrawn=check(await req('POST',path,worker,remove),200);assert.equal(withdrawn.canRequest,true);assert.equal(withdrawn.canWithdraw,false);assert.equal(withdrawn.requests[0].withdrawal.reason,'request_entered_in_error');
+  assert.deepEqual(check(await req('POST',path,worker,remove),200),withdrawn);
+  const managerAfterWithdrawal=check(await req('GET',path+nextQuery),200);assert.equal(managerAfterWithdrawal.canRespond,false);
+  check(await req('POST',path,manager,{...nextPin,commandId:randomUUID(),action:'respond',requestId:remove.requestId,outcome:'operational_support_arranged',confirmed:true}),409);
+  const successor=check(await req('POST',path,worker,{...cmd,...nextPin,commandId:randomUUID(),reason:'procedure_clarification'}),200);assert.equal(successor.requests.length,2);assert.equal(successor.requests[0].withdrawal.id,withdrawn.requests[0].withdrawal.id);
+  const newResponse={...nextPin,commandId:randomUUID(),action:'respond',requestId:successor.requests[1].id,outcome:'additional_review_needed',confirmed:true};
+  check(await req('POST',path,manager,newResponse),200);check(await req('POST',path,worker,{...remove,requestId:successor.requests[1].id,commandId:randomUUID()}),409);
+  const [nextUnchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,nextArrived.id));assert.deepEqual(nextUnchanged.data,nextArrived.data);assert.equal(nextUnchanged.version,nextArrived.version);
   assert.equal(check(await req('GET',base,worker),200).records.some((r:any)=>String(r.kind).startsWith('private_in_service_support')),false);const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,done.id));assert.deepEqual(same.data,done.data);assert.equal(same.version,done.version);
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });
