@@ -1,6 +1,7 @@
 'use client';
 import PropertyCaseClarification from './PropertyCaseClarification';
 import PropertyCaseMaintenance from './PropertyCaseMaintenance';
+import PropertyCaseAcceptedNativeReview from './PropertyCaseAcceptedNativeReview';
 import PropertyCaseDuplicateReview, {PropertyCaseClosedDuplicate} from './PropertyCaseDuplicateReview';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -32,7 +33,7 @@ import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
-type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true;canCreateMaintenance?:true;maintenanceLink?:{workId:string|null;workStatus:string}};
+type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true;canCreateMaintenance?:true;maintenanceLink?:{workId:string|null;workStatus:string;canReviewAccepted?:true}};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
 type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number;expectedReviewerId?:string|null}[]};
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
@@ -710,6 +711,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
         {selected.maintenanceLink&&<p style={wrap}>Linked native maintenance: {selected.maintenanceLink.workId??'Original work unavailable'} · {selected.maintenanceLink.workStatus.replaceAll('_',' ')}. This state does not close the report.</p>}
+        {selected.maintenanceLink?.canReviewAccepted&&selected.maintenanceLink.workId&&<PropertyCaseAcceptedNativeReview key={'accepted-native:'+selected.id+':'+selected.version} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} workId={selected.maintenanceLink.workId} disabled={busy||Boolean(returnRetry)} onChanged={()=>openReview(selected.id)}/>}
         {selected.canCreateMaintenance&&<PropertyCaseMaintenance key={'maintenance:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} disabled={busy||Boolean(returnRetry)}/>}
         {followups&&<PropertyCaseClarification key={'clarify:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy||Boolean(returnRetry)} onChanged={refresh}/>}
         {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{

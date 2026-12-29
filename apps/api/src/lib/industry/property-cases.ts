@@ -160,8 +160,49 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     const witness=(await client.query<{actor_id:string;event:string}>(`SELECT actor_id,event FROM hoa_case_audit WHERE tenant_id=$1 AND case_id=$2 AND event IN ('review_updated','reviewer_assigned','reviewer_removed') ORDER BY case_version DESC LIMIT 1`,[actor.tenantId,row.case_id])).rows[0];
     return witness?.event==='review_updated'&&witness.actor_id===row.reviewer_id;
   }
+  const nativeReviewUpdateKind='private_hoa_case_accepted_native_review_v1';
+  const nativeReviewText='Management reviewed the completed internal maintenance work. Your report remains under review.';
+  const nativeReviewHash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
   const caseMaintenanceKind='private_hoa_case_maintenance_origin_v1';
   const caseMaintenanceKey=(tenant:string,id:string)=>{const key=createHash('sha256').update(JSON.stringify([caseMaintenanceKind,tenant,id])).digest('hex');return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);};
+  async function nativeReviewContext(client:PoolClient,actor:PropertyActor,id:string){
+    if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+    await assertRouting(client,actor);
+    const role=await member(client,actor.tenantId,actor.userId),access=await resolveTenantModuleAccess(actor.userId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+    if(role==='viewer'||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(role)))throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+    const row=await find(client,actor.tenantId,id,true);
+    if(!row.unit_id||!row.reporter_id||!await canReview(client,actor,row))throw absent();
+    const grant=(await client.query<{epoch:string;membership:string;portal_epoch:string;unit_version:number}>(`
+      SELECT r.changed_at::text AS epoch,m.id AS membership,p.limited_at::text AS portal_epoch,u.version AS unit_version
+      FROM hoa_case_residents r JOIN tenant_users m ON m.tenant_id=r.tenant_id AND m.user_id=r.user_id
+      JOIN users person ON person.id=r.user_id AND person.status='active' AND person.deleted_at IS NULL
+      JOIN hoa_case_portal_principals p ON p.tenant_id=r.tenant_id AND p.user_id=r.user_id
+      JOIN module_workflow_items u ON u.id=r.unit_id AND u.tenant_id=r.tenant_id
+      WHERE r.tenant_id=$1 AND r.unit_id=$2 AND r.user_id=$3 AND r.active AND m.role='member'
+       AND u.module_slug=$4 AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF r,m,person,p,u`,[actor.tenantId,row.unit_id,row.reporter_id,propertyModuleSlug])).rows;
+    if(grant.length!==1)throw absent();
+    const grantPin=nativeReviewHash([actor.tenantId,id,row.unit_id,row.reporter_id,grant[0].epoch,grant[0].membership,grant[0].portal_epoch,grant[0].unit_version]);
+    const origin=(await client.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{digest?:string;workId?:string;unitId?:string;sourceVersion?:number}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[caseMaintenanceKey(actor.tenantId,id),actor.tenantId,propertyModuleSlug,caseMaintenanceKind])).rows[0];
+    if(!origin||origin.created_by_user_id!==actor.userId||origin.status!=='recorded'||origin.version!==1||origin.deleted_at||origin.data.unitId!==row.unit_id||!origin.data.workId||!origin.data.digest||!/^[a-f0-9]{64}$/.test(origin.data.digest)||typeof origin.data.sourceVersion!=='number'||!Number.isInteger(origin.data.sourceVersion)||origin.data.sourceVersion>row.version)throw conflict();
+    const work=(await client.query<{id:string;version:number;status:string;title:string;data:Record<string,unknown>;created_by_user_id:string|null}>(`SELECT id,version,status,title,data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type='industry_v1:maintenance' AND deleted_at IS NULL AND data->>'unitId'=$4 FOR SHARE`,[actor.tenantId,origin.data.workId,propertyModuleSlug,row.unit_id])).rows[0];
+    if(!work||work.created_by_user_id!==actor.userId||work.status!=='accepted'||typeof work.data.resolution!=='string'||!work.data.resolution||typeof work.data.reviewNote!=='string'||!work.data.reviewNote)throw conflict();
+    const audits=(await client.query<{id:string;user_id:string|null;metadata:Record<string,unknown>}>(`SELECT id,user_id,metadata FROM activity_feed WHERE tenant_id=$1 AND entity_type='industry_v1:maintenance' AND entity_id=$2 AND action=$3 AND metadata->>'version' IN ($4,$5) ORDER BY id LIMIT 3 FOR SHARE`,[actor.tenantId,work.id,propertyModuleSlug+'_industry_updated',String(work.version-1),String(work.version)])).rows;
+    const submitted=audits.filter(e=>e.metadata.version===work.version-1&&e.metadata.status==='awaiting_acceptance'),accepted=audits.filter(e=>e.metadata.version===work.version&&e.metadata.status==='accepted'&&e.metadata.from==='awaiting_acceptance');
+    if(audits.length!==2||submitted.length!==1||accepted.length!==1||!submitted[0].user_id||!accepted[0].user_id||submitted[0].user_id===accepted[0].user_id||submitted[0].user_id===actor.userId)throw conflict();
+    const workDigest=nativeReviewHash([work.id,work.version,work.status,work.title,work.data,origin.data.digest,submitted[0].id,submitted[0].user_id,accepted[0].id,accepted[0].user_id]);
+    const h=nativeReviewHash([nativeReviewUpdateKind,actor.tenantId,id,work.id]),key=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const prior=(await client.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{caseId?:string;workId?:string;workDigest?:string;sourceVersion?:number;publishedVersion?:number;reviewDigest?:string;grantPin?:string;publicHash?:string}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[actor.tenantId,key,propertyModuleSlug,nativeReviewUpdateKind])).rows[0];
+    if(prior){const p=prior.data;
+      if(prior.created_by_user_id!==actor.userId||prior.status!=='recorded'||prior.version!==1||prior.deleted_at||p.caseId!==id||p.workId!==work.id||p.workDigest!==workDigest||p.grantPin!==grantPin||!p.sourceVersion||p.publishedVersion!==p.sourceVersion+1||row.version<p.publishedVersion||typeof p.reviewDigest!=='string'||typeof p.publicHash!=='string'||row.version===p.publishedVersion&&nativeReviewHash(row.public_note)!==p.publicHash)throw conflict();
+      return {row,work,key,grantPin,receipt:{state:'published' as const,caseId:id,workId:work.id,workVersion:work.version,workDigest,sourceVersion:p.sourceVersion,publishedVersion:p.publishedVersion,reviewDigest:p.reviewDigest,current:row.version===p.publishedVersion}};
+    }
+    if(row.status!=='under_review'||row.version>=2147483646||row.public_note?.includes(nativeReviewText))throw conflict();
+    const preview=row.public_note?row.public_note+'\n'+nativeReviewText:nativeReviewText;
+    if([...preview].length>300)throw conflict();
+    const reviewDigest=nativeReviewHash([nativeReviewUpdateKind,actor.tenantId,actor.userId,id,row.version,grantPin,workDigest,row.public_note,preview]);
+    return {row,work,key,grantPin,review:{state:'ready' as const,caseId:id,workId:work.id,workVersion:work.version,workDigest,sourceVersion:row.version,reviewDigest,preview}};
+  }
   async function activeUnit(client:PoolClient,tenant:string,unitId:string|null,lock=false){
     if(!unitId)return false;
     const result=await client.query(`
@@ -869,6 +910,20 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         return {reports};
       });
     },
+    reviewAcceptedOperationalMaintenance(actor:PropertyActor,id:string){return transaction(actor,async client=>{const context=await nativeReviewContext(client,actor,id);return context.receipt??context.review!;});},
+    recordAcceptedOperationalMaintenance(actor:PropertyActor,id:string,input:{workId:string;workVersion:number;workDigest:string;sourceVersion:number;reviewDigest:string}){
+      return transaction(actor,async client=>{
+        const context=await nativeReviewContext(client,actor,id),current=context.receipt??context.review!;
+        if(current.workId!==input.workId||current.workVersion!==input.workVersion||current.workDigest!==input.workDigest||current.sourceVersion!==input.sourceVersion||current.reviewDigest!==input.reviewDigest)throw conflict();
+        if(context.receipt)return {created:false,receipt:context.receipt};
+        const review=context.review!,row=context.row;
+        const updated=(await client.query<Row>(`UPDATE hoa_private_cases SET public_note=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND case_id=$2 AND version=$4 AND reviewer_id=$5 AND status='under_review' RETURNING case_id,version,status,public_note`,[actor.tenantId,id,review.preview,review.sourceVersion,actor.userId])).rows[0];
+        if(!updated||updated.version!==review.sourceVersion+1)throw conflict();
+        await log(client,actor,'review_updated',row.unit_id,updated);
+        await client.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private accepted native maintenance review status','recorded',$6::jsonb)`,[context.key,actor.tenantId,actor.userId,propertyModuleSlug,nativeReviewUpdateKind,JSON.stringify({caseId:id,workId:input.workId,workDigest:input.workDigest,sourceVersion:input.sourceVersion,publishedVersion:updated.version,reviewDigest:input.reviewDigest,grantPin:context.grantPin,publicHash:nativeReviewHash(review.preview)})]);
+        return {created:true,receipt:{state:'published' as const,caseId:id,workId:review.workId,workVersion:review.workVersion,workDigest:review.workDigest,sourceVersion:review.sourceVersion,publishedVersion:updated.version,reviewDigest:review.reviewDigest,current:true}};
+      });
+    },
     createOperationalMaintenance(actor:PropertyActor,id:string,input:{expectedVersion:number;title:string;description:string;category:string;priority:string;dueDate:string},recover=false){
       if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
@@ -906,14 +961,14 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         const row = await find(client,actor.tenantId,id);
         if (!(await canReview(client,actor,row))) throw absent();
         const ordinaryManager=actor.manager&&!await isPropertyPortalOnly(client,actor.tenantId,actor.userId)&&await activeUnit(client,actor.tenantId,row.unit_id);
-        let maintenanceLink:{workId:string|null;workStatus:string}|undefined;
+        let maintenanceLink:{workId:string|null;workStatus:string;canReviewAccepted?:true}|undefined;
         if(ordinaryManager){
-          const origin=(await client.query<{work_id:string|null;work_status:string|null}>(`SELECT w.id AS work_id,w.status AS work_status FROM module_workflow_items m
+          const origin=(await client.query<{work_id:string|null;work_status:string|null;creator:string|null}>(`SELECT w.id AS work_id,w.status AS work_status,m.created_by_user_id AS creator FROM module_workflow_items m
             LEFT JOIN module_workflow_items w ON w.id::text=m.data->>'workId' AND w.tenant_id=m.tenant_id AND w.module_slug=m.module_slug
               AND w.item_type='industry_v1:maintenance' AND w.deleted_at IS NULL AND w.created_by_user_id=m.created_by_user_id AND w.data->>'unitId'=$5
               AND m.status='recorded' AND m.version=1 AND m.deleted_at IS NULL AND m.data->>'unitId'=$5
             WHERE m.id=$1 AND m.tenant_id=$2 AND m.module_slug=$3 AND m.item_type=$4`,[caseMaintenanceKey(actor.tenantId,id),actor.tenantId,propertyModuleSlug,caseMaintenanceKind,row.unit_id])).rows[0];
-          if(origin)maintenanceLink={workId:origin.work_id,workStatus:origin.work_status??'unavailable'};
+          if(origin)maintenanceLink={workId:origin.work_id,workStatus:origin.work_status??'unavailable',...(origin.work_status==='accepted'&&origin.creator===actor.userId?{canReviewAccepted:true as const}:{})};
         }
         return { ...receipt(row), description:row.description, internalNote:row.internal_note,
           ...(row.status!=='closed'&&await activeUnit(client,actor.tenantId,row.unit_id)?{canReturnToRouting:true as const}:{}),
