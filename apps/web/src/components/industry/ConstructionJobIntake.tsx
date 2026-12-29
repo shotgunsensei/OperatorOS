@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionLeadSiteHandoff} from './ConstructionLeadSiteHandoff';
 import {ConstructionLeadSiteAssessment} from './ConstructionLeadSiteAssessment';
 import {ConstructionIntakeKickoff} from './ConstructionIntakeKickoff';
 
@@ -250,6 +251,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         <p>{review.lead.receipt.disposition==='link_existing'?'Linked to an existing job':'Converted into a new job'} · {new Date(review.lead.receipt.recordedAt).toLocaleDateString()}</p>
         {review.lead.receipt.reason&&<p>{review.lead.receipt.reason}</p>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>openJob(review.lead.receipt!.jobId)}>Open the job</button>
+        <ConstructionLeadSiteHandoff key={'site-handoff:'+review.lead.id+':'+review.lead.version} tenantId={tenantId} leadId={review.lead.id} leadVersion={review.lead.version} canWrite={canWrite}/>
       </div>:<>
         <section aria-label="Internal lead follow-up" style={{...desk,overflowWrap:'anywhere'}}>
           <h5 style={{margin:0}}>Internal lead follow-up</h5>
