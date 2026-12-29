@@ -295,6 +295,14 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
   assert.equal((await inject('GET',assignmentPath,viewer)).statusCode,404);
   assert.equal((await inject('PATCH',assignmentPath+'/learner',ownerA,transfer)).statusCode,409);
   for(const key of ['challengeId','challengeVersionNumber','status','dueAt','title','instructions'])assert.deepEqual(transferred.json().assignment[key],currentBrief[key]);
+  const startTransfer={mode:'assignment',assignmentId,clientStartKey:randomUUID()};
+  const newAttempt=await inject('POST','/v1/modules/faultlinelab/sessions',ownerA,startTransfer);
+  assert.equal(newAttempt.statusCode,201,newAttempt.body);
+  const attemptRows=await db.execute(sql`SELECT user_id,assignment_id FROM faultlinelab_sessions WHERE tenant_id=${ownerA.currentTenantId} AND assignment_id=${assignmentId}`);
+  assert.equal(attemptRows.rows.length,1);assert.equal(attemptRows.rows[0].user_id,ownerA.id);
+  assert.equal((await inject('GET',assignmentPath,ownerA)).json().assignment.status,'in_progress');
+  assert.equal((await inject('PATCH',assignmentPath+'/learner',ownerA,{...transfer,expectedVersion:transferred.json().assignment.version+1,assigneeUserId:viewer.id})).statusCode,409);
+
   const draftResponse = await inject(
     'POST',
     '/v1/modules/faultlinelab/authoring/challenges',
