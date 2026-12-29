@@ -19,6 +19,12 @@ const command=z.object({requestId:id,serviceVersion:version,sheetSha256:sha,conf
 const receipt=z.object({tenantId:id,serviceId:id,serviceVersion:version,requestId:id,sheetSha256:sha,actorId:id,membershipId:id,inputSha256:sha,
  lines:z.array(line.extend({id,version:z.literal(1),status:z.literal('pending')})).min(2).max(12)}).strict();
 type Receipt=z.infer<typeof receipt>;
+const readyKind='food_prep_ready_batch_v1';
+const readyCommand=z.object({requestId:id,serviceVersion:version,expectedActorId:id,confirmedPhysicalReady:z.literal(true),
+ tasks:z.array(z.object({id,version:version.max(2147483646)}).strict()).min(2).max(12).refine(v=>new Set(v.map(t=>t.id)).size===v.length)}).strict();
+const readyReceipt=z.object({tenantId:id,serviceId:id,serviceVersion:version,requestId:id,actorId:id,membershipId:id,inputSha256:sha,
+ tasks:z.array(line.extend({id,version,status:z.literal('ready')})).min(2).max(12)}).strict();
+
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const cmp=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const signature=(r:{title:string;unit:string})=>r.title.trim().toLowerCase()+'\0'+r.unit.trim().toLowerCase();
@@ -66,9 +72,60 @@ async function retained(tx:Tx,s:Scope,serviceId:string,requestId:string,membersh
  const {actorId:_,membershipId:__,inputSha256:___,...view}=fact;
  return {id:row.id,recordedAt:row.createdAt.toISOString(),...view,inputSha256:fact.inputSha256};
 }
+async function retainedReady(tx:Tx,s:Scope,serviceId:string,requestId:string,membershipId:string){
+ const rows=await tx.select().from(items).where(and(...producerScope(s.tenantId,readyKind),eq(producerField('eventId'),serviceId),eq(producerField('requestId'),requestId))).limit(2);
+ if(rows.length>1)throw changed();
+ const row=rows[0];if(!row)return null;
+ if(row.createdByUserId!==s.actorId)throw missing();
+ if(row.status!=='recorded'||row.version!==1||typeof row.data.payload!=='string'||typeof row.data.sha256!=='string')throw changed();
+ let raw:unknown;try{raw=JSON.parse(row.data.payload);}catch{throw changed();}
+ const parsed=readyReceipt.safeParse(raw);if(!parsed.success||digest(parsed.data)!==row.data.sha256)throw changed();
+ const fact=parsed.data;if(fact.actorId!==s.actorId||fact.membershipId!==membershipId||fact.tenantId!==s.tenantId||fact.serviceId!==serviceId||fact.requestId!==requestId)throw missing();
+ const {membershipId:_,...view}=fact;
+ return {id:row.id,recordedAt:row.createdAt.toISOString(),...view};
+}
 export function registerFoodPrepItemBatchRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
  const noStore=async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+ app.get(base+'/ready/receipts/:requestId',{onRequest:noStore,preHandler:guards},async(r,reply)=>{
+  const p=readKeys.safeParse(r.params);if(!p.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
+  if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r);
+  try{return await db.transaction(async tx=>{await lock(tx,s);const mid=await member(tx,s);await service(tx,s,p.data.serviceId);const found=await retainedReady(tx,s,p.data.serviceId,p.data.requestId,mid);if(!found)throw missing();return found;});}
+  catch(e){return refuse(reply,e);}
+ });
+ app.post(base+'/ready',{onRequest:noStore,preHandler:guards,bodyLimit:8192},async(r,reply)=>{
+  const p=keys.safeParse(r.params),c=readyCommand.safeParse(r.body);if(!p.success||!c.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
+  if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r),serviceId=p.data.serviceId;
+  if(c.data.expectedActorId!==s.actorId)return reply.code(404).send({error:missing().message});
+  try{
+   const result=await db.transaction(async tx=>{
+    await lock(tx,s);const mid=await member(tx,s),parent=await service(tx,s,serviceId);
+    const inputSha256=digest(c.data),prior=await retainedReady(tx,s,serviceId,c.data.requestId,mid);
+    if(prior){if(prior.inputSha256!==inputSha256)throw changed();return {view:prior,replay:true};}
+    if(!['planned','prepping'].includes(parent.status)||parent.version!==c.data.serviceVersion)throw changed();
+    const ids=c.data.tasks.map(task=>task.id);
+    const found=await tx.select().from(items).where(and(...producerScope(s.tenantId,'prep_item'),eq(producerField('eventId'),serviceId),inArray(items.id,ids))).for('update');
+    if(found.length!==ids.length)throw changed();
+    const facts=c.data.tasks.map(t=>{
+      const row=found.find(r=>r.id===t.id);
+      if(!row||row.status!=='pending'||row.version!==t.version)throw changed();
+      const data=foodContract.prep_item.parse(row.data);
+      foodContract.prep_item.validateState({status:'ready',data});
+      const exact=line.parse({title:row.title,quantity:data.quantity,unit:data.unit,assignedTo:data.assignedTo,handoff:data.handoff});
+      return {...exact,id:t.id,version:t.version+1,status:'ready' as const};
+    });
+    for(const fact of facts){
+      const [updated]=await tx.update(items).set({status:'ready',version:fact.version,updatedAt:new Date()}).where(and(...producerScope(s.tenantId,'prep_item'),
+        eq(items.id,fact.id),eq(items.version,fact.version-1),eq(items.status,'pending'))).returning({id:items.id});
+      if(!updated)throw changed();
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,action:slug+'_industry_updated',entityType:'industry_v1:prep_item',entityId:fact.id,metadata:{moduleSlug:slug,from:'pending',status:'ready',version:fact.version,requestId:c.data.requestId}});
+    }
+    const fact=readyReceipt.parse({tenantId:s.tenantId,serviceId,serviceVersion:parent.version,requestId:c.data.requestId,actorId:s.actorId,membershipId:mid,inputSha256,tasks:facts});
+    await tx.insert(items).values({tenantId:s.tenantId,createdByUserId:s.actorId,moduleSlug:slug,itemType:'industry_v1:'+readyKind,title:'Native packed prep batch receipt',status:'recorded',data:{eventId:serviceId,requestId:c.data.requestId,payload:JSON.stringify(fact),sha256:digest(fact)}});
+    const view=await retainedReady(tx,s,serviceId,c.data.requestId,mid);if(!view)throw changed();return {view,replay:false};
+   });return reply.code(result.replay?200:201).send(result.view);
+  }catch(e){return refuse(reply,e);}
+ });
  app.get(base,{onRequest:noStore,preHandler:guards},async(r,reply)=>{
   const p=keys.safeParse(r.params);if(!p.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
   if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r);
