@@ -9,6 +9,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
+import { OutCallWorkQueue } from './OutCallWorkQueue';
 import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
 import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
@@ -305,6 +306,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
       {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
 
+      {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
+        <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
       {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
         <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load}/>}
       {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}

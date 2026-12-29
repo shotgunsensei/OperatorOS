@@ -76,6 +76,12 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         if (fixture.cancelResponseLost) throw new Error('Response lost');
         return { call };
       },
+      workQueue: async()=>{
+        fixture.queueReads=(fixture.queueReads??0)+1;
+        return {tenantId:fixture.fixtureTenant,userId:fixture.wrongQueueOwner?'foreign-user':fixture.workspace.settings.userId,
+          checkedAt:new Date().toISOString(),hasMore:false,providerContacted:false,rows:[{id:'old-unconfirmed-request',status:'processing',category:'unconfirmed',
+          scheduledAt:'2026-12-01T00:00:00.000Z',updatedAt:'2026-12-01T00:00:01.000Z',startedAt:null,currentProfileName:'Current reminder'}]};
+      },
       callOutcome: async(id:string)=>{
         fixture.outcomeReads??=[];fixture.outcomeReads.push(id);
         const c=fixture.workspace.calls.find((r:any)=>r.id===id);
@@ -410,5 +416,21 @@ test('390px actual delivery desk checks one exact owned call and never requests 
  await desk.getByRole('button',{name:'Check exact callback outcome'}).click();
  await expect(desk.getByRole('alert')).toContainText('exact owner-bound outcome could not be verified');
  await expect(desk.getByRole('region',{name:'Verified retained callback evidence'})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px outstanding callback queue finds older requests without contacting a provider',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'delivery');
+ const queue=page.getByRole('region',{name:'Outstanding callback work'});
+ await queue.getByRole('button',{name:'Review current outstanding callbacks'}).click();
+ await expect(queue.getByRole('region',{name:'Needs outcome reconciliation'})).toContainText('Current linked profile: Current reminder');
+ await expect(queue.getByText(/Do not request a replacement/)).toBeVisible();
+ await queue.getByRole('button',{name:'Open exact outstanding request'}).click();
+ expect(await page.evaluate(()=>(window as any).navigation)).toEqual(['/calls/old-unconfirmed-request']);
+ await page.evaluate(()=>{(window as any).wrongQueueOwner=true;});
+ await queue.getByRole('button',{name:'Review current outstanding callbacks'}).click();
+ await expect(queue.getByRole('alert')).toContainText('exact owner-bound queue could not be verified');
+ await expect(queue.getByRole('button',{name:'Open exact outstanding request'})).toHaveCount(0);
+ expect(await page.evaluate(()=>({reads:(window as any).queueReads,calls:(window as any).scheduleKeys,sms:(window as any).verificationRequests,cancels:(window as any).cancelWrites}))).toEqual({reads:2,calls:[],sms:[],cancels:[]});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

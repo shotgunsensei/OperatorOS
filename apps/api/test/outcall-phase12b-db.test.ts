@@ -734,6 +734,17 @@ test('OutCall pages older pending calls and binds cursors, detail and cancellati
     const unknown=await db.execute(sql`UPDATE outcall_call_requests SET status='processing',failure_code='OUTCALL_PROVIDER_OUTCOME_UNKNOWN' WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId} RETURNING id`);
     assert.equal(unknown.rows.length,1);
     const withheld=await app.inject({method:'GET',url:outcomeUrl,headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(withheld.json().call.category,'unconfirmed');
+    const queueUrl='/v1/modules/outcall/calls/work-queue';
+    const queue=await app.inject({method:'GET',url:queueUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+    assert.equal(queue.statusCode,200,queue.body);assert.equal(queue.headers['cache-control'],'private, no-store');
+    const ownQueue=queue.json();assert.equal(ownQueue.tenantId,ownerA.currentTenantId);assert.equal(ownQueue.userId,ownerA.id);assert.equal(ownQueue.providerContacted,false);
+    assert.equal(ownQueue.rows.find((r:any)=>r.id===pending.id)?.category,'unconfirmed');
+    assert.ok(!first.json().calls.some((r:any)=>r.id===pending.id));assert.doesNotMatch(queue.body,/destination|providerCallSid|idempotencyKey|failureCode/);
+    assert.equal((await app.inject({method:'GET',url:queueUrl+'?tenantId='+ownerB.currentTenantId,headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,400);
+    for(const [differentUser,tenant] of [[ownerB,ownerB.currentTenantId],[viewer,ownerA.currentTenantId]] as const){
+      const otherQueue=await app.inject({method:'GET',url:queueUrl,headers:headers(differentUser,tenant)});
+      assert.equal(otherQueue.statusCode,200,otherQueue.body);assert.ok(!otherQueue.json().rows.some((r:any)=>r.id===pending.id));
+    }
     await db.execute(sql`UPDATE outcall_call_requests SET status='scheduled',failure_code=NULL WHERE id=${pending.id} AND tenant_id=${ownerA.currentTenantId}`);
     const canceled = await app.inject({ method: 'POST', url: `/v1/modules/outcall/calls/${pending.id}/cancel`, headers: headers(ownerA, ownerA.currentTenantId) });
     assert.equal(canceled.statusCode, 200, canceled.body);

@@ -3034,6 +3034,7 @@ export const moduleShellApi = {
     workspace: () => apiFetch('/modules/outcall/workspace'),
     callsPage: (before: string) => apiFetch(`/modules/outcall/calls?before=${encodeURIComponent(before)}`),
     callRecord: (id: string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}`),
+    workQueue: () => apiFetch('/modules/outcall/calls/work-queue'),
     callOutcome: (id: string) => apiFetch(`/modules/outcall/calls/${encodeURIComponent(id)}/outcome`),
     requestStatus: (key: string) => apiFetch(`/modules/outcall/calls/by-request-key?key=${encodeURIComponent(key)}`),
     acceptSafety: () => apiFetch('/modules/outcall/onboarding/accept-safety', {
