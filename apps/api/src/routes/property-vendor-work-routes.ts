@@ -88,6 +88,10 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
       return reply.code(result.created?201:200).send(result.work);
     }catch(error){return sendError(reply,request,error);}
   });
+  const progress=z.object({basis:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),stage:z.enum(['working','parts_pending','site_blocked','verification_pending']),note:z.string().trim().min(5).max(600),observedConfirmed:z.literal(true)}).strict();
+  app.get(base+'/:jobId/progress',read,async(request,reply)=>{try{empty.parse(request.query);return await service.readProgress(actor(request),path.parse(request.params).jobId);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/:jobId/progress',write,async(request,reply)=>{try{empty.parse(request.query);const {observedConfirmed,...command}=progress.parse(request.body),result=await service.recordProgress(actor(request),path.parse(request.params).jobId,command);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/:jobId/progress/recover',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);const {observedConfirmed,...command}=progress.parse(request.body),result=await service.recordProgress(actor(request),path.parse(request.params).jobId,command,true);return result.event;}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:jobId/proof',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

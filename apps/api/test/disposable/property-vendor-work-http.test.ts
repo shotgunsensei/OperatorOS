@@ -292,6 +292,33 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await apiCall('PUT',newGroupPath,manager,newGroupCommand)).statusCode,409);
     assert.deepEqual((await apiCall('POST',groupPath+'/recover',manager,groupCommand)).json().work,dispatchedGroup);
     assert.ok(!(await apiCall('GET','/routing',manager)).json().work.some((w:{id:string})=>newGroupCommand.units.some(entry=>entry.jobId===w.id)));
+    const checkpointJob=groupCommand.units[0].jobId,checkpointPath='/'+checkpointJob+'/progress';
+    const checkpointSource=(await apiCall('GET',checkpointPath,vendor)).json();
+    assert.equal(checkpointSource.canRecord,true);assert.deepEqual(checkpointSource.history,[]);
+    const checkpointCommand={basis:checkpointSource.basis,requestId:randomUUID(),previousDigest:null,stage:'parts_pending',note:'Actual fictional inspection identifies replacement hardware still pending.',observedConfirmed:true};
+    assert.equal((await apiCall('PUT',checkpointPath,manager,checkpointCommand)).statusCode,404);
+    assert.equal((await apiCall('POST',checkpointPath+'/recover',vendor,checkpointCommand)).statusCode,409);
+    assert.equal((await apiCall('PUT',checkpointPath,vendor,{...checkpointCommand,basis:'0'.repeat(64)})).statusCode,409);
+    const checkpointRace=await Promise.all([apiCall('PUT',checkpointPath,vendor,checkpointCommand),apiCall('PUT',checkpointPath,vendor,checkpointCommand)]);
+    assert.deepEqual(checkpointRace.map(r=>r.statusCode).sort(),[200,201],checkpointRace.map(r=>r.body).join('\n'));assert.deepEqual(checkpointRace[0].json(),checkpointRace[1].json());
+    const checkpointProof=checkpointRace[0].json();assert.equal(checkpointProof.sequence,1);
+    const managerCheckpoint=(await apiCall('GET',checkpointPath,manager)).json();assert.equal(managerCheckpoint.canRecord,false);assert.deepEqual(managerCheckpoint.history,[checkpointProof]);assert.equal((await apiCall('GET','/routing',manager)).json().work.find((r:{id:string})=>r.id===checkpointJob).hasProgress,true);
+    assert.equal((await apiCall('GET',checkpointPath,reviewer)).statusCode,404);
+    assert.equal((await apiCall('PUT',checkpointPath,vendor,{...checkpointCommand,note:'Changed historic checkpoint not allowed.'})).statusCode,409);
+    const progressedGroup=(await apiCall('GET','/routing',manager)).json().work;
+    const progressWithdraw={reviewedWork:groupCommand.units.map(entry=>({jobId:entry.jobId,assignmentDigest:progressedGroup.find((w:{id:string})=>w.id===entry.jobId).assignmentDigest})),confirmed:true};
+    assert.equal((await apiCall('PUT','/revocation-cohorts/'+randomUUID(),manager,progressWithdraw)).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+checkpointJob+'/correct-unstarted-scope',manager,{assignmentDigest:progressWithdraw.reviewedWork[0].assignmentDigest,instructions:'Incorrect attempt to replace an already started fictional assignment.',reason:'Started assignment must retain progress evidence.',confirmed:true})).statusCode,409);
+    const currentCheckpoint={...checkpointCommand,requestId:randomUUID(),previousDigest:checkpointProof.digest,stage:'working',note:'Observed replacement hardware now available.'};
+    assert.equal((await apiCall('PUT',checkpointPath,vendor,currentCheckpoint)).statusCode,201);
+    assert.equal((await apiCall('PUT','/'+checkpointJob+'/proof',vendor,{proof:'Actual synthetic completed work evidence.'})).statusCode,200);
+    assert.equal((await apiCall('PUT',checkpointPath,vendor,{...currentCheckpoint,requestId:randomUUID()})).statusCode,409);
+    assert.deepEqual((await apiCall('POST',checkpointPath+'/recover',vendor,checkpointCommand)).json(),checkpointProof);
+    assert.equal((await apiCall('PUT','/'+checkpointJob+'/revoke',manager,{})).statusCode,200);
+    assert.equal((await apiCall('GET',checkpointPath,vendor)).statusCode,404);
+    assert.equal((await apiCall('POST',checkpointPath+'/recover',vendor,checkpointCommand)).statusCode,404);
+    assert.equal((await apiCall('GET',checkpointPath,manager)).json().history.length,2);
+
 
 
 

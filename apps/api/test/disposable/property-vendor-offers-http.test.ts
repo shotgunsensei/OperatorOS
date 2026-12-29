@@ -206,6 +206,16 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     assert.equal(quoteDetail.reassignmentBlockedByQuote,true);
     assert.equal((await call('PUT','/management'+quotedPath+'/reassign/'+randomUUID(),manager,{...liveBody,revision:quotePin.revision,activeOfferDigest:quotePin.activeReassignDigest})).statusCode,409);
     assert.equal((await call('GET','/management'+quotedPath,manager)).json().vendorId,vendor.id);
+    const progressJob=randomUUID(),progressOfferPath='/'+progressJob;
+    assert.equal((await task('PUT',progressOfferPath,manager,workBody)).statusCode,201);
+    const pendingOffer=(await call('GET','/mine',vendor)).json().offers.find((e:{id:string})=>e.id===progressJob);
+    const pendingReassign=(await call('GET','/management'+progressOfferPath,manager)).json();
+    const progressBasis=(await task('GET',progressOfferPath+'/progress',vendor)).json().basis;
+    assert.equal((await task('PUT',progressOfferPath+'/progress',vendor,{basis:progressBasis,requestId:randomUUID(),previousDigest:null,stage:'working',note:'Observed actual fictional hardware inspection.',observedConfirmed:true})).statusCode,201);
+    assert.equal((await response(progressJob,randomUUID(),vendor,{revision:pendingOffer.revision,offerDigest:pendingOffer.digest,decision:'declined',reason:'Attempted decline after work started.'})).statusCode,409);
+    assert.equal((await call('PUT','/management'+progressOfferPath+'/reassign/'+randomUUID(),manager,{...liveBody,revision:pendingReassign.revision,activeOfferDigest:pendingReassign.activeReassignDigest})).statusCode,409);
+    const progressDetail=(await call('GET','/management'+progressOfferPath,manager)).json();
+    assert.equal(progressDetail.reassignmentBlockedByProgress,true);assert.equal(progressDetail.activeReassignDigest,null);assert.equal(progressDetail.vendorId,vendor.id);
     assert.equal((await task('PUT',path+'/proof',replacement,{proof:'Fictional completion evidence by the current vendor.'})).statusCode,200);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,replacement.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     const revokedRetry=await response(id,ackKey,replacement,ack);
