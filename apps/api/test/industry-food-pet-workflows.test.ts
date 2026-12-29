@@ -309,6 +309,30 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,closure,{status:'released'}),200);
     const reopened=check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),201);
     check(await patch(pet,reopened,{status:'cancelled'},staff),200);
+    // A bounded future local maintenance window blocks only its overlapping
+    // service and turnaround intervals, never unrelated same-day appointments.
+    const partial={...closureInput,data:{...closureInput.data,throughDate:'2027-07-08',fromTime:'14:00',throughTime:'15:00'}};
+    const obstructing=check(await post(pet,inRoom(blockedPet.id,unassigned,'13:30'),staff),201);
+    check(await post(pet,partial),409); // turnaround alone overlaps maintenance
+    check(await patch(pet,obstructing,{status:'cancelled'},staff),200);
+    check(await post(pet,{...partial,data:{...partial.data,throughDate:'2027-07-09'}}),400);
+    check(await post(pet,partial,staff),403);
+    const partialClosed=check(await post(pet,partial),201);
+    check(await post(pet,{...partial,data:{...partial.data,fromTime:'14:30',throughTime:'15:30'}}),409);
+    check(await post(pet,closureInput),409);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'13:21'),staff),409);
+    const boundaryBefore=check(await post(pet,inRoom(blockedPet.id,unassigned,'13:20'),staff),201);
+    const boundaryAfter=check(await post(pet,inRoom(blockedPet.id,unassigned,'15:00'),staff),201);
+    check(await patch(pet,boundaryAfter,{data:{startTime:'14:59'}},staff),409);
+    check(await patch(pet,partialClosed,{status:'released',data:{fromTime:'14:05'}}),409);
+    check(await patch(pet,boundaryBefore,{status:'cancelled'},staff),200);
+    check(await patch(pet,boundaryAfter,{status:'cancelled'},staff),200);
+    const adjacent=check(await post(pet,{...partial,data:{...partial.data,fromTime:'15:00',throughTime:'15:30'}},),201);
+    check(await patch(pet,partialClosed,{status:'released'}),200);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'15:00'),staff),409); // adjacent closure remains active
+    const newlyOpen=check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),201);
+    check(await patch(pet,newlyOpen,{status:'cancelled'},staff),200);
+    check(await patch(pet,adjacent,{status:'released'}),200);
     check(await patch(pet,room,{status:'retired'}),200);
     check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
 
