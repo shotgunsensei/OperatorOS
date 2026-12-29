@@ -846,7 +846,12 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const {securityIdentityForCall}=await import('../src/lib/callcommand-security-confirmation-service.js');
   async function start(marker:string,phone:string){const payload={CallSid:callSid(marker),From:phone,To:GENERAL_PHONE};const incoming=await injectSigned(INCOMING_PATH,payload);assert.equal(incoming.statusCode,200,incoming.body);assert.match(incoming.body,/Security confirmation/i);assert.doesNotMatch(incoming.body,/Lifecycle Works|Synthetic Caller|061392/);const id=String((await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${payload.CallSid}`)).rows[0].id);return {id,payload,path:(attempt:number)=>`/v1/modules/callcommand-ai/twilio/voice/security-confirmation?call_id=${id}&attempt=${attempt}`};}
   async function end(callId:string){const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);}
-  const matched=await start('i','+15550107120');const forged=await app.inject({method:'POST',url:matched.path(1),payload:{...matched.payload,Digits:'061392'},headers:{'x-twilio-signature':'forged'}});assert.equal(forged.statusCode,403);
+  const matched=await start('i','+15550107120');
+  const duringMatching=(await req('GET',base)).json().lines.find((l:Row)=>l.id===channelId);assert.equal(duringMatching.policyChangeBlocked,true);
+  const disableWhileMatching={enabled:false,expectedRevision:enabled.json().revision,flowId:f,flowVersion:1};
+  assert.equal((await req('PUT',base+'/lines/'+channelId,disableWhileMatching)).statusCode,409);
+  assert.equal((await req('GET',base)).json().lines.find((l:Row)=>l.id===channelId).enabled,true);
+  const forged=await app.inject({method:'POST',url:matched.path(1),payload:{...matched.payload,Digits:'061392'},headers:{'x-twilio-signature':'forged'}});assert.equal(forged.statusCode,403);
   const match=await injectSigned(matched.path(1),{...matched.payload,Digits:'061392'});assert.equal(match.statusCode,200,match.body);assert.match(match.body,/Lifecycle Works/);assert.doesNotMatch(match.body,/Synthetic Caller|caller@example.invalid|Fixture Company|061392/);
   assert.deepEqual(await securityIdentityForCall(db,t,matched.id),{outcome:'code_matched',name:'Synthetic Caller',email:'caller@example.invalid',company:'Fixture Company'});assert.equal(await securityIdentityForCall(db,ownerB.currentTenantId,matched.id),null);
   assert.equal((await injectSigned(matched.path(1),{...matched.payload,Digits:'*'})).statusCode,200);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'code_matched');await end(matched.id);
@@ -924,6 +929,13 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   assert.equal((await req('POST',lineBatchPath,{...lineBatch,lines:[lineBatch.lines[0],{...lineBatch.lines[1],flowVersion:2}]})).statusCode,409);
   assert.equal((await req('POST',lineBatchPath,lineBatch,ownerB)).statusCode,409);
   assert.ok((await req('GET',base)).json().lines.filter((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))).every((l:Row)=>!l.enabled&&l.revision===0));
+  const busyPolicySid=callSid('p');
+  const busyPolicyCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,recording_status)
+    SELECT tenant_id,id,profile_id,${'a'.repeat(64)},'***0000','+15550107000','inbound','support','twilio',${busyPolicySid},'queued',${'twilio:'+busyPolicySid},'disabled' FROM callcommand_channels WHERE tenant_id=${t} AND id=${lineBatchA} RETURNING id`)).rows[0].id);
+  assert.equal((await req('POST',lineBatchPath,lineBatch)).statusCode,409);
+  assert.ok((await req('GET',base)).json().lines.filter((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))).every((l:Row)=>!l.enabled&&l.revision===0));
+  assert.equal((await req('GET',base)).json().lines.find((l:Row)=>l.id===lineBatchA).policyChangeBlocked,true);
+  await db.execute(sql`UPDATE callcommand_calls SET status='failed',updated_at=NOW() WHERE tenant_id=${t} AND id=${busyPolicyCall}`);
   const enabledBatch=await req('POST',lineBatchPath,lineBatch);assert.equal(enabledBatch.statusCode,200,enabledBatch.body);
   const batchReplay=await req('POST',lineBatchPath,lineBatch);assert.equal(batchReplay.statusCode,200,batchReplay.body);assert.deepEqual(batchReplay.json(),enabledBatch.json());
   assert.ok(enabledBatch.json().lines.every((l:Row)=>l.enabled===true&&l.revision===1));

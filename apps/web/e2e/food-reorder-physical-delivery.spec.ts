@@ -49,7 +49,16 @@ test('manager receives actual partial reorder goods and exact net invoice cost o
       await desk.getByLabel('Invoice purchase date').fill(date);await desk.getByLabel('Unique invoice line reference').fill(ref);
       await desk.getByLabel(/I physically received/).check();
     }
-    await fill('10','2.50','INV-001');
+    await desk.getByText('Count delivery cases and loose units',{exact:true}).click();const packageTally=desk.getByRole('region',{name:'Review physically received packages'});
+    await packageTally.getByRole('button',{name:'2',exact:true}).click();await packageTally.getByLabel('Verified each per package').fill('10');
+    await expect(packageTally.getByRole('button',{name:'Use reviewed usable delivery quantity'})).toBeDisabled();
+    await packageTally.getByLabel('Verified each per package').fill('6');await packageTally.getByLabel('Additional loose each').fill('1');await packageTally.getByLabel('Rejected or damaged each excluded').fill('3');
+    await expect(packageTally).toContainText('13 each delivered minus 3 excluded = 10 usable each');
+    await packageTally.getByRole('checkbox',{name:/I physically checked the package counts/}).check();
+    await packageTally.getByRole('button',{name:'Use reviewed usable delivery quantity'}).click();
+    await expect(desk.getByLabel('Physically received quantity (each)')).toHaveValue('10');
+    await desk.getByLabel('Net invoice goods cost ($)').fill('2.50');await desk.getByLabel('Invoice purchase date').fill(date);await desk.getByLabel('Unique invoice line reference').fill('INV-001');
+    await desk.getByLabel(/I physically received/).check();
     let lost:unknown;await page.route('**/deliveries/*',async route=>{
       const r=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
       expect(r.status()).toBe(201);lost=await r.json();await route.abort();},{times:1});

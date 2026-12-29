@@ -26,17 +26,31 @@ export function canFitPetRoomVisit(candidate:Interval,booked:readonly Interval[]
   return Number.isInteger(capacity)&&capacity>=1;
 }
 
+const civilDate=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const minute=(v:unknown)=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v)?Number(v.slice(0,2))*60+Number(v.slice(3)):null;
+type ClosureWindow={from:string;through:string;interval:Interval|null};
+function closureWindow(data:Data):ClosureWindow|null{
+ const {fromDate,throughDate,fromTime,throughTime}=data;
+ if(!civilDate(fromDate)||!civilDate(throughDate)||fromDate>throughDate||Date.parse(throughDate)-Date.parse(fromDate)>30*86400000)return null;
+ const partial=Object.hasOwn(data,'fromTime')||Object.hasOwn(data,'throughTime');
+ if(!partial)return {from:fromDate,through:throughDate,interval:null};
+ const start=minute(fromTime),end=minute(throughTime);
+ return fromDate===throughDate&&start!==null&&end!==null&&start<end?{from:fromDate,through:throughDate,interval:{start,end}}:null;
+}
+const intersects=(a:Interval,b:Interval)=>a.start<b.end&&b.start<a.end;
+function overlappingClosures(a:ClosureWindow,b:ClosureWindow){return a.from<=b.through&&b.from<=a.through&&(!a.interval||!b.interval||intersects(a.interval,b.interval));}
+function affectsVisit(w:ClosureWindow,day:string,candidate:Interval|null){return day>=w.from&&day<=w.through&&(!w.interval||!candidate||intersects(w.interval,candidate));}
 export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badState,notFound}:{
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;badState(message:string):Error;notFound():Error;
 }) {
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
   const bookings=(roomId:string)=>and(scope('service_booking'),sql`${items.data}->>'roomId'=${roomId}`);
-  const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+  const date=civilDate;
   const closureLimit=256;
   const closures=async(roomId:string)=>{
     const rows=await tx.select().from(items).where(and(scope('pet_room_closure'),eq(items.status,'closed_for_booking'),sql`${items.data}->>'roomId'=${roomId}`)).limit(closureLimit+1);
-    if(rows.length>closureLimit||rows.some(r=>!date(r.data.fromDate)||!date(r.data.throughDate)||String(r.data.fromDate)>String(r.data.throughDate)||r.version!==1))throw badState('Managed room closure evidence needs review.');
+    if(rows.length>closureLimit||rows.some(r=>!closureWindow(r.data)||r.version!==1))throw badState('Managed room closure evidence needs review.');
     return rows;
   };
   if(kind==='pet_room_closure'){
@@ -45,15 +59,16 @@ export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badS
     if(!room)throw notFound();
     if(room.status!=='available'||room.version!==next.data.roomVersion)throw badState('Select the exact current available room.');
     if(current)return; // Contract verifies immutable dates and exact release transition.
-    const from=next.data.fromDate,through=next.data.throughDate;
+    const proposed=closureWindow(next.data);if(!proposed)throw badState('Choose a verified full-date or single local room closure window.');
+    const from=proposed.from;
     const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`);
-    if(!date(from)||!date(through)||!date(clock.rows[0]?.today)||from<=clock.rows[0].today)throw badState('Choose future full room dates beyond the current UTC date.');
+    if(!date(clock.rows[0]?.today)||from<=clock.rows[0].today)throw badState('Choose future room dates beyond the current UTC date.');
     const active=await closures(roomId);
-    if(active.some(r=>String(r.data.fromDate)<=through&&String(r.data.throughDate)>=from))throw badState('Release the existing overlapping room closure before changing its dates.');
+    if(active.some(r=>overlappingClosures(closureWindow(r.data)!,proposed)))throw badState('Release the existing overlapping room closure before changing its dates.');
     if(active.length>=closureLimit)throw badState('Release existing room closures before adding another.');
     const openLimit=500;
     const open=await tx.select({id:items.id,data:items.data}).from(items).where(and(bookings(roomId),sql`${items.status} in ('booked','arrived')`)).limit(openLimit+1);
-    if(open.length>openLimit||open.some(r=>!date(r.data.date)||r.data.date>=from&&r.data.date<=through))throw badState('Move or finish open visits on the affected room dates before closing them.');
+    if(open.length>openLimit||open.some(r=>!date(r.data.date)||affectsVisit(proposed,r.data.date,petRoomInterval(String(r.data.startTime),Number(r.data.duration),Number(room.data.turnaroundMinutes)))))throw badState('Move or finish open visits on the affected room dates before closing them.');
     return;
   }
   // The enclosing tenant/module transaction locks the room command and all visits together.
@@ -87,11 +102,12 @@ export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badS
   if(!room)throw notFound();
   if(room.status!=='available')throw badState('This room is retired. Choose an available room.');
   const day=next.data.date;
-  if(!date(day)|| (await closures(roomId)).some(r=>String(r.data.fromDate)<=day&&String(r.data.throughDate)>=day))throw badState('This managed room is closed for booking on the selected service date.');
+  if(!date(day))throw badState('The managed room service date cannot be verified.');
   if(next.data.location!==room.data.roomLabel)throw badState('Use the selected room name as the visit location.');
   const turnaroundMinutes=Number(room.data.turnaroundMinutes);
   const candidate=petRoomInterval(String(next.data.startTime),Number(next.data.duration),turnaroundMinutes);
   if(!candidate)throw badState('The visit and room turnaround must fit on the same calendar day.');
+  if((await closures(roomId)).some(r=>affectsVisit(closureWindow(r.data)!,day,candidate)))throw badState('This managed room is closed for booking during the selected visit or its turnaround.');
   const existing=await tx.select({id:items.id,data:items.data}).from(items).where(and(bookings(roomId),
     sql`${items.data}->>'date'=${next.data.date}`,sql`${items.status} in ('booked','arrived','completed')`));
   const intervals:Interval[]=[];

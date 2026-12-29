@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionInstalledAsset} from './ConstructionInstalledAsset';
 import {ConstructionEquipmentMaintenance} from './ConstructionEquipmentMaintenance';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -164,7 +165,8 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
         Turnover version {entry.data.sourceSerial} verified for asset edition {entry.data.edition}. Written date source: {entry.data.warrantyReference}.
       </p>}
       <p>Stated dates {entry.data.startsOn} to {entry.data.endsOn} · Edition {entry.data.edition}</p>
-      {entry.data.editionSha256&&<ConstructionEquipmentMaintenance key={'maintenance:'+tenantId+':'+entry.id} tenantId={tenantId} projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256} canWrite={canWrite}/>}
+      {entry.data.editionSha256&&<><ConstructionInstalledAsset key={'asset-details:'+tenantId+':'+projectId+':'+entry.id} tenantId={tenantId} projectId={projectId} editionId={entry.id} canWrite={canWrite}/>
+          <ConstructionEquipmentMaintenance key={'maintenance:'+tenantId+':'+entry.id} tenantId={tenantId} projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256} canWrite={canWrite}/></>}
       {sourceReview?.id===entry.id&&sourceReview.state==='current'&&entry.data.editionSha256&&
         <EquipmentExpiryFollowup key={[tenantId,projectId,entry.id,entry.data.editionSha256].join(':')} tenantId={tenantId}
           projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256}

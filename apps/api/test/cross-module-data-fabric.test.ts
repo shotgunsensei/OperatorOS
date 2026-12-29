@@ -1957,6 +1957,10 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  const resolvedView=await get(owner,tenant,nativeResolutionPath);assert.equal(resolvedView.statusCode,200,resolvedView.body);
  const resolution=resolvedView.json().results.find((r:any)=>r.kind==='techdeck_ticket');
  assert.equal(resolution.currentStatus,'resolved');assert.match(resolution.reviewDigest,/^[a-f0-9]{64}$/);
+ const nativeWorkdayPath='/v1/modules/callcommand-ai/product/ticket-routing/native-resolution-workday';
+ const pendingNativeQueue=await get(owner,tenant,nativeWorkdayPath);assert.equal(pendingNativeQueue.statusCode,200,pendingNativeQueue.body);
+ assert.ok(pendingNativeQueue.json().items.some((r:any)=>r.callId===callId&&r.recordId===techId&&r.reviewDigest===resolution.reviewDigest));
+ const foreignQueue=await get(foreign,foreign.currentTenantId,nativeWorkdayPath);assert.doesNotMatch(foreignQueue.body,new RegExp(techId));
  const resolutionCommand={kind:'techdeck_ticket',recordId:techId,reviewDigest:resolution.reviewDigest,confirmed:true};
  assert.equal((await nativeResolutionPost({...resolutionCommand,reviewDigest:'0'.repeat(64)})).statusCode,409);
  assert.notEqual((await nativeResolutionPost(resolutionCommand,foreign,foreign.currentTenantId)).statusCode,200);
@@ -1967,6 +1971,8 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  const reviewed=acknowledged.json().results.find((r:any)=>r.kind==='techdeck_ticket');
  assert.equal(reviewed.currentStatus,'resolved');assert.equal(reviewed.recordVersion,resolution.recordVersion);assert.equal(reviewed.reviewDigest,null);assert.ok(reviewed.reviewedAt);
  assert.equal((await nativeResolutionPost(resolutionCommand)).statusCode,409);
+ const reviewedNativeQueue=await get(owner,tenant,nativeWorkdayPath);assert.equal(reviewedNativeQueue.statusCode,200,reviewedNativeQueue.body);
+ assert.ok(!reviewedNativeQueue.json().items.some((r:any)=>r.callId===callId&&r.recordId===techId));
  const unchangedNative=await db.execute(sql`SELECT status,version FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.deepEqual(unchangedNative.rows[0],{status:'resolved',version:resolution.recordVersion});
  await db.execute(sql`UPDATE pulsedesk_requests SET is_patient_impacting=TRUE WHERE tenant_id=${tenant} AND id=${ticketId}`);
  try{const restrictedResolution=await get(owner,tenant,nativeResolutionPath);assert.equal(restrictedResolution.statusCode,200,restrictedResolution.body);

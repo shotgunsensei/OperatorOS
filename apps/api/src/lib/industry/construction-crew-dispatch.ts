@@ -1298,6 +1298,44 @@ export function writeFieldTakeoff(s:Scope,id:string,c:TakeoffCommand){return db.
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:fieldTakeoffType,entityId:saved.id,action:'permit_field_takeoff_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});return takeoffView(s,await takeoffContext(tx,s,id));
 });}
 
+
+const logisticsType='construction_site_logistics_v1';
+const logisticsBase=z.object({requestId:observationId,previousId:observationId.nullable(),expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/)});
+export const siteLogisticsCommand=z.discriminatedUnion('action',[
+ logisticsBase.extend({action:z.literal('plan'),meetingPoint:z.string().trim().min(2).max(180),parking:z.string().trim().max(200),staging:z.string().trim().max(200),instructions:z.string().trim().min(4).max(350),confirmedNoCredentials:z.literal(true)}).strict(),
+ logisticsBase.extend({action:z.literal('respond'),decision:z.enum(['acknowledge','clarification_needed']),note:z.string().trim().min(4).max(300)}).strict(),
+ logisticsBase.extend({action:z.literal('withdraw'),note:z.string().trim().min(4).max(300)}).strict()
+]);
+type LogisticsCommand=z.infer<typeof siteLogisticsCommand>;
+const logisticsFacts=z.object({projectId:observationId,appointmentId:observationId,milestoneId:observationId,workerId:observationId,actorId:observationId,command:siteLogisticsCommand}).strict();
+async function logisticsContext(tx:Tx,s:Scope,id:string){
+ await currentObservationParticipant(tx,s);await checkProject(tx,s);
+ const row=await getAppointment(tx,s,id),m=await nativeMilestone(tx,s,String(row.data.milestoneId));if(!m||typeof row.data.assigneeId!=='string'||!actualInstant(row.data.startsAt)||!actualInstant(row.data.endsAt))throw missing();
+ const workerId=row.data.assigneeId,own=workerId===s.actorId,active=['scheduled','acknowledged','field_blocked'].includes(row.status)&&m.status!=='complete'&&Date.parse(row.data.endsAt)>Date.now();
+ if(!s.manager&&(!own||!active))throw missing();const sourceSha256=proofDigest({projectId:s.projectId,appointmentId:id,milestoneId:m.id,workerId,startsAt:row.data.startsAt,endsAt:row.data.endsAt});
+ const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,logisticsType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`)).limit(41);
+ if(rows.length>40)throw blocked('Site logistics history limit reached.');
+ const all=rows.map(r=>{let f;try{f=logisticsFacts.parse(JSON.parse(String(r.data.payload)));}catch{throw blocked('Stored site logistics could not be verified.');}
+  if(proofDigest(f)!==r.data.sha256||r.createdByUserId!==f.actorId||f.projectId!==s.projectId||f.appointmentId!==id||f.milestoneId!==m.id||f.workerId!==workerId||f.command.sourceSha256!==sourceSha256||r.status!==f.command.action||r.version!==1)throw blocked('Stored site logistics could not be verified.');return {id:r.id,at:r.createdAt.toISOString(),f};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored site logistics sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw blocked('Stored site logistics sequence invalid.');
+ let plan:typeof all[number]|undefined;for(const [i,e] of chain.entries()){const c=e.f.command,prior=chain[i-1]?.f.command;
+  if(c.action==='plan'){if(e.f.actorId===workerId)throw blocked('Stored manager logistics direction invalid.');plan=e;}
+  else if(c.action==='respond'){if(!plan||prior?.action!=='plan'||e.f.actorId!==workerId)throw blocked('Stored worker logistics response invalid.');}
+  else{if(!plan||e.f.actorId===workerId||prior?.action==='withdraw')throw blocked('Stored logistics withdrawal invalid.');plan=undefined;}}
+ const tail=chain.at(-1),canPlan=active&&s.manager&&!own,canRespond=active&&own&&tail?.f.command.action==='plan',canWithdraw=active&&s.manager&&!own&&!!plan;
+ return {row,m,workerId,sourceSha256,chain,tail,plan,canPlan,canRespond,canWithdraw};
+}
+function logisticsView(s:Scope,b:Awaited<ReturnType<typeof logisticsContext>>){return {projectId:s.projectId,appointmentId:b.row.id,milestoneId:b.m.id,appointmentVersion:b.row.version,milestoneVersion:b.m.version,sourceSha256:b.sourceSha256,canPlan:b.canPlan,canRespond:b.canRespond,canWithdraw:b.canWithdraw,currentPlanId:b.plan?.id??null,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};}
+export function readSiteLogistics(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return logisticsView(s,await logisticsContext(tx,s,id));});}
+export function writeSiteLogistics(s:Scope,id:string,c:LogisticsCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await logisticsContext(tx,s,id),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);if(prior){if(prior.f.actorId!==s.actorId||proofDigest(prior.f.command)!==proofDigest(c))throw blocked('Original site logistics action changed.');return logisticsView(s,b);}
+ if(b.row.version!==c.expectedAppointmentVersion||b.m.version!==c.expectedMilestoneVersion||b.sourceSha256!==c.sourceSha256||c.previousId!==(b.tail?.id??null)||b.chain.length>=40||!(c.action==='plan'?b.canPlan:c.action==='respond'?b.canRespond:b.canWithdraw))throw blocked('Current visit or logistics direction changed.');
+ if(c.action==='plan'&&[c.meetingPoint,c.parking,c.staging,c.instructions].some(v=>/https?:\/\/|\b(?:password|passcode|pin code|gate code|door code|access code|keycode|credential)\b/i.test(v)))throw blocked('Use neutral logistics directions without access links or credential details.');
+ await eligibleParticipant(tx,s,b.workerId,false);
+ const f={projectId:s.projectId,appointmentId:id,milestoneId:b.m.id,workerId:b.workerId,actorId:s.actorId,command:c},[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:logisticsType,status:c.action,title:'Internal field site logistics direction',createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,payload:JSON.stringify(f),sha256:proofDigest(f)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:logisticsType,entityId:saved.id,action:'permit_site_logistics_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});return logisticsView(s,await logisticsContext(tx,s,id));
+});}
+
 const resumeSameType='construction_crew_same_slot_resume_v1';
 export const sameSlotResumeBasis=z.object({expectedVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive()}).strict();
 export const sameSlotResumeCommand=sameSlotResumeBasis.extend({requestId:z.string().uuid(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reference:z.string().trim().min(3).max(160),reason:z.string().trim().min(6).max(400),confirmedActualResolution:z.literal(true)}).strict();

@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {appendVendorProgress,vendorProgressHistory,vendorProgressExists,vendorProgressKind,type VendorProgressInput} from './property-vendor-progress.js';
 import {assertVendorRoutingOpen,heldVendorIds,readVendorRoutingHold,saveVendorRoutingHold,vendorRoutingHoldInput} from './property-vendor-routing-hold.js';
 
 type Query=Pick<PoolClient,'query'>;
@@ -164,6 +165,7 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
       if(!retained||retained.status!=='recorded'||retained.version!==1||retained.deleted_at||retained.created_by_user_id!==actor.userId||retained.data.commandDigest!==commandDigest||retained.data.replacementId!==nextId||retained.data.reason!==input.reason||!old.revoked_at||old.revoked_by!==actor.userId||!next||next.dispatched_by!==actor.userId||next.unit_id!==old.unit_id||next.vendor_id!==old.vendor_id||next.instructions!==input.instructions||next.dispatched_at.getTime()!==old.revoked_at.getTime())throw conflict();
       return {created:false,prior:routingView(old),replacement:routingView(next),reason:input.reason};
     }
+    if(await vendorProgressExists(db,actor.tenantId,id))throw conflict();
     // Acknowledgment, prior offer changes, quotes and visit proposals belong to their own exact workflows.
     // All these writers share the locked native vendor-work row; optional tables may not be mounted.
     for(const table of ['hoa_vendor_offer_events','hoa_vendor_closeout_reviews','hoa_vendor_visit_proposals']){
@@ -218,6 +220,7 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
           return {created:false,requestId,work:locked.map(routingView)};
         }
         if(locked.some(r=>r.revoked_at))throw conflict();
+        for(const r of locked)if(await vendorProgressExists(db,actor.tenantId,r.job_id))throw conflict();
         const saved=[];
         for(const old of locked){const row=(await db.query<Row>(`UPDATE hoa_vendor_work SET revoked_at=now(),revoked_by=$3 WHERE tenant_id=$1 AND job_id=$2 AND revoked_at IS NULL AND state='dispatched' RETURNING *`,[actor.tenantId,old.job_id,actor.userId])).rows[0];
           if(!row)throw conflict();saved.push(row);}
@@ -401,7 +404,9 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         const result=await db.query<Row>(`
           SELECT * FROM hoa_vendor_work WHERE tenant_id=$1 ORDER BY dispatched_at DESC,job_id LIMIT 100
         `,[actor.tenantId]);
-        return {work:result.rows.map(routingView)};
+        const progressed=await db.query<{job_id:string}>(`SELECT DISTINCT data->>'jobId' AS job_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'jobId'=ANY($4::text[])`,[actor.tenantId,propertyModuleSlug,vendorProgressKind,result.rows.map(row=>row.job_id)]);
+        const hasProgress=new Set(progressed.rows.map(r=>r.job_id));
+        return {work:result.rows.map(row=>({...routingView(row),...(hasProgress.has(row.job_id)?{hasProgress:true}:{})}))};
       });
     },
     assigned(actor:PropertyActor){
@@ -414,6 +419,26 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
           ORDER BY w.dispatched_at DESC,w.job_id LIMIT 100
         `,[actor.tenantId,actor.userId]);
         return {work:result.rows.map(vendorView)};
+      });
+    },
+    readProgress(actor:PropertyActor,id:string){
+      return inTenant(actor,async db=>{
+        let row:Row;
+        if(actor.manager){await manager(db,actor);row=await item(db,actor.tenantId,id);}
+        else{await vendor(db,actor.tenantId,actor.userId);row=await item(db,actor.tenantId,id,actor.userId);await liveUnit(db,actor.tenantId,row.unit_id);}
+        const access=actor.manager?null:await resolveTenantModuleAccess(actor.userId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+        if(!actor.manager&&(!access?.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel)))throw missing();
+        const history=await vendorProgressHistory(db,actor.tenantId,row);
+        return {jobId:id,...history,canRecord:!actor.manager&&row.state==='dispatched'&&history.history.length<20};
+      });
+    },
+    recordProgress(actor:PropertyActor,id:string,input:VendorProgressInput,recover=false){
+      return inTenant(actor,async db=>{
+        await vendor(db,actor.tenantId,actor.userId);const row=await item(db,actor.tenantId,id,actor.userId);
+        await liveUnit(db,actor.tenantId,row.unit_id);
+        const access=await resolveTenantModuleAccess(actor.userId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+        if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+        return appendVendorProgress(db,actor.tenantId,row,input,row.state==='dispatched',recover);
       });
     },
     submitProof(actor:PropertyActor,id:string,proof:string){

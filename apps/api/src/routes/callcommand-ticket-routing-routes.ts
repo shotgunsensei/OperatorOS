@@ -117,14 +117,14 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return saved??reply.code(409).send({error:'Busy policy, destination or routing changed, or an unfinished call prevents the edit. Reload the current review.'});}
   catch{return reply.code(409).send({error:'Busy policy update unconfirmed. Reload current saved policy.'});}
  });
- // Recover an accidentally archived basic follow-up workflow as a new draft.
+ // Reuse a reviewed basic workflow as a separate draft, including the exact published revision.
  // Never reactivate an old revision or copy its prior routing/security policy,
  // provider settings, external delivery destination or automation.
- const recoveredDraftKind='archived_basic_workflow_copy_v1';
- async function archivedDraftReview(tx:Tx,tenant:string,id:string){
+ async function archivedDraftReview(tx:Tx,tenant:string,id:string,published=false){
   const row=(await tx.execute(sql`SELECT f.id,f.name,f.version,f.updated_at,f.start_node_key,v.graph_json
     FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.version
-    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status='archived' AND f.product_mode='general' AND f.deleted_at IS NULL LIMIT 1 FOR SHARE OF f,v`)).rows[0];
+    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status=${published?'active':'archived'} AND f.product_mode='general' AND f.deleted_at IS NULL
+    AND (${!published} OR f.active_version=f.version) LIMIT 1 FOR SHARE OF f,v`)).rows[0];
   if(!row||!version(row.version))return null;
   let graph:ReturnType<typeof validateFlowGraph>['graph']|null=null;try{graph=validateFlowGraph(row.graph_json).graph;}catch{/* not reusable */}
   const node=graph?.nodes[0];
@@ -133,19 +133,21 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   const facts={sourceId:String(row.id),sourceName:String(row.name),sourceVersion:Number(row.version),eligible,taskTitle:eligible?String(node!.config.title):null};
   return {facts,graph:eligible?graph:null,digest:digest([tenant,facts,String(row.updated_at),eligible?graph:null])};
  }
- app.get(root+'/archived-workflows/:id/copy-draft',{preHandler:admin},async(req,reply)=>{
+ for(const published of [false,true]){
+ const copyPath=root+(published?'/published-workflows':'/archived-workflows')+'/:id/copy-draft',recoveredDraftKind=published?'published_basic_workflow_copy_v1':'archived_basic_workflow_copy_v1';
+ app.get(copyPath,{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);
-  if(!uuid(params.id))return reply.code(404).send({error:'Archived general workflow unavailable.'});
-  try{const review=await withCallCommandRoutingLock(tenant,tx=>archivedDraftReview(tx,tenant,params.id));return review?{...review.facts,digest:review.digest}:reply.code(404).send({error:'Archived general workflow unavailable.'});}
-  catch{return reply.code(409).send({error:'Current archived workflow unavailable for review.'});}
+  if(!uuid(params.id))return reply.code(404).send({error:'Current source workflow unavailable.'});
+  try{const review=await withCallCommandRoutingLock(tenant,tx=>archivedDraftReview(tx,tenant,params.id,published));return review?{...review.facts,digest:review.digest}:reply.code(404).send({error:'Current source workflow unavailable.'});}
+  catch{return reply.code(409).send({error:'Current source workflow unavailable for review.'});}
  });
- app.post(root+'/archived-workflows/:id/copy-draft',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+ app.post(copyPath,{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
   if(!uuid(params.id)||!exact(raw,['name','digest','requestId','confirmed'])||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true||
-    typeof raw.name!=='string'||raw.name!==raw.name.trim()||raw.name.length<1||raw.name.length>160||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review and name the exact archived basic workflow copy.'});
+    typeof raw.name!=='string'||raw.name!==raw.name.trim()||raw.name.length<1||raw.name.length>160||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review and name the exact basic workflow copy.'});
   const requestId=raw.requestId,name=raw.name,commandDigest=digest([params.id,raw]);
   try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
-    await lock(tx,tenant);const review=await archivedDraftReview(tx,tenant,params.id);
+    await lock(tx,tenant);const review=await archivedDraftReview(tx,tenant,params.id,published);
     if(!review?.graph||review.digest!==raw.digest)return null;
     const prior=await tx.select().from(items).where(and(...scope(tenant,recoveredDraftKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
     if(prior.length){
@@ -161,12 +163,13 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     if(!created||!uuid(created.id))throw Error('Exact draft creation unconfirmed.');
     await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
       VALUES(${tenant},${created.id},1,${JSON.stringify(review.graph)}::jsonb,${JSON.stringify({valid:true,reachable:1})}::jsonb,${actor})`);
-    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:recoveredDraftKind,status:'recorded',title:'Archived workflow draft copy',data:{requestId,commandDigest,sourceId:params.id,sourceVersion:review.facts.sourceVersion,draftId:created.id}});
-    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.archive_copy_draft',entityType:'call_flow',entityId:created.id,metadata:{sourceId:params.id,sourceVersion:review.facts.sourceVersion}});
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:recoveredDraftKind,status:'recorded',title:published?'Published workflow draft copy':'Archived workflow draft copy',data:{requestId,commandDigest,sourceId:params.id,sourceVersion:review.facts.sourceVersion,draftId:created.id}});
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:published?'callcommand.workflow.published_copy_draft':'callcommand.workflow.archive_copy_draft',entityType:'call_flow',entityId:created.id,metadata:{sourceId:params.id,sourceVersion:review.facts.sourceVersion}});
     return {sourceId:params.id,sourceVersion:review.facts.sourceVersion,requestId,flow:{id:created.id,name,status:'draft',version:1}};
-  });return result??reply.code(409).send({error:'The archived source, name or exact draft receipt changed. Refresh before continuing.'});}
+  });return result??reply.code(409).send({error:'The source revision, name or exact draft receipt changed. Refresh before continuing.'});}
   catch{return reply.code(409).send({error:'Draft copy unconfirmed. Review the exact original request before trying again.'});}
  });
+ }
 
  // Publish an existing reviewed basic task draft without assigning a phone
  // number or turning on any prior external routing/security configuration.
@@ -1110,6 +1113,50 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    }
    return {callId,results};
  }
+ // Work through original terminal native tickets without guessing delivery
+ // from current routing preferences or changing any destination record.
+ app.get(root+'/native-resolution-workday',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req);
+   const authorized:string[]=[];
+   for(const module of ['techdeck','tradeflowkit','pulsedesk']){
+     const access=await resolveTenantModuleAccess(actor,tenant,module,{requireTenantGrants:true});
+     if(access.hasAccess&&access.accessLevel==='manager'&&!access.viaPlatformRole)authorized.push(module);
+   }
+   if(!authorized.length)return {items:[],truncated:false};
+   const limit=25;
+   const rows=await db.execute(sql`SELECT DISTINCT c.id,c.created_at,ch.name AS line_name
+     FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     JOIN shared_resource_references src ON src.tenant_id=c.tenant_id AND src.resource_id=c.id AND src.resource_type='callcommand_call'
+     JOIN modules sm ON sm.id=src.module_id AND sm.slug=${slug}
+     JOIN shared_resource_links l ON l.tenant_id=src.tenant_id AND l.source_reference_id=src.id
+     JOIN shared_resource_references dst ON dst.tenant_id=l.tenant_id AND dst.id=l.destination_reference_id
+     JOIN modules dm ON dm.id=dst.module_id
+     JOIN shared_workflow_runs r ON r.tenant_id=l.tenant_id AND r.id=l.workflow_run_id
+     JOIN shared_domain_events e ON e.tenant_id=l.tenant_id AND e.id=l.event_id AND e.workflow_run_id=r.id
+     WHERE c.tenant_id=${tenant} AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+     AND c.direction IN ('inbound','outbound') AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+     AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+     AND dm.slug IN (${sql.join(authorized.map(m=>sql`${m}`),sql`, `)})
+     AND r.source_module_id=src.module_id AND r.destination_module_id=dst.module_id AND r.source_reference_id=src.id AND r.destination_reference_id=dst.id
+     AND r.status='completed' AND e.aggregate_id=c.id AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
+     AND ((dm.slug='techdeck' AND dst.resource_type='techdeck_ticket' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_techdeck') OR
+          (dm.slug='pulsedesk' AND dst.resource_type='pulsedesk_request' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_pulsedesk' AND l.metadata_json->>'operationsOnlyApproved'='true') OR
+          (dm.slug='tradeflowkit' AND r.workflow_key='callcommand.analysis_to_tradeflowkit' AND ((dst.resource_type='tradeflowkit_job' AND l.relationship='call_generated_job') OR (dst.resource_type='tradeflowkit_lead' AND l.relationship='call_generated_lead'))))
+     ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit+1}`);
+   const work=[];
+   for(const row of rows.rows.slice(0,limit)){
+    if(!uuid(row.id))return reply.code(409).send({error:'Original native relationship unavailable. Refresh saved call history.'});
+    const exact=await nativeOutcomes(db,tenant,actor,row.id,true);
+    if(!exact)continue;
+    for(const outcome of exact.results){
+     if(outcome.state==='linked'&&outcome.reviewDigest&&outcome.currentStatus&&outcome.recordId&&outcome.recordVersion){
+      work.push({callId:row.id,lineName:String(row.line_name??'Business number'),createdAt:new Date(String(row.created_at)).toISOString(),
+       kind:outcome.kind,recordId:outcome.recordId,currentStatus:outcome.currentStatus,recordVersion:outcome.recordVersion,reviewDigest:outcome.reviewDigest});
+     }
+    }
+   }
+   return {items:work,truncated:rows.rows.length>limit};
+ });
  app.get(root+'/calls/:id/native-outcomes',{preHandler:admin},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
    const result=uuid(params.id)?await nativeOutcomes(db,tenant,actor,params.id):null;

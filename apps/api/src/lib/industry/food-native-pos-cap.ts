@@ -11,9 +11,9 @@ import {stationHasOfflineHold} from './food-register-offline-hold.js';
 const instant=z.string().refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v);
 const item=z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 export const nativePosCapInput=z.object({menuId:z.string().uuid().transform(v=>v.toLowerCase()),planRevision:z.number().int().min(1).max(2147483647),
- itemId:item,quantity:z.number().int().min(0).max(10000),windowStart:instant,windowEnd:instant,confirmNativeEnforcement:z.literal(true)}).strict();
+ itemId:item,quantity:z.number().int().min(0).max(10000),windowStart:instant,windowEnd:instant,confirmNativeEnforcement:z.literal(true),expectedActorId:z.string().uuid().optional()}).strict();
 type Input=z.infer<typeof nativePosCapInput>;
-type Cap=Omit<Input,'confirmNativeEnforcement'>&{id:string;stopId:string;stationId:string;actor:string|null};
+type Cap=Omit<Input,'confirmNativeEnforcement'|'expectedActorId'>&{id:string;stopId:string;stationId:string;actor:string|null};
 type OrderScope={tenant:string;drawer:string;station:string;menu:string;order:string;
  stopMenu?:{stopId:string;planRevision:number;windowStart:string;windowEnd:string};lines:{itemId:string;variantId:string;quantity:number}[]};
 export class NativePosCapError extends Error {
@@ -70,7 +70,7 @@ export async function readNativePosCaps(s:Scope){
   const current=await basis(tx,s);
   const caps=(await tx.execute<Stored>(sql`SELECT ${capFields} FROM food_native_pos_stock_caps WHERE tenant_id=${s.tenant} AND stop_id=${s.stop}
     AND station_id=${s.station} ORDER BY created_at,item_id`)).rows.map(capWire);
-  return {...current,stopId:s.stop,stationId:s.station,activationEnabled:nativePosCapsEnabled(),caps};
+  return {...current,stopId:s.stop,stationId:s.station,actorId:s.actor,activationEnabled:nativePosCapsEnabled(),caps};
  });
 }
 async function lockNativePosScope(tx:Tx,s:Scope){
@@ -79,10 +79,18 @@ async function lockNativePosScope(tx:Tx,s:Scope){
  await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenant}
    AND id=${s.station} FOR NO KEY UPDATE`);
 }
+// Original activation evidence is independent of the current service-window revision.
+export async function readNativePosCapReceipt(s:Scope,commandId:string){
+ if(!s.manager)return null;
+ const row=(await db.execute<Stored>(sql`SELECT ${capFields} FROM food_native_pos_stock_caps
+  WHERE tenant_id=${s.tenant} AND id=${commandId}::uuid AND stop_id=${s.stop} AND station_id=${s.station} AND actor_id=${s.actor}`)).rows[0];
+ return row?{actorId:s.actor,cap:capWire(row)}:null;
+}
 export async function activateNativePosCap(s:Scope,commandId:string,input:Input){
  return db.transaction(async tx=>{await lockNativePosScope(tx,s);return activateNativePosCapInTransaction(tx,s,commandId,input);});
 }
 async function activateNativePosCapInTransaction(tx:Tx,s:Scope,commandId:string,input:Input,replayOnly=false){
+  if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw refuse('NATIVE_POS_CAP_CONFLICT');
   const prior=(await tx.execute<Stored>(sql`SELECT ${capFields} FROM food_native_pos_stock_caps WHERE tenant_id=${s.tenant} AND id=${commandId}::uuid`)).rows[0];
   if(prior){
    const value=capWire(prior);
@@ -203,7 +211,7 @@ async function adjustNativePosCapInTransaction(tx:Tx,s:Scope,capId:string,comman
 /** Bulk actions keep the original native per-item rows and admission lock.
  * A private immutable batch reference ties all child IDs to one reviewed command. */
 const batchKind='private_food_native_pos_cap_batch_v1';
-export const nativePosCapBatchInput=nativePosCapInput.omit({itemId:true,quantity:true}).extend({
+export const nativePosCapBatchInput=nativePosCapInput.omit({itemId:true,quantity:true,expectedActorId:true}).extend({
   items:z.array(z.object({itemId:item,quantity}).strict()).min(2).max(20)
     .refine(v=>new Set(v.map(i=>i.itemId)).size===v.length).transform(v=>[...v].sort((a,b)=>a.itemId.localeCompare(b.itemId)))
 }).strict();

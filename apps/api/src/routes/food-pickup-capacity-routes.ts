@@ -3,7 +3,7 @@ import {RegisterOrderError} from '../lib/industry/food-register-orders.js';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput,activateNativePosCapBatch,adjustNativePosCapBatch,nativePosCapBatchInput,nativePosAdjustmentBatchInput} from '../lib/industry/food-native-pos-cap.js';
+import {activateNativePosCap,readNativePosCaps,readNativePosCapReceipt,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput,activateNativePosCapBatch,adjustNativePosCapBatch,nativePosCapBatchInput,nativePosAdjustmentBatchInput} from '../lib/industry/food-native-pos-cap.js';
 import {cancelReservedPickup,pickupCancellationInput,createPickupPreorder,pickupPreorderInput,PickupAllocationError,pickupAllocationInput,readPickupAllocations,readPickupAllocationCommand,recordPickupAllocation,recordPickupAllocationBatch,pickupAllocationBatchInput} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
@@ -156,6 +156,14 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
     try{const r=await adjustNativePosCapBatch(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
     catch(e){return fail(request,reply,e);}
+  });
+  app.get(root+'/native-stock-limits/:commandId/receipt',read,async(request,reply)=>{
+    const p=command.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    const missing=()=>reply.code(404).send({code:'NATIVE_POS_CAP_RECEIPT_NOT_FOUND',error:'The original native POS limit receipt is not available.'});
+    if(!s?.manager)return missing();
+    try{const receipt=await readNativePosCapReceipt(s,p.data.commandId);return receipt??missing();}catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/native-stock-limits/:commandId',write,async(request,reply)=>{
     const p=command.safeParse(request.params),b=nativePosCapInput.safeParse(request.body);

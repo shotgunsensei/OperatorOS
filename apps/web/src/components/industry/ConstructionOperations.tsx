@@ -1,5 +1,6 @@
 'use client';
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
+import {ConstructionPermitConditions} from './ConstructionPermitConditions';
 import {ConstructionProjectResponsibility,ConstructionProjectResponsibilityQueue} from './ConstructionProjectResponsibility';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
@@ -552,6 +553,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <button type="button" aria-pressed={selectedPermit === item.id} style={buttonStyles.secondary} onClick={() => setSelectedPermit(selectedPermit === item.id ? '' : item.id)}>View inspections for {item.title}</button>
             {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={packetPermit===item.id}
               onClick={()=>setPacketPermit(packetPermit===item.id?'':item.id)}>{packetPermit===item.id?'Hide jurisdiction packet':'Jurisdiction packet and receipts'}</button>}
+            {canManage&&item.status==='issued'&&<ConstructionPermitConditions key={'conditions:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} permitId={item.id} permitVersion={item.version} canWrite={canWrite} onSaved={()=>void reload()} openCloseout={id=>{setTab('closeout');setJump({id});}}/>}
             {canManage&&packetPermit===item.id&&<ConstructionSubmissionPacket key={tenantId+':'+item.id} tenantId={tenantId}
               projectId={selected.id} permitId={item.id} canWrite={canWrite}/>}
             {canWrite && item.status !== 'issued' && <details style={{ marginBlock: space.sm }}>

@@ -21,6 +21,10 @@ const occupancyHash=(tenant:string,actor:string,id:string,unitId:string,value:Oc
 const occupancyCohortKind='private_hoa_occupancy_cohort_v1';
 type OccupancyCohortEntry=OccupancyInput&{id:string};
 const occupancyCohortKey=(tenant:string,actor:string,requestId:string)=>{const k=createHash('sha256').update(JSON.stringify([occupancyCohortKind,tenant,actor,requestId])).digest('hex');return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);};
+const occupancyHistoryImportKind='private_hoa_occupancy_history_import_v1';
+type OccupancyHistoryImport={accountId:string;expectedPriorId:string|null;events:{id:string;kind:'start'|'end';effectiveOn:string}[]};
+const occupancyHistoryImportKey=(tenant:string,actor:string,requestId:string)=>{const k=createHash('sha256').update(JSON.stringify([occupancyHistoryImportKind,tenant,actor,requestId])).digest('hex');return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);};
+const occupancyHistoryImportDigest=(actor:PropertyActor,unitId:string,input:OccupancyHistoryImport)=>createHash('sha256').update(JSON.stringify([occupancyHistoryImportKind,actor.tenantId,actor.userId,unitId,input])).digest('hex');
 const occupancyMoveKind='private_hoa_occupancy_move_v1';
 type MovePin={destinationUnitId:string;accountId:string;effectiveOn:string};
 type MoveInput=MovePin&{sourcePriorId:string;destinationPriorId:string|null;endId:string;startId:string;sourceDigest:string};
@@ -130,6 +134,51 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
       return {id:row.id,accountId:d.accountId,kind:d.kind,effectiveOn:d.effectiveOn,priorId:d.priorId,recordedAt:row.created_at};
     });
     return {events,latest};
+  }
+  function historyImportEntries(input:OccupancyHistoryImport){
+    if(input.events.length<2||input.events.length>20||new Set(input.events.map(e=>e.id)).size!==input.events.length)throw conflict();
+    return input.events.map((e,i)=>({...e,accountId:input.accountId,priorId:i?input.events[i-1].id:input.expectedPriorId}));
+  }
+  async function historyImportCheck(db:Query,actor:PropertyActor,unitId:string,input:OccupancyHistoryImport){
+    const entries=historyImportEntries(input),{events,latest}=await occupancyHistory(db,actor.tenantId,unitId);
+    let previous=latest.get(input.accountId);
+    if((previous?.id??null)!==input.expectedPriorId||events.length+entries.length>250)throw conflict();
+    // Every start must identify an already eligible current tenant account. No
+    // inferred identity, historical account creation, or portal grant.
+    if(entries.some(e=>e.kind==='start'))await targetAccount(db,actor.tenantId,input.accountId);
+    const clock=(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0].today;
+    for(const e of entries){
+      if(e.effectiveOn>clock||e.priorId!==(previous?.id??null)||(e.kind==='start'?previous&&(previous.kind!=='end'||e.effectiveOn<previous.effectiveOn):!previous||previous.kind!=='start'||e.effectiveOn<=previous.effectiveOn))throw conflict();
+      previous={id:e.id,kind:e.kind,effectiveOn:e.effectiveOn};
+    }
+    if(events.some(e=>entries.some(entry=>entry.id===e.id)))throw conflict();
+    return {entries,prior:latest.get(input.accountId)??null};
+  }
+  async function recordHistoryImport(db:Query,actor:PropertyActor,unitId:string,requestId:string,input:OccupancyHistoryImport,previewDigest:string,recover:boolean){
+    const entries=historyImportEntries(input),seal=occupancyHistoryImportDigest(actor,unitId,input),slot=occupancyHistoryImportKey(actor.tenantId,actor.userId,requestId);
+    if(seal!==previewDigest)throw conflict();
+    await unit(db,actor.tenantId,unitId,true);
+    // Same unit lock as single entries, same-day households and moves; exact
+    // private command additionally serializes a reused batch key across units.
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[occupancyHistoryImportKind+':'+slot]);
+    const retained=(await db.query<OccupancyRow>(`SELECT id,created_by_user_id,created_at,data,status FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,slot,occupancyHistoryImportKind])).rows[0];
+    if(retained||recover){
+      const marker=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),unitId:z.string().uuid(),requestId:z.string().uuid()}).strict().safeParse(retained?.data);
+      if(!retained||retained.created_by_user_id!==actor.userId||retained.status!=='recorded'||!marker.success||marker.data.digest!==seal||marker.data.unitId!==unitId||marker.data.requestId!==requestId)throw conflict();
+      const {events}=await occupancyHistory(db,actor.tenantId,unitId),restored=entries.map(e=>events.find(row=>row.id===e.id&&row.accountId===e.accountId&&row.kind===e.kind&&row.effectiveOn===e.effectiveOn&&row.priorId===e.priorId));
+      if(restored.some(e=>!e||e.recordedAt.getTime()!==retained.created_at.getTime()))throw conflict();
+      const authors=(await db.query<OccupancyRow>(`SELECT id,created_by_user_id,created_at,data,status FROM module_workflow_items WHERE tenant_id=$1 AND id=ANY($2::varchar[]) AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,entries.map(e=>e.id),occupancyKind])).rows;
+      if(authors.length!==entries.length||authors.some(r=>r.created_by_user_id!==actor.userId||r.created_at.getTime()!==retained.created_at.getTime()))throw conflict();
+      return {created:false,unitId,requestId,previewDigest:seal,events:restored.map(e=>e!)};
+    }
+    await historyImportCheck(db,actor,unitId,input);
+    const saved:Array<OccupancyCohortEntry&{recordedAt:Date}>=[];
+    for(const entry of entries){const {id,...data}=entry,digest=occupancyHash(actor.tenantId,actor.userId,id,unitId,data);
+      const added=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private dated occupancy designation','recorded',$5::jsonb) ON CONFLICT DO NOTHING RETURNING created_at`,[id,actor.tenantId,actor.userId,occupancyKind,JSON.stringify({unitId,...data,digest})]);
+      if(!added.rows[0])throw conflict();saved.push({...entry,recordedAt:added.rows[0].created_at});}
+    const marker=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private chronological occupancy import','recorded',$5::jsonb) ON CONFLICT DO NOTHING RETURNING created_at`,[slot,actor.tenantId,actor.userId,occupancyHistoryImportKind,JSON.stringify({digest:seal,unitId,requestId})]);
+    if(!marker.rows[0]||saved.some(e=>e.recordedAt.getTime()!==marker.rows[0].created_at.getTime()))throw conflict();
+    return {created:true,unitId,requestId,previewDigest:seal,events:saved};
   }
   async function occupancyCohort(db:Query,actor:PropertyActor,unitId:string,requestId:string,entries:OccupancyCohortEntry[],recover=false){
     if(entries.length<2||entries.length>20||new Set(entries.map(e=>e.accountId)).size!==entries.length||
@@ -279,6 +328,8 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     return reviews;
   }
   return{
+    previewOccupancyHistory(actor:PropertyActor,unitId:string,input:OccupancyHistoryImport){return managed(actor,async db=>{await unit(db,actor.tenantId,unitId);const result=await historyImportCheck(db,actor,unitId,input);return {unitId,...result,previewDigest:occupancyHistoryImportDigest(actor,unitId,input)};});},
+    recordOccupancyHistory(actor:PropertyActor,unitId:string,requestId:string,input:OccupancyHistoryImport,previewDigest:string,recover=false){return managed(actor,db=>recordHistoryImport(db,actor,unitId,requestId,input,previewDigest,recover));},
     previewHouseholdMove(actor:PropertyActor,unitId:string,input:HouseholdPin){return managed(actor,db=>previewHousehold(db,actor,unitId,input));},
     recordHouseholdMove(actor:PropertyActor,unitId:string,requestId:string,input:HouseholdMove,recover=false){return managed(actor,db=>householdMove(db,actor,unitId,requestId,input,recover));},
     previewOccupancyMove(actor:PropertyActor,unitId:string,pin:MovePin){return managed(actor,async db=>movePreview(db,actor,unitId,pin,await moveScope(db,actor,unitId,pin)));},

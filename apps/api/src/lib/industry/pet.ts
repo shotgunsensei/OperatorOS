@@ -823,15 +823,18 @@ export const petContract = {
     managerOnly:true,initial:'closed_for_booking',transitions:{closed_for_booking:['released'],released:[]},
     parent:{kind:'pet_room',field:'roomId'},
     parse(raw:unknown):Data {
-      const r=exact(raw,['roomId','roomVersion','fromDate','throughDate','reason']);
+      const partial=!!raw&&typeof raw==='object'&&(Object.hasOwn(raw,'fromTime')||Object.hasOwn(raw,'throughTime'));
+      const r=exact(raw,['roomId','roomVersion','fromDate','throughDate','reason',...(partial?['fromTime','throughTime']:[])]);
       const fromDate=date(r.fromDate),throughDate=date(r.throughDate);
       if(throughDate<fromDate||Date.parse(throughDate)-Date.parse(fromDate)>30*86400000||
         typeof r.roomVersion!=='number'||!Number.isSafeInteger(r.roomVersion)||r.roomVersion<1||
         !['maintenance','cleaning','operational_unavailability'].includes(String(r.reason)))throw new Error('PET_ROOM_CLOSURE_INVALID');
-      return {roomId:id(r.roomId),roomVersion:r.roomVersion,fromDate,throughDate,reason:String(r.reason)};
+      const fromTime=partial?time(r.fromTime):null,throughTime=partial?time(r.throughTime):null;
+      if(partial&&(fromDate!==throughDate||fromTime===null||throughTime===null||fromTime>=throughTime))throw new Error('PET_ROOM_CLOSURE_WINDOW_INVALID');
+      return {roomId:id(r.roomId),roomVersion:r.roomVersion,fromDate,throughDate,reason:String(r.reason),...(partial?{fromTime:fromTime!,throughTime:throughTime!}:{})};
     },
     validateState(next:{status:string;data:Data},current?:{status:string;data:Data}) {
-      if(current&&(current.status!=='closed_for_booking'||next.status!=='released'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+      if(current&&(current.status!=='closed_for_booking'||next.status!=='released'||(Object.keys(current.data).length!==Object.keys(next.data).length||Object.keys(current.data).some(k=>current.data[k]!==next.data[k]))))
         throw new Error('Release the exact recorded room closure without changing its dates.');
     },
   },

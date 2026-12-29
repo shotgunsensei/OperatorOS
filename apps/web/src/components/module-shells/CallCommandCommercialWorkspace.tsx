@@ -1,7 +1,7 @@
 'use client';
 
-import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,type TicketDestination} from './CallCommandTicketRouting';
-import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,IncomingLineEvidence,assignedLines,lineLabel,assignableLine} from './CallCommandRoutingControls';
+import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,NativeTicketResolutionWorkday,type TicketDestination} from './CallCommandTicketRouting';
+import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
@@ -776,6 +776,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
           <div style={{flex:'1 1 200px',minWidth:0,overflowWrap:'anywhere'}}><strong>{item.name}</strong><div style={{color:semantic.textMuted,fontSize:12}}>{item.status==='active'?`Published revision ${item.activeVersion??item.version}`:'Draft'} · {attached.length} assigned number(s)</div>{attached.map(number=>{const health=displayedNumbers.find(x=>x.id===number.id)??number;return <div key={number.id} style={{color:semantic.textMuted,fontSize:12,marginTop:4}}>{lineLabel(number)}: {savedInboundRouteReady(health)?'Assigned; saved line checks ready':'Assigned; line checks not ready'}</div>;})}{!attached.length&&<small>Unassigned — no incoming number uses this workflow</small>}</div>
           <Badge tone={attached.length?'good':'neutral'}>{attached.length?'Assigned default':item.status==='active'?'Published / available':words(item.status)}</Badge>
           <ArchiveRouteButton kind="workflow" item={item} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} bound={attached.length>0} onArchive={()=>archiveRoute('flow',item)}/>
+          {item.status==='active'&&canAdmin&&!commercialUnavailable&&<ArchivedWorkflowDraftCopy key={String(item.id)+':alternate:'+String(item.activeVersion??item.version)} tenant={getActiveTenantId()??''} row={{id:String(item.id)}} published disabled={!!busy} onRefresh={refreshVisibleWorkspace}/>}
           {item.status==='draft'&&!attached.length&&canAdmin&&!commercialUnavailable&&<PublishBasicDraft key={String(item.id)+':draft:'+String(item.version)} item={item} disabled={!!busy} onRefresh={refreshVisibleWorkspace}/>}
         </article>;}):<span>No general-purpose workflow is available.</span>}</div>
         {allGeneralFlows.some(x=>x.status==='archived')&&<details><summary>Archived workflows ({allGeneralFlows.filter(x=>x.status==='archived').length})</summary><ul>{allGeneralFlows.filter(x=>x.status==='archived').map(x=><li key={x.id}>{x.name} — revisions and history retained</li>)}</ul></details>}
@@ -785,6 +786,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
     {view === 'actions'&&canAdmin&&<CallTicketReviewWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
+    {view === 'actions'&&canAdmin&&<NativeTicketResolutionWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canAdmin&&<ExternalTicketDeliveryWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandCallerWorkday canAdmin={canAdmin} disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandInvestigationWorkday disabled={!!busy||commercialUnavailable} canAdmin={canAdmin} hrefFor={hrefFor}/>}

@@ -200,7 +200,18 @@ export async function retireSecurityAssociations(tenant:string,actor:string,inpu
   });
 }
 
-export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.status<>'archived' AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND f.product_mode='general' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
+// A new inbound call is persisted using the same capacity lock. A policy
+// cannot change between that admission and the exact caller confirmation.
+const callerPolicyOpenCall=sql`c.provider='twilio' AND c.direction='inbound' AND
+ (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(
+  SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active'))`;
+async function lockCallerPolicyAdmission(tx:Tx,tenant:string){
+ await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
+}
+async function callerPolicyBusy(ex:Ex,tenant:string,lineId:string){
+ return (await ex.execute(sql`SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${lineId} AND ${callerPolicyOpenCall} LIMIT 1`)).rows.length>0;
+}
+export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.status<>'archived' AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND f.product_mode='general' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,policyChangeBlocked:await callerPolicyBusy(db,tenant,id),enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
 // Redacted current policy evidence: no caller association, digest, PIN, or historical identity is returned.
 export async function securityLineReadiness(tenant:string,id:string,flowId:string|null,flowVersion:number|null){
   const rows=await db.select({revision:items.version,data:items.data}).from(items).where(and(...scope(tenant,configKind),sql`${items.data}->>'channelId'=${id}`)).limit(2);
@@ -214,9 +225,9 @@ export async function securityLineReadiness(tenant:string,id:string,flowId:strin
 }
 export async function setSecurityLine(tenant:string,actor:string,id:string,raw:unknown){
   if(!exact(raw,['enabled','expectedRevision','flowId','flowVersion'])||typeof raw.enabled!=='boolean'||!Number.isSafeInteger(raw.expectedRevision)||!securityUuid(raw.flowId)||!Number.isSafeInteger(raw.flowVersion))return null;
-  return db.transaction(async tx=>{await lock(tx,tenant);
-    const channel=await tx.execute(sql`SELECT c.id FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id WHERE c.tenant_id=${tenant} AND c.id=${id} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' AND f.status='active' AND f.deleted_at IS NULL AND f.id=${raw.flowId} AND f.active_version=${raw.flowVersion} FOR SHARE OF c,f`);
-    if(!channel.rows[0])return null;
+  return withCallCommandRoutingLock(tenant,async tx=>{await lock(tx,tenant);await lockCallerPolicyAdmission(tx,tenant);
+    const channel=await tx.execute(sql`SELECT c.id FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id WHERE c.tenant_id=${tenant} AND c.id=${id} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.status<>'archived' AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND f.product_mode='general' AND f.status='active' AND f.deleted_at IS NULL AND f.id=${raw.flowId} AND f.active_version=${raw.flowVersion} FOR SHARE OF c,f`);
+    if(!channel.rows[0]||await callerPolicyBusy(tx,tenant,id))return null;
     if(raw.enabled===true){securityCodeDigest(tenant,'000000');const active=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(1);if(!active.length)return null;}
     const prior=await one(tx,tenant,configKind,'channelId',id);if((prior?.version??0)!==raw.expectedRevision)return null;
     const data={channelId:id,enabled:raw.enabled as boolean,flowId:String(raw.flowId),flowVersion:Number(raw.flowVersion)};
@@ -250,6 +261,7 @@ export async function enableSecurityLineBatch(tenant:string,actor:string,input:N
     if(receipt&&(receipt.createdByUserId!==actor||receipt.data.hash!==hash))return null;
     const activeLimit=500;
     if(!receipt){
+      await lockCallerPolicyAdmission(tx,tenant);
       securityCodeDigest(tenant,'000000');
       const codes=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(activeLimit+1);
       if(codes.length!==input.expectedActiveCount)return null;
@@ -260,7 +272,7 @@ export async function enableSecurityLineBatch(tenant:string,actor:string,input:N
         WHERE c.tenant_id=${tenant} AND c.id=${line.id} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp'
         AND c.status<>'archived' AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND f.status='active' AND f.product_mode='general'
         AND f.deleted_at IS NULL AND f.id=${line.flowId} AND f.active_version=${line.flowVersion} FOR SHARE OF c,f`);
-      if(!channel.rows[0])return null;
+      if(!channel.rows[0]||!receipt&&await callerPolicyBusy(tx,tenant,line.id))return null;
       const prior=await one(tx,tenant,configKind,'channelId',line.id);
       const current=prior?.data.enabled===true&&prior.data.flowId===line.flowId&&prior.data.flowVersion===line.flowVersion;
       if(receipt?(!current||prior?.version!==line.expectedRevision+1):(current||(prior?.version??0)!==line.expectedRevision))return null;

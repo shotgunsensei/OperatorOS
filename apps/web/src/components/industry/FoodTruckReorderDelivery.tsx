@@ -8,6 +8,27 @@ type CancelMarker={id:string;input:FoodReorderDeliveryCancellationInput};
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal' as const},field={width:'100%',minHeight:44,boxSizing:'border-box' as const,background:semantic.bg,color:semantic.text};
 const money=(n:number)=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
 const cents=(v:string)=>{const m=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(v.trim());return m?Number(m[1])*100+Number((m[2]??'').padEnd(2,'0')):null;};
+function ReceivedPackageTally({unit,remaining,disabled,onUse}:{unit:string;remaining:number;disabled:boolean;onUse:(v:string)=>void}){
+ const [packages,setPackages]=useState(''),[perPackage,setPerPackage]=useState(''),[loose,setLoose]=useState('0'),[rejected,setRejected]=useState('0'),[confirmed,setConfirmed]=useState(false);
+ const count=(s:string)=>/^\d{1,9}$/.test(s)?Number(s):null;
+ const p=count(packages),q=count(perPackage),l=count(loose),r=count(rejected);
+ const gross=p!==null&&q!==null&&q>0&&l!==null&&p<=Math.floor((999999999-l)/q)?p*q+l:null;
+ const usable=gross!==null&&r!==null&&r<=gross?gross-r:null;
+ const valid=usable!==null&&usable>=1&&usable<=remaining;
+ const change=(setter:(v:string)=>void,value:string)=>{setter(value);setConfirmed(false);};
+ return <details><summary>Count delivery cases and loose units</summary><section aria-label="Review physically received packages" style={{...cardStyle,display:'grid',gap:8,padding:10,minWidth:0,overflowWrap:'anywhere'}}>
+  <p>Use the actual label quantity per identical package in the ingredient's native unit ({unit}) and count the packages delivered. Add any loose units and exclude physically rejected or damaged units. No density, invoice allocation, purchasing or supplier refund is inferred.</p>
+  <label>Packages physically received<input inputMode="numeric" maxLength={9} style={field} value={packages} disabled={disabled} onChange={e=>change(setPackages,e.target.value)}/></label>
+  <div role="group" aria-label="Quick received package count" style={{display:'flex',flexWrap:'wrap',gap:6}}>{[1,2,3,5,10,20].map(n=><button type="button" key={n} style={button} aria-pressed={packages===String(n)} disabled={disabled} onClick={()=>change(setPackages,String(n))}>{n}</button>)}</div>
+  <label>Verified {unit} per package<input inputMode="numeric" maxLength={9} style={field} value={perPackage} disabled={disabled} onChange={e=>change(setPerPackage,e.target.value)}/></label>
+  <label>Additional loose {unit}<input inputMode="numeric" maxLength={9} style={field} value={loose} disabled={disabled} onChange={e=>change(setLoose,e.target.value)}/></label>
+  <label>Rejected or damaged {unit} excluded<input inputMode="numeric" maxLength={9} style={field} value={rejected} disabled={disabled} onChange={e=>change(setRejected,e.target.value)}/></label>
+  {usable!==null?<p role="status">{gross} {unit} delivered minus {r} excluded = <strong>{usable} usable {unit}</strong>. {usable>remaining?'This exceeds the remaining reviewed plan; resolve the discrepancy before receiving.':''}</p>:<p>Enter whole nonnegative counts and a positive verified quantity per package. Rejected units cannot exceed the delivered total.</p>}
+  <label><input type="checkbox" checked={confirmed} disabled={disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I physically checked the package counts, label quantities, loose units and excluded units.</label>
+  <button type="button" style={button} disabled={disabled||!valid||!confirmed} onClick={()=>{if(valid&&usable!==null){onUse(String(usable));setConfirmed(false);}}}>Use reviewed usable delivery quantity</button>
+  <p>Applying this tally sets only the existing native quantity input. The exact attributable invoice cost still requires separate review. Excluded units are not a stock receipt or waste movement.</p>
+ </section></details>;
+}
 export default function FoodTruckReorderDelivery({tenant,station,ingredient,worksheet,refresh}:{tenant:string;station:string;ingredient:string;worksheet:FoodReorderWorksheet;refresh:()=>Promise<void>}){
   const [desk,setDesk]=useState<FoodReorderDeliveryDesk|null>(null),[pending,setPending]=useState<Marker|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[blocked,setBlocked]=useState(false);
   const [cancelPending,setCancelPending]=useState<CancelMarker|null>(null);
@@ -54,6 +75,7 @@ export default function FoodTruckReorderDelivery({tenant,station,ingredient,work
     {desk&&<><p>Planned {desk.plannedQuantity} {desk.unit}; received {desk.received}; remaining {desk.cancellation?0:desk.remaining}; current ledger {desk.currentOnHand??'not counted'}.</p>
       {desk.canReceive&&<form key={desk.currentRevision} onSubmit={submit} style={{display:'grid',gap:8}}>
         <label>Physically received quantity ({desk.unit})<input name="quantity" type="number" min={1} max={desk.remaining} required value={quantity} onChange={e=>{setQuantity(e.target.value);setReviewed(false);}} disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label><FoodTruckStockMeasurePad name="delivery quantity" unit={desk.unit} value={quantity} maximum={desk.remaining} receiving disabled={busy||!!pending||!!cancelPending||blocked} change={v=>{setQuantity(v);setReviewed(false);}}/>
+        <ReceivedPackageTally key={desk.currentRevision+':'+desk.remaining} unit={desk.unit} remaining={desk.remaining} disabled={busy||!!pending||!!cancelPending||blocked} onUse={v=>{setQuantity(v);setReviewed(false);}}/>
         <label>Net invoice goods cost ($)<input name="cost" onChange={()=>setReviewed(false)} inputMode="decimal" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
         <label>Invoice purchase date<input name="date" onChange={()=>setReviewed(false)} type="date" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
         <label>Unique invoice line reference<input name="reference" onChange={()=>setReviewed(false)} required maxLength={48} disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
