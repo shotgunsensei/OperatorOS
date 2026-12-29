@@ -92,7 +92,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
       </select></label>
       <label>Source amount format <select value={mapping.moneyFormat} disabled={busy||disabled}
         onChange={e=>change({moneyFormat:e.target.value as PosHeaderMap['moneyFormat']})}>
-        <option value="decimal">Unsigned decimal USD (20.01)</option><option value="usd_symbol">Dollar-prefixed USD ($20.01)</option><option value="integer_cents">Explicit unsigned integer cents (2001 = $20.01)</option>
+        <option value="decimal">Unsigned decimal USD (20.01)</option><option value="usd_symbol">Dollar-prefixed USD ($20.01)</option><option value="integer_cents">Explicit unsigned integer cents (2001 = $20.01)</option><option value="usd_grouped">USD with thousands separators ($1,234.56)</option><option value="signed_refund_decimal">Signed refund decimal (sales positive, refunds negative)</option>
       </select></label>
       <label>Selected line amount includes tax? <select value={mapping.amountBasis} disabled={busy||disabled}
         onChange={e=>change({amountBasis:e.target.value as PosHeaderMap['amountBasis']})}>

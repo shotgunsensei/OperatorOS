@@ -1,7 +1,7 @@
 import {HEADER,MAX_BYTES,MAX_ROWS,validPosSku} from './pos-reconciliation';
 export type PosHeaderMap={profile:'item_detail'|'item_lines';transaction:number|null;line:number|null;sku:number|null;
   date:number|null;amount:number|null;tax:number|null;quantity:number|null;event:number|null;
-  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol'|'integer_cents';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
+  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol'|'integer_cents'|'usd_grouped'|'signed_refund_decimal';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
 type Delimiter=','|'\t'|';';
 type Source={headers:string[];records:string[][];delimiter:Delimiter};
 const maxColumns=100;
@@ -72,9 +72,21 @@ function utc(value:string,format:PosHeaderMap['dateFormat']){
   const d=new Date(m[1]+'T'+m[2]+':'+m[3]+':'+m[4]+(m[5]??'')+zone);
   return Number.isFinite(+d)?d.toISOString().slice(0,10):null;
 }
-function amount(value:string,format:PosHeaderMap['moneyFormat']){
+function amount(value:string,format:PosHeaderMap['moneyFormat'],refund=false,tax=false){
   if(format==='integer_cents'){if(!/^\d{1,9}$/.test(value))return null;const n=Number(value);return n<=100_000_000?n:null;}
-  const v=format==='usd_symbol'?(value.startsWith('$')?value.slice(1):''):value;
+  let v=format==='usd_symbol'?(value.startsWith('$')?value.slice(1):''):value;
+  // Explicit source format, never infer the currency convention from the row.
+  if(format==='usd_grouped'){
+    if(v.startsWith('$'))v=v.slice(1);
+    if(!/^(?:\d{1,7}|[1-9]\d{0,2}(?:,\d{3}){1,2})(?:\.\d{1,2})?$/.test(v))return null;
+    v=v.replaceAll(',','');
+  }
+  if(format==='signed_refund_decimal'){
+    if(refund){
+      if(v.startsWith('-'))v=v.slice(1);
+      else if(!(tax&&/^0(?:\.0{1,2})?$/.test(v)))return null;
+    }else if(v.startsWith('-'))return null;
+  }
   if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;
   const [a,b='']=v.split('.'),n=Number(a)*100+Number(b.padEnd(2,'0'));
   return n<=100_000_000?n:null;
@@ -110,7 +122,7 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
   const normalized=picked.map(({selected,shape})=>{
     const [tx,line,sku,soldOn,g,t,qty,event,tz,currency,originalTx,originalLine]=selected;
     const isRefund=refunds&&event===map.refundEvent;
-    const day=utc(soldOn,map.dateFormat),amountCents=amount(g,map.moneyFormat),taxCents=amount(t,map.moneyFormat);
+    const day=utc(soldOn,map.dateFormat),amountCents=amount(g,map.moneyFormat,isRefund===true),taxCents=amount(t,map.moneyFormat,isRefund===true,true);
     const gross=amountCents!==null&&taxCents!==null?(map.amountBasis==='net'?amountCents+taxCents:amountCents):null;
     const group=repeats.get(tx+'/'+line);
     const unproven=!!group&&(group.signatures.size>1||(map.profile==='item_detail'&&group.count>1));
@@ -125,8 +137,8 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
       isRefund&&(!key.test(originalTx??'')||!key.test(originalLine??''))?'Refund needs exact original transaction and line references.':
       !isRefund&&refunds&&(originalTx||originalLine)?'A sale must not have an original refund reference.':
       day===null?'Date does not match the selected UTC format. Check the original date column.':
-      amountCents===null?'Item amount is not in the selected unsigned USD format. Check the source amount column.':
-      taxCents===null?'Tax is not in the selected unsigned USD format. Check the source tax column.':
+      amountCents===null?(map.moneyFormat==='signed_refund_decimal'?'Item amount does not match the selected USD format and event sign. Check the source amount column.':'Item amount is not in the selected unsigned USD format. Check the source amount column.'):
+      taxCents===null?(map.moneyFormat==='signed_refund_decimal'?'Tax does not match the selected USD format and event sign. Check the source tax column.':'Tax is not in the selected unsigned USD format. Check the source tax column.'):
       gross===null||gross>100_000_000||gross<=taxCents?'Item total is out of range or does not exceed tax. Verify the amount and tax basis.':
       !key.test(tx)||!key.test(line)||!validPosSku(sku)?'Transaction, line or SKU is missing or not an exact supported reference.':null;
     rowRefusals.push(refusal);
@@ -161,7 +173,7 @@ const fieldKeys=[...templateFields].sort().join(',');
 function templateShape(raw:unknown):PosMappingTemplate {
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==templateKeys)throw Error('Choose a supported register mapping template.');
  const t=raw as PosMappingTemplate;
- if(t.format!=='consignment-pos-mapping-v1'||!['item_detail','item_lines'].includes(t.profile)||!['utc_date','offset'].includes(t.dateFormat)||!['decimal','usd_symbol','integer_cents'].includes(t.moneyFormat)||!['gross','net'].includes(t.amountBasis)||typeof t.saleEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.saleEvent)||!t.saleEvent.trim()||t.refundEvent!==null&&(t.profile!=='item_lines'||typeof t.refundEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.refundEvent)||!t.refundEvent.trim()||t.refundEvent===t.saleEvent)||!t.columns||typeof t.columns!=='object'||Array.isArray(t.columns)||Object.keys(t.columns).sort().join(',')!==fieldKeys)throw Error('Mapping template contains an unsupported profile or format.');
+ if(t.format!=='consignment-pos-mapping-v1'||!['item_detail','item_lines'].includes(t.profile)||!['utc_date','offset'].includes(t.dateFormat)||!['decimal','usd_symbol','integer_cents','usd_grouped','signed_refund_decimal'].includes(t.moneyFormat)||!['gross','net'].includes(t.amountBasis)||typeof t.saleEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.saleEvent)||!t.saleEvent.trim()||t.refundEvent!==null&&(t.profile!=='item_lines'||typeof t.refundEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.refundEvent)||!t.refundEvent.trim()||t.refundEvent===t.saleEvent)||!t.columns||typeof t.columns!=='object'||Array.isArray(t.columns)||Object.keys(t.columns).sort().join(',')!==fieldKeys)throw Error('Mapping template contains an unsupported profile or format.');
  const required=new Set<TemplateField>(['transaction','sku','date','amount','tax','quantity','event',...(t.profile==='item_lines'?['line' as const]:[]),...(t.refundEvent?['originalTransaction' as const,'originalLine' as const]:[])]);
  const names:string[]=[];
  for(const k of templateFields){const v=t.columns[k];if(required.has(k)){if(typeof v!=='string'||!eligiblePosHeader(v))throw Error('A required selected header is absent or unsupported.');names.push(v.trim().toLowerCase());}else if(v!==null)throw Error('Mapping template contains an unexpected column.');}
