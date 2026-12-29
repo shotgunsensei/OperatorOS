@@ -5,6 +5,7 @@ import CoreSuiteSection from './CoreSuiteSection';
 import TechDeckDispatchDesk from './TechDeckDispatchDesk';
 import TechDeckWorkLog from './TechDeckWorkLog';
 import TechDeckRecurrence from './TechDeckRecurrence';
+import TechDeckPriorityReview from './TechDeckPriorityReview';
 import TechDeckFollowupDesk from './TechDeckFollowupDesk';
 import TechDeckTicketRunbooks from './TechDeckTicketRunbooks';
 import {
@@ -718,6 +719,7 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
+                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
