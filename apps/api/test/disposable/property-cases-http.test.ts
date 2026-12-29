@@ -456,7 +456,8 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET','/'+id,resident)).statusCode,200);
     assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await call('PUT',ledgerPath+'/revoke',manager,revoke)).statusCode,409);
-    const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:6,reviewerId:null});
+    const currentClosed=(await call('GET','/'+id,resident)).json();assert.equal(currentClosed.status,'closed');assert.equal(currentClosed.version,7);
+    const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:currentClosed.version,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
     assert.equal(removed.json().reviewerId,null);
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
