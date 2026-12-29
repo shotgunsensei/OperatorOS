@@ -440,6 +440,7 @@ export default function SnapProofFieldWorkspace({
           canWrite={canWrite}
           canManage={canManage}
           bindCapture={bindCapture}
+          bindReviewJob={(jobId)=>{const b=bindCapture();return ()=>Boolean(b?.current()&&reportView.current.tab==='work'&&reportView.current.selectedJobId===jobId);}}
         />
       )}{' '}
       {tab === 'costs' && (
@@ -1266,7 +1267,7 @@ function Work({
   onSelect,
   saving,
   mutate,
-  canWrite,canManage,bindCapture,
+  canWrite,canManage,bindCapture,bindReviewJob,
 }: {
   jobs: Row[];
   detail: Row | null;
@@ -1274,7 +1275,7 @@ function Work({
   onSelect: (id: string) => void;
   saving: boolean;
   mutate: (task: () => Promise<unknown>,options?:{keepWorkspace?:boolean}) => void;
-  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;
+  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;bindReviewJob:(jobId:string)=>()=>boolean;
 }) {
   const [evidenceId,setEvidenceId]=useState(''),[findingIntent,setFindingIntent]=useState<Record<string,unknown>|null>(null);
   const exactJob=detail?.job?.id===selectedJobId?detail?.job:null;
@@ -1428,7 +1429,7 @@ function Work({
             {item.recommendation&&<p><strong>Recommendation:</strong> {item.recommendation}</p>}
             {item.status==='resolved'&&item.resolutionEvidence?.evidenceId&&<p>Corrective evidence recorded: {detail?.files?.find((x:Row)=>x.id===item.resolutionEvidence.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'} · revision {item.resolutionEvidence.evidenceVersion}</p>}
             {item.evidenceId&&<p>Original linked evidence: {detail?.files?.find((x:Row)=>x.id===item.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'}</p>}
-            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} saving={saving} mutate={mutate}/>}
+            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} bindReviewJob={bindReviewJob} saving={saving} mutate={mutate}/>}
           </article>
         ))}
         {exactJob&&detail?.notes?.map((item: Row) => (
@@ -1455,21 +1456,43 @@ function Work({
   );
 }
 
-function FindingResolutionReview({jobId,finding,files,bindCapture,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+function FindingResolutionReview({jobId,finding,files,bindCapture,bindReviewJob,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;bindReviewJob:(jobId:string)=>()=>boolean;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
  const [evidenceId,setEvidenceId]=useState(''),[resolution,setResolution]=useState(''),[confirmed,setConfirmed]=useState(false),[intent,setIntent]=useState<Record<string,unknown>|null>(null);
- const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId);
+ const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId),original=files.find(f=>f.id===finding.evidenceId);
+ const [comparison,setComparison]=useState(false),[comparisonError,setComparisonError]=useState('');
+ function bindPhoto(){return bindReviewJob(jobId);}
+ async function refreshPhoto(id:string,signal:AbortSignal){
+  const b=bindCapture(),owns=bindPhoto();if(!b||!owns())throw Error('Current private finding changed.');
+  const response=await fetch('/api/modules/snapproofos/jobs/'+encodeURIComponent(jobId),{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':b.scope.tenantId}});
+  const value=await response.json();if(signal.aborted||!owns()||!response.ok||!response.headers.get('cache-control')?.includes('no-store')||value.job?.id!==jobId||!Array.isArray(value.files)||value.files.length>200||!Array.isArray(value.findings)||value.findings.length>200)throw Error('Current private finding or evidence could not be verified.');
+  const matches=value.findings.filter((f:Row)=>f.id===finding.id&&f.caseId===jobId);const current=matches[0];
+  if(matches.length!==1||current.version!==finding.version||current.evidenceId!==finding.evidenceId||current.status!==finding.status||!['draft','collecting','rejected'].includes(value.job.proofStatus))throw Error('Current finding changed. Reload before comparing evidence.');
+    for(const expected of [original,e].filter((item):item is Row=>!!item)){
+   const match=value.files.filter((f:Row)=>f.id===expected.id&&f.caseId===jobId);
+   if(match.length!==1||['version','attachmentId','attachmentSha256','sizeBytes','detectedMimeType','originalName','scanStatus','status','deletedAt'].some(k=>match[0][k]!==expected[k]))throw Error('Current original or corrective evidence changed. Reload before comparing.');
+  }
+  const exact=value.files.filter((f:Row)=>f.id===id&&f.caseId===jobId&&['captured','in_review','verified'].includes(f.status));if(exact.length!==1)throw Error('Current file unavailable.');return exact[0];
+ }
  function save(){
   const binding=bindCapture();if(!binding?.current()||saving||!e||!resolution.trim()||!confirmed&&!intent)return;
-  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setIntent(p);
+  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setComparison(false);setIntent(p);
   mutate(async()=>{if(!binding.current())throw Error('Current account changed');const v=await moduleShellApi.snapproofos.reviewFindingResolution(finding.id,p);
    if(!binding.current())return;if(v.commandId!==p.commandId||!v.receiptId||v.finding?.id!==finding.id||v.finding?.caseId!==jobId||v.finding?.status!=='resolved'||v.finding?.version!==finding.version+1||v.finding?.resolution!==p.resolution)throw Error('Resolution not confirmed. Recover original reviewed action.');
    setIntent(null);setConfirmed(false);
   });
  }
- return <details aria-label="Review actual finding resolution" style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
+ return <details aria-label="Review actual finding resolution" onToggle={ev=>{if(!ev.currentTarget.open)setComparison(false);}} style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
   <p>Choose separate clean-scanned corrective evidence and describe the actual reviewed correction. Resolution text may appear in a client report; do not include private notes. This does not approve the job or report.</p>
   {!choices.length?<p>No separate clean-scanned corrective file available.</p>:<fieldset disabled={saving||!!intent} style={{border:0,padding:0,display:'grid',gap:8,minWidth:0}}>
-   <Select name="Corrective evidence" value={evidenceId} set={value=>{setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   <Select name="Corrective evidence" value={evidenceId} set={value=>{setComparison(false);setComparisonError('');setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   {e&&<section aria-label="Compare original and corrective evidence" style={{display:'grid',gap:8,minWidth:0}}>
+    <button type="button" aria-expanded={comparison} style={quiet} onClick={()=>{setComparisonError('');setComparison(old=>!old);}}>{comparison?'Close private evidence comparison':'Compare exact original and corrective evidence'}</button>
+    {comparisonError&&<p role="alert">{comparisonError}</p>}{comparison&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))',gap:10,minWidth:0}}>
+     <article style={{...card,minWidth:0}}><h4>Before / Original linked evidence</h4>{original?<><p>{original.title} / revision {original.version}</p><SnapProofEvidenceDownload key={original.id+':'+original.version} file={original} jobId={jobId} previewOnly onPreviewFailure={message=>{setComparison(false);setComparisonError(message);}} bindOwner={bindPhoto} refreshFile={refreshPhoto} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/></>:<p>No current clean original file is available for this finding. Do not infer previous conditions.</p>}</article>
+     <article style={{...card,minWidth:0}}><h4>After / Selected corrective evidence</h4><p>{e.title} / revision {e.version}</p><SnapProofEvidenceDownload key={e.id+':'+e.version} file={e} jobId={jobId} previewOnly onPreviewFailure={message=>{setComparison(false);setComparisonError(message);}} bindOwner={bindPhoto} refreshFile={refreshPhoto} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/></article>
+     <small>Compare actual captured conditions. Verified stored bytes do not establish a successful repair. No file is exported, and this comparison does not record a finding decision.</small>
+    </div>}
+   </section>}
    <label>Actual reviewed correction<textarea style={{...input,width:'100%'}} value={resolution} maxLength={10000} onChange={ev=>{setResolution(ev.target.value);setConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={confirmed} onChange={ev=>setConfirmed(ev.target.checked)}/> I reviewed the actual correction and selected evidence.</label>
   </fieldset>}

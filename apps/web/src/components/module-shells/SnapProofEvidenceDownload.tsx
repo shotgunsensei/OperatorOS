@@ -9,7 +9,7 @@ export function exactStoredProofFile(value:Record<string,unknown>,jobId:string):
   Number.isSafeInteger(byteCount(value.sizeBytes))&&byteCount(value.sizeBytes)>0&&typeof value.detectedMimeType==='string'&&/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(value.detectedMimeType)&&
   typeof value.originalName==='string'&&value.originalName.length>0&&value.originalName.length<=255&&!/[\x00-\x1f\x7f\/\\]/.test(value.originalName)&&value.deletedAt===null&&value.scanStatus==='clean';
 }
-export function SnapProofEvidenceDownload({file,jobId,bindOwner,download,style,refreshFile}:{file:Record<string,unknown>;jobId:string;bindOwner:()=>()=>boolean;download:(id:string)=>Promise<Blob>;style:CSSProperties;refreshFile?:(id:string,signal:AbortSignal)=>Promise<Record<string,unknown>>}){
+export function SnapProofEvidenceDownload({file,jobId,bindOwner,download,style,refreshFile,previewOnly=false,onPreviewFailure}:{file:Record<string,unknown>;jobId:string;bindOwner:()=>()=>boolean;download:(id:string)=>Promise<Blob>;style:CSSProperties;refreshFile?:(id:string,signal:AbortSignal)=>Promise<Record<string,unknown>>;previewOnly?:boolean;onPreviewFailure?:(message:string)=>void}){
  const exact=exactStoredProofFile(file,jobId)?file:null;
  const scope=exact?JSON.stringify([jobId,exact.id,exact.attachmentId,exact.attachmentSha256,exact.sizeBytes,exact.detectedMimeType,exact.originalName,exact.version]):'';
  const active=useRef(scope);active.current=scope;
@@ -41,12 +41,12 @@ export function SnapProofEvidenceDownload({file,jobId,bindOwner,download,style,r
    const url=URL.createObjectURL(blob);if(!current()){URL.revokeObjectURL(url);return;}
    urlRef.current=url;setPreview({scope,url});setStatus('Exact stored image verified for an attended review. Not downloaded or approved.');
    timer.current=setTimeout(()=>{closePreview();setStatus('Image review expired. Review current evidence again.');},60_000);
-  }catch(e){if(current()){revoke();setPreview(undefined);setError(e instanceof Error?e.message:'Stored image could not be verified.');}}
+  }catch(e){if(current()){revoke();setPreview(undefined);const message=e instanceof Error?e.message:'Stored image could not be verified.';setError(message);onPreviewFailure?.(message);}}
   finally{if(generation.current===run){operation.current=false;setBusy(false);}}
  }
 
  async function save(){
-  if(!exact||operation.current)return;
+  if(!exact||operation.current||previewOnly)return;
   const owns=bindOwner();if(!owns())return;revoke();setPreview(undefined);
   const run=++generation.current,current=()=>generation.current===run&&active.current===scope&&owns();
   operation.current=true;setBusy(true);setError('');setStatus('');
@@ -64,11 +64,12 @@ export function SnapProofEvidenceDownload({file,jobId,bindOwner,download,style,r
   finally{if(generation.current===run){operation.current=false;setBusy(false);}}
  }
  return <div style={{display:'grid',gap:6,minWidth:0,overflowWrap:'anywhere'}}>
-  <button type="button" style={style} disabled={!exact||busy} onClick={()=>void save()}><Download size={14}/>{busy?'Verifying file...':'Download'}</button>
+  {!previewOnly&&<button type="button" style={style} disabled={!exact||busy} onClick={()=>void save()}><Download size={14}/>{busy?'Verifying file...':'Download'}</button>}
   {exact?<details><summary><ShieldCheck size={14} aria-hidden="true"/> Stored evidence fingerprint</summary><small>SHA-256: {exact.attachmentSha256}<br/>{byteCount(exact.sizeBytes).toLocaleString()} bytes / {exact.detectedMimeType}<br/>Stored privacy-processed evidence, not necessarily original device bytes.</small></details>:<small>{file.scanStatus==='clean'?'Exact stored file metadata unavailable. Reload this job; no download is enabled.':'Clean scan required before download.'}</small>}
+  {previewOnly&&!canPreview&&<small>Attended photo preview is unavailable for this file. Review its original through the authorized Capture workspace.</small>}
   {canPreview&&<button type="button" style={style} disabled={busy} onClick={()=>void showPreview()}>Preview current stored photo</button>}
   {preview?.scope===scope&&<section aria-label="Verified private stored image" style={{display:'grid',gap:8,minWidth:0}}>
-   <img src={preview.url} alt="Verified stored field evidence photo" style={{display:'block',maxWidth:'100%',width:'100%',maxHeight:420,objectFit:'contain'}} onError={()=>{closePreview();setError('Verified bytes could not be displayed as a supported photo.');}}/>
+   <img src={preview.url} alt="Verified stored field evidence photo" style={{display:'block',maxWidth:'100%',width:'100%',maxHeight:420,objectFit:'contain'}} onError={()=>{closePreview();setError('Verified bytes could not be displayed as a supported photo.');onPreviewFailure?.('Verified bytes could not be displayed as a supported photo.');}}/>
    <small>Private attended review / stored version {String(exact?.version)}. No finding, report or proof was approved.</small><button type="button" style={style} onClick={closePreview}>Close stored photo preview</button>
   </section>}
   {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
