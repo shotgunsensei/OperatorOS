@@ -1,5 +1,6 @@
 'use client';
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
+import {ConstructionProjectResponsibility,ConstructionProjectResponsibilityQueue} from './ConstructionProjectResponsibility';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
 import {ConstructionTurnoverKit} from './ConstructionTurnoverKit';
@@ -390,6 +391,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             </div>)}
           </div>
           <small style={soft}>Counts reflect loaded project records, not an official authority or legal sign-off.</small>
+          {canManage&&<ConstructionProjectResponsibility key={'project-responsibility:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/>}
           {canManage&&<ConstructionSiteContacts key={'site-contacts:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={()=>void reload()}/>}
           {canManage&&<ConstructionProjectSelections key={'project-selections:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onPlanned={()=>void reload()}/>}
           {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
@@ -397,6 +399,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
         <section style={panel} aria-label="Open commitments">
           <h3>Next commitments ({waiting.length})</h3>
+          {canManage&&<ConstructionProjectResponsibilityQueue tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');}}/>}
           <label>Show commitments <select value={commitmentScope} onChange={e=>{setCommitmentScope(e.target.value);setShowAllCommitments(false);}}>
             <option value="all">All projects</option><option value="due">Due today or overdue</option><option value="project">Current project only</option>
           </select></label>
