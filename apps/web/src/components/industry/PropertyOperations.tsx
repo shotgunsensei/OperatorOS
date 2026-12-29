@@ -281,7 +281,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
             <div style={cluster}><button disabled={!canEdit} value="accept" style={buttonStyles.primary}>Accept completed work</button><button disabled={!canEdit} value="return" style={buttonStyles.secondary}>Send back for rework</button></div>
           </form>}
           {ops.canManage&&canWrite&&typeof record.data.unitId==='string'&&<PropertyOperationsBlockerDesk
-            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id}/>}
+            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id} workOptions={open.filter(r=>r.tenantId===tenantId&&['reported','assigned','scheduled','awaiting_acceptance'].includes(r.status)&&activeUnits.some(u=>u.id===r.data.unitId)).map(r=>({unitId:String(r.data.unitId),workId:r.id,workVersion:r.version,label:r.title+' | '+unitLabel(r.data.unitId)}))}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
         {canWrite&&<form style={panel} aria-label="Report an issue" onReset={event=>{

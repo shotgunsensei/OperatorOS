@@ -47,6 +47,11 @@ export async function mountPropertyOperationsBlockerIfEnabled(app:FastifyInstanc
 
 
  const writes={...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+ const cohortPin=path.extend({workVersion:z.number().int().positive()}).strict(),cohort=z.object({items:z.array(cohortPin).min(2).max(8)}).strict();
+ const cohortCommit=z.object({items:z.array(cohortPin.extend({eventId:uuid,receiptHash:hash,independentEvidenceConfirmed:z.literal(true)}).strict()).min(2).max(8)}).strict();
+ app.post(base+'/clearance-cohort/preview',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);return await service.reviewClearanceCohort(actor(request),cohort.parse(request.body).items);}catch(error){return sendError(reply,request,error);}});
+ app.put(base+'/clearance-cohort',{...writes,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);return await service.clearCohort(actor(request),cohortCommit.parse(request.body).items.map(({independentEvidenceConfirmed:_confirmed,...p})=>p));}catch(error){return sendError(reply,request,error);}});
+ app.post(base+'/clearance-cohort/recover',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);return await service.clearCohort(actor(request),cohortCommit.parse(request.body).items.map(({independentEvidenceConfirmed:_confirmed,...p})=>p),true);}catch(error){return sendError(reply,request,error);}});
  const root=base+'/:unitId/orders/:workId';
  app.get(root,read,async(request,reply)=>{
   try{empty.parse(request.query);const keys=path.parse(request.params);return await service.read(actor(request),keys.unitId,keys.workId);}

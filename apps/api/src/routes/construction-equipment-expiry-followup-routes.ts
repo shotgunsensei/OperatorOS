@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {ConstructionCloseoutError,isCurrentCloseoutInTransaction} from '../lib/industry/construction-closeout-store.js';
 
 const slug='permit-warranty',type='construction_equipment_expiry_followup_v1';
@@ -178,6 +179,44 @@ async function expiryWorkbench(tenantId:string,actorId:string,cursor?:Cursor){
   });
 }
 
+// Manage actual written date follow-ups as a reviewed native group, not warranty coverage.
+const groupType='construction_equipment_expiry_group_v1';
+const groupSelection=params.extend(binding.shape).strict();
+const groupInput=z.object({requestId:id,selected:z.array(groupSelection).min(2).max(12),commands:z.array(params.extend({command}).strict()).min(2).max(12)}).strict();
+type GroupSelection=z.infer<typeof groupSelection>;type GroupInput=z.infer<typeof groupInput>;
+const groupRows=(tenantId:string,requestId:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,groupType),isNull(items.deletedAt),sql`${items.data}->>'requestId'=${requestId}`);
+async function verifyGroupManager(tx:Tx,tenantId:string,actorId:string){
+ const members=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${tenantId} AND m.user_id=${actorId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(members.rows.length!==1)throw new Refusal(403,'Current tenant manager required.');
+ const a=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!(a.accessLevel==='manager'||a.accessLevel==='user'&&['owner','admin'].includes(members.rows[0].role)))throw new Refusal(403,'Current tenant manager required.');
+}
+async function expiryGroupFacts(tx:Tx,tenantId:string,actorId:string,selected:GroupSelection[]){
+ if(selected.length<2||selected.length>12||new Set(selected.map(x=>x.editionId)).size!==selected.length)throw conflict('Choose two to twelve distinct current equipment editions.');
+ const facts=[];for(const r of selected){const s={tenantId,actorId,projectId:r.projectId,editionId:r.editionId},native=await followupInTransaction(tx,s),parsed=workbenchValue.extend({today:day,plan:z.object({id,reviewOn:day}).nullable()}).safeParse(native.body);
+  if(native.status!==200||!parsed.success)throw conflict('One exact current asset or date follow-up is unavailable.');const v=parsed.data;
+  if(v.editionSha256!==r.expectedEditionSha256||v.sourceSha256!==r.expectedSourceSha256||v.endsOn!==r.expectedEndsOn||(!v.canPlan&&!v.canComplete))throw conflict('One current asset date or plan changed. Review the entire group again.');
+  const [edition]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,constructionEquipmentWarrantyEditionType),eq(items.id,r.editionId),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${r.projectId}`)).limit(1);
+  if(!edition||!verifiesConstructionEquipmentEdition(edition.data,edition.createdByUserId)||!day.safeParse(edition.data.startsOn).success)throw conflict('One written equipment edition could not be verified.');
+  facts.push({...r,title:edition.title,assetTag:String(edition.data.assetTag),startsOn:String(edition.data.startsOn),warrantyReference:String(edition.data.warrantyReference),today:v.today,state:v.state,plan:v.plan,canPlan:v.canPlan,canComplete:v.canComplete});
+ }
+ return {facts,sha256:digest(facts)};
+}
+async function reviewExpiryGroup(tenantId:string,actorId:string,selected:GroupSelection[]){return db.transaction(async tx=>{await lock(tx,tenantId);await verifyGroupManager(tx,tenantId,actorId);return expiryGroupFacts(tx,tenantId,actorId,selected);});}
+function expiryGroupReceipt(row:Row,actorId:string,requestId:string,binding?:string){const p=row.data.payload;if(row.createdByUserId!==actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof p!=='string'||createHash('sha256').update(p).digest('hex')!==row.data.sha256)throw conflict('Original exact group receipt unavailable.');let r;try{r=JSON.parse(p);}catch{throw conflict('Original exact group receipt unavailable.');}if(r.requestId!==requestId||r.binding!==row.data.binding||!Array.isArray(r.results))throw conflict('Original exact group receipt unavailable.');return {...r,id:row.id};}
+async function readExpiryGroup(tenantId:string,actorId:string,requestId:string){return db.transaction(async tx=>{await lock(tx,tenantId);await verifyGroupManager(tx,tenantId,actorId);const rows=await tx.select().from(items).where(groupRows(tenantId,requestId)).limit(2);if(rows.length!==1)throw conflict('Original exact group receipt unavailable.');return {receipt:expiryGroupReceipt(rows[0],actorId,requestId)};});}
+async function applyExpiryGroup(tenantId:string,actorId:string,input:GroupInput,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,tenantId);await verifyGroupManager(tx,tenantId,actorId);const groupBinding=digest({input,expectedSha256}),prior=await tx.select().from(items).where(groupRows(tenantId,input.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw conflict('Original exact group receipt unavailable.');return {receipt:expiryGroupReceipt(prior[0],actorId,input.requestId,groupBinding),replayed:true};}
+ if(input.commands.length!==input.selected.length||new Set(input.commands.map(x=>x.command.requestId)).size!==input.commands.length||input.commands.some((x,i)=>x.projectId!==input.selected[i].projectId||x.editionId!==input.selected[i].editionId||x.command.expectedEditionSha256!==input.selected[i].expectedEditionSha256||x.command.expectedSourceSha256!==input.selected[i].expectedSourceSha256||x.command.expectedEndsOn!==input.selected[i].expectedEndsOn))throw conflict('Each exact selected date check needs its own current action.');
+ const review=await expiryGroupFacts(tx,tenantId,actorId,input.selected);if(review.sha256!==expectedSha256)throw conflict('Exact written dates, sources or plans changed. No actions recorded.');
+ const results=[];for(const [i,x] of input.commands.entries()){const f=review.facts[i];if(x.command.action==='plan'?!f.canPlan:!f.canComplete||f.plan?.id!==x.command.planId)throw conflict('This exact action is no longer available.');
+  const native=await followupInTransaction(tx,{tenantId,actorId,projectId:x.projectId,editionId:x.editionId},x.command);if(native.status!==201||!('receipt' in native.body)||!native.body.receipt||native.body.replayed)throw conflict('A prior or changed native action cannot be included in a new group.');
+  results.push({projectId:x.projectId,editionId:x.editionId,requestId:x.command.requestId,expectedEditionSha256:f.expectedEditionSha256,expectedSourceSha256:f.expectedSourceSha256,endsOn:f.expectedEndsOn,receipt:native.body.receipt});
+ }
+ const receipt={requestId:input.requestId,binding:groupBinding,expectedSha256,results,coverageDecided:false},payload=JSON.stringify(receipt);
+ const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:groupType,title:'Actual internal equipment date follow-ups',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding:groupBinding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
+});}
+
 export function registerConstructionEquipmentExpiryFollowupRoutes(app:FastifyInstance,manager:(request:unknown)=>boolean,
     read:preHandlerHookHandler[],write:preHandlerHookHandler[]){
   const handle=async(r:FastifyRequest)=>{
@@ -190,6 +229,13 @@ export function registerConstructionEquipmentExpiryFollowupRoutes(app:FastifyIns
       if(e instanceof ConstructionCloseoutError)return e.code==='PROJECT_NOT_FOUND'?unseen():quiet(409,e.message);
       throw e;}
   };
+  const groupPath=workbenchPath+'/group';
+  const groupActor=(r:FastifyRequest)=>r as FastifyRequest&{tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  const groupError=(e:unknown)=>e instanceof Refusal?quiet(e.status,e.message):e instanceof ConstructionCloseoutError?quiet(e.code==='PROJECT_NOT_FOUND'?404:409,e.message):quiet(503,'Exact internal equipment date actions could not be confirmed.');
+  const groupAllowed=(r:FastifyRequest)=>manager(r)&&!groupActor(r).tenantContext.viaPlatformRole;
+  app.post(groupPath+'/review',{preHandler:read,bodyLimit:16384},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!groupAllowed(r))return reply.code(404).send(unseen().body);const b=z.object({selected:z.array(groupSelection).min(2).max(12)}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return reply.code(400).send(quiet(400,'Check exact group selections.').body);const a=groupActor(r);try{return await reviewExpiryGroup(a.tenantContext.tenantId,a.user.id,b.data.selected);}catch(e){const q=groupError(e);return reply.code(q.status).send(q.body);}});
+  app.post(groupPath+'/apply',{preHandler:write,bodyLimit:32768},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!groupAllowed(r))return reply.code(404).send(unseen().body);const b=z.object({input:groupInput,expectedSha256:sha,confirmedWrittenDates:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return reply.code(400).send(quiet(400,'Check actual written date review.').body);const a=groupActor(r);try{const result=await applyExpiryGroup(a.tenantContext.tenantId,a.user.id,b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){const q=groupError(e);return reply.code(q.status).send(q.body);}});
+  app.get(groupPath+'/receipts/:requestId',{preHandler:read},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!groupAllowed(r))return reply.code(404).send(unseen().body);const p=z.object({requestId:id}).strict().safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return reply.code(400).send(quiet(400,'Check original group receipt.').body);const a=groupActor(r);try{return await readExpiryGroup(a.tenantContext.tenantId,a.user.id,p.data.requestId);}catch(e){const q=groupError(e);return reply.code(q.status).send(q.body);}});
   app.get(workbenchPath,{preHandler:read},async(r,reply)=>{
     reply.header('Cache-Control','private, no-store');
     if(!manager(r)){const denied=unseen();return reply.code(denied.status).send(denied.body);}
