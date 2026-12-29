@@ -1876,8 +1876,8 @@ export const moduleShellApi = {
       apiFetch(`/modules/snapproofos/reports${query ? `?${query}` : ''}`) as Promise<any>,
     createReport: (caseId: string, title: string): Promise<SnapProofReport> =>
       apiFetch(`/modules/snapproofos/cases/${encodeURIComponent(caseId)}/reports`, { method: 'POST', body: JSON.stringify({ title }) }) as Promise<any>,
-    submitReport: (id: string): Promise<SnapProofReport> =>
-      apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' }) as Promise<any>,
+    submitReport: (id: string, input: {expectedVersion:number;expectedContentHash:string;requestId:string}): Promise<SnapProofReport & {submissionReceiptId:string;requestId:string;replayed:boolean}> =>
+      apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/submit`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     decideReport: (id: string, input: Record<string, unknown>): Promise<SnapProofReport> =>
       apiFetch(`/modules/snapproofos/reports/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     downloadReport: (id: string, format: 'json' | 'csv'): Promise<Blob> =>

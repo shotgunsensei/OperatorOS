@@ -15,6 +15,7 @@ import {
   parseCasePatch,
   parseCommentInput,
   parseDecisionInput,
+  parseReportSubmission,
   parseEvidenceInput,
   parseFindingInput,
   parseListQuery,
@@ -772,15 +773,30 @@ export async function registerSnapProofOsRoutes(app: FastifyInstance): Promise<v
   });
 
   app.post(`${base}/reports/:id/submit`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    let input;try{input=parseReportSubmission(request.body);}catch(error){if(validation(reply,error))return;throw error;}
     const { tenantId } = (request as any).tenantContext as Context;
-    const result = await db.execute(sql`
-      UPDATE snapproof_reports SET status='in_review',version=version+1,updated_at=NOW()
-      WHERE tenant_id=${tenantId} AND id=${(request.params as any).id} AND status IN ('draft','rejected')
-      RETURNING *
-    `);
-    return result.rows[0] ? safeRow(result.rows[0] as Record<string, unknown>) : conflict(reply, 'Report is not eligible for review', 'SNAPPROOF_REPORT_STATE_CONFLICT');
+    const user=(request as any).user as User,reportId=(request.params as any).id;
+    const result=await db.transaction(async tx=>{
+      const linked=await tx.execute(sql`SELECT case_id FROM snapproof_reports WHERE tenant_id=${tenantId} AND id=${reportId} LIMIT 1`);
+      const caseId=linked.rows[0]?.case_id;if(typeof caseId!=='string'||!await scopedCase(tenantId,caseId,tx,true))return null;
+      const current=await tx.execute(sql`SELECT * FROM snapproof_reports WHERE tenant_id=${tenantId} AND case_id=${caseId} AND id=${reportId} FOR UPDATE`);
+      const row=current.rows[0] as Record<string,any>|undefined;if(!row||row.content_hash!==input.expectedContentHash)return null;
+      const mod=await moduleId(tx);
+      const prior=await tx.execute(sql`SELECT id,actor_user_id,metadata_json FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${mod} AND object_type='snapproof_report' AND object_id=${reportId} AND event_type='report_submitted' AND correlation_id=${input.requestId} LIMIT 2`);
+      if(prior.rows.length){
+        const saved=prior.rows[0] as Record<string,any>;
+        if(prior.rows.length!==1||saved.actor_user_id!==user.id||saved.metadata_json?.contentHash!==input.expectedContentHash||saved.metadata_json?.expectedVersion!==input.expectedVersion||row.version!==input.expectedVersion+1||row.status!=='in_review')return null;
+        return {...safeRow(row),submissionReceiptId:saved.id,requestId:input.requestId,replayed:true};
+      }
+      if(row.version!==input.expectedVersion||!['draft','rejected'].includes(row.status))return null;
+      const updated=await tx.execute(sql`UPDATE snapproof_reports SET status='in_review',version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND case_id=${caseId} AND id=${reportId} AND version=${input.expectedVersion} AND content_hash=${input.expectedContentHash} AND status IN ('draft','rejected') RETURNING *`);
+      const actual=updated.rows[0] as Record<string,any>|undefined;if(!actual)return null;
+      const receipt=await appendActivityEvent({tenantId,moduleId:mod,actorUserId:user.id,objectType:'snapproof_report',objectId:reportId,eventType:'report_submitted',summary:'Exact report revision submitted for internal review',correlationId:input.requestId,metadata:{caseId,contentHash:input.expectedContentHash,expectedVersion:input.expectedVersion,previousStatus:row.status}},tx);
+      return {...safeRow(actual),submissionReceiptId:receipt.id,requestId:input.requestId,replayed:false};
+    });
+    return result??conflict(reply,'Report snapshot or review state changed','SNAPPROOF_REPORT_STATE_CONFLICT');
   });
-
   app.post(`${base}/reports/:id/decision`, { preHandler: adminGuards }, async (request, reply) => {
     let input;
     try { input = parseDecisionInput(request.body); } catch (error) { if (validation(reply, error)) return; throw error; }
@@ -790,18 +806,15 @@ export async function registerSnapProofOsRoutes(app: FastifyInstance): Promise<v
     const status = input.decision === 'approve' ? 'approved' : 'rejected';
     const eventType = input.decision === 'approve' ? 'report_approved' : 'report_rejected';
     const row = await db.transaction(async tx => {
-      if (input.decision === 'approve') {
-        const caseState = await tx.execute(sql`
-          SELECT c.status
-          FROM snapproof_reports r
-          JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id
-          WHERE r.tenant_id=${tenantId} AND r.id=${reportId}
-          FOR UPDATE OF c
-        `);
-        if ((caseState.rows[0] as Record<string, unknown> | undefined)?.status !== 'approved') {
-          return null;
-        }
-      }
+      // Serialize both review outcomes with the case-first report submission lock.
+      const caseState = await tx.execute(sql`
+        SELECT c.status
+        FROM snapproof_reports r
+        JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id
+        WHERE r.tenant_id=${tenantId} AND r.id=${reportId} AND c.deleted_at IS NULL
+        FOR UPDATE OF c
+      `);
+      if(!caseState.rows[0]||(input.decision==='approve'&&caseState.rows[0].status!=='approved'))return null;
       const updated = await tx.execute(sql`
         UPDATE snapproof_reports SET status=${status},
           approved_by_user_id=CASE WHEN ${status}='approved' THEN ${user.id} ELSE NULL END,
