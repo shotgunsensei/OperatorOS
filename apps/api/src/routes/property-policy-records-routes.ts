@@ -97,7 +97,7 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
-  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
+  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid.optional(),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
   app.put(base+'/requests/:requestId/replace-source/:eventId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params),result=await service.replaceRequestSource(actor(request),requestId,eventId,replacement.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
     catch(error){return sendError(reply,request,error);}

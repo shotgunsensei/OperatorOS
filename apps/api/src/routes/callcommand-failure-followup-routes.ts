@@ -100,7 +100,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
      JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
      JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
-     WHERE task.tenant_id=${a.tenantId} AND ((task.status='open' AND task.assigned_user_id IS NULL) OR (task.status='in_progress' AND task.assigned_user_id=${a.userId}))
+     WHERE task.tenant_id=${a.tenantId} AND ((task.status='open' AND task.assigned_user_id IS NULL) OR (task.status='in_progress' AND (task.assigned_user_id=${a.userId} OR ${a.tenantManager===true})))
      AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1'
      AND run.safe_result->>'callerRequestedFollowup'='true' AND run.provider='operatoros' AND run.action_type='task'
      AND run.reservation_status='completed' AND run.status='completed'
@@ -135,7 +135,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
       lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true,receipt});
    }
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),
-     assignedToMe:row.assigned_user_id===a.userId,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),
+     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),
      lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true})),handoffs,handoffsTruncated:routed.rows.length>limit};
   });
  }catch(e){return fail(reply,e);}});
@@ -208,6 +208,49 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  app.get(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>{const current=await recorded(tx,a,callId);return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(row=>callerTaskView(tx,a,row)))};});
+ }catch(e){return fail(reply,e);}});
+ // Dispatch a real caller request to an existing authorized team member.
+ // Only an actual tenant administrator may choose or replace its reviewer.
+ const dispatchGuard={...opts,preHandler:[...opts.preHandler,requireTenantAdmin]};
+ const dispatchParams=z.object({id,taskId:id}).strict();
+ const dispatchInput=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),assigneeId:id,reason:z.enum(['initial-dispatch','operator-unavailable','responsibility-changed']),confirmed:z.literal(true)}).strict();
+ async function callerDispatch(tx:Tx,a:Actor,callId:string,taskId:string,write=false,assigneeId?:string){
+  if(!a.tenantManager)throw missing();
+  const current=await recorded(tx,a,callId),row=(await callerTasks(tx,a,callId)).find(r=>r.id===taskId);
+  if(!row||!['open','in_progress'].includes(String(row.status))||row.status==='open'&&row.assigned_user_id!==null||row.status==='in_progress'&&!row.assigned_user_id)throw stale();
+  const bound=100;
+  const members=(await tx.execute<{id:string;name:string}>(sql`SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+   WHERE m.tenant_id=${a.tenantId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL
+   ORDER BY u.id LIMIT ${bound+1} ${write?sql`FOR SHARE OF m,u`:sql``}`)).rows;
+  if(members.length>bound)throw new Refusal(409,'This organization has too many operators for one bounded dispatch review.');
+  if(write&&assigneeId){
+   await tx.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules mod ON mod.id=tm.module_id WHERE tm.tenant_id=${a.tenantId} AND mod.slug=${slug} FOR SHARE OF tm`);
+   await tx.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules mod ON mod.id=g.module_id WHERE g.tenant_id=${a.tenantId} AND g.user_id=${assigneeId} AND mod.slug=${slug} FOR SHARE OF g`);
+  }
+  const decisions=await Promise.all(members.map(async member=>({member,access:await resolveTenantModuleAccess(member.id,a.tenantId,slug,{requireTenantGrants:true})})));
+  const candidates=decisions.filter(x=>x.access.hasAccess&&!x.access.viaPlatformRole&&['user','manager'].includes(x.access.accessLevel)).map(x=>({id:x.member.id,name:x.member.name}));
+  const basis={callId,taskId,sourceVersion:current.sourceVersion,taskVersion:iso(row.updated_at),status:String(row.status),currentAssigneeId:row.assigned_user_id?String(row.assigned_user_id):null,candidates};
+  return {row,basis,reviewDigest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,basis])).digest('hex')};
+ }
+ app.get(base+'/:id/caller-requests/:taskId/assignment',dispatchGuard,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params);
+  return await transaction(a,p.id,async tx=>{const v=await callerDispatch(tx,a,p.id,p.taskId);return {...v.basis,reviewDigest:v.reviewDigest};});
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/:id/caller-requests/:taskId/assignment',dispatchGuard,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params),input=dispatchInput.parse(req.body);
+  return await transaction(a,p.id,async tx=>{
+   const v=await callerDispatch(tx,a,p.id,p.taskId,true,input.assigneeId),previous=v.basis.currentAssigneeId;
+   if(v.reviewDigest!==input.reviewDigest||previous===input.assigneeId||!v.basis.candidates.some(m=>m.id===input.assigneeId)||
+      (previous===null)!==(input.reason==='initial-dispatch'))throw stale();
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET assigned_user_id=${input.assigneeId},status='in_progress',updated_at=NOW()
+     WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${v.basis.status} AND assigned_user_id IS NOT DISTINCT FROM ${previous} RETURNING id`);
+   if(result.rows.length!==1)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.dispatched',entityType:'task',entityId:p.taskId,
+    metadata:{moduleSlug:slug,callId:p.id,priorAssignee:previous,assignedUserId:input.assigneeId,reason:input.reason}});
+   const saved=(await callerTasks(tx,a,p.id)).find(r=>r.id===p.taskId);
+   if(!saved||saved.assigned_user_id!==input.assigneeId||saved.status!=='in_progress')throw stale();
+   return {callId:p.id,taskId:p.taskId,assignedUserId:input.assigneeId,status:'in_progress',updatedAt:iso(saved.updated_at)};
+  });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=callerAction.parse(req.body);

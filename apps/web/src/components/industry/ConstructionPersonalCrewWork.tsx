@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionCrewVisitObservation} from './ConstructionCrewVisitObservation';
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 type Work={id:string;projectId:string;projectTitle:string;milestoneId:string;milestoneTitle:string;milestoneVersion:number;milestoneStatus:string;version:number;status:string;startsAt:string|null;endsAt:string|null;assignmentNote:string;workArea:string;crew:string;canAcknowledge:boolean;dependencyBlocked:boolean;canReportBlocker:boolean;canOpenHandoff:boolean;fieldBlockCode:string|null;fieldBlockReason:string|null;resourceAllocations?:{code:string;name:string;startsAt:string;endsAt:string}[];resourceAllocationUnverified?:boolean};
 type Command={action:'acknowledge';expectedVersion:number}|{action:'report_blocker';expectedVersion:number;expectedMilestoneVersion:number;reasonCode:string;reason:string};
@@ -13,8 +14,8 @@ type Focus={id:string;projectId:string;milestoneId:string;version:number;milesto
 export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,onWorkPending}:{tenantId:string;canWrite:boolean;openJob:(project:string,milestone:string)=>void;focus?:Focus;onWorkPending?:(pending:boolean)=>void}){
  const [work,setWork]=useState<Work[]>(),[truncated,setTruncated]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[selected,setSelected]=useState<string>(),[filter,setFilter]=useState('all');
  const running=useRef<AbortController|null>(null),focusVersion=useRef(focus?.version),focusMilestoneVersion=useRef(focus?.milestoneVersion),write=useRef(canWrite);write.current=canWrite;
- const [pending,setPending]=useState<{row:Work;command:Command}>(),[handoffPending,setHandoffPending]=useState(false);
- useEffect(()=>{onWorkPending?.(busy||!!selected||!!pending||handoffPending);},[busy,selected,pending,handoffPending,onWorkPending]);
+ const [pending,setPending]=useState<{row:Work;command:Command}>(),[handoffPending,setHandoffPending]=useState(false),[visitPending,setVisitPending]=useState(false);
+ useEffect(()=>{onWorkPending?.(busy||!!selected||!!pending||handoffPending||visitPending);},[busy,selected,pending,handoffPending,visitPending,onWorkPending]);
  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  useEffect(()=>()=>running.current?.abort(),[]);
  const path=(r:Work)=>'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id);
@@ -50,7 +51,7 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
  const visible=(work??[]).filter(r=>filter==='all'||r.status===filter);
  return <section aria-label="My crew work across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>My crew work across jobs</h3><p>Your actual assigned visits only. Acknowledge pending visits, report a field blocker or submit a completed-work handoff using the native job controls. An independent manager still reviews completion.</p>
-  <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||!!focus&&!!selected} onClick={()=>void run(async signal=>{await load(signal);setSelected(undefined);})}>{focus?'Load exact assigned crew visit':'Refresh my assigned crew work'}</button>
+  <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||!!focus&&!!selected} onClick={()=>void run(async signal=>{await load(signal);setSelected(undefined);})}>{focus?'Load exact assigned crew visit':'Refresh my assigned crew work'}</button>
   {!focus&&<label>Assigned work stage<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All current assigned visits</option><option value="scheduled">Awaiting my acknowledgement</option><option value="acknowledged">Acknowledged visits</option><option value="field_blocked">Blocked visits</option></select></label>}
   {truncated&&<p>First 200 assigned visits shown; this is a bounded list.</p>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
@@ -61,11 +62,12 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
     <p>{r.crew} / {r.workArea}; {r.status.replaceAll('_',' ')}; milestone {r.milestoneStatus.replaceAll('_',' ')}</p>
     {!!r.resourceAllocations?.length&&<section aria-label="Recorded named resources"><strong>Resources for this visit</strong><ul>{r.resourceAllocations.map(resource=><li key={resource.code}>{resource.code} / {resource.name}: {show(resource.startsAt)} to {show(resource.endsAt)}</li>)}</ul><small>Internal allocation only. Confirm actual condition and handoff separately.</small></section>}{r.resourceAllocationUnverified&&<p>Recorded resource allocation could not be verified. Check with the current manager before using it.</p>}{r.assignmentNote&&<p>Assignment: {r.assignmentNote}</p>}{r.dependencyBlocked&&<p>Recorded prerequisite is not ready; acknowledgement is withheld.</p>}
     {r.fieldBlockReason&&<p>Field blocker: {blockLabels[r.fieldBlockCode??'']??'Recorded blocker'} - {r.fieldBlockReason}</p>}
-    <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||!!focus&&!!selected} onClick={()=>openJob(r.projectId,r.milestoneId)}>Open native crew milestone</button>
-    {canWrite&&r.canAcknowledge&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending} onClick={()=>act(r,{action:'acknowledge',expectedVersion:r.version})}>Acknowledge this exact visit</button>}
-    {canWrite&&r.canReportBlocker&&<><button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending} onClick={()=>setSelected(v=>v===r.id?undefined:r.id)}>Report an actual field blocker</button>{selected===r.id&&!pending&&<form onSubmit={e=>block(e,r)} style={{display:'grid',gap:space.xs}}>
-      <label>Field blocker reason<select name="code" required style={field}><option value="">Choose actual reason</option>{Object.entries(blockLabels).map(([code,label])=><option key={code} value={code}>{label}</option>)}</select></label><label>Actual field observation<textarea name="reason" minLength={6} maxLength={300} required style={field}/></label><button type="submit" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending}>Save actual field blocker</button></form>}</>}
-    {r.canOpenHandoff&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+path(r)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.milestoneId} disabled={busy||!canWrite||!!pending||!!selected} onWorkPending={focus?setHandoffPending:undefined}/>}
+    <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||!!focus&&!!selected} onClick={()=>openJob(r.projectId,r.milestoneId)}>Open native crew milestone</button>
+    {canWrite&&r.canAcknowledge&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending||visitPending} onClick={()=>act(r,{action:'acknowledge',expectedVersion:r.version})}>Acknowledge this exact visit</button>}
+    {canWrite&&r.canReportBlocker&&<><button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending} onClick={()=>setSelected(v=>v===r.id?undefined:r.id)}>Report an actual field blocker</button>{selected===r.id&&!pending&&<form onSubmit={e=>block(e,r)} style={{display:'grid',gap:space.xs}}>
+      <label>Field blocker reason<select name="code" required style={field}><option value="">Choose actual reason</option>{Object.entries(blockLabels).map(([code,label])=><option key={code} value={code}>{label}</option>)}</select></label><label>Actual field observation<textarea name="reason" minLength={6} maxLength={300} required style={field}/></label><button type="submit" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending||visitPending}>Save actual field blocker</button></form>}</>}
+    {['acknowledged','field_blocked'].includes(r.status)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={r.projectId} appointmentId={r.id} milestoneId={r.milestoneId} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} canWrite={canWrite} disabled={busy||!!pending||!!selected||handoffPending} onWorkPending={focus?setVisitPending:undefined}/>}
+    {r.canOpenHandoff&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+path(r)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.milestoneId} disabled={busy||!canWrite||!!pending||!!selected||visitPending} onWorkPending={focus?setHandoffPending:undefined}/>}
   </article>)}
  </section>;
 }

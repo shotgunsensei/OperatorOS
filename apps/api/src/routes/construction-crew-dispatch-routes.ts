@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {readConstructionResources,writeConstructionResource,recordConstructionResourceCustody,readConstructionResourceCustody,ResourceScheduleError} from '../lib/industry/construction-resource-scheduling.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff,crewVisitObservationCommand,readCrewVisitObservation,writeCrewVisitObservation} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -205,6 +205,12 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       return reply.code(500).send({code:'PERMIT_CREW_PREFLIGHT_UNAVAILABLE',error:'The recorded window could not be checked.'});
     }
   });
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/visit-observation',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Visit observations unavailable.'});
+    const p=path.safeParse(r.params),c=method==='POST'?crewVisitObservationCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+    try{return c?.success?await writeCrewVisitObservation(scope(r,p.data.projectId),p.data.id,c.data):await readCrewVisitObservation(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
   app.get(base+'/:id/completion-handoff',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=path.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return invalid(reply);

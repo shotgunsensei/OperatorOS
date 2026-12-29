@@ -40,7 +40,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
       const [item,segment,id]=url.pathname.slice(prefix.length+1).split('/');
       expect(segment).toBe('movements');
       const body=req.postDataJSON();requests.push({id,item,body});
-      if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:0,quantity:body.quantity,reason:body.reason}});
+      if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:body.quantity,quantity:body.quantity,reason:body.reason}});
       if(item==='cups')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:3,onHand:24,quantity:body.quantity,reason:body.reason}});
       if(body.revision===3){
         bRev=4;return route.fulfill({status:409,json:{code:'REGISTER_STOCK_CHANGED',error:'Stock changed.'}});
@@ -77,6 +77,17 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await expect(measured).toHaveValue('');
   await desk.getByRole('button',{name:'Observed zero Salt',exact:true}).click();
   await expect(measured).toHaveValue('0');
+  await desk.getByText('Convert physical scale or measuring-jug reading',{exact:true}).click();
+  const conversion=desk.getByRole('region',{name:'Convert observed ingredient quantity'});
+  await conversion.getByLabel('Observed reading unit').selectOption('lb');
+  await conversion.getByLabel('Actual observed reading').fill('0.000001');
+  await expect(conversion.getByRole('alert')).toContainText('positive reading that would round to zero');
+  await conversion.getByLabel('Actual observed reading').fill('1');
+  await expect(conversion.getByText('453.59237 g before whole-unit rounding')).toBeVisible();
+  const use=conversion.getByRole('button',{name:'Use reviewed reading (454 g)'});
+  await expect(use).toBeDisabled();await conversion.getByRole('checkbox',{name:/I checked the actual observed unit/}).check();await use.click();
+  await expect(measured).toHaveValue('454');expect(requests).toHaveLength(0);
+  await expect(desk.getByText('Count audit: Observed 1 lb; rounded nearest 454 g')).toBeVisible();
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Cups',exact:true})).toBeFocused();
   const skip=desk.getByRole('button',{name:'Skip ingredient without recording',exact:true});
@@ -106,7 +117,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await expect(desk.getByText('2 physical counts recorded. 1 ingredient skipped.',{exact:true})).toBeVisible();
   await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
   expect(requests.map(x=>x.body)).toEqual([
-    {kind:'count',quantity:0,revision:1,reason},
+    {kind:'count',quantity:454,revision:1,reason:reason+' [Observed 1 lb; rounded nearest 454 g]'},
     {kind:'count',quantity:8,revision:3,reason},
     {kind:'count',quantity:9,revision:4,reason},
     {kind:'count',quantity:9,revision:4,reason},

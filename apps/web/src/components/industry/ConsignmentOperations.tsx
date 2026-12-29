@@ -35,6 +35,7 @@ import ConsignmentReturnCounter from './ConsignmentReturnCounter';
 import ConsignmentReceiptCopy from './ConsignmentReceiptCopy';
 import ConsignmentExactReceiptLookup from './ConsignmentExactReceiptLookup';
 import ConsignmentConsignorCounter from './ConsignmentConsignorCounter';
+import ConsignmentNewConsignor,{type NewConsignorReceipt} from './ConsignmentNewConsignor';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementDocument from './ConsignmentAgreementDocument';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
@@ -182,6 +183,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [intakeConsignor,setIntakeConsignor]=useState('');
   const [batchConsignor,setBatchConsignor]=useState<{tenantId:string;id:string}|null>(null);
   const [repeatIntake,setRepeatIntake]=useState(false);
+  const [newConsignorSetup,setNewConsignorSetup]=useState<{tenantId:string;receipt:NewConsignorReceipt}|null>(null);
+  useEffect(()=>setNewConsignorSetup(null),[tenantId]);
   useEffect(()=>{setBatchConsignor(null);setRepeatIntake(false);setIntakeConsignor('');},[tenantId]);
   useEffect(()=>{if(tab!=='Batch intake')setBatchConsignor(null);},[tab]);
   const [intakeSku,setIntakeSku]=useState(''),[intakePrice,setIntakePrice]=useState(''),[intakeManualSplit,setIntakeManualSplit]=useState('');
@@ -971,6 +974,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {!consignors.length && <p>{canWrite?(ops.canManage?'Add a consignor first. Their split agreement and custody terms become available after saving.':'Add a consignor first to begin recording stock.'):'No consignors are recorded.'}</p>}
         {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>
+      {ops.canManage&&canWrite&&<ConsignmentNewConsignor key={'new-consignor:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} initialReceipt={newConsignorSetup?.tenantId===tenantId?newConsignorSetup.receipt:null} onSaved={receipt=>{setNewConsignorSetup({tenantId,receipt});ops.reload();}} onReset={()=>setNewConsignorSetup(null)} onReceive={party=>{if(getActiveTenantId()!==tenantId||!canEdit||!consignors.some(c=>c.id===party.id&&c.version===party.version))return;setNewConsignorSetup(null);setIntakeConsignor(party.id);setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');setRepeatIntake(false);setTab('Inventory');setCounterFocus('receive');}}/>}
       {canWrite && <form className="cs-add-consignor" style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
         <h2 style={{margin:0}}>Add a consignor</h2>
         <label style={field}>Name or business<input ref={consignorNameInput} style={{scrollMarginBlock:104}} required name="label" minLength={2} maxLength={160}/></label>

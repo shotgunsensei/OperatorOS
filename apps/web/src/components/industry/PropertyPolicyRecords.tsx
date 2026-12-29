@@ -25,8 +25,8 @@ type RecallCommand={expectedVersion:number;documentDigest:string;closedEventId:s
 type TransferCommand={expectedVersion:number;documentDigest:string;officerId:string;reason:string;closedEventId?:string;transferConfirmed:true};
 type TransferReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;revision:number;digest:string;
  officerId:string;reason:string;purpose:string;transferredAt:string;closedEventId?:string};
-type SourceReplacementCommand={expectedVersion:number;documentDigest:string;latestRevision:number;latestDigest:string;reason:string;replacementConfirmed:true};
-type SourceReplacementReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;previousRevision:number;previousDigest:string;revision:number;digest:string;purpose:string;reason:string;replacedAt:string};
+type SourceReplacementCommand={expectedVersion:number;documentDigest:string;latestRevision:number;latestDigest:string;reason:string;closedEventId?:string;replacementConfirmed:true};
+type SourceReplacementReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;previousRevision:number;previousDigest:string;revision:number;digest:string;purpose:string;reason:string;replacedAt:string;closedEventId?:string};
 type ClosureEntry={requestId:string;eventId:string;expectedVersion:number;documentDigest:string;note:string;responseRef:string};
 type ClosureCommand={entries:ClosureEntry[];eachPreparationConfirmed:true};
 type ClosureReceipt={requestId:string;eventId:string;documentId:string;documentDigest:string;version:number;closedAt:string};
@@ -276,17 +276,18 @@ function Desk({tenantId}:{tenantId:string}){
     const {source,body,eventId}=draft,data=new TextEncoder().encode(JSON.stringify(['hoa-policy-request-replacement-v1',tenantId,source.id,eventId]));
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
     const successor=`${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
-    return receipt?.oldRequestId===source.id&&receipt.oldVersion===body.expectedVersion+1&&receipt.eventId===eventId&&receipt.newRequestId===successor&&receipt.documentId===source.documentId&&receipt.previousRevision===source.requestedRevision&&receipt.previousDigest===source.requestedDigest&&receipt.revision===body.latestRevision&&receipt.digest===body.latestDigest&&receipt.reason===body.reason&&receipt.purpose===source.purpose&&typeof receipt.replacedAt==='string'&&Number.isFinite(Date.parse(receipt.replacedAt));
+    return receipt?.oldRequestId===source.id&&receipt.oldVersion===body.expectedVersion+1&&receipt.eventId===eventId&&receipt.newRequestId===successor&&receipt.documentId===source.documentId&&receipt.previousRevision===source.requestedRevision&&receipt.previousDigest===source.requestedDigest&&receipt.revision===body.latestRevision&&receipt.digest===body.latestDigest&&receipt.reason===body.reason&&receipt.closedEventId===body.closedEventId&&receipt.purpose===source.purpose&&typeof receipt.replacedAt==='string'&&Number.isFinite(Date.parse(receipt.replacedAt));
   }
   function replaceSource(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!detail?.canWithdraw||!detail.replacementSource||pending.current||active.current||!globalThis.crypto?.subtle)return;
+    event.preventDefault();if(!detail||!(detail.canWithdraw||detail.canRecallPrepared)||!detail.replacementSource||pending.current||active.current||!globalThis.crypto?.subtle)return;
     const source=detail.request,target=detail.replacementSource,form=new FormData(event.currentTarget),eventId=crypto.randomUUID();
     if(target.id!==source.documentId||target.revision<=source.requestedRevision||form.get('confirm')!=='on')return;
-    save({id:source.id,path:'/requests'+ref(source.id)+'/replace-source'+ref(eventId),type:'replace-source',target:'request',source,eventId,body:{expectedVersion:source.version,documentDigest:source.requestedDigest,latestRevision:target.revision,latestDigest:target.digest,reason:String(form.get('reason')??'').trim(),replacementConfirmed:true}});
+    const closed=detail.events.filter(e=>e.state==='closed');if(source.state==='closed'&&(!detail.canRecallPrepared||closed.length!==1))return;
+    save({id:source.id,path:'/requests'+ref(source.id)+'/replace-source'+ref(eventId),type:'replace-source',target:'request',source,eventId,body:{expectedVersion:source.version,documentDigest:source.requestedDigest,latestRevision:target.revision,latestDigest:target.digest,...(source.state==='closed'?{closedEventId:closed[0].id}:{}),reason:String(form.get('reason')??'').trim(),replacementConfirmed:true}});
   }
   async function showReplacement(receipt:SourceReplacementReceipt,signal:AbortSignal){
     pending.current=null;setRetry(null);setDetail(null);setDoc(null);
-    setNote('Old preparation request withdrawn. A new request for the latest exact policy version is assigned to the same officer. No document was released.');
+    setNote(receipt.closedEventId?'Prior closure retained and recalled; fresh preparation of the latest exact policy version is assigned to the same officer. No document was released.':'Old preparation request withdrawn. A new request for the latest exact policy version is assigned to the same officer. No document was released.');
     await load(signal);if(!signal.aborted)await readRequest(receipt.newRequestId,signal);
   }
   function checkReplacement(draft:Extract<Draft,{type:'replace-source'}>){
@@ -551,11 +552,11 @@ function Desk({tenantId}:{tenantId:string}){
       {detail.canStart&&stateForm('working','Start preparation')}
       {detail.canClose&&stateForm('closed','Record internal closure')}
       {detail.canWithdraw&&stateForm('withdrawn','Withdraw my request')}
-      {detail.canWithdraw&&detail.replacementSource&&<form style={field} onSubmit={replaceSource} aria-label="Replace superseded preparation source">
-        <h3>Replace with the latest policy version</h3><p>Old frozen version {detail.request.requestedRevision}; latest version {detail.replacementSource.revision}. Review the revised reference below. The old request is withdrawn, its history retained, and the same officer receives a new exact request. No document release.</p>
+      {(detail.canWithdraw||detail.canRecallPrepared)&&detail.replacementSource&&<form style={field} onSubmit={replaceSource} aria-label="Replace superseded preparation source">
+        <h3>{detail.request.state==='closed'?'Recall and prepare the latest policy version':'Replace with the latest policy version'}</h3>{detail.request.state==='closed'&&<p>Retain the original closure but recall its request access. The same eligible officer must prepare the new revision from the beginning.</p>}<p>Old frozen version {detail.request.requestedRevision}; latest version {detail.replacementSource.revision}. Review the revised reference below. The old request is withdrawn, its history retained, and the same officer receives a new exact request. No document release.</p>
         <p style={wrap}>Latest internal reference: {detail.replacementSource.sourceRef}</p><p style={wrap}>{detail.replacementSource.note}</p><p style={wrap}>Latest digest: {detail.replacementSource.digest}</p>
         <label style={field}>Reason to replace superseded request<textarea name="reason" minLength={8} maxLength={600} required rows={3} disabled={locked}/></label>
-        <label><input type="checkbox" name="confirm" required disabled={locked}/> I reviewed the latest exact policy version and authorize a replacement preparation request only.</label><button style={buttonStyles.primary} disabled={locked}>Replace superseded preparation request</button>
+        <label><input type="checkbox" name="confirm" required disabled={locked}/> I reviewed the latest exact policy version and authorize a replacement preparation request only.</label><button style={buttonStyles.primary} disabled={locked}>{detail.request.state==='closed'?'Recall and assign latest preparation':'Replace superseded preparation request'}</button>
       </form>}
       {detail.canWithdraw&&detail.transferCurrentOfficerId!==undefined&&<form style={field} onSubmit={transferRequest}>
         <h3>Transfer internal preparation</h3>

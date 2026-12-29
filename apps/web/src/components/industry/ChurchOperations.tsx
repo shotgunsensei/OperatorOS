@@ -43,6 +43,7 @@ import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
 import ChurchAdultAttendanceBatch from './ChurchAdultAttendanceBatch';
+import ChurchServicePrintPacket from './ChurchServicePrintPacket';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchFreeEvents';
 import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
@@ -545,6 +546,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             <p>{selected.data.durationMinutes?String(selected.data.durationMinutes)+' minute staffing window':'Start only; no duration recorded'}</p>
             <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
             <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString(),assessment?.reasons))}>Download dated readiness summary</button>
+            {canManage&&selected.status==='planned'&&<ChurchServicePrintPacket key={tenantId+':print:'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error}/>}
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{

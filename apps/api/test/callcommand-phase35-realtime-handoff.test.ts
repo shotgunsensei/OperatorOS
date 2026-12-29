@@ -20,7 +20,7 @@ import {signToken} from '../src/lib/auth.js';
 import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { modules, tenantModules } from '../src/schema.js';
+import { modules, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { clearTelephonyCache } from '../src/lib/telephony.js';
 import { storeEncryptedSecretReference } from '../src/lib/shared-secret-vault.js';
 import {
@@ -46,6 +46,7 @@ const SIP_DESTINATION = 'sip:proj_OperatorOSRealtimeTest@sip.api.openai.com;tran
 
 let app: ReturnType<typeof Fastify>;
 let owner: User;
+let dispatchOperator: User|undefined;
 let moduleRow: typeof modules.$inferSelect;
 let createdModule = false;
 let createdTechdeckModuleId:string|undefined;
@@ -263,6 +264,7 @@ after(async () => {
   if (app) await app.close();
   if (owner) await cleanupTenant(owner.currentTenantId);
   if (owner) await db.delete(tenantModules).where(eq(tenantModules.tenantId, owner.currentTenantId));
+  if (dispatchOperator) await cleanupUser(dispatchOperator.id);
   if (owner) await cleanupUser(owner.id);
   if (createdModule && moduleRow) await cleanupModule(moduleRow.id);
   if(createdTechdeckModuleId)await cleanupModule(createdTechdeckModuleId);
@@ -421,9 +423,34 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(queueStart?.lineRetired,false);assert.ok(!Object.hasOwn(queueStart??{},'providerCallSid'));
 
   const action=(payload:Row)=>app.inject({method:'POST',url:callerPath,headers,payload});
+  dispatchOperator=await createTestUser();const assignedOperator=dispatchOperator;
+  await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:assignedOperator.id,role:'member'});
+  await db.insert(tenantUserModuleAccess).values({tenantId:owner.currentTenantId,userId:assignedOperator.id,moduleId:moduleRow.id,accessLevel:'user'});
+  const operatorHeaders={authorization:'Bearer '+signToken({userId:assignedOperator.id,email:assignedOperator.email,role:assignedOperator.role,tokenVersion:assignedOperator.tokenVersion,sessionType:'platform'}),'x-tenant-id':owner.currentTenantId};
+  const dispatchPath=callerPath+'/'+callerTask.id+'/assignment';
+  const readDispatch=async()=>{const r=await app.inject({method:'GET',url:dispatchPath,headers});assert.equal(r.statusCode,200,r.body);return r.json();};
+  assert.equal((await app.inject({method:'GET',url:dispatchPath,headers:operatorHeaders})).statusCode,403);
+  const initialDispatch=await readDispatch();assert.equal(initialDispatch.currentAssigneeId,null);
+  assert.ok(initialDispatch.candidates.some((m:Row)=>m.id===assignedOperator.id));
+  assert.doesNotMatch(JSON.stringify(initialDispatch),/@test\.local/);
+  const dispatch={reviewDigest:initialDispatch.reviewDigest,assigneeId:assignedOperator.id,reason:'initial-dispatch',confirmed:true};
+  const doDispatch=(payload:Row,h=headers)=>app.inject({method:'POST',url:dispatchPath,headers:h,payload});
+  assert.equal((await doDispatch(dispatch,operatorHeaders)).statusCode,403);
+  assert.equal((await doDispatch({...dispatch,reviewDigest:'a'.repeat(64)})).statusCode,409);
+  const assigned=await doDispatch(dispatch);assert.equal(assigned.statusCode,200,assigned.body);assert.equal(assigned.json().assignedUserId,assignedOperator.id);
+  assert.equal((await doDispatch(dispatch)).statusCode,409);
+  const managerQueue=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);assert.equal(managerQueue?.assignedToMe,false);assert.equal(managerQueue?.status,'in_progress');
+  const operatorQueue=await app.inject({method:'GET',url:callerQueuePath,headers:operatorHeaders});assert.equal(operatorQueue.statusCode,200,operatorQueue.body);
+  assert.equal(operatorQueue.json().work.find((r:Row)=>r.taskId===callerTask.id)?.assignedToMe,true);
+  const replacement=await readDispatch();assert.equal(replacement.currentAssigneeId,assignedOperator.id);
+  const reassigned=await doDispatch({reviewDigest:replacement.reviewDigest,assigneeId:owner.id,reason:'responsibility-changed',confirmed:true});assert.equal(reassigned.statusCode,200,reassigned.body);
+  const ownerAssigned=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0];assert.equal(ownerAssigned.assignedToMe,true);
+  const returned=await action({action:'release',taskId:callerTask.id,expectedUpdatedAt:ownerAssigned.updatedAt,confirmed:true});assert.equal(returned.statusCode,200,returned.body);
+  assert.equal(await countCallback(),1);
+
   const generic=await app.inject({method:'PATCH',url:'/v1/modules/callcommand-ai/product/tasks/'+callerTask.id,headers,payload:{status:'completed'}});
   assert.equal(generic.statusCode,409,generic.body);
-  const claim={action:'claim',taskId:callerTask.id,expectedUpdatedAt:callerTask.updatedAt,confirmed:true};
+  const claim={action:'claim',taskId:callerTask.id,expectedUpdatedAt:returned.json().tasks[0].updatedAt,confirmed:true};
   const races=await Promise.all([action(claim),action(claim)]);assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,404]);
   const claimed=races.find(r=>r.statusCode===200)!.json().tasks[0];assert.equal(claimed.status,'in_progress');assert.equal(claimed.assignedToMe,true);
   const queueClaimed=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);

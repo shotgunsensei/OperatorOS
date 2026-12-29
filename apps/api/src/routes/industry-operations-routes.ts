@@ -1,4 +1,5 @@
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
+import {assertConsignorReferenceAvailable,registerConsignmentNewConsignor} from '../lib/industry/consignment-new-consignor.js';
 import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-unpaid-hold-batch.js';
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
@@ -394,6 +395,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentBinBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentFutureTermsCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentNewConsignor(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementDocument(app,hasManagerAccess);
   registerConsignmentLocationCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosSourceReplacement(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -985,6 +987,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
+          if(slug==='consignment'&&input.kind==='consignor')await assertConsignorReferenceAvailable(tx,tenantId,data.reference,null,badState);
           if (slug === 'pet-service-manager' && input.kind === 'class_drop_in') {
             const [prior] = await tx.select().from(items).where(and(...scope(tenantId,slug),
               eq(items.itemType,typeName('class_drop_in')),sql`${items.data}->>'classId'=${data.classId}`,
@@ -1236,6 +1239,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&status==='on_floor')
             await assertConsignmentIntakeCanMoveToFloor(tx,tenantId,current,badState);
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          if(slug==='consignment'&&kind==='consignor'&&data.reference!==current.data.reference)await assertConsignorReferenceAvailable(tx,tenantId,data.reference,current.id,badState);
           if(slug==='consignment'&&kind==='stock_item'&&data.sku!==current.data.sku){
             if(current.data.batchIntakeId)throw badState('A reviewed batch stock SKU cannot be rewritten.');
             await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,current.id,badState);

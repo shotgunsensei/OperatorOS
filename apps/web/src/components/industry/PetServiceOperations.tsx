@@ -8,6 +8,7 @@ import {PetCareCorrection} from './PetCareCorrection';
 import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetActiveCareSupport} from './PetActiveCareSupport';
+import {PetVisitReturnChecklist,PetRecordedReturn,supportsPetReturn,petReturnSubmission} from './PetVisitReturnChecklist';
 import {PetActiveCareTimeline} from './PetActiveCareTimeline';
 import {PetArrivalException} from './PetArrivalException';
 import {PetBookedHandoff} from './PetBookedHandoff';
@@ -800,7 +801,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if(get(f,'trainingTrialSourceId')&&(!get(f,'trainingGoalId')||!store.records.some(g=>g.tenantId===tenantId&&g.kind==='training_goal'&&g.status==='working'&&g.id===get(f,'trainingGoalId')&&g.version===Number(get(f,'trainingTrialGoalVersion'))&&g.data.petId===current.data.petId)))return;
     if(!await careDraft.checkBeforeSubmit(current))return;
     if(getActiveTenantId()!==tenantId)return;
-    const entered={...careChecklistSubmission(f),followUp:get(f,'followUp'),ownerHomework:get(f,'ownerHomework'),
+    const entered={...careChecklistSubmission(f),...petReturnSubmission(f),followUp:get(f,'followUp'),ownerHomework:get(f,'ownerHomework'),
       ...(f.has('includeReport')?{careOutcome:get(f,'careOutcome'),ownerSummary:get(f,'ownerSummary'),
         ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}:{})}:{}),
       ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),observedAttempts:Number(get(f,'observedAttempts')),
@@ -1018,6 +1019,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <PetTrainingOutcome key={tenantId+':training-outcome:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} date={s(row,'date')} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
+              {canWrite&&row.status==='completed'&&row.data.returnRecordedAt&&<PetRecordedReturn data={row.data}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&row.data.actualCompletedAt&&<PetVisitMileage key={tenantId+':mileage:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.workerQualificationId&&typeof row.data.ownerSummary==='string'&&row.data.ownerSummary.trim()&&
                 <PetStaffSummaryRevision key={tenantId+':summary:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
@@ -1080,6 +1082,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 }}>Review recorded care activity without discarding this draft</button>}
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
+                {row.data.workerQualificationId&&row.data.actualArrivalWorkerId===user?.id&&supportsPetReturn(row.data.serviceType)&&<PetVisitReturnChecklist key={tenantId+':return:'+row.id+':'+row.version} inputStyle={css.input}/>}
                 <VisitReportFields key={tenantId+':report:'+row.id+':'+row.version} visit={row} ready={ready&&!store.refreshRequired&&!store.error} assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
                   <p style={css.quiet}>Only the three checklist choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes and sharing choices are not kept. Recover and complete only after reconnecting.</p>

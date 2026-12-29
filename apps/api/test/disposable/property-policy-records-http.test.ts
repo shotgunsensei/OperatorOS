@@ -288,6 +288,20 @@ test('HOA private policy index supersedes versions and distinct people control r
     const next=(await call('GET',req(replaced.json().newRequestId),reviewer)).json();assert.equal(next.request.state,'open');assert.equal(next.request.requestedRevision,3);assert.equal(next.request.requestedDigest,v3.json().digest);assert.equal(next.request.purpose,open.purpose);
     assert.deepEqual((await call('GET',req(outdated),manager)).json().events.map((e:{state:string})=>e.state),['working','withdrawn']);
     assert.equal((await call('POST',replacementPath+'/recover',manager,{...replace,reason:'A different reason cannot alter the receipt.'})).statusCode,409);
+    const closedOutdated=randomUUID(),closedReplacementPath=req(closedOutdated)+'/replace-source/'+randomUUID(),closedPurpose='Review the outdated historically prepared maintenance policy.';
+    assert.equal((await call('PUT',req(closedOutdated),manager,{...open,purpose:closedPurpose})).statusCode,201);
+    assert.equal((await state(closedOutdated,randomUUID(),reviewer,start)).statusCode,201);
+    const oldClosureId=randomUUID();assert.equal((await state(closedOutdated,oldClosureId,reviewer,{expectedVersion:2,state:'closed',note:'Prepared original version after review.',responseRef:'OLD-PREP-EXACT'})).statusCode,201);
+    const closedPrior=(await call('GET',req(closedOutdated),manager)).json();assert.equal(closedPrior.replacementSource.revision,3);
+    const closedReplace={...replace,expectedVersion:3,closedEventId:oldClosureId};
+    assert.equal((await call('PUT',closedReplacementPath,reviewer,closedReplace)).statusCode,404);
+    assert.equal((await call('PUT',closedReplacementPath,manager,{...closedReplace,closedEventId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',closedReplacementPath,manager,{...replace,expectedVersion:3})).statusCode,409);
+    const closedReplaced=await Promise.all([1,2].map(()=>call('PUT',closedReplacementPath,manager,closedReplace)));assert.deepEqual(closedReplaced.map(r=>r.statusCode).sort(),[200,201],closedReplaced.map(r=>r.body).join('\n'));
+    const closedSuccessor=closedReplaced[0].json();assert.equal(closedSuccessor.closedEventId,oldClosureId);assert.deepEqual((await call('POST',closedReplacementPath+'/recover',manager,closedReplace)).json(),closedSuccessor);
+    assert.equal((await call('GET',req(closedOutdated),reviewer)).statusCode,404);assert.deepEqual((await call('GET',req(closedOutdated),manager)).json().events.map((e:{state:string})=>e.state),['working','closed','withdrawn']);
+    const freshVersion=(await call('GET',req(closedSuccessor.newRequestId),reviewer)).json();assert.equal(freshVersion.request.state,'open');assert.equal(freshVersion.request.requestedRevision,3);assert.deepEqual(freshVersion.events,[]);
+
   } finally {
     await app?.close();
     if(tenants.length){

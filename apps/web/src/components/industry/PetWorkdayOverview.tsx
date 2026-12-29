@@ -5,6 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {CalendarDays,Clock3,CheckCircle2,ClipboardCheck,AlertTriangle,ArrowRight} from 'lucide-react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {exactOpenCoverageIncident} from './PetVisitDispatch';
+import {petReturnConcern} from './PetVisitReturnChecklist';
 import {PetMyClassAssignments} from './PetMyClassAssignments';
 import type {IndustryRecord} from './useIndustryRecords';
 type Row=IndustryRecord;
@@ -34,7 +35,7 @@ type Readiness={arrival?:ArrivalStatus;handoff?:'read'|'pending'|'unknown';train
 const base='/api/modules/pet-service-manager/industry-operations';
 export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,exceptionRevision,onOpen,onCheckIn}:{tenantId:string;date:string;records:Row[];manager:boolean;ready:boolean;blocked:boolean;exceptionRevision:number;onOpen:(row:Row,action:WorkdayAction)=>void;onCheckIn:(row:Row)=>Promise<void>}){
  const {user,captureIdentity}=useAuth(),[checked,setChecked]=useState<Record<string,Readiness>|null>(null),[busy,setBusy]=useState(false);
- const visits=petWorkdayVisits(records,tenantId,date,user?.id??'',manager),booked=visits.filter(v=>v.status==='booked'),arrived=visits.filter(v=>v.status==='arrived'),completed=visits.filter(v=>v.status==='completed'),followups=completed.filter(v=>flags(v)||v.data.serviceType==='training');
+ const visits=petWorkdayVisits(records,tenantId,date,user?.id??'',manager),booked=visits.filter(v=>v.status==='booked'),arrived=visits.filter(v=>v.status==='arrived'),completed=visits.filter(v=>v.status==='completed'),followups=completed.filter(v=>flags(v)||petReturnConcern(v.data)||v.data.serviceType==='training');
  const reviewable=booked.filter(v=>typeof v.data.workerQualificationId==='string');
  const scope=JSON.stringify([tenantId,user?.id,date,manager,ready,exceptionRevision,visits.map(v=>[v.id,v.version,v.status]),records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&reviewable.some(v=>v.data.workerQualificationId===q.id)).map(q=>[q.id,q.version,q.status])]),latest=useRef(scope);latest.current=scope;
  const pending=useRef<AbortController|null>(null);
@@ -102,7 +103,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
       {open(r,'visit','Open booked appointment',!canRecordWorkdayArrival(r,records,tenantId,user.id))}{r.data.serviceType==='training'&&typeof r.data.workerQualificationId==='string'&&open(r,'training','Open training follow-up')}</div>)}
   </section>}
   <PetMyClassAssignments key={tenantId+':'+date} tenantId={tenantId} defaultDay={date} ready={ready&&!blocked}/>
-  {followups.length>0&&<section style={panel}><strong style={sectionTitle}><ArrowRight size={18} color={semantic.accent} aria-hidden="true"/>3. Review recorded follow-up</strong>{followups.slice(0,24).map(r=><div key={r.id} style={taskCard}><span>{r.title}</span>{flags(r)&&open(r,'care','Open recorded care follow-up')}{r.data.serviceType==='training'&&open(r,'training-outcome','Open completed training outcome')}</div>)}</section>}
+  {followups.length>0&&<section style={panel}><strong style={sectionTitle}><ArrowRight size={18} color={semantic.accent} aria-hidden="true"/>3. Review recorded follow-up</strong>{followups.slice(0,24).map(r=><div key={r.id} style={taskCard}><span>{r.title}</span>{flags(r)&&open(r,'care','Open recorded care follow-up')}{petReturnConcern(r.data)&&<><span>Recorded handback item needs staff follow-up; current resolution is not verified here.</span>{open(r,'visit','Review recorded handback and next action')}</>}{r.data.serviceType==='training'&&open(r,'training-outcome','Open completed training outcome')}</div>)}</section>}
   {!visits.length&&<p>No scoped service appointments for this date. Check your assigned classes separately.</p>}
  </section>;
 }
