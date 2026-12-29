@@ -136,6 +136,15 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal((await call('PUT',progressPath,reviewer,{...progress,requestId:randomUUID(),stage:'blocked',note:'Awaiting verified parts delivery.'})).statusCode,409);
     const nextProgress={...progress,requestId:randomUUID(),previousDigest:step.digest,stage:'blocked',note:'Awaiting verified parts delivery.',forecastOn:'2026-12-31'};
     assert.equal((await call('PUT',progressPath,reviewer,nextProgress)).statusCode,201);assert.equal((await call('GET',progressPath,manager)).json().history.length,2);
+    const blockedCheckpoint=(await call('GET',progressPath,manager)).json();assert.equal(blockedCheckpoint.canDirect,true);
+    const directionPath=progressPath+'/direction',directionCommand={sourceDigest:tracked.sourceDigest,checkpointDigest:blockedCheckpoint.history[1].digest,requestId:randomUUID(),nextAction:'Confirm the correct physical parts with the internal maintenance lead.',confirmed:true};
+    assert.equal((await call('PUT',directionPath,reviewer,directionCommand)).statusCode,404);
+    assert.equal((await call('PUT',directionPath,manager,{...directionCommand,checkpointDigest:step.digest})).statusCode,409);
+    const directed=await Promise.all([1,2].map(()=>call('PUT',directionPath,manager,directionCommand)));assert.deepEqual(directed.map(r=>r.statusCode).sort(),[200,201]);assert.deepEqual(directed[0].json(),directed[1].json());
+    const officerProgress=(await call('GET',progressPath,reviewer)).json();assert.equal(officerProgress.directions[0].nextAction,directionCommand.nextAction);assert.equal(officerProgress.canDirect,false);
+    assert.equal((await call('PUT',directionPath,manager,{...directionCommand,requestId:randomUUID()})).statusCode,409);
+    assert.equal((await call('GET',progressPath,observer)).statusCode,404);
+
     assert.equal((await call('GET','',manager)).json().current[0].followthrough.dueOn,details.dueOn);
     const evidence={sourceDigest:tracked.sourceDigest,acknowledgmentDigest:tracked.completion?.acknowledgmentDigest??'7'.repeat(64),
       reviewerId:manager.id,evidenceReference:'OPS-PRIVATE-248',completionSummary:'Inspected the shared gate and entered internal results.',
