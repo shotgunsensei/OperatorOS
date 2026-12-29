@@ -4,6 +4,7 @@ import {forwardRef,useImperativeHandle,useRef,useState,type FormEvent,type CSSPr
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
+import {PetStaleRequestBatch} from './PetStaleRequestBatch';
 import {PetRequestSlotReview,currentAppliedMove,verifiedAppliedClosure} from './PetRequestSlotReview';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -110,6 +111,7 @@ export const PetStaffRequestIntake=forwardRef<PetStaffRequestIntakeHandle,{
       <p style={css.quiet}>No availability is promised. Do not enter contact information or private care details.</p>
       <div><button type="submit" style={buttonStyles.primary} disabled={!ready||!!source&&!sourceCurrent(source)}>Record as pending</button></div>
     </form>}
+    {canWrite&&<PetStaleRequestBatch tenantId={tenantId} records={store.records} ready={ready} reload={store.reload}/>}
     {!records.length&&<p style={css.quiet}>No staff requests recorded.</p>}
     {queue.slice(0,100).map(row=>{
       const pet=pets.find(candidate=>candidate.id===row.data.petId);

@@ -22,6 +22,7 @@ import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agr
 import {registerPetDayMove} from './pet-day-move-routes.js';
 import {registerPetTerminalRebook} from './pet-terminal-rebook-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
+import {registerPetStaleRequestBatch} from './pet-stale-request-batch-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
@@ -475,6 +476,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{const contract=kinds.package_renewal;if(next.status==='approved'||!['draft','paused','voided'].includes(next.status)||current&&!contract.transitions[current.status]?.includes(next.status))throw badState('Only unissued renewal transitions are allowed.');
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetStaleRequestBatch(app,path+'/stale-request-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.staff_request_intake;if(!contract.transitions[current.status]?.includes(next.status)||next.status!=='closed_stale')throw badState('The exact pending request changed.');
+            contract.validateState?.(next,current);await enforce(tx,tenantId,slug,'staff_request_intake',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetRenewalBatch(app,path+'/renewal-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

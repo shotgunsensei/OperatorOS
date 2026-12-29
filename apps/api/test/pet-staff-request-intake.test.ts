@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {and,eq,inArray} from 'drizzle-orm';
 import fastify from 'fastify';
@@ -79,6 +80,27 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     const closed=await patch(safety,{status:'closed_stale',data:{reviewReason:'booking_changed'}});
     assert.equal(closed.status,'closed_stale');
     assert.equal(closed.data.visitVersion,visit.version);
+    const secondVisit=await post('service_booking','Second synthetic booking',{petId:pet.id,date:'2027-06-13',startTime:'09:00',duration:30,staff:'PRIVATE',location:'PRIVATE',instruction:'',followUp:''});
+    const secondTerms={...terms,visitId:secondVisit.id,visitVersion:secondVisit.version,preferredDate:'2027-06-14'};
+    const pendingTime=check(await send(secondTerms),201),pendingSafety=check(await send({...secondTerms,requestType:'previsit_safety_review',preferredDate:null,preferredWindow:null}),201);
+    const selected=[pendingTime,pendingSafety].map(r=>({requestId:r.id,requestVersion:r.version,visitId:secondVisit.id,visitVersion:secondVisit.version+1})),endpoint=ops+'/stale-request-batch';
+    check(await req('POST',endpoint+'/preview',manager,{selected}),409);
+    const terminal=await patch(secondVisit,{status:'cancelled'});
+    // Even ambiguous retained timing evidence must keep this cohort out of generic closure.
+    const [linked]=await db.insert(moduleWorkflowItems).values({tenantId,moduleSlug:'pet-service-manager',itemType:'industry_v1:request_slot_apply_receipt',status:'recorded',title:'Synthetic ambiguous timing evidence',createdByUserId:manager.id,data:{requestId:pendingTime.id}}).returning();
+    check(await req('POST',endpoint+'/preview',manager,{selected}),409);
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linked.id));
+    const view=check(await req('POST',endpoint+'/preview',manager,{selected}),200);assert.equal(view.entries.length,2);assert.doesNotMatch(JSON.stringify(view),/PRIVATE|householdId/);
+    const cmd={selected,commandId:randomUUID(),reviewDigest:view.reviewDigest,confirmed:true};
+    assert.ok([403,404].includes((await req('POST',endpoint,viewer,cmd)).statusCode));check(await req('POST',endpoint,otherManager,cmd,otherManager.currentTenantId),404);
+    check(await req('POST',endpoint,manager,{...cmd,selected:[selected[0],{...selected[1],requestVersion:2}]}),409);
+    const afterRefusal=check(await req('GET',ops),200).records;assert.equal(afterRefusal.filter((r:any)=>selected.some(s=>s.requestId===r.id)&&r.status==='pending').length,2);
+    const writes=await Promise.all([req('POST',endpoint,manager,cmd),req('POST',endpoint,manager,cmd)]),recordedBatch=check(writes[0],200);assert.deepEqual(check(writes[1],200),recordedBatch);
+    assert.equal(recordedBatch.receipt.entries.length,2);
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+cmd.commandId),200),recordedBatch);
+    check(await req('POST',endpoint,manager,{...cmd,reviewDigest:'0'.repeat(64)}),409);
+    const terminalRecord=check(await req('GET',ops),200).records.find((r:any)=>r.id===terminal.id);assert.deepEqual(terminalRecord,terminal);
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
