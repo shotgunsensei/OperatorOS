@@ -41,7 +41,7 @@ import { PetDispatchFromVisit, PetVisitDispatch, exactDispatchReassignedVisit, t
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
 import { PetClassSeries } from './PetClassSeries';
-import { PetHouseholdIntake } from './PetHouseholdIntake';
+import { PetHouseholdIntake,type PetIntakeHandle } from './PetHouseholdIntake';
 import { usePetCareDraft } from './usePetCareDraft';
 import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObservations } from './PetCareChecklist';
 import { PetMigrationPreview } from './PetMigrationPreview';
@@ -292,6 +292,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const requestCheck=useRef<AbortController|null>(null);
   const [day, setDay] = useState(localDate);
   const dispatchDesk=useRef<PetDispatchHandle>(null);
+  const intakeDesk=useRef<PetIntakeHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
   const [exceptionRevision,setExceptionRevision]=useState(0);
   const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
@@ -1041,6 +1042,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {householdPets.length > 0 && <div style={css.row}>{householdPets.map(row => <button key={row.id} type="button" style={buttonStyles.secondary} aria-pressed={pet?.id === row.id} onClick={() => { setPetId(row.id); setEditingProfile(null); }}>{row.title}</button>)}</div>}
           {pet ? <div style={css.appointment}><strong>{pet.title} · {s(pet, 'species')}</strong><p style={css.quiet}>{s(pet, 'handling') || 'No handling handoff recorded.'}</p>
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
+            {canWrite&&store.canManage&&pet.status==='active'&&household.status==='active'&&pet.tenantId===tenantId&&household.tenantId===tenantId&&
+              <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!ready||store.refreshRequired||!!store.error||!!adding||!!editingProfile||!!guide||editingVisible} onClick={()=>{
+                if(!ready||!store.canManage||getActiveTenantId()!==tenantId||adding||editingProfile||guide||editingVisible)return;
+                intakeDesk.current?.openProfileIntake({tenantId,householdId:household.id,householdVersion:household.version,petId:pet.id,petVersion:pet.version});
+              }}>Start current intake for {pet.title}</button>}
+
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
@@ -1108,7 +1115,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetHomeworkHandoff key={'homework-handoff:' + tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
       <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
       {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
-      <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetHouseholdIntake ref={intakeDesk} key={tenantId+':household-intake'} store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
