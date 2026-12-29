@@ -2,7 +2,7 @@
 
 import {quickPickPreview} from './food-quick-pick-preview';
 import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
-import {foodDraftEntry,changeFoodDraftQuantity,type FoodDraftEntry} from './food-draft-line';
+import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
 import {readHeldAttemptMarker,readLocalCartDraft,type LocalCartDraft} from './food-draft-continuity';
@@ -688,7 +688,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
   const [stopInvalid,setStopInvalid]=useState(false);
   const stopMenuMismatch=!!stopContext&&(stopInvalid||menu?.id!==stopContext.menuId);
-  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement}|null>(null);
+  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement;edit?:FoodDraftEntry;oneOnly?:boolean}|null>(null);
   const [search,setSearch]=useState('');
   const searchBox=useRef<HTMLInputElement>(null);
   const draftHeading=useRef<HTMLHeadingElement>(null);
@@ -1524,9 +1524,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
       {activeChoice&&<ItemChoice item={activeChoice.item} key={activeChoice.item.id} cancel={cancelChoice}
-        focusHeading={activeChoice.keyboard||!!activeChoice.pad} blocked={busy||!!saveAttempt}
+        focusHeading={activeChoice.keyboard||!!activeChoice.pad||!!activeChoice.edit} blocked={busy||!!saveAttempt||stopMenuMismatch}
+        initial={activeChoice.edit?{...activeChoice.edit.line,quantity:activeChoice.oneOnly?1:activeChoice.edit.line.quantity}:undefined} oneOnly={activeChoice.oneOnly}
         add={line=>{
           if(busy||operation.current||saveAttempt)return;
+          if(activeChoice.edit){
+            if(!composing||outdatedDraft||stopMenuMismatch||soldOut.has(activeChoice.item.id)||!cart.includes(activeChoice.edit))return;
+            const revised=reviseFoodDraftEntry(cart,activeChoice.edit,activeChoice.item,line,!!activeChoice.oneOnly);
+            if(revised===cart){setFault('The exact original draft line is no longer available for editing.');return;}
+            setCart(current=>reviseFoodDraftEntry(current,activeChoice.edit!,activeChoice.item,line,!!activeChoice.oneOnly));
+            setChoice(null);setQuickPickStatus(activeChoice.oneOnly?'One item separated with its own reviewed choices.':'Original draft line updated.');draftHeading.current?.focus();return;
+          }
           if(!add(activeChoice.item,line))return;
           if(!activeChoice.pad)setSearch('');
           returnFromChoice(activeChoice);
@@ -1560,10 +1568,16 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
               <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity>=100}
                 aria-label={'Increase quantity for '+entry.label+' line '+(i+1)} onClick={()=>revise(quantity+1)}>+</button>
             </div>
+            {item&&(item.variants.length>1||item.modifierGroups.length>0||!!item.allergyNotes)&&<button type="button" style={button}
+              disabled={editLocked||stopMenuMismatch} aria-label={'Edit choices for '+entry.label+' line '+(i+1)}
+              onClick={()=>{if(!menu||!composing||operation.current||editLocked)return;setChoice({item,menuId:menu.id,edit:entry});}}>Edit choices</button>}
+            {item&&quantity>1&&(item.variants.length>1||item.modifierGroups.length>0)&&<button type="button" style={button}
+              disabled={editLocked||stopMenuMismatch||cart.length>=50} aria-label={'Customize one '+entry.label+' from line '+(i+1)}
+              onClick={()=>{if(!menu||!composing||operation.current||editLocked||cart.length>=50)return;setChoice({item,menuId:menu.id,edit:entry,oneOnly:true});}}>Customize one</button>}
             {item&&repeatable&&<button type="button" style={button}
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
               aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
-            <button style={button} disabled={busy||!!saveAttempt}
+            <button style={button} disabled={busy||!!saveAttempt||!!choice}
               aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
                 if(cart.length===1)setCashTip('');
                 setCart(items=>items.filter((_,n)=>n!==i));
@@ -1672,12 +1686,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   </div>;
 }
 
-function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean}) {
+function ItemChoice({item,cancel,add,focusHeading,blocked,initial,oneOnly}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean;initial?:FoodRegisterSelection;oneOnly?:boolean}) {
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
-  const [variant,setVariant]=useState(item.variants[0].id);
-  const [selected,setSelected]=useState<string[]>([]);
-  const [quantityText,setQuantityText]=useState('1');
+  const [variant,setVariant]=useState(initial?.variantId??item.variants[0].id);
+  const [selected,setSelected]=useState<string[]>(initial?.modifierIds??[]);
+  const [quantityText,setQuantityText]=useState(String(initial?.quantity??1));
   const quantity=Number(quantityText);
   const validQuantity=/^[0-9]{1,3}$/.test(quantityText)&&quantity>=1&&quantity<=100;
   const hintId=useId();
@@ -1707,6 +1721,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
       {item.variants.map(option=><option key={option.id} value={option.id}>{option.name} · {usd(option.priceCents)}</option>)}
     </select></label>
     <div>
+      {oneOnly?<p>Customize exactly one unit; the other units retain their original choices.</p>:<>
       <div style={{...row,alignItems:'end'}}>
         <button type="button" style={{...button,minWidth:46}} aria-label="Decrease quantity"
           disabled={blocked||!validQuantity||quantity<=1} onClick={()=>setQuantityText(String(quantity-1))}>−</button>
@@ -1719,7 +1734,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
         {[1,2,3,5,10].map(value=><button key={value} type="button" style={{...(validQuantity&&quantity===value?primary:button),minWidth:44}}
           aria-pressed={validQuantity&&quantity===value} aria-label={'Set quantity to '+value} disabled={blocked} onClick={()=>setQuantityText(String(value))}>{value}</button>)}
       </div>
-      {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}
+      {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}</>}
     </div>
     {item.modifierGroups.map(g=><fieldset key={g.id} style={{minWidth:0,border:'1px solid '+semantic.border}}>
       <legend>{g.name} ({g.minimum===g.maximum?g.maximum:g.minimum+'–'+g.maximum})</legend>
@@ -1734,7 +1749,7 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
     {linePrice&&<p aria-live="polite" style={{margin:0}}>Selected line before tax: {usd(linePrice.unitCents)} each · {usd(linePrice.lineCents)} total.</p>}
     {unavailable&&<p id={hintId} role="status" style={{margin:0,overflowWrap:'anywhere'}}>{hint}</p>}
     <div style={row}><button style={unavailable?{...button,color:semantic.textMuted,cursor:'not-allowed'}:primary}
-      disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>Add to ticket</button>
+      disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>{oneOnly?'Save separate item':initial?'Update draft choices':'Add to ticket'}</button>
       <button type="button" style={button} onClick={cancel}>Cancel</button></div>
   </form>;
 }
