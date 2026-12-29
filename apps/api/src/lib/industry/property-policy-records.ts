@@ -472,6 +472,41 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         return recallReceipt(db,actor.tenantId,r);
       });
     },
+    startPreparationCohort(actor:PropertyActor,entries:{requestId:string;eventId:string;expectedVersion:number;documentDigest:string;note:string}[],recover=false){
+      return managed(actor,async db=>{
+        if(!await officer(db,actor.tenantId,actor.userId))throw noManager();
+        if(entries.length<2||entries.length>5||new Set(entries.map(e=>e.requestId)).size!==entries.length||new Set(entries.map(e=>e.eventId)).size!==entries.length)throw conflict();
+        const locked=new Map<string,Req>(),retained=new Map<string,Event>();
+        for(const entry of [...entries].sort((a,b)=>a.requestId.localeCompare(b.requestId))){
+          const r=await getReq(db,actor.tenantId,entry.requestId,'write');
+          if(!r||r.officer_id!==actor.userId||r.requester_id===actor.userId||r.state==='withdrawn')throw missing();
+          if(r.requested_digest!==entry.documentDigest)throw conflict();
+          await verifiedRequestSource(db,actor.tenantId,r);
+          const prior=(await db.query<Event>(`SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3`,[actor.tenantId,r.request_id,entry.eventId])).rows[0];
+          if(prior){
+            if(prior.actor_id!==actor.userId||prior.expected_version!==entry.expectedVersion||prior.to_state!=='working'||prior.note!==entry.note||
+              prior.response_ref!==null||r.state!=='working'||r.version!==entry.expectedVersion+1)throw conflict();
+            retained.set(r.request_id,prior);
+          }else if(r.state!=='open'||r.version!==entry.expectedVersion)throw conflict();
+          locked.set(r.request_id,r);
+        }
+        const receipt=(r:Req,e:Event)=>({requestId:r.request_id,eventId:e.event_id,documentId:r.document_id,documentDigest:r.requested_digest,version:e.expected_version+1,startedAt:e.occurred_at});
+        if(retained.size||recover){
+          if(retained.size!==entries.length||new Set([...retained.values()].map(e=>e.occurred_at.getTime())).size!==1)throw conflict();
+          return {created:false,receipts:entries.map(e=>receipt(locked.get(e.requestId)!,retained.get(e.requestId)!))};
+        }
+        const receipts=[];
+        for(const entry of entries){
+          const r=locked.get(entry.requestId)!;
+          const event=await db.query<Event>(`INSERT INTO hoa_internal_record_events(tenant_id,request_id,event_id,expected_version,to_state,actor_id,note,response_ref)
+            VALUES($1,$2,$3,$4,'working',$5,$6,NULL) RETURNING ${eventFields}`,[actor.tenantId,r.request_id,entry.eventId,entry.expectedVersion,actor.userId,entry.note]);
+          const updated=await db.query<Req>(`UPDATE hoa_internal_record_requests SET state='working',version=version+1 WHERE tenant_id=$1 AND request_id=$2 AND version=$3 AND state='open' RETURNING ${reqFields}`,[actor.tenantId,r.request_id,entry.expectedVersion]);
+          if(updated.rows.length!==1)throw conflict();
+          receipts.push(receipt(updated.rows[0],event.rows[0]));
+        }
+        return {created:true,receipts};
+      });
+    },
     closePreparationCohort(actor:PropertyActor,entries:{requestId:string;eventId:string;expectedVersion:number;documentDigest:string;note:string;responseRef:string}[],recover=false){
       return managed(actor,async db=>{
         if(!await officer(db,actor.tenantId,actor.userId))throw noManager();
