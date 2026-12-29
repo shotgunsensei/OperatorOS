@@ -3,7 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {recoverUnsavedCustodyDraft} from './consignment-custody-draft';
-type Placement={id:string;sequence:number;destination:string;previousBin:string|null;condition:string;movedOn:string;reference:string;recordedByCurrentManager:boolean};
+type Placement={id:string;sequence:number;destination:string;previousBin:string|null;condition:string;movedOn:string;reference:string;recordedByCurrentManager:boolean;inspection?:boolean;physicalTag?:string};
 type Storage={canRecord:boolean;history:Placement[]};
 type Review={storage?:Storage;physicalBasis?:{sku:string;consignorReference:string};returnId:string;returnVersion:number;stockVersion:number;returnedOn:string;canRecord:boolean;
  handoff:{id:string;reference:string;handoffOn:string;recordedByCurrentManager:boolean;physicalTag?:string;consignorReference?:string}|null};
@@ -113,43 +113,45 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
 
 /** This desk records actual quarantined placement only; it cannot release stock or change the refund. */
 function QuarantineStorage({tenantId,basis,storage,enabled,onVerified,onPending}:{tenantId:string;basis:Review;storage:Storage;enabled:boolean;onVerified:(v:Review)=>void;onPending:(v:boolean)=>void}){
- const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[uncertain,setUncertain]=useState<{returnVersion:number;stockVersion:number;priorId:string|null;destination:string;condition:string;movedOn:string;reference:string;reviewed:true}|null>(null);
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[inspection,setInspection]=useState(false),[uncertain,setUncertain]=useState<{returnVersion:number;stockVersion:number;priorId:string|null;destination:string;condition:string;movedOn:string;reference:string;reviewed:true;inspection?:true;physicalTag?:string}|null>(null);
  const request=useRef<AbortController|null>(null);useEffect(()=>()=>request.current?.abort(),[]);
  const latest=storage.history.at(-1),url='/api/modules/consignment/industry-operations/return-quarantine/'+encodeURIComponent(basis.returnId);
  async function run(event?:FormEvent<HTMLFormElement>){
    event?.preventDefault();if(request.current||getActiveTenantId()!==tenantId||event&&(!enabled||!storage.canRecord||uncertain))return;
    const form=event?.currentTarget,f=form?new FormData(form):null;
-   const attempt=f?{returnVersion:basis.returnVersion,stockVersion:basis.stockVersion,priorId:latest?.id??null,destination:String(f.get('bin')??'').trim().toUpperCase(),condition:String(f.get('condition')??''),movedOn:String(f.get('date')??''),reference:String(f.get('reference')??''),reviewed:true as const}:uncertain;
+   const attempt=f?{returnVersion:basis.returnVersion,stockVersion:basis.stockVersion,priorId:latest?.id??null,destination:inspection?latest?.destination??'':String(f.get('bin')??'').trim().toUpperCase(),condition:String(f.get('condition')??''),movedOn:String(f.get('date')??''),reference:String(f.get('reference')??''),reviewed:true as const,...(inspection?{inspection:true as const,physicalTag:String(f.get('physicalTag')??'').trim()}:{})}:uncertain;
    if(!attempt||f&&f.get('reviewed')!=='on')return;
+   if(f&&inspection&&(!latest||attempt.condition===latest.condition||!basis.physicalBasis||attempt.physicalTag!==basis.physicalBasis.sku)){setMessage('Scan the exact quarantined tag and choose an actually changed condition.');return;}
    const ctl=new AbortController();request.current=ctl;setBusy(true);setMessage('');onPending(true);
    try{
-    const res=await fetch(url+(f?'/storage':''),{credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},...(f?{method:'POST',body:JSON.stringify(attempt)}:{})});
+    const res=await fetch(url+(f?(attempt.inspection?'/storage-condition':'/storage'):''),{credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},...(f?{method:'POST',body:JSON.stringify(attempt.inspection?Object.fromEntries(Object.entries(attempt).filter(([key])=>key!=='inspection')):attempt)}:{})});
     const reply=await res.json() as Review;if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
     const history=reply.storage?.history;
-    const match=Array.isArray(history)&&history.find((r,i)=>r.reference===attempt.reference&&r.recordedByCurrentManager===true&&r.sequence===i+1&&(history[i-1]?.id??null)===attempt.priorId&&r.destination===attempt.destination&&r.condition===attempt.condition&&r.movedOn===attempt.movedOn);
+    const match=Array.isArray(history)&&history.find((r,i)=>r.reference===attempt.reference&&r.recordedByCurrentManager===true&&r.sequence===i+1&&(history[i-1]?.id??null)===attempt.priorId&&r.destination===attempt.destination&&r.condition===attempt.condition&&r.movedOn===attempt.movedOn&&Boolean(r.inspection)===Boolean(attempt.inspection)&&(!attempt.inspection||r.physicalTag===attempt.physicalTag));
     if(!f&&res.ok&&reply.returnId===basis.returnId&&reply.returnVersion===attempt.returnVersion&&reply.stockVersion===attempt.stockVersion&&Array.isArray(history)&&!match&&reply.storage?.canRecord===true&&(history.at(-1)?.id??null)===attempt.priorId){
       setUncertain(null);setMessage('No placement was saved for this unchanged source. Reverify the physical item and enter evidence again.');onVerified(reply);onPending(false);return;
     }
     if(!res.ok||reply.returnId!==basis.returnId||reply.returnVersion!==attempt.returnVersion||reply.stockVersion!==attempt.stockVersion||!match){
       setUncertain(attempt);setMessage('Placement not confirmed. Check the exact original receipt; do not submit again.');return;
     }
-    setUncertain(null);setMessage('Exact original placement confirmed.');onVerified(reply);onPending(false);form?.reset();
+    setUncertain(null);setInspection(false);setMessage(attempt.inspection?'Exact condition inspection confirmed in the same quarantine bin.':'Exact original placement confirmed.');onVerified(reply);onPending(false);form?.reset();
    }catch{if(!ctl.signal.aborted){setUncertain(attempt);setMessage('Placement not confirmed. Check the exact original receipt; do not submit again.');}}
    finally{request.current=null;if(!ctl.signal.aborted)setBusy(false);}
  }
  return <section aria-label="Quarantine placement evidence" style={pane}>
-  <h3>Quarantine storage</h3><p>Record a witnessed physical location or move for this returned item. It stays out of sale. No payment, payable or original return is changed.</p>
+  <h3>Quarantine storage</h3><p>Record a witnessed physical location, move or changed condition in the existing bin for this returned item. It stays out of sale. No payment, payable or original return is changed.</p>
   {latest&&<p>{basis.handoff?'Last recorded location before handback':'Current recorded quarantine location'}: {latest.destination}; {latest.condition.replaceAll('_',' ')}; {latest.movedOn} UTC.</p>}
-  {storage.history.length>0&&<details><summary>Placement history ({storage.history.length})</summary><ul>{storage.history.map(r=><li key={r.id}>{r.sequence}. {r.previousBin??'Original quarantine'} to {r.destination}; {r.condition.replaceAll('_',' ')}; {r.movedOn} UTC; reference {r.reference}</li>)}</ul></details>}
+  {storage.history.length>0&&<details><summary>Placement history ({storage.history.length})</summary><ul>{storage.history.map(r=><li key={r.id}>{r.sequence}. {r.inspection?'Inspected in '+r.destination:(r.previousBin??'Original quarantine')+' to '+r.destination}; {r.condition.replaceAll('_',' ')}; {r.movedOn} UTC; reference {r.reference}</li>)}</ul></details>}
   {message&&<p role={uncertain?'alert':'status'}>{message}</p>}
   {uncertain?<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void run()}>Check original quarantine placement</button>:
    enabled&&storage.canRecord&&<form style={pane} onSubmit={e=>void run(e)}>
-    <label>Named quarantine bin <input name="bin" required maxLength={51} autoComplete="off" placeholder="BACK/Q1"/></label>
+    {latest&&basis.physicalBasis&&<label><input type="checkbox" checked={inspection} disabled={busy} onChange={e=>setInspection(e.target.checked)}/> Inspect changed physical condition in the same recorded bin (no move)</label>}
+    {inspection?<><strong>Current quarantine bin: {latest?.destination}</strong><label>Scan actual inspected tag <input name="physicalTag" autoComplete="off" maxLength={48} required/></label></>:<label>Named quarantine bin <input name="bin" required maxLength={51} autoComplete="off" placeholder="BACK/Q1"/></label>}
     <label>Physical condition <select name="condition" required defaultValue=""><option value="">Choose witnessed condition</option><option value="inspection_pending">Inspection pending</option><option value="damaged">Damaged</option><option value="ready_for_consignor">Ready for original consignor</option></select></label>
     <label>Actual placement date (UTC) <input name="date" type="date" required min={latest?.movedOn??basis.returnedOn} max={new Date().toISOString().slice(0,10)}/></label>
     <label>Placement evidence UUID <input name="reference" required autoComplete="off" pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"/></label>
     <label><input name="reviewed" type="checkbox" required/> I witnessed the exact item at this quarantine location.</label>
-    <button style={buttonStyles.primary} disabled={busy}>Record actual quarantine placement</button>
+    <button style={buttonStyles.primary} disabled={busy}>{inspection?'Record witnessed condition inspection':'Record actual quarantine placement'}</button>
    </form>}
  </section>;
 }
