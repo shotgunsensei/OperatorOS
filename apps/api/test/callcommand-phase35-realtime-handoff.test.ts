@@ -414,14 +414,25 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   const callerRead=await app.inject({method:'GET',url:callerPath,headers});
   assert.equal(callerRead.statusCode,200,callerRead.body);assert.equal(callerRead.json().tasks.length,1);
   const callerTask=callerRead.json().tasks[0];assert.equal(callerTask.unassigned,true);assert.equal(callerTask.status,'open');
+  const callerQueuePath='/v1/modules/callcommand-ai/product/failure-followup/caller-workday';
+  const loadCallerQueue=async()=>{const r=await app.inject({method:'GET',url:callerQueuePath,headers});assert.equal(r.statusCode,200,r.body);return r.json().work as Row[];};
+  const queueStart=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);
+  assert.equal(queueStart?.callId,call.id);assert.equal(queueStart?.status,'open');assert.equal(queueStart?.assignedToMe,false);
+  assert.equal(queueStart?.lineRetired,false);assert.ok(!Object.hasOwn(queueStart??{},'providerCallSid'));
+
   const action=(payload:Row)=>app.inject({method:'POST',url:callerPath,headers,payload});
   const generic=await app.inject({method:'PATCH',url:'/v1/modules/callcommand-ai/product/tasks/'+callerTask.id,headers,payload:{status:'completed'}});
   assert.equal(generic.statusCode,409,generic.body);
   const claim={action:'claim',taskId:callerTask.id,expectedUpdatedAt:callerTask.updatedAt,confirmed:true};
   const races=await Promise.all([action(claim),action(claim)]);assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,404]);
   const claimed=races.find(r=>r.statusCode===200)!.json().tasks[0];assert.equal(claimed.status,'in_progress');assert.equal(claimed.assignedToMe,true);
+  const queueClaimed=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);
+  assert.equal(queueClaimed?.status,'in_progress');assert.equal(queueClaimed?.assignedToMe,true);
+
   const stale=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:'2000-01-01T00:00:00.000Z',confirmed:true,outcome:'no-further-action'});assert.equal(stale.statusCode,409);
   const released=await action({action:'release',taskId:callerTask.id,expectedUpdatedAt:claimed.updatedAt,confirmed:true});assert.equal(released.statusCode,200,released.body);assert.equal(released.json().tasks[0].unassigned,true);
+  assert.equal((await loadCallerQueue()).find(r=>r.taskId===callerTask.id)?.status,'open');
+
   const reclaimed=await action({...claim,expectedUpdatedAt:released.json().tasks[0].updatedAt});assert.equal(reclaimed.statusCode,200,reclaimed.body);
   // The signed caller opt-in can become exactly one reviewed native request
   // without inventing an analyzed call or identifying the caller.
@@ -446,6 +457,8 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/No caller identity/);
   assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
   const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
+  assert.equal((await loadCallerQueue()).some(r=>r.taskId===callerTask.id),false);
+
   assert.equal(await countCallback(),1);
   const read=await app.inject({method:'GET',url:followupPath,headers});
   assert.equal(read.statusCode,200,read.body);const source=read.json();

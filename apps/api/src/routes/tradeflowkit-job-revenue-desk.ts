@@ -2,7 +2,7 @@ import type {FastifyInstance} from 'fastify';
 import {and,asc,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {createHash} from 'node:crypto';
 import {db} from '../db.js';
-import {activityFeed,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitQuotes,tradeflowkitQuoteItems,tradeflowkitInvoices,tradeflowkitInvoiceItems,tradeflowkitTasks} from '../schema.js';
+import {activityFeed,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitQuotes,tradeflowkitQuoteItems,tradeflowkitInvoices,tradeflowkitInvoiceItems,tradeflowkitTasks,tradeflowkitPayments} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {parseQuoteCreate} from '../lib/tradeflowkit-revenue.js';
 import {allocateTradeFlowKitNumber} from './tradeflowkit-routes.js';
@@ -42,13 +42,13 @@ async function invoiceReceipt(tx:Tx,s:Scope,requestId:string):Promise<(Record<st
  const rows=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,s.tenant),eq(activityFeed.entityType,'tradeflowkit_job'),eq(activityFeed.entityId,s.job),eq(activityFeed.action,invoiceAction),sql`${activityFeed.metadata}->>'requestId'=${requestId}`)).limit(2);
  return rows.length===1&&rows[0].userId===s.user?{receiptId:rows[0].id,...rows[0].metadata}:null;
 }
-async function acceptedReview(tx:Tx,s:Scope,quoteId:string,lock=false){
+async function acceptedReview(tx:Tx,s:Scope,quoteId:string,lock=false,ownInvoiceId?:string){
  const current=await job(tx,s,lock);if(!current||current.status!=='done')return null;
  if(lock)await tx.select({id:tradeflowkitTasks.id}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,s.tenant),eq(tradeflowkitTasks.jobId,s.job),isNull(tradeflowkitTasks.deletedAt))).orderBy(asc(tradeflowkitTasks.id)).limit(101).for('update');
  const completion=await verifiedFieldCompletion(tx,s,current);if(!completion)return null;
  const q=tx.select().from(tradeflowkitQuotes).where(and(eq(tradeflowkitQuotes.tenantId,s.tenant),eq(tradeflowkitQuotes.id,quoteId),eq(tradeflowkitQuotes.jobId,s.job),eq(tradeflowkitQuotes.customerId,current.customerId),isNull(tradeflowkitQuotes.deletedAt))).limit(1);
  const [quote]=lock?await q.for('update'):await q;if(!quote||quote.status!=='accepted'||!quote.acceptedAt)return null;
- const existing=await tx.select({id:tradeflowkitInvoices.id}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,s.tenant),isNull(tradeflowkitInvoices.deletedAt),sql`(${tradeflowkitInvoices.jobId}=${s.job} OR ${tradeflowkitInvoices.sourceQuoteId}=${quoteId})`)).limit(1);if(existing.length)return null;
+ const existing=await tx.select({id:tradeflowkitInvoices.id}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,s.tenant),isNull(tradeflowkitInvoices.deletedAt),...(ownInvoiceId?[sql`${tradeflowkitInvoices.id}<>${ownInvoiceId}`]:[]),sql`(${tradeflowkitInvoices.jobId}=${s.job} OR ${tradeflowkitInvoices.sourceQuoteId}=${quoteId})`)).limit(1);if(existing.length)return null;
  const itemQuery=tx.select({lineNumber:tradeflowkitQuoteItems.lineNumber,description:tradeflowkitQuoteItems.description,quantityMilli:tradeflowkitQuoteItems.quantityMilli,unitPriceCents:tradeflowkitQuoteItems.unitPriceCents,lineTotalCents:tradeflowkitQuoteItems.lineTotalCents}).from(tradeflowkitQuoteItems).where(and(eq(tradeflowkitQuoteItems.tenantId,s.tenant),eq(tradeflowkitQuoteItems.quoteId,quote.id))).orderBy(asc(tradeflowkitQuoteItems.lineNumber)).limit(101);
  const rows=lock?await itemQuery.for('update'):await itemQuery;
  try{
@@ -57,6 +57,47 @@ async function acceptedReview(tx:Tx,s:Scope,quoteId:string,lock=false){
   const basis={jobId:s.job,jobVersion:current.version,customerId:current.customerId,customerName:current.customerName,completionReceiptId:completion.receiptId,quoteId,quoteVersion:quote.version,quoteNumber:quote.number,acceptedAt:quote.acceptedAt.toISOString(),lineItems:parsed.lineItems,subtotalCents:quote.subtotalCents,taxRateBps:quote.taxRateBps,taxCents:quote.taxCents,discountCents:quote.discountCents,totalCents:quote.totalCents,notes:parsed.notes};
   return {basis,digest:createHash('sha256').update(JSON.stringify(basis)).digest('hex'),rows,quote};
  }catch{return null;}
+}
+const fieldPrefix='tfk_field_closeout_invoice_v1:';
+export const isFieldOfficeDraft=(sourceId:string|null|undefined)=>typeof sourceId==='string'&&sourceId.startsWith(fieldPrefix);
+const withdrawalAction='field_closeout_invoice_draft_withdrawn';
+async function exactFieldDraft(tx:Tx,tenant:string,invoiceId:string,version:number,lock:boolean,requireCurrent=false){
+ const q=tx.select().from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,tenant),eq(tradeflowkitInvoices.id,invoiceId),isNull(tradeflowkitInvoices.deletedAt))).limit(1);
+ const [invoice]=lock?await q.for('update'):await q;
+ if(!invoice||!isFieldOfficeDraft(invoice.sourceId)||!uuid(invoice.sourceId!.slice(fieldPrefix.length))||!uuid(invoice.jobId)||!uuid(invoice.sourceQuoteId)||invoice.version!==version||invoice.status!=='draft'||invoice.sentAt||invoice.paidAt||invoice.paidCents!==0||invoice.balanceCents!==invoice.totalCents||invoice.publicTokenHash||!invoice.createdByUserId)return null;
+ const requestId=invoice.sourceId!.slice(fieldPrefix.length),s={tenant,user:invoice.createdByUserId,job:invoice.jobId};
+ const original=await invoiceReceipt(tx,s,requestId);
+ if(!original||original.invoiceId!==invoice.id||original.invoiceVersion!==version||original.quoteId!==invoice.sourceQuoteId||original.customerId!==invoice.customerId||original.jobId!==invoice.jobId||original.totalCents!==invoice.totalCents||original.number!==invoice.number||original.status!=='draft'||!uuid(original.invoiceActivityId))return null;
+ // Withdrawal stays available when the field work was reopened: it
+ // certifies only the retained draft and original accepted quote, never
+ // continued eligibility to send it. Mark-sent needs fresh field evidence.
+ const reviewed=await acceptedReview(tx,s,invoice.sourceQuoteId,lock,invoice.id);
+ if(requireCurrent&&(!reviewed||original.digest!==reviewed.digest||original.completionReceiptId!==reviewed.basis.completionReceiptId||original.jobVersion!==reviewed.basis.jobVersion||original.quoteVersion!==reviewed.basis.quoteVersion))return null;
+ const quoteQuery=tx.select().from(tradeflowkitQuotes).where(and(eq(tradeflowkitQuotes.tenantId,tenant),eq(tradeflowkitQuotes.id,invoice.sourceQuoteId),eq(tradeflowkitQuotes.customerId,invoice.customerId),eq(tradeflowkitQuotes.jobId,invoice.jobId),isNull(tradeflowkitQuotes.deletedAt))).limit(1);
+ const [quote]=lock?await quoteQuery.for('update'):await quoteQuery;
+ const [customer]=await tx.select({name:tradeflowkitCustomers.name}).from(tradeflowkitCustomers).where(and(eq(tradeflowkitCustomers.tenantId,tenant),eq(tradeflowkitCustomers.id,invoice.customerId))).limit(1);
+ if(!quote||!customer||quote.status!=='accepted'||quote.version!==original.quoteVersion||!quote.acceptedAt||!uuid(original.completionReceiptId)||typeof original.digest!=='string'||!/^[a-f0-9]{64}$/.test(original.digest))return null;
+ const field=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityType,'tradeflowkit_job'),eq(activityFeed.entityId,invoice.jobId),eq(activityFeed.id,original.completionReceiptId),eq(activityFeed.action,'reviewed_closeout'))).limit(2);
+ if(field.length!==1||field[0].metadata?.jobId!==invoice.jobId||field[0].metadata?.customerId!==invoice.customerId||field[0].metadata?.newVersion!==original.jobVersion||field[0].metadata?.status!=='done')return null;
+ let parsed:ReturnType<typeof parseQuoteCreate>;try{parsed=parseQuoteCreate({customerId:invoice.customerId,jobId:invoice.jobId,lineItems:quote.lineItems,taxRateBps:quote.taxRateBps,discountCents:quote.discountCents,notes:quote.notes});}catch{return null;}
+ if(parsed.subtotalCents!==quote.subtotalCents||parsed.taxCents!==quote.taxCents||parsed.totalCents!==quote.totalCents)return null;
+ const frozen={jobId:invoice.jobId,jobVersion:original.jobVersion,customerId:invoice.customerId,customerName:customer.name,completionReceiptId:original.completionReceiptId,quoteId:quote.id,quoteVersion:quote.version,quoteNumber:quote.number,acceptedAt:quote.acceptedAt.toISOString(),lineItems:parsed.lineItems,subtotalCents:quote.subtotalCents,taxRateBps:quote.taxRateBps,taxCents:quote.taxCents,discountCents:quote.discountCents,totalCents:quote.totalCents,notes:parsed.notes};
+ if(createHash('sha256').update(JSON.stringify(frozen)).digest('hex')!==original.digest)return null;
+ const b={...quote,customerName:customer.name,quoteNumber:quote.number,completionReceiptId:original.completionReceiptId};
+ if(invoice.subtotalCents!==b.subtotalCents||invoice.taxRateBps!==b.taxRateBps||invoice.taxCents!==b.taxCents||invoice.discountCents!==b.discountCents||invoice.totalCents!==b.totalCents||invoice.notes!==b.notes||invoice.dueDate!==null||invoice.lineItems.length!==b.lineItems.length||!invoice.lineItems.every((l,i)=>l.description===b.lineItems[i].description&&l.quantity===b.lineItems[i].quantity&&l.unitPriceCents===b.lineItems[i].unitPriceCents))return null;
+ const lines=await tx.select({lineNumber:tradeflowkitInvoiceItems.lineNumber,description:tradeflowkitInvoiceItems.description,quantityMilli:tradeflowkitInvoiceItems.quantityMilli,unitPriceCents:tradeflowkitInvoiceItems.unitPriceCents,lineTotalCents:tradeflowkitInvoiceItems.lineTotalCents}).from(tradeflowkitInvoiceItems).where(and(eq(tradeflowkitInvoiceItems.tenantId,tenant),eq(tradeflowkitInvoiceItems.invoiceId,invoice.id))).orderBy(asc(tradeflowkitInvoiceItems.lineNumber)).limit(101);
+ const quoteLines=await tx.select({lineNumber:tradeflowkitQuoteItems.lineNumber,description:tradeflowkitQuoteItems.description,quantityMilli:tradeflowkitQuoteItems.quantityMilli,unitPriceCents:tradeflowkitQuoteItems.unitPriceCents,lineTotalCents:tradeflowkitQuoteItems.lineTotalCents}).from(tradeflowkitQuoteItems).where(and(eq(tradeflowkitQuoteItems.tenantId,tenant),eq(tradeflowkitQuoteItems.quoteId,quote.id))).orderBy(asc(tradeflowkitQuoteItems.lineNumber)).limit(101);
+ if(JSON.stringify(lines)!==JSON.stringify(quoteLines)||lines.length!==quote.lineItems.length||!lines.every((l,i)=>l.lineNumber===i+1&&l.description===quote.lineItems[i].description&&l.quantityMilli===quote.lineItems[i].quantity*1000&&l.unitPriceCents===quote.lineItems[i].unitPriceCents&&l.lineTotalCents===quote.lineItems[i].quantity*quote.lineItems[i].unitPriceCents))return null;
+ const [pay]=await tx.select({id:tradeflowkitPayments.id}).from(tradeflowkitPayments).where(and(eq(tradeflowkitPayments.tenantId,tenant),eq(tradeflowkitPayments.invoiceId,invoice.id))).limit(1);if(pay)return null;
+ const audit=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.id,original.invoiceActivityId),eq(activityFeed.entityType,'tradeflowkit_invoice'),eq(activityFeed.entityId,invoice.id),eq(activityFeed.action,'created_from_quote'),eq(activityFeed.userId,invoice.createdByUserId))).limit(2);
+ if(audit.length!==1||audit[0].metadata?.quoteId!==invoice.sourceQuoteId||audit[0].metadata?.totalCents!==invoice.totalCents||audit[0].metadata?.completionReceiptId!==b.completionReceiptId)return null;
+ const basis={invoiceId:invoice.id,version:invoice.version,number:invoice.number,jobId:invoice.jobId,customerId:invoice.customerId,customerName:b.customerName,quoteId:invoice.sourceQuoteId,quoteNumber:b.quoteNumber,totalCents:invoice.totalCents,completionReceiptId:b.completionReceiptId,originalReceiptId:original.receiptId,sourceDigest:original.digest};
+ return {invoice,basis,digest:createHash('sha256').update(JSON.stringify(basis)).digest('hex')};
+}
+export async function verifyFieldOfficeDraftForHandoff(tx:Tx,tenant:string,invoiceId:string,version:number){return !!await exactFieldDraft(tx,tenant,invoiceId,version,true,true);}
+async function withdrawnReceipt(tx:Tx,tenant:string,user:string,invoiceId:string,requestId:string):Promise<(Record<string,unknown>&{receiptId:string})|null>{
+ const rows=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityType,'tradeflowkit_invoice'),eq(activityFeed.entityId,invoiceId),eq(activityFeed.action,withdrawalAction),sql`${activityFeed.metadata}->>'requestId'=${requestId}`)).limit(2);
+ return rows.length===1&&rows[0].userId===user?{receiptId:rows[0].id,...rows[0].metadata}:null;
 }
 export function registerTradeFlowKitJobRevenueDesk(app:FastifyInstance){
  app.get(path,{preHandler:read},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=scope(r);if(!uuid(s.job)||Object.keys(r.query as object).length)return reply.code(400).send({error:'Choose an exact job.'});
@@ -68,6 +109,30 @@ export function registerTradeFlowKitJobRevenueDesk(app:FastifyInstance){
  return result??reply.code(404).send({error:'Current job and customer not found.'});});
  // Office conversion is an explicit, source-pinned unsent draft. It does
  // not infer billable scope from field observations or post a customer invoice.
+ const draftPath='/v1/modules/tradeflowkit/invoices/:id/field-draft-review';
+ app.get(draftPath,{preHandler:write},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');const s=scope(r),q=r.query as Record<string,unknown>;
+  if(!uuid(s.job)||!q||Object.keys(q).length!==1)return reply.code(400).send({error:'Choose an exact draft or original withdrawal request.'});
+  if(uuid(q.requestId)){const requestId=q.requestId;const receipt=await db.transaction(tx=>withdrawnReceipt(tx,s.tenant,s.user,s.job,requestId));return receipt??reply.code(404).send({error:'Original withdrawal not confirmed.'});}
+  if(typeof q.version!=='string'||!/^[1-9]\d{0,9}$/.test(q.version)||Number(q.version)>2147483647)return reply.code(400).send({error:'Choose the exact invoice revision.'});
+  const reviewed=await db.transaction(tx=>exactFieldDraft(tx,s.tenant,s.job,Number(q.version),false),{isolationLevel:'repeatable read',accessMode:'read only'});
+  return reviewed?{...reviewed.basis,digest:reviewed.digest}:reply.code(409).send({error:'Current unsent draft or original accepted scope cannot be verified.'});
+ });
+ app.post(draftPath,{preHandler:write,bodyLimit:2000},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');const s=scope(r),c=r.body as Record<string,unknown>;
+  if(!uuid(s.job)||!c||Object.keys(c).sort().join(',')!=='digest,reason,requestId,reviewed,version'||!uuid(c.requestId)||typeof c.digest!=='string'||!/^[a-f0-9]{64}$/.test(c.digest)||typeof c.version!=='number'||!Number.isSafeInteger(c.version)||c.version<1||typeof c.reason!=='string'||c.reason.trim().length<10||c.reason.trim().length>240||/[\x00-\x1f\x7f]/.test(c.reason)||c.reviewed!==true)return reply.code(400).send({error:'Review exact original draft and record the factual withdrawal reason.'});
+  const requestId=c.requestId,digest=c.digest,version=c.version,reason=c.reason.trim();
+  try{const result=await db.transaction(async tx=>{
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${s.tenant}),hashtext(${'tfk_field_draft_withdrawal:'+requestId}))`);
+   const prior=await withdrawnReceipt(tx,s.tenant,s.user,s.job,requestId);if(prior)return prior.digest===digest&&prior.version===version&&prior.reason===reason?{status:200,body:prior}:{status:409,body:{error:'Original withdrawal request differs.'}};
+   const current=await exactFieldDraft(tx,s.tenant,s.job,version,true);if(!current||current.digest!==digest)return {status:409,body:{error:'Original draft or accepted scope changed. Refresh before withdrawal.',code:'FIELD_DRAFT_CHANGED'}};
+   const b=current.basis,now=new Date();
+   const [archived]=await tx.update(tradeflowkitInvoices).set({deletedAt:now,status:'void',version:version+1,updatedAt:now}).where(and(eq(tradeflowkitInvoices.tenantId,s.tenant),eq(tradeflowkitInvoices.id,s.job),eq(tradeflowkitInvoices.version,version),eq(tradeflowkitInvoices.status,'draft'),isNull(tradeflowkitInvoices.deletedAt),isNull(tradeflowkitInvoices.publicTokenHash),eq(tradeflowkitInvoices.paidCents,0))).returning({id:tradeflowkitInvoices.id});
+   if(!archived)throw Error('FIELD_DRAFT_CHANGED');
+   const metadata={...b,digest,requestId,reason,newVersion:version+1,status:'void',archived:true};
+   const [receipt]=await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.user,action:withdrawalAction,entityType:'tradeflowkit_invoice',entityId:s.job,metadata}).returning();return {status:201,body:{receiptId:receipt.id,...metadata}};
+  });return reply.code(result.status).send(result.body);}catch{r.log.error('Reviewed office draft withdrawal could not be confirmed');return reply.code(503).send({error:'Original withdrawal not confirmed. Recover that request before trying another.'});}
+ });
  app.get(path+'/accepted-quote-review',{preHandler:write},async(r,reply)=>{
   reply.header('Cache-Control','private, no-store');const s=scope(r),q=r.query as Record<string,unknown>;
   if(!uuid(s.job)||!q||Object.keys(q).length!==1)return reply.code(400).send({error:'Choose an exact accepted quote or original request.'});

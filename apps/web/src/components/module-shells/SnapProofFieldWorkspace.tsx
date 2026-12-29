@@ -633,7 +633,14 @@ function Status({ value }: { value: string }) {
         fontWeight: 900,
         textTransform: 'uppercase',
         letterSpacing: 0.6,
-        color: value === 'completed' || value === 'approved' ? colors.green : '#fca5a5',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifySelf: 'start',
+        borderRadius: 99,
+        padding: '4px 8px',
+        border: '1px solid '+(['completed','approved','clean'].includes(value)?'#467b65':['in_review','pending','submitted'].includes(value)?'#8d7448':value==='rejected'||value==='infected'?'#a75259':'#52616a'),
+        background: ['completed','approved','clean'].includes(value)?'#173b30':['in_review','pending','submitted'].includes(value)?'#382e1f':value==='rejected'||value==='infected'?'#431d25':'#27353c',
+        color: ['completed','approved','clean'].includes(value)?'#9de6bb':['in_review','pending','submitted'].includes(value)?'#ffd58a':value==='rejected'||value==='infected'?'#ffb5ba':'#d2dfe6',
       }}
     >
       {value.replaceAll('_', ' ')}
@@ -1143,6 +1150,7 @@ function Capture({
       title="Mobile capture"
       description="Capture photos, documents, and voice notes from the job. Files are checked before upload, photo location metadata is removed, and offline captures safely resume when the connection returns."
     >
+      <div className="snapproof-capture-tip"><div><strong>Choose the job. Capture the actual record.</strong><p>Review the exact guide step and your original file before saving. Local device captures, clean scans and independent approval are separate states.</p></div><img src="/app-brand/snapproofos-thumbnail.webp" alt="" loading="lazy" width={112} height={72}/></div>
       {captureError && <div role="alert">{captureError}</div>}
       {selectedJobId && !captureJobId && <p role="status">This job is unavailable. Choose a job from this workspace before capturing.</p>}
       {coverage.length>0&&<section aria-label="Exact guide capture coverage" style={{...card,display:'grid',gap:12,marginBottom:16,minWidth:0}}>
@@ -2069,7 +2077,11 @@ function Reports({
         title="Reports, exports, and secure shares"
         description="Move each customer report from draft to approval, download a checked PDF or DOCX file, and create a share link that expires and can be revoked."
       >
-        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+        {job&&<div className="snapproof-review-desk-header" style={{...card,marginBottom:12}}>
+          <span className="snapproof-review-desk-icon" aria-hidden="true"><ClipboardCheck size={25}/></span>
+          <div><span className="snapproof-hero-kicker">Selected job report workspace</span><h3>{job.reference} · {job.title}</h3><p style={{color:colors.muted,margin:'5px 0 0'}}>Draft composition and approved exports belong to this job. Cross-job manager review is separate above.</p></div>
+        </div>}
+        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere',borderColor:'#4b686e'}}>
           <strong>Compose your field report</strong><p style={{margin:0,color:colors.muted}}>Job {job.reference}: {job.title}. Choose the report identity and tone. The saved draft captures current server records; the type and tone labels do not remove records or verify evidence. Approval remains separate.</p>
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,130px),1fr))',gap:8}}>
             {[['Findings',detail?.findings],['Evidence records',detail?.files],['Customer-visible notes',Array.isArray(detail?.notes)?detail.notes.filter((n:Row)=>n.customerVisible||n.noteType==='customer_facing'):undefined],['Parts',detail?.parts],['Labor',detail?.labor]].map(([name,rows])=><div key={String(name)} style={{background:colors.panel,padding:10,borderRadius:6}}><strong>{Array.isArray(rows)?rows.length:'Unknown'}</strong><div style={{color:colors.muted,fontSize:12}}>{String(name)}</div></div>)}

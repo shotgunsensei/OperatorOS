@@ -7,6 +7,7 @@ import PropertyInternalMaintenanceStaffBatch from './PropertyInternalMaintenance
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
+import { CalendarClock, CheckCircle2, ClipboardList, House, Package, ShieldCheck } from 'lucide-react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
@@ -21,7 +22,11 @@ import {currentMaintenanceOrder,confirmsMaintenanceChange,confirmsNewMaintenance
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
 const split:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'};
 const cluster:CSSProperties = {display:'flex',gap:space.sm,alignItems:'center',flexWrap:'wrap'};
-const field:CSSProperties={display:'grid',gap:4};
+const field:CSSProperties={display:'grid',gap:4,minWidth:0,maxWidth:'100%'};
+const workHero:CSSProperties={...panel,padding:'clamp(14px,3vw,24px)',background:'linear-gradient(100deg,#0c2528f7 10%,#13343bf0 65%,#133c42c9),url(/app-brand/hoa-property-management-hero.webp) center/cover #102e32',color:'#f0fdfa',border:'1px solid #4d948a',overflowWrap:'anywhere'};
+const workMetrics:CSSProperties={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,108px),1fr))',gap:8,minWidth:0};
+const metric:CSSProperties={display:'grid',gap:4,minWidth:0,borderRadius:9,padding:10,border:'1px solid #527d79',background:'#0f2d31d9',overflowWrap:'anywhere'};
+const workNavigation:CSSProperties={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,133px),1fr))',gap:8,minWidth:0};
 const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
 const issueStarters=[['Water leak','plumbing'],['Power or lighting','electrical'],['Exterior damage','exterior'],['Grounds or landscaping','grounds'],['Common area repair','common_area'],['Other issue','other']] as const;
@@ -172,17 +177,24 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
     return ops.update(current,{status,data},saved=>confirmsMaintenanceChange(current,status,data,saved));
   };
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
-    <header style={{...panel,borderLeft:'4px solid #0f766e'}}><small>PROPERTY DESK / MAINTENANCE</small>
-      <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
-      <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
-      {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong><span>·</span><strong>{urgentCount} urgent</strong></div>}
-      {!ops.loading&&!ops.error&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}}
-        disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
+    <header style={workHero}>
+      <div style={{...cluster,alignItems:'flex-start'}}><img src="/app-brand/hoa-property-management-mark.svg" alt="" width={44} height={44}/><div style={{minWidth:0}}><small style={{color:'#a7f3d0',letterSpacing:'.12em',fontWeight:800}}>PROPERTY DESK / MAINTENANCE</small><h1 id="property-operations" style={{margin:'4px 0 0',fontSize:'clamp(22px,4vw,34px)'}}>Property work orders</h1></div></div>
+      <p style={{margin:0,color:'#d1fae5',lineHeight:1.5}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
+      {!ops.loading&&!ops.error&&!ops.refreshRequired&&<div style={workMetrics} aria-label="Current native work order status">
+        {([['Units',units.length,'#ccfbf1'],['Open orders',open.length,'#ccfbf1'],['Due or overdue',dueCount,'#fde68a'],['Urgent',urgentCount,'#fecaca'],['Awaiting acceptance',reviews.length,'#a7f3d0']] as const).map(([name,total,color])=><div key={name} style={metric}><span style={{fontSize:12,color:'#d1fae5'}}>{name}</span><strong style={{fontSize:'1.65rem',color}}>{total}</strong></div>)}
+      </div>}
+      {!ops.loading&&!ops.error&&!ops.refreshRequired&&<div style={cluster}>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
           if(getActiveTenantId()!==tenantId||ops.working||dueTarget||reviewTarget)return;
           setDueTarget(tenantId);ops.reload();
-        }}>Review due and overdue work</button>}
+        }}>Review due and overdue work</button>
+        {(['urgent','awaiting_acceptance'] as const).map(priority=><button type="button" key={priority} style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} aria-pressed={mode==='Work orders'&&filter===priority} onClick={()=>{
+          if(getActiveTenantId()!==tenantId||ops.working||ops.refreshRequired)return;
+          setSelected('');setFormError('');setUnitFilter('all');setWorkSearch('');setMode('Work orders');setFilter(priority);
+        }}>{priority==='urgent'?'Review urgent work':'Review work awaiting acceptance'}</button>)}
+      </div>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    <nav aria-label="Property work areas" style={workNavigation}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=>{const Icon=({ 'Work orders':ClipboardList,'Visit agenda':CalendarClock,'Units':House,'Assets':Package,'Accepted history':CheckCircle2,'Successor handoff':ShieldCheck })[x];return <button type="button" key={x} aria-pressed={mode===x} style={{...(mode===x?buttonStyles.primary:buttonStyles.secondary),minHeight:60,minWidth:0,display:'flex',gap:7,alignItems:'center',justifyContent:'flex-start',textAlign:'left',whiteSpace:'normal'}} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}><Icon size={19} aria-hidden="true"/>{x}</button>})}<button type="button" style={{...buttonStyles.secondary,minHeight:60,whiteSpace:'normal'}} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={'property-handoff:'+tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
@@ -190,7 +202,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
     {!ops.loading&&!ops.error&&mode==='Work orders'&&<div style={split}>
-      <section style={panel} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
+      <section style={{...panel,overflowWrap:'anywhere'}} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
         <h2 style={{margin:0}}>Maintenance due queue</h2>
         <div style={cluster}>
           <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option><option value="urgent">Urgent only</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
@@ -207,8 +219,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
         </div>}
         {!filtered.length&&<p role={workSearch?'status':undefined}>{open.length?'No open work orders match these filters.':'No open work orders in this workspace.'}</p>}
         <ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
-          {filtered.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(isDue(r)?'#d97706':'#0f766e')}}>
-            <strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {priorities[String(r.data.priority) as keyof typeof priorities]} · {phases[r.status]}</span>
+          {filtered.map(r=><li key={r.id} style={{...panel,overflowWrap:'anywhere',borderInlineStart:'4px solid '+(r.data.priority==='urgent'?'#dc2626':isDue(r)?'#d97706':'#0f766e')}}>
+            <strong>{r.title}</strong><span style={{fontSize:13,color:semantic.textMuted}}>{unitLabel(r.data.unitId)}</span><div style={cluster}><span style={{fontSize:12,fontWeight:750,border:'1px solid currentColor',padding:'3px 7px',borderRadius:6,color:r.data.priority==='urgent'?'#fca5a5':'#99f6e4'}}>{priorities[String(r.data.priority) as keyof typeof priorities]}</span><span style={{fontSize:12,fontWeight:750,border:'1px solid currentColor',padding:'3px 7px',borderRadius:6,color:'#d1d5db'}}>{phases[r.status]}</span></div>
             <span>{r.data.dueDate===today?'Due today':isDue(r)?'Overdue':'Due'}: {String(r.data.dueDate)}</span>
             {r.data.assignee&&<small>Assigned to {String(r.data.assignee)}</small>}
             <button type="button" aria-pressed={selected===r.id} onClick={()=>{setSelected(r.id);setFormError('')}} style={buttonStyles.secondary}>Open work order<span className="sr-only">: {r.title}</span></button>

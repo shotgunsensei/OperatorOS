@@ -1,4 +1,5 @@
 'use client';
+import ConsignmentOwnedInspection from './ConsignmentOwnedInspection';
 import ConsignmentIntakeCsv from './ConsignmentIntakeCsv';
 import ConsignmentOwnedCustodyDocument from './ConsignmentOwnedCustodyDocument';
 import ConsignmentOwnedReceipt from './ConsignmentOwnedReceipt';
@@ -79,6 +80,7 @@ export default function ConsignmentOwnedIntake({tenantId,ops,canEdit}:{tenantId:
     {error&&<p role="alert">{error}</p>}
     <h3>Original owned intake receipts ({receipts.length})</h3>{receipts.map(receipt=>{const lines=receiptRows(receipt);return <details key={receipt.id} style={panel}><summary>{String(receipt.data.reference)} · {String(receipt.data.receivedOn)} · {String(receipt.data.itemCount)} item(s)</summary>{lines?lines.map(l=><span key={l.id}>{l.sku} · {l.title} · {l.condition} · {l.binCode} · asking {money(l.askingCents)} · cost {money(l.acquisitionCostCents)}</span>):<p>Original receipt cannot be verified.</p>}<small>Original acquisition {String(receipt.data.acquiredOn)} · {String(receipt.data.ownershipBasis)}. Not a payment or consignor statement.</small>{lines&&<ConsignmentOwnedReceipt key={receipt.id+":"+receipt.version+":"+tenantId} receipt={receipt} lines={lines}/>}{lines&&<ConsignmentOwnedTagBatch key={JSON.stringify([receipt.id,owned.filter(r=>r.data.ownedIntakeId===receipt.id).map(r=>[r.id,r.version])])} tenantId={tenantId} intakeId={receipt.id} originalIds={lines.map(l=>l.id)} records={ops.records} canEdit={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working}/>}</details>;})}
     {owned.length>0&&<ConsignmentOwnedTagDesk key={'owned-tag-desk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working}/>}
+    {owned.length>0&&ops.canManage&&<ConsignmentOwnedInspection key={'owned-inspection:'+tenantId} tenantId={tenantId} records={ops.records} canWrite={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working} onSaved={ops.reload}/>}
     {owned.length>0&&<ConsignmentOwnedBinCount key={'owned-bin-count:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
     {owned.length>0&&<ConsignmentOwnedMissingDesk key={'owned-missing-desk:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
     <ConsignmentOwnedMovementBatch key={JSON.stringify([tenantId,owned.map(r=>[r.id,r.version])])} tenantId={tenantId} ops={ops} canEdit={canEdit} items={owned}/>
