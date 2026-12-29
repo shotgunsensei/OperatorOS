@@ -528,6 +528,28 @@ export function registerConsignorArchivePortal(app:FastifyInstance,canManage:(r:
    return {grantId:row.id,state:'released'};
   });}catch(e){return archiveFailure(reply,r,e);}
  });
+ // Own-only intersection of two independent existing releases, never a new
+ // grant or a same-month guess. Both native source proofs and current binding
+ // must still succeed under the same lock. No current balance is calculated.
+ app.get(endpoint+'/history-crosswalk',viewer,async(r,reply)=>{
+  try{const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
+   const a=archiveActor(r,false),p=payoutActor(r,false);if(a.tenantId!==p.tenantId||a.userId!==p.userId)throw missing();z.object({}).strict().parse(r.query);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);const who=await recipient(tx,a.tenantId,a.userId),at=await now(tx);
+    const archives=await tx.select().from(items).where(and(archiveLane(a.tenantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(51);
+    const payouts=await tx.select().from(items).where(and(payoutLane(a.tenantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(51);
+    if(archives.length>50||payouts.length>50)throw archiveChanged();const eligiblePayouts=payouts.map(row=>({row,data:payoutGrant(row)})),pairs=[];
+    for(const row of archives){const d=archiveGrant(row);if(Date.parse(d.expiresAt)<=at||!sameIdentity(d,who))continue;
+     const matches=eligiblePayouts.filter(x=>x.data.statementId===d.statementId&&x.data.statementVersion===d.statementVersion&&x.data.consignorId===d.consignorId&&x.data.consignorVersion===d.consignorVersion&&sameIdentity(x.data,who)&&payoutActive(x,at));if(matches.length!==1)continue;const other=matches[0];
+     try{if((await archiveLatest(tx,a.tenantId,d.statementId))?.row.id!==row.id||(await payoutLatest(tx,a.tenantId,d.statementId))?.row.id!==other.row.id)continue;
+      const archive=await archiveSource(tx,a.tenantId,d),payout=await payoutSource(tx,a.tenantId,other.data);if(!archiveSame(d,archive)||!payout||!payoutSame(other.data,payout)||archive.document.month!==payout.document.month)continue;
+      await noConflictingPayoutParty(tx,a.tenantId,d.consignorId,a.userId,at);await noConflictingDocumentParty(tx,a.tenantId,d.consignorId,a.userId,at);
+      pairs.push({archiveGrantId:row.id,payoutGrantId:other.row.id,expiresAt:d.expiresAt<other.data.expiresAt?d.expiresAt:other.data.expiresAt,statement:archive.document,payout:payout.document});
+     }catch(e){if(!(e instanceof Refusal))throw e;}
+    }
+    if(pairs.length>12)throw archiveChanged();return {tenantId:a.tenantId,recipientId:a.userId,pairs:pairs.sort((x,y)=>y.statement.month.localeCompare(x.statement.month)||x.archiveGrantId.localeCompare(y.archiveGrantId))};
+   });
+  }catch(e){return archiveFailure(reply,r,e);}
+ });
  app.get(archiveEndpoint,viewer,async(r,reply)=>{
   try{const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
    const a=archiveActor(r,false),q=z.object({entry:z.literal('1').optional()}).strict().parse(r.query);
