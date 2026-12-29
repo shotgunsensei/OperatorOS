@@ -1,11 +1,14 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
+import {createHash} from 'node:crypto';
 import { and,asc,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
+import { activityFeed,moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
-import { activeChurchNewcomerOwner,newcomerScope } from '../lib/industry/church-newcomer-intake.js';
+import { activeChurchNewcomerOwner,newcomerScope,enforceChurchNewcomerIntake,intakeTitle } from '../lib/industry/church-newcomer-intake.js';
+
+import {churchContract} from '../lib/industry/church.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/newcomer-followups';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -142,6 +145,46 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
       throw new Refusal(403,'A Church Ops coordinator must review this workload.');
     return auth(request);
   }
+  // Batch anonymous adult intake from the same service/date. No alias,
+  // companion data, consent inference or outreach is accepted.
+  const intakeBatchKind='industry_v1:church_newcomer_intake_batch';
+  const intakePlan=z.object({ownerUserId:id,visitDate:validDay,due:validDay,references:z.array(z.string().trim().toUpperCase().regex(/^VC-[A-Z0-9]{6,20}$/)).min(2).max(12),adultReferencesReviewed:z.literal(true)}).strict()
+    .refine(p=>p.due>=p.visitDate&&new Set(p.references).size===p.references.length);
+  const intakeConfirm=z.object({plan:intakePlan,digest:z.string().regex(/^[0-9a-f]{64}$/),requestId:id,confirmed:z.literal(true)}).strict();
+  const intakeHash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  async function pinnedMember(tx:Tx,a:Actor,userId:string){
+    const rows=await tx.select({membershipId:tenantUsers.id,name:users.name}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+      eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,userId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+    if(rows.length!==1)throw missing();return rows[0];
+  }
+  async function reviewIntakes(tx:Tx,a:Actor,p:z.infer<typeof intakePlan>,memberId:string){
+    const owner=await pinnedMember(tx,a,p.ownerUserId),entries=[];
+    for(const reference of p.references){
+      const data=churchContract.church_newcomer_intake.parse({reference,alias:'',visitDate:p.visitDate,due:p.due,ownerUserId:p.ownerUserId,contact:'not-recorded'});
+      await enforceChurchNewcomerIntake({tx,tenantId:a.tenantId,slug,kind:'church_newcomer_intake',title:intakeTitle,next:{status:'assigned',data},badState:()=>stale(),notFound:missing});
+      entries.push(data);
+    }
+    const facts={ownerUserId:p.ownerUserId,ownerName:owner.name.includes('@')?'Verified internal staff member':owner.name,visitDate:p.visitDate,due:p.due,references:p.references};
+    return {entries,facts,digest:intakeHash([a.tenantId,a.userId,memberId,owner.membershipId,p,facts])};
+  }
+  app.post(base+'/coordinator/intake-batch/review',coordinatorOpts,async(req,reply)=>{try{
+    const a=coordinator(req),p=intakePlan.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await pinnedMember(tx,a,a.userId);const checked=await reviewIntakes(tx,a,p,m.membershipId);return {facts:checked.facts,digest:checked.digest};});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/coordinator/intake-batch/confirm',coordinatorOpts,async(req,reply)=>{try{
+    const a=coordinator(req),p=intakeConfirm.parse(req.body);return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const m=await pinnedMember(tx,a,a.userId),hash=intakeHash(p);
+      const owner=await pinnedMember(tx,a,p.plan.ownerUserId);
+      const prior=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,intakeBatchKind),isNull(items.deletedAt),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(2);
+      if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==a.userId||prior[0].data.membershipId!==m.membershipId||prior[0].data.ownerMembershipId!==owner.membershipId||prior[0].data.hash!==hash)throw stale();return JSON.parse(String(prior[0].data.result));}
+      const checked=await reviewIntakes(tx,a,p.plan,m.membershipId);if(checked.digest!==p.digest)throw stale();
+      const inserted=await tx.insert(items).values(checked.entries.map(data=>({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:church_newcomer_intake',title:intakeTitle,status:'assigned',createdByUserId:a.userId,data}))).returning({id:items.id,version:items.version,data:items.data});
+      if(inserted.length!==p.plan.references.length)throw stale();
+      const result={requestId:p.requestId,ownerUserId:p.plan.ownerUserId,visitDate:p.plan.visitDate,due:p.plan.due,intakes:inserted.map(row=>({id:row.id,version:row.version,reference:row.data.reference}))};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:intakeBatchKind,title:'Reviewed private adult intake batch',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,membershipId:m.membershipId,ownerMembershipId:owner.membershipId,hash,result:JSON.stringify(result)}});
+      // No activity-feed entry with newcomer references, no outbound notification.
+      return result;
+    });
+  }catch(e){return fail(reply,e);}});
   const handoffKind='industry_v1:church_newcomer_acknowledged_handoff';
   const handoffNamespace=(actor:Actor)=>[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,handoffKind),
     eq(items.status,'recorded'),isNull(items.deletedAt)];
