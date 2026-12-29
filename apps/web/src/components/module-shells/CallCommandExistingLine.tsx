@@ -80,6 +80,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
           <strong>Review all affected saved business numbers</strong>
           <ul aria-label="Numbers sharing this workflow" style={{marginBlock:6,paddingInlineStart:20}}>{sharedWorkflowLines.map(l=><li key={l.id}>{lineLabel(l)}{l.id===line.id?' (selected number)':''}</li>)}</ul>
         </div>}
+        {sharedWorkflowLines.length>1&&<DedicatedWorkflow key={tenant+':'+line.id+':'+line.version+':workflow-split'} tenant={tenant} line={line} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled} onRefresh={onRefresh}/>}
         <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}
           onContinue={()=>setStage('evidence')}/>
       </div>}
@@ -156,6 +157,32 @@ function DedicatedReceptionist({tenant,line,profileId,disabled,onRefresh}:{tenan
  <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const c={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(c);void act(c);}}>Create separate assigned receptionist</button></>}</section>}
  {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact separate assignment</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
  {note&&<p role="status">{note}</p>}</details>;
+}
+
+type WorkflowSplitView={lineId:string;lineVersion:number;profileId:string;workflowId:string;workflowVersion:number;workflowName:string;previousDestination:string;affectedLines:{id:string;name:string;version:number}[];reasons:string[];eligible:boolean;digest:string};
+function DedicatedWorkflow({tenant,line,flowId,flowVersion,disabled,onRefresh}:{tenant:string;line:Row;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<WorkflowSplitView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<DedicatedCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const running=useRef<AbortController|null>(null);useEffect(()=>()=>running.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/dedicated-workflow';
+ async function act(command?:DedicatedCommand){if(disabled||running.current||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();running.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setView(null);setPending(null);setConfirmed(false);}throw Error(v.error??'Exact shared workflow unavailable.');}
+   if(command){if(!view||v.lineId!==line.id||v.lineVersion!==line.version+1||!v.workflow?.id||v.workflow.id===flowId||v.workflow.name!==command.name||v.workflow.version!==1||v.profile?.id!==view.profileId)throw Error('Exact separate workflow unconfirmed. Refresh the saved number.');
+     setPending(null);setView(null);setConfirmed(false);setNote('Separate basic workflow assigned. The original ticket destination is unchanged. Choose a new preference for this number after refreshing.');await onRefresh?.();
+   }else{if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==line.profileId||v.workflowId!==flowId||v.workflowVersion!==flowVersion||!Array.isArray(v.affectedLines)||!Array.isArray(v.reasons)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact shared workflow review unavailable.');
+     setView(v);setName((String(line.name??'Business number')+' follow-up').slice(0,120));setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Exact workflow assignment unconfirmed.');}finally{if(running.current===c)running.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Give this number its own basic ticket workflow</summary><div style={{display:'grid',gap:8}}>
+ <p>Separate a basic internal follow-up workflow without copying its ticket destination. Other numbers keep the original. The new workflow requires its own reviewed destination. Existing caller confirmation or custom workflow behavior blocks this shortcut.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review shared workflow separation</button>
+ {view&&<section aria-label="Review separate basic workflow"><strong>{view.workflowName} - revision {view.workflowVersion}</strong><p>Previous preference: {view.previousDestination}. No destination will be copied.</p><ul>{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (will change)':' (keeps original)'}</li>)}</ul>{view.reasons.map(reason=><p key={reason}>{reason}</p>)}
+ {view.eligible&&!pending&&<><label>Separate workflow name<input style={field} maxLength={120} value={name} disabled={busy||disabled} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact number and want a separate basic follow-up workflow with no inherited ticket preference.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const command={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void act(command);}}>Create separate assigned workflow</button></>}</section>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact workflow separation</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain workflow save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</div></details>;
 }
 
 const voices=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];

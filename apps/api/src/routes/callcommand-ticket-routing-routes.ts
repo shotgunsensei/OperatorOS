@@ -279,6 +279,71 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    });return saved??reply.code(409).send({error:'Shared receptionist, assigned workflow or unfinished call changed. Review again.'});}
    catch{return reply.code(409).send({error:'Dedicated receptionist assignment unconfirmed. Refresh the saved line.'});}
  });
+ // Separate the basic internal-follow-up workflow on one shared number.
+ // Never detach enabled caller confirmation, copy external delivery, or clone
+ // custom automation/graph behavior that cannot be proven equivalent.
+ const workflowSplitKind='line_workflow_split_v1';
+ async function workflowSplitReview(tx:Tx,tenant:string,id:string,write=false){
+   const line=await starterView(tx,tenant,id,write);if(!line?.workflow||!line.profile)return null;
+   const f=line.workflow;
+   const source=(await tx.execute(sql`SELECT f.name,f.version,f.active_version,f.start_node_key,v.graph_json FROM callcommand_flows f
+     JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.active_version
+     WHERE f.tenant_id=${tenant} AND f.id=${f.id} AND f.status='active' AND f.product_mode='general' AND f.deleted_at IS NULL LIMIT 1 ${write?sql`FOR SHARE OF f,v`:sql``}`)).rows[0];
+   if(!source)return null;
+   const boundLimit=100;
+   const affected=await tx.execute(sql`SELECT id,name,version,product_mode,routing_mode FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${f.id}
+     AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED' ORDER BY id LIMIT ${boundLimit+1}`);
+   if(affected.rows.length>boundLimit||affected.rows.some(r=>r.product_mode!=='general'||r.routing_mode==='msp'))return null;
+   const security=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,'callcommand-security-confirmation-private'),eq(items.itemType,'security_confirmation_config_v1'),isNull(items.deletedAt),sql`${items.data}->>'channelId'=${id}`)).limit(2);
+   const route=configView(await config(tx,tenant,f.id,f.version));
+   const refs=(await tx.execute(sql`SELECT
+     EXISTS(SELECT 1 FROM callcommand_automation_rules WHERE tenant_id=${tenant} AND enabled=TRUE AND deleted_at IS NULL AND (position(${f.id} in conditions_json::text)>0 OR position(${f.id} in actions_json::text)>0)) AS automation,
+     EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${id} AND provider='twilio' AND status IN ('queued','ringing','in_progress')) AS open_call`)).rows[0];
+   const reasons:string[]=[];
+   let graph:ReturnType<typeof validateFlowGraph>['graph']|null=null;
+   try{graph=validateFlowGraph(source.graph_json).graph;}catch{ /* no copy */ }
+   const node=graph?.nodes[0];
+   if(!graph||graph.nodes.length!==1||!node||graph.start!==node.key||source.start_node_key!==node.key||node.type!=='action'||node.next||node.yes||node.no||node.config.actionType!=='task'||!exact(node.config,['actionType','title'])||typeof node.config.title!=='string'||!node.config.title.trim())reasons.push('Only the basic internal follow-up workflow can be separated here. Review custom workflow behavior directly.');
+   if(affected.rows.length<2)reasons.push('This workflow is not shared by multiple saved numbers.');
+   if(security.length>1||security.some(r=>r.data.enabled!==false))reasons.push('Caller Security Confirmation requires the original exact workflow association. This quick separation cannot change it.');
+   if(refs.automation)reasons.push('An enabled automation references the original workflow.');
+   if(refs.open_call)reasons.push('An unfinished live call exists on this number.');
+   const facts={lineId:id,lineVersion:line.lineVersion,profileId:line.profile.id,workflowId:f.id,workflowVersion:f.version,workflowName:f.name,previousDestination:route.destination,
+     affectedLines:affected.rows.map(r=>({id:String(r.id),name:String(r.name),version:Number(r.version)})),reasons,eligible:reasons.length===0};
+   return {facts,graph,digest:digest([facts,line.digest,source,route,security.map(r=>[r.id,r.version,r.data.enabled]),refs])};
+ }
+ async function lockWorkflowSplit(tx:Tx,tenant:string){
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-security-confirmation:'+tenant},0))`);
+   await lock(tx,tenant);
+ }
+ app.get(root+'/lines/:id/dedicated-workflow',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact shared workflow unavailable.'});
+   try{const v=await withCallCommandRoutingLock(tenant,async tx=>{await lockWorkflowSplit(tx,tenant);return workflowSplitReview(tx,tenant,params.id);});return v?{...v.facts,digest:v.digest}:reply.code(404).send({error:'Exact shared workflow unavailable.'});}
+   catch{return reply.code(409).send({error:'Shared workflow review unavailable.'});}
+ });
+ app.post(root+'/lines/:id/dedicated-workflow',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['name','digest','requestId','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||typeof raw.name!=='string'||raw.name!==raw.name.trim()||!raw.name.length||raw.name.length>120||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review this shared workflow and name the separate copy.'});
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     await lockWorkflowSplit(tx,tenant);
+     const line=await starterView(tx,tenant,params.id,true);if(!line)return null;
+     const hash=digest(raw),prior=await tx.select().from(items).where(and(...scope(tenant,workflowSplitKind),sql`${items.data}->>'requestId'=${raw.requestId}`)).limit(2);
+     if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==actor||prior[0].data.lineId!==params.id||prior[0].data.hash!==hash||prior[0].data.savedDigest!==line.digest)return null;return line;}
+     const v=await workflowSplitReview(tx,tenant,params.id,true);if(!v?.facts.eligible||!v.graph||v.digest!==raw.digest)return null;
+     const made=await tx.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,description,product_mode,status,active_version,start_node_key,version)
+         VALUES (${tenant},${actor},${raw.name},'Separate basic internal follow-up for one saved number.','general','active',1,${v.graph.start},1) RETURNING id`);
+     const id=String(made.rows[0]?.id??'');if(!uuid(id))throw Error('New workflow unconfirmed.');
+     await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
+         VALUES (${tenant},${id},1,${JSON.stringify(v.graph)}::jsonb,'{"valid":true,"source":"saved_line_workflow_split"}'::jsonb,${actor})`);
+     const changed=await tx.execute(sql`UPDATE callcommand_channels SET active_flow_id=${id},version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id}
+       AND version=${line.lineVersion} AND active_flow_id=${v.facts.workflowId} RETURNING id`);if(!changed.rows[0])throw Error('Exact line changed.');
+     const result=await starterView(tx,tenant,params.id);if(!result||result.workflow?.id!==id||result.profile?.id!==v.facts.profileId||result.lineVersion!==line.lineVersion+1)throw Error('Exact dedicated workflow unconfirmed.');
+     await tx.insert(items).values({tenantId:tenant,moduleSlug:lane,itemType:workflowSplitKind,title:'Reviewed separate basic workflow',status:'recorded',createdByUserId:actor,data:{lineId:params.id,requestId:String(raw.requestId),hash,savedDigest:result.digest}});
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.workflow_split',entityType:'channel',entityId:params.id,metadata:{oldFlowId:v.facts.workflowId,newFlowId:id,lineVersion:result.lineVersion}});
+     return result;
+   });return saved??reply.code(409).send({error:'Shared workflow, security setting or unfinished call changed. Review again.'});}
+   catch{return reply.code(409).send({error:'Dedicated workflow assignment unconfirmed. Refresh the saved number.'});}
+ });
  // Manage actual FAQ records consumed by the Realtime instruction compiler.
  // Only selected line's exact assigned profile and all affected lines, no caller
  // data, arbitrary prompt, tool permission or provider activation.
