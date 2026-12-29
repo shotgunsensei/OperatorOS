@@ -70,6 +70,11 @@ export function registerPropertyOwnershipRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send({events:result.events});
     }catch(error){return sendError(reply,request,error);}
   });
+  const occupancyInput=z.object({accountId:uuid,kind:z.enum(['start','end']),effectiveOn:dateOnly(),priorId:uuid.nullable(),sourceConfirmed:z.literal(true)}).strict();
+  const occupancyPath=unitPath.extend({eventId:uuid});
+  app.get(base+'/:unitId/occupancy',read,async(request,reply)=>{try{const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);return await service.occupancyTimeline(actor(request),unitId,asOf);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/:unitId/occupancy/:eventId',write,async(request,reply)=>{try{empty.parse(request.query);const {unitId,eventId}=occupancyPath.parse(request.params);const {sourceConfirmed,...input}=occupancyInput.parse(request.body);const result=await service.recordOccupancy(actor(request),unitId,eventId,input);return reply.code(result.created?201:200).send({unitId,event:result.event});}catch(error){return sendError(reply,request,error);}});
+  app.get(base+'/:unitId/occupancy/:eventId',read,async(request,reply)=>{try{empty.parse(request.query);const {unitId,eventId}=occupancyPath.parse(request.params);return await service.occupancyReceipt(actor(request),unitId,eventId);}catch(error){return sendError(reply,request,error);}});
   app.get(base+'/:unitId',read,async(request,reply)=>{
     try{
       const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);
