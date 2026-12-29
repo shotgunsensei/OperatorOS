@@ -411,6 +411,8 @@ try {
       'e2e/studyforge-session-agenda.spec.ts',
       'e2e/faultline-debrief-workbench-component.spec.ts',
       'e2e/pulsedesk-resolution-review.spec.ts',
+      'e2e/pulsedesk-assigned-decision.spec.ts',
+      'e2e/studyforge-flashcard-focus-component.spec.ts',
       'e2e/snapproof-evidence-download.spec.ts',
       'e2e/techdeck-runbook-attempt.spec.ts',
       'e2e/brandforge-creative-handoff-component.spec.ts',
