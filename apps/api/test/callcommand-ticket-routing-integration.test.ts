@@ -82,7 +82,27 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
   assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
   assert.equal((await call('PUT',f,200,config(0,'techdeck'))).configuration.destination,'techdeck');assert.equal((await call('GET',c,200,undefined,staff)).destination,'techdeck');
+  // "No follow-up ticket" records a current explicit operational decision,
+  // instead of merely hiding actions. This exact real call re-enters review
+  // when its saved route revision changes; no transport is created.
+  const queuePath=route+'/review-workday',decisionPath=c+'/no-ticket-review';
+  await call('GET',queuePath,403,undefined,staff);
+  const pendingReview=await call('GET',queuePath,200);assert.ok(pendingReview.items.some((r:any)=>r.callId===live&&r.destination==='techdeck'));
+  assert.ok(!pendingReview.items.some((r:any)=>r.callId===sim));
+  assert.doesNotMatch(JSON.stringify(pendingReview),/15550001234|Never export original transcript|original private summary/);
+  const decision=await call('GET',decisionPath,200);
+  const noTicket={reviewDigest:decision.reviewDigest,reason:'information-only',confirmed:true};
+  await call('POST',decisionPath,403,noTicket,staff);await call('POST',decisionPath,409,noTicket,foreign,foreign.currentTenantId);
+  await call('POST',decisionPath,400,{...noTicket,confirmed:false});await call('POST',decisionPath,409,{...noTicket,reviewDigest:'a'.repeat(64)});
+  const reviewed=await call('POST',decisionPath,200,noTicket);assert.equal(reviewed.recorded.reason,'information-only');assert.equal(reviewed.callId,live);
+  assert.deepEqual(await call('POST',decisionPath,200,noTicket),reviewed);await call('POST',decisionPath,409,{...noTicket,reason:'no-action-needed'});
+  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));assert.deepEqual(await call('GET',decisionPath,200),reviewed);
+
   await call('PUT',f,409,config(0,'email','intake@example.invalid'));await call('PUT',f,200,config(1,'email','intake@example.invalid'));
+  const changedReview=await call('GET',decisionPath,200);assert.equal(changedReview.destination,'email');assert.equal(changedReview.recorded,null);
+  assert.ok((await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live&&r.destination==='email'));
+  await call('POST',decisionPath,409,noTicket);
+
   const selected=await call('GET',c,200);assert.equal(selected.destination,'email');assert.equal(selected.canExternalReview,true);assert.equal((await call('GET',c,200,undefined,staff)).canExternalReview,false);await call('GET',route+'/calls/'+sim,404);await call('GET',c,404,undefined,foreign,foreign.currentTenantId);
   let data={text:'Redacted synthetic ticket request',sourceVersion:selected.sourceVersion};const count=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM shared_outbox_messages WHERE tenant_id=${tenant}`)).rows[0].n);
   const before=await count();let p=await call('POST',c+'/preview',200,data);assert.equal(await count(),before);assert.equal(p.delivery.destination,'intake@example.invalid');assert.ok(!JSON.stringify(p).includes('original private summary'));assert.ok(!JSON.stringify(p).includes('Never export'));await call('POST',c+'/preview',403,data,staff);
@@ -91,6 +111,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',c+'/queue',409,{...data,previewDigest:p.previewDigest,confirmed:true});assert.equal(await count(),before);
   data={...data,sourceVersion:(await call('GET',c,200)).sourceVersion};p=await call('POST',c+'/preview',200,data);
   const input={...data,previewDigest:p.previewDigest,confirmed:true};const saved=await call('POST',c+'/queue',201,input);assert.equal(saved.outcome,'queued');assert.equal(await count(),before+1);assert.deepEqual(await call('POST',c+'/queue',200,input),saved);assert.deepEqual(await call('GET',c+'/receipt',200),saved);await call('GET',c+'/receipt',403,undefined,staff);await call('POST',c+'/queue',409,{...input,text:'Another request'});
+  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));await call('GET',decisionPath,409);
   const pendingState=await call('GET',c+'/delivery-state',200);assert.equal(pendingState.transportStatus,'pending');assert.equal(pendingState.destination,'email');assert.equal(pendingState.remoteTicketConfirmed,false);assert.equal(pendingState.receiptId,saved.receiptId);
   assert.doesNotMatch(JSON.stringify(pendingState),/intake@example|Redacted|synthetic-only/);await call('GET',c+'/delivery-state',403,undefined,staff);
   const out=(await db.execute(sql`SELECT subject,body,status FROM shared_outbox_messages WHERE tenant_id=${tenant} AND id=${saved.deliveryId}`)).rows[0];assert.equal(out.status,'pending');assert.equal(out.body,p.delivery.body);assert.equal(out.subject,p.delivery.subject);
