@@ -239,6 +239,17 @@ test('signed legacy voicemail refuses disabled or unconsented recording and pres
     const unconsented=await injectSigned(INCOMING_PATH,{CallSid:callSid('2'),From:phone(82),To:phone(4)});
     assert.equal(unconsented.statusCode,200,unconsented.body);assert.doesNotMatch(unconsented.body,/<Record\b/);
     assert.equal((await callBySid(callSid('2'))).error_code,'CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED');
+    await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='forward',forward_phone_e164=${phone(84)} WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    const forwarded=await injectSigned(INCOMING_PATH,{CallSid:callSid('4'),From:phone(85),To:phone(4)});
+    assert.equal(forwarded.statusCode,200,forwarded.body);assert.match(forwarded.body,/<Dial>/);assert.doesNotMatch(forwarded.body,/<Gather|<Record\b/);
+    const forwardedCall=await callBySid(callSid('4'));assert.equal(forwardedCall.recording_status,'disabled');
+    await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${forwardedCall.id}`,{CallSid:callSid('4'),CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
+    await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='hangup' WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    const hungUp=await injectSigned(INCOMING_PATH,{CallSid:callSid('5'),From:phone(86),To:phone(4)});
+    assert.equal(hungUp.statusCode,200,hungUp.body);assert.match(hungUp.body,/<Hangup\/>/);assert.doesNotMatch(hungUp.body,/<Gather|<Record\b|<Dial>/);
+    const hungUpCall=await callBySid(callSid('5'));assert.equal(hungUpCall.recording_status,'disabled');
+    await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${hungUpCall.id}`,{CallSid:callSid('5'),CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
+    await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='voicemail',forward_phone_e164=NULL WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
     await db.execute(sql`UPDATE callcommand_channels SET require_recording_consent=FALSE WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
     await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='jurisdiction_policy',transcription_policy='recording_only' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
     const allowed=await injectSigned(INCOMING_PATH,{CallSid:callSid('3'),From:phone(83),To:phone(4)});
@@ -250,7 +261,7 @@ test('signed legacy voicemail refuses disabled or unconsented recording and pres
     assert.equal(providerReads,0);
   }finally{
     globalThis.fetch=savedFetch;
-    await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=FALSE,require_recording_consent=FALSE WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=FALSE,require_recording_consent=FALSE,after_hours_behavior='voicemail',forward_phone_e164=NULL WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
     await db.execute(sql`UPDATE callcommand_profiles SET recording_policy='disabled',transcription_policy='consent_required' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
   }
 });
