@@ -337,7 +337,13 @@ test('390px checked pickup code transfers only on staff selection and wrong rece
   const boundary=await mount(page);
   const lookup=page.getByRole('form',{name:'Check one pickup'});
   const handoff=page.getByRole('form',{name:'Remove pickup code'});
-  await lookup.getByLabel('Code to check').fill(code);
+  await lookup.getByText('Touch code keypad',{exact:true}).click();
+  const keypad=lookup.getByRole('group',{name:'Anonymous pickup code touch keys'});
+  for(const character of code)await keypad.getByRole('button',{name:'Enter pickup character '+character,exact:true}).click();
+  await expect(lookup.getByLabel('Code to check')).toHaveValue(code);
+  await keypad.getByRole('button',{name:'Remove last pickup character'}).click();
+  await expect(lookup.getByRole('button',{name:'Check status'})).toBeDisabled();
+  await keypad.getByRole('button',{name:'Enter pickup character '+code.slice(-1),exact:true}).click();
   boundary.setLookupState('ready');
   await lookup.getByRole('button',{name:'Check status'}).click();
   const use=lookup.getByRole('button',{name:'Use checked code for handoff'});

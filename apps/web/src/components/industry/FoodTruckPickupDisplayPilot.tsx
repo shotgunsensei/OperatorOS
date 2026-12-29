@@ -129,6 +129,21 @@ const statusText={
   dismissed:'Removed without handoff.',
 } as const;
 const staleAfterMs=12_000;
+const pickupKeys='23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+function PickupCodePad({code,disabled,change}:{code:string;disabled:boolean;change:(value:string)=>void}){
+  const current=code.toUpperCase();
+  return <details><summary>Touch code keypad</summary><div role="group" aria-label="Anonymous pickup code touch keys" style={{display:'grid',gap:6,minWidth:0}}>
+    <p style={{margin:0}}>Use only the characters on the customer’s six-character pickup code. No customer identity is collected.</p>
+    <strong aria-live="polite" style={{fontSize:22,letterSpacing:'.16em'}}>{current||'—'}</strong>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(6,minmax(0,1fr))',gap:4}}>
+      {[...pickupKeys].map(character=><button key={character} type="button" aria-label={'Enter pickup character '+character} style={{...button,minWidth:0,minHeight:44,padding:4}}
+        disabled={disabled||current.length>=6} onClick={()=>{if(!disabled&&current.length<6)change(current+character);}}>{character}</button>)}
+    </div>
+    <div style={{display:'flex',gap:6,flexWrap:'wrap'}}><button type="button" style={button} disabled={disabled||!current} onClick={()=>change(current.slice(0,-1))}>Remove last pickup character</button>
+      <button type="button" style={button} disabled={disabled||!current} onClick={()=>change('')}>Clear pickup code</button></div>
+  </div></details>;
+}
+
 
 /** Read only, with an explicit staff shortcut to copy a checked code, never a write or authorization. */
 function PickupStatusLookup({tenant,station,onUseReadyCode,canUseReadyCode}:{tenant:string;station:string;onUseReadyCode:(code:string)=>void;canUseReadyCode:boolean}) {
@@ -166,7 +181,7 @@ function PickupStatusLookup({tenant,station,onUseReadyCode,canUseReadyCode}:{ten
   async function check(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const exact=pickupCode(code);
-    if(!exact||offline||!navigator.onLine||active.current)return;
+    if(!exact||offline||!navigator.onLine||document.hidden||getActiveTenantId()!==tenant||active.current)return;
     cancel();setStatus('');setReadyCode(null);setProblem('');setBusy(true);
     const controller=new AbortController();
     active.current=controller;
@@ -175,7 +190,7 @@ function PickupStatusLookup({tenant,station,onUseReadyCode,canUseReadyCode}:{ten
     },staleAfterMs);
     try{
       const result=await api.pickupStatus(tenant,station,exact,controller.signal);
-      if(controller.signal.aborted)return;
+      if(controller.signal.aborted||getActiveTenantId()!==tenant||document.hidden||!navigator.onLine)return;
       if(!Object.hasOwn(statusText,result.state))throw new Error('Unexpected pickup status');
       setStatus(statusText[result.state]);
       if(result.state==='ready')setReadyCode(exact);
@@ -190,15 +205,15 @@ function PickupStatusLookup({tenant,station,onUseReadyCode,canUseReadyCode}:{ten
       if(active.current===controller){active.current=null;setBusy(false);}
     }
   }
+  function changeCode(value:string){cancel();setCode(value.toUpperCase());setBusy(false);setStatus('');setReadyCode(null);setProblem('');}
   return <form aria-label="Check one pickup" onSubmit={check} style={{display:'grid',gap:6,color:semantic.text}}>
     <label>Code to check<input style={field} value={code} required minLength={6} maxLength={6} autoComplete="off"
-      autoCapitalize="characters" spellCheck={false} onChange={event=>{
-        cancel();setCode(event.target.value.toUpperCase());setBusy(false);setStatus('');setReadyCode(null);setProblem('');
-      }}/></label>
+      autoCapitalize="characters" spellCheck={false} onChange={event=>changeCode(event.target.value)}/></label>
+    <PickupCodePad code={code} disabled={offline} change={changeCode}/>
     <button type="submit" style={button} disabled={busy||offline||!codePattern.test(code)}>{busy?'Checking…':'Check status'}</button>
     {(offline||status)&&<p role="status">{offline?'Offline. Pickup status is not verified.':status}</p>}
     {readyCode&&canUseReadyCode&&!offline&&<button type="button" style={button} onClick={()=>{
-      if(navigator.onLine&&readyCode===pickupCode(code))onUseReadyCode(readyCode);
+      if(navigator.onLine&&!document.hidden&&getActiveTenantId()===tenant&&readyCode===pickupCode(code))onUseReadyCode(readyCode);
     }}>Use checked code for handoff</button>}
     {problem&&<p role="alert">{problem}</p>}
   </form>;
@@ -381,12 +396,13 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked} onBatchBlocked={setBatchBlocked} onBatchRecorded={()=>setQueueRevision(n=>n+1)}
       onChoose={(code,action)=>{if(lock.current||pending||batchBlocked||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
     <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked&&!batchBlocked}
-      onUseReadyCode={code=>{if(lock.current||pending||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
+      onUseReadyCode={code=>{if(lock.current||pending||batchBlocked||storageBlocked||!current()||document.hidden)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
       {pending?<><p>Saved action: {pending.code} · {pending.command.action}. Do not repeat physical handoff. Check the original record first.</p>
         <button type="button" style={button} disabled={busy||offline||storageBlocked||originalStation} onClick={checkSaved}>Check saved pickup action</button></>:<>
         <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline||batchBlocked} ref={handoffField}
           value={handoffCode} onChange={event=>setHandoffCode(event.target.value.toUpperCase())} autoComplete="off"/></label>
+        <PickupCodePad code={handoffCode} disabled={busy||offline||batchBlocked||storageBlocked||originalStation} change={setHandoffCode}/>
         <label>Disposition<select style={field} name="action" disabled={busy||offline||batchBlocked} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
           <option value="collected">Collected by customer</option><option value="dismissed">Remove without handoff</option>
         </select></label>
