@@ -114,9 +114,10 @@ export async function listTurnoverPreparationReview(s:Omit<Scope,'projectId'|'it
  work.sort((a,b)=>a.due.localeCompare(b.due)||a.submittedAt.localeCompare(b.submittedAt)||a.itemId.localeCompare(b.itemId));
  return {work,withheld,truncated:rows.length>limit};
 });}
-export async function saveTurnoverFieldWork(s:Scope,c:Command){return db.transaction(async tx=>{
- await lock(tx,s);const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
- if(prior){if(prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw conflict('Original work request changed.');return view(s,b);}
+export async function saveTurnoverFieldWork(s:Scope,c:Command){return db.transaction(async tx=>{await lock(tx,s);return saveTurnoverFieldWorkLocked(tx,s,c);});}
+async function saveTurnoverFieldWorkLocked(tx:Tx,s:Scope,c:Command,requireNew=false){
+ const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(requireNew||prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw conflict('Original work request changed.');return view(s,b);}
  if(c.previousId!==(b.tail?.id??null)||c.sourceSha256!==b.sourceSha256||b.chain.length>=40||!(c.action==='assign'?b.canAssign:c.action==='submit'?b.canSubmit:c.action==='review'?b.canReview:b.canWithdraw))throw conflict('Current work or native requirement changed. Reload before continuing.');
  const worker=c.action==='assign'?b.roster.find(r=>r.id===c.dispatchId&&r.version===c.dispatchVersion):b.assignment&&{id:b.assignment.f.dispatchId,version:b.assignment.f.dispatchVersion,workerId:b.assignment.f.workerId,workerName:b.assignment.f.workerName};
  if(!worker)throw conflict('Current crew assignment unavailable.');
@@ -133,4 +134,35 @@ export async function saveTurnoverFieldWork(s:Scope,c:Command){return db.transac
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,title:'Assigned turnover preparation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,itemId:s.itemId,requestId:c.requestId,payload:JSON.stringify(facts),sha256:hash(facts)}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:saved.id,action:'permit_turnover_preparation_'+c.action,metadata:{projectId:s.projectId,itemId:s.itemId}});
  return view(s,await context(tx,s));
+}
+
+const groupKind='construction_turnover_field_assignment_group_v1';
+export const turnoverAssignmentGroupCommand=z.object({requestId:id,dispatchId:id,dispatchVersion:version,confirmedActualAssignments:z.literal(true),assignments:z.array(common.extend({itemId:id,instructions:z.string().trim().min(3).max(300)}).strict()).min(2).max(10)}).strict();
+type Group=z.infer<typeof turnoverAssignmentGroupCommand>;
+const groupScope=(s:Scope)=>and(base(s,groupKind),sql`${items.data}->>'projectId'=${s.projectId}`);
+const groupFact=z.object({projectId:id,actorId:id,command:turnoverAssignmentGroupCommand,assignments:z.array(z.object({itemId:id,title:z.string(),assignmentId:id,workerName:z.string(),sourceSha256:sha,requestId:id,instructions:z.string()}).strict()).min(2).max(10)}).strict();
+async function groupProject(tx:Tx,s:Scope){if(!s.manager||!await member(tx,s,s.actorId,true))throw missing();const [job]=await tx.select().from(items).where(and(base(s,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);if(!job)throw missing();return job;}
+export async function readTurnoverAssignmentGroup(s:Scope){return db.transaction(async tx=>{
+ await lock(tx,s);const job=await groupProject(tx,s);if(job.status!=='active')return {projectId:job.id,requirements:[],crew:[],truncated:false,withheld:0};
+ const limit=60,open=await tx.select().from(items).where(and(base(s,'industry_v1:closeout'),eq(items.status,'open'),sql`${items.data}->>'projectId'=${s.projectId}`)).orderBy(items.title,items.id).limit(limit+1);
+ const requirements=[];let withheld=0;for(const item of open.slice(0,limit)){try{const b=await context(tx,{...s,itemId:item.id});if(b.canAssign&&b.roster.length)requirements.push({itemId:item.id,title:item.title,due:String(item.data.due??''),sourceSha256:b.sourceSha256,previousId:b.tail?.id??null});}catch(e){if(!(e instanceof ConstructionCloseoutError))throw e;withheld++;}}
+ const crew=(await dispatches(tx,s)).filter(r=>r.workerId!==s.actorId).map(({id,version,workerName,title,endsAt})=>({id,version,workerName,title,endsAt}));
+ return {projectId:job.id,requirements,crew,truncated:open.length>limit,withheld};
+});}
+function groupReceipt(s:Scope,row:typeof items.$inferSelect,c:Group){
+ let raw;try{raw=JSON.parse(String(row.data.payload));}catch{throw conflict('Original assignment group receipt invalid.');}
+ const fact=groupFact.safeParse(raw);if(!fact.success||row.createdByUserId!==s.actorId||row.version!==1||row.status!=='recorded'||hash(raw)!==row.data.sha256||fact.data.projectId!==s.projectId||fact.data.actorId!==s.actorId||row.data.commandSha256!==hash(c)||hash(fact.data.command)!==hash(c)||fact.data.assignments.length!==c.assignments.length||new Set(fact.data.assignments.map(a=>a.assignmentId)).size!==c.assignments.length||c.assignments.some((a,i)=>{const r=fact.data.assignments[i];return r.itemId!==a.itemId||r.requestId!==a.requestId||r.sourceSha256!==a.sourceSha256||r.instructions!==a.instructions;}))throw conflict('Original assignment group receipt invalid.');
+ return {id:row.id,projectId:s.projectId,requestId:c.requestId,dispatchId:c.dispatchId,dispatchVersion:c.dispatchVersion,assignments:fact.data.assignments};
+}
+export async function applyTurnoverAssignmentGroup(s:Scope,c:Group){return db.transaction(async tx=>{
+ await lock(tx,s);await groupProject(tx,s);
+ if(new Set(c.assignments.map(a=>a.itemId)).size!==c.assignments.length||new Set(c.assignments.map(a=>a.requestId)).size!==c.assignments.length||c.assignments.some(a=>a.requestId===c.requestId))throw conflict('Choose distinct open requirements and original requests.');
+ const prior=await tx.select().from(items).where(and(groupScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){if(prior.length!==1)throw conflict('Original assignment group receipt invalid.');return {receipt:groupReceipt(s,prior[0],c),replayed:true};}
+ const assigned=[];for(const a of c.assignments){const cmd=turnoverFieldCommand.parse({action:'assign',requestId:a.requestId,previousId:a.previousId,sourceSha256:a.sourceSha256,dispatchId:c.dispatchId,dispatchVersion:c.dispatchVersion,instructions:a.instructions});
+  const v=await saveTurnoverFieldWorkLocked(tx,{...s,itemId:a.itemId},cmd,true),r=v.entries.find(e=>e.own&&e.command.requestId===a.requestId&&e.command.action==='assign');
+  if(!r||v.itemId!==a.itemId||v.sourceSha256!==a.sourceSha256)throw conflict('Exact assigned requirement could not be verified.');assigned.push({itemId:a.itemId,title:v.title,assignmentId:r.id,workerName:r.workerName,sourceSha256:a.sourceSha256,requestId:a.requestId,instructions:a.instructions});
+ }
+ const fact={projectId:s.projectId,actorId:s.actorId,command:c,assignments:assigned},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:groupKind,title:'Actual turnover preparation assignment group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
+ return {receipt:groupReceipt(s,row,c),replayed:false};
 });}

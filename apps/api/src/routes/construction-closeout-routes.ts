@@ -1,4 +1,4 @@
-import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview} from '../lib/industry/construction-turnover-field-work.js';
+import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview,turnoverAssignmentGroupCommand,readTurnoverAssignmentGroup,applyTurnoverAssignmentGroup} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -119,6 +119,14 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    if(!noQuery.safeParse(r.query).success)return invalid(reply);
    const s=scope(r,'');try{return await listTurnoverPreparationReview({tenantId:s.tenantId,actorId:s.actorId});}catch(e){return failure(reply,e);}
   });
+  const groupPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-assignment-group';
+  for(const method of ['GET','POST'] as const)app.route({method,url:groupPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:16384}:{}),handler:async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover group planning not found.'});
+   const p=projectPath.safeParse(r.params),c=method==='POST'?turnoverAssignmentGroupCommand.safeParse(r.body):undefined;
+   if(!p.success||!noQuery.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const audience={...scope(r,p.data.projectId),itemId:'',manager:true};
+   try{return c?.success?await applyTurnoverAssignmentGroup(audience,c.data):await readTurnoverAssignmentGroup(audience);}catch(e){return failure(reply,e);}
+  }});
   const fieldWorkPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-work/:itemId';
   for(const method of ['GET','POST'] as const)app.route({method,url:fieldWorkPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
