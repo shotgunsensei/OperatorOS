@@ -349,6 +349,39 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(retiredCorrection.workState,'work-order-unavailable');
     assert.equal((await correction('PUT',manager,corrective)).statusCode,409);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    const physicalPlan=randomUUID(),physicalDue=days(-2);
+    const [physicalAsset]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic registered gate',status:'active',
+      data:{unitId:unit.id,assetTag:'PHYSICAL-GATE',locationKind:'unit',locationDetail:'Gate',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}
+    }).returning();
+    assert.equal((await call('PUT','/'+physicalPlan,manager,{...seed,assetLabel:'Registered gate',firstDue:physicalDue,intervalDays:1})).statusCode,201);
+    const binder='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/asset-binding';
+    const bind=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,target=tenant)=>api.inject({method,url:binder,headers:signed(who,target),payload});
+    const candidates=await bind('GET',manager);assert.equal(candidates.statusCode,200,candidates.body);
+    assert.ok(candidates.json().assets.some((a:{id:string})=>a.id===physicalAsset.id));
+    const binding={assetId:physicalAsset.id,assetVersion:physicalAsset.version,planDigest:candidates.json().planDigest,confirmed:true};
+    assert.equal((await bind('PUT',manager,{...binding,assetVersion:physicalAsset.version+1})).statusCode,409);
+    assert.equal((await bind('PUT',vendor,binding)).statusCode,403);
+    assert.equal((await bind('GET',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const boundAsset=await bind('PUT',manager,binding);assert.equal(boundAsset.statusCode,201,boundAsset.body);
+    assert.deepEqual((await bind('GET',manager)).json().binding,boundAsset.json());
+    assert.equal((await bind('PUT',manager,binding)).statusCode,200);
+    const linked=(method:'GET'|'PUT',day:string,payload?:Record<string,unknown>)=>api.inject({method,url:'/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/occurrences/'+day,headers:signed(manager),payload});
+    const exact=(await linked('GET',physicalDue)).json();
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,physicalAsset.id]);
+    assert.equal((await linked('PUT',physicalDue,{sourceDigest:exact.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
+    const current=(await linked('GET',physicalDue)).json();
+    const exactCommand={sourceDigest:current.sourceDigest,internalOrderConfirmed:true};
+    const paired=await Promise.all([linked('PUT',physicalDue,exactCommand),linked('PUT',physicalDue,exactCommand)]);
+    assert.deepEqual(paired.map(r=>r.statusCode).sort(),[200,201],paired.map(r=>r.body).join(' '));
+    const native=(await databasePool.query('SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,paired[0].json().workOrderId])).rows[0].data;
+    assert.equal(native.assetId,physicalAsset.id);assert.equal(native.assetVersion,physicalAsset.version+1);
+    assert.equal((await call('PUT','/'+physicalPlan+'/completions/'+physicalDue,manager,{observation:'Performed synthetic registered gate inspection.'})).statusCode,201);
+    const subsequent=(await linked('GET',days(-1))).json();assert.equal(subsequent.canCreate,true);
+    await databasePool.query("UPDATE module_workflow_items SET status='retired' WHERE tenant_id=$1 AND id=$2",[tenant,physicalAsset.id]);
+    assert.equal((await linked('GET',days(-1))).json().status,'asset-unavailable');
+    assert.equal((await linked('PUT',days(-1),{sourceDigest:subsequent.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
+    assert.equal((await linked('GET',physicalDue)).json().receipt.workOrderId,paired[0].json().workOrderId);
   } finally {
     await app?.close();
     if(tenants.length){
