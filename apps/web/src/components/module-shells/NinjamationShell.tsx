@@ -3,6 +3,7 @@
 import CoreSuiteSection from './CoreSuiteSection';
 import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
+import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
 import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1188,6 +1189,7 @@ export default function NinjamationShell({
                             <code>{detail.script.content}</code>
                           </pre>
                         </div>
+                        {canManage&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&typeof detail.script.content==='string'&&<ScriptOpsRevisionComparison key={'comparison:'+detail.script.id+':'+detail.script.currentVersionNumber} scriptId={detail.script.id} currentVersion={detail.script.currentVersionNumber} currentSha256={detail.script.contentSha256} content={detail.script.content} versions={detail.versions.map(v=>({versionNumber:Number(v.versionNumber),contentSha256:String(v.contentSha256??'')}))}/> }
                         <div
                           id="ninjamation-review"
                           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}
