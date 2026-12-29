@@ -321,11 +321,29 @@ test('consent-required eligible Realtime call gathers consent before SIP and DTM
   assert.equal((await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${call.id}`,missed)).statusCode,200,'legacy production callback with ParentCallSid must work');
   assert.equal((await injectSigned(childPath,{...missed,CallStatus:'busy'})).statusCode,409);
   const actionPayload={CallSid:sid,DialCallSid:childSid,DialCallStatus:'failed',DialSipResponseCode:'400'};
+  const priorFallback=(await db.execute(sql`SELECT fallback_behavior FROM callcommand_profiles WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`)).rows[0].fallback_behavior;
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='callback' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
   const action=await injectSigned(resultPath,actionPayload);
   assert.equal(action.statusCode,200,action.body);
   assert.match(action.body,/assistant could not connect/);
   assert.doesNotMatch(action.body,/<Dial|<Redirect|recorded and routed/i);
   assert.equal((await injectSigned(resultPath,actionPayload)).body,action.body);
+  assert.match(action.body,/<Gather/);assert.match(action.body,/Press 1 to record a request/);
+  const sipChoicePath='/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id='+call.id+'&kind=sip-failure';
+  const sipChoice={CallSid:sid,Digits:'1'};
+  const countSipRequests=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_tasks WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id}`)).rows[0].n);
+  try{
+    assert.equal(await countSipRequests(),0);assert.equal((await app.inject({method:'POST',url:sipChoicePath,payload:sipChoice})).statusCode,403);
+    const differentKind=await injectSigned(sipChoicePath.replace('sip-failure','capacity'),sipChoice);assert.equal(differentKind.statusCode,200,differentKind.body);assert.match(differentKind.body,/No follow-up request was recorded/);assert.equal(await countSipRequests(),0);
+    const sipRequest=await injectSigned(sipChoicePath,sipChoice);assert.equal(sipRequest.statusCode,200,sipRequest.body);assert.match(sipRequest.body,/request for human follow-up has been recorded/);
+    assert.equal((await injectSigned(sipChoicePath,sipChoice)).body,sipRequest.body);assert.equal(await countSipRequests(),1);
+    assert.equal((await injectSigned(sipChoicePath,{...sipChoice,Digits:'2'})).statusCode,409);
+    const nativeReview=(await db.execute(sql`SELECT task.status,run.safe_result FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id WHERE task.tenant_id=${owner.currentTenantId} AND task.call_id=${call.id}`)).rows[0];
+    assert.equal(nativeReview.status,'open');assert.equal((nativeReview.safe_result as Row).callerRequestSource,'sip-failure');assert.equal((nativeReview.safe_result as Row).externalDelivery,false);
+    const h={authorization:'Bearer '+signToken({userId:owner.id,email:owner.email,role:owner.role,tokenVersion:owner.tokenVersion,sessionType:'platform'}),'x-tenant-id':owner.currentTenantId};
+    const workday=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/caller-workday',headers:h});
+    assert.equal(workday.statusCode,200,workday.body);assert.equal(workday.json().work.find((r:Row)=>r.callId===call.id)?.requestSource,'sip-failure');
+  }finally{await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior=${priorFallback} WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);}
   assert.equal((await callBySid(sid)).status,'failed');
   assert.equal((await callBySid(sid)).realtime_error_code,'CALLCOMMAND_SIP_FAILED');
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id}`)).rows[0].status,'released');

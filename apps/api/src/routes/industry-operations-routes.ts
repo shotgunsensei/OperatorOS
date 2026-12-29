@@ -35,6 +35,7 @@ import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/i
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosSaleBatch,registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPetWaitlistRequeue} from './pet-class-waitlist-requeue-routes.js';
 import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
 import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
@@ -160,7 +161,7 @@ import {registerConsignmentOverrideReview} from '../lib/industry/consignment-ove
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
-import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
+import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake,registerConsignmentBatchIntakePreparation } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentSplitException,recordConsignmentSplitCohort,consignmentSplitCohortEnabled } from '../lib/industry/consignment-split-exception.js';
 import {assertConsignmentIntakeCanMoveToFloor,recordConsignmentIntakeFloorResolution} from '../lib/industry/consignment-intake-resolution.js';
 import { recordConsignmentIntakeReview } from '../lib/industry/consignment-intake-review.js';
@@ -414,6 +415,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentOwnedBinCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentOwnedMissing(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
+  registerConsignmentBatchIntakePreparation(app,hasManagerAccess);
   registerConsignmentReceivedCatalogCorrection(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -654,6 +656,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetWaitlistRequeue(app,path+'/waitlist-requeue',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'class_waitlist',kinds.class_waitlist,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWaitlistTransfer(app,path+'/waitlist-transfer',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{

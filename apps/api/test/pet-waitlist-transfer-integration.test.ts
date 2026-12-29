@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {and,eq,inArray} from 'drizzle-orm';
 import fastify from 'fastify';
@@ -90,6 +91,32 @@ test('signed ordinary queued class transfer preserves FIFO, no reservation or ho
   assert.equal(listed.filter((r:any)=>r.kind==='class_enrollment'&&r.data.petId===pet.id).length,0);
   assert.equal(listed.filter((r:any)=>r.kind==='visit_package'||r.kind==='package_adjustment').length,0);
   assert.equal(listed.filter((r:any)=>r.kind==='class_waitlist'&&r.data.petId===pet.id&&r.data.classId===target.id&&r.status==='queued').length,1);
+  // PET-10 actual clearance-deferred pet returns to fair queue tail without changing old entry.
+  const requeueClass=await makeClass(16),initialEntry=await queue(requeueClass,pet),nextQueued=await queue(requeueClass,other);
+  const hold=await post('service_eligibility_hold','Synthetic training hold',{petId:pet.id,serviceType:'training',from:date(16),through:date(16),reason:'documents_pending'});
+  const deferred=await patch(initialEntry,'deferred'),requeue=ops+'/waitlist-requeue';
+  const requeuePin={entryId:deferred.id,entryVersion:deferred.version,classId:requeueClass.id,classVersion:requeueClass.version};
+  check(await call('POST',requeue+'/preview',manager,requeuePin),409);
+  check(await call('POST',requeue+'/preview',worker,requeuePin),404);
+  await patch(hold,'released');
+  const clearance=check(await call('POST',requeue+'/preview',manager,requeuePin),200);assert.equal(clearance.oldPosition,1);assert.equal(clearance.newPosition,3);assert.doesNotMatch(JSON.stringify(clearance),/PRIVATE/);
+  const staleRequeue={...requeuePin,commandId:randomUUID(),reviewDigest:clearance.reviewDigest,confirmed:true};
+  const later=await queue(requeueClass,third);
+  check(await call('POST',requeue,manager,staleRequeue),409);
+  assert.equal((await current(deferred.id)).status,'deferred');assert.equal((await current(deferred.id)).version,deferred.version);
+  const reviewed=check(await call('POST',requeue+'/preview',manager,requeuePin),200);assert.equal(reviewed.newPosition,4);
+  const requeueCommand={...staleRequeue,commandId:randomUUID(),reviewDigest:reviewed.reviewDigest};
+  const requeued=check(await call('POST',requeue,manager,requeueCommand),200).receipt;
+  assert.deepEqual(check(await call('POST',requeue,manager,requeueCommand),200).receipt,requeued);
+  assert.deepEqual(check(await call('GET',requeue+'/receipt?entryId='+deferred.id),200).receipt,requeued);
+  check(await call('POST',requeue,secondManager,requeueCommand),409);
+  const oldDeferred=await current(deferred.id),newTail=await current(requeued.newEntryId);
+  assert.equal(oldDeferred.status,'deferred');assert.equal(oldDeferred.version,deferred.version);assert.deepEqual(oldDeferred.data,deferred.data);
+  assert.equal(newTail.status,'queued');assert.deepEqual(newTail.data,{classId:requeueClass.id,petId:pet.id,queuePosition:4});
+  assert.equal((await current(nextQueued.id)).data.queuePosition,2);assert.equal((await current(later.id)).data.queuePosition,3);
+  check(await call('PATCH',ops+'/'+newTail.id,manager,{expectedVersion:newTail.version,status:'offered'}),409);
+  const allAfter=check(await call('GET',ops),200).records;assert.equal(allAfter.filter((r:any)=>r.kind==='class_enrollment'&&r.data.classId===requeueClass.id).length,0);
+
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));

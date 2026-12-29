@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {PropertyRetiredPreventivePlan} from './PropertyRetiredPreventivePlan';
 import {PropertyReplacementPreventivePlan} from './PropertyReplacementPreventivePlan';
 import PropertyPreventiveAcceptedInspection from './PropertyPreventiveAcceptedInspection';
 export type PreventiveNativeOrder={workOrderId:string;unitId:string};
@@ -95,7 +96,7 @@ function PhysicalAssetBinding({tenantId,planId,unitId,onChanged,onPlanReplaced}:
  <label>Active physical asset<select required value={choice} onChange={e=>setChoice(e.target.value)} disabled={busy} style={{display:'block',maxWidth:'100%'}}><option value="">Choose an asset</option>{view.assets.map(asset=><option key={asset.id} value={asset.id}>{asset.title} / {asset.assetTag} / v{asset.version}</option>)}</select></label>
  {view.more&&<p>First 50 assets only; unavailable assets are not inferred.</p>}
  <label><input type="checkbox" name="confirm" required/> Confirm this permanent exact plan-to-asset identity.</label><div><button type="submit" disabled={busy||!selected}>Bind physical asset</button></div></form>}
- {view?.binding&&!view.currentAsset&&unitId&&<PropertyReplacementPreventivePlan tenantId={tenantId} planId={planId} unitId={unitId} oldAssetId={view.binding.assetId} onChanged={onPlanReplaced??onChanged}/>}
+ {view?.binding&&!view.currentAsset&&unitId&&<><PropertyReplacementPreventivePlan tenantId={tenantId} planId={planId} unitId={unitId} oldAssetId={view.binding.assetId} onChanged={onPlanReplaced??onChanged}/><PropertyRetiredPreventivePlan tenantId={tenantId} planId={planId} unitId={unitId} assetId={view.binding.assetId} onChanged={onPlanReplaced??onChanged}/></>}
  </section>;
 }
 export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder,onInspectionRecorded,onPlanReplaced}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void;onInspectionRecorded?:(nextDue:string)=>void;onPlanReplaced?:()=>void}){

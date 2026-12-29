@@ -76,6 +76,9 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
     if(result.rows.length!==1)throw absent();
   }
 
+ async function unavailable(db:Query,tenant:string,id:string){
+  return (await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND ((item_type='private_hoa_preventive_plan_retirement_v1' AND data->>'planId'=$2) OR (item_type='private_hoa_preventive_replacement_plan_v1' AND data->>'oldPlanId'=$2)) LIMIT 1`,[tenant,id])).rows.length>0;
+ }
  const select='original_due::text,review_due::text,reason,recorded_at';
  async function inspect(db:PoolClient,tenant:string,id:string){
    const result=await db.query<{unit_id:string|null;next_due:string;today:string;check_scope:string}>(`SELECT unit_id,next_due::text,check_scope,
@@ -105,7 +108,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
      WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date`,[actor.tenantId,row.planId,row.dueOn])).rows[0]??null;
    const completed=(await db.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date',
      [actor.tenantId,row.planId,row.dueOn])).rows.length>0;
-   return {plan,sourceDigest,prior,eligible:plan.today===asOf&&plan.next_due===row.dueOn&&!prior&&!completed};
+   const blocked=await unavailable(db,actor.tenantId,row.planId);return {plan,sourceDigest,prior,blocked,eligible:!blocked&&plan.today===asOf&&plan.next_due===row.dueOn&&!prior&&!completed};
  }
  async function cohortReceipts(db:PoolClient,actor:PropertyActor,input:CohortInput,readOnly:boolean){
    const rows=orderCohort(input.rows),checked=[];
@@ -152,7 +155,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
     const reviewed=[];
     for(const row of orderCohort(rows)){
       const source=await cohortSource(db,actor,row,asOf);
-      if(source.plan.today!==asOf||source.plan.next_due!==row.dueOn||(source.prior?.review_due??null)!==row.reviewDue||row.reviewDue&&row.reviewDue>asOf)throw conflict();
+      if(source.blocked||source.plan.today!==asOf||source.plan.next_due!==row.dueOn||(source.prior?.review_due??null)!==row.reviewDue||row.reviewDue&&row.reviewDue>asOf)throw conflict();
       const linked=await db.query(`SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date
         UNION ALL SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,row.planId,row.dueOn]);
       if(linked.rows.length)throw conflict();
@@ -173,7 +176,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
         ((completed_at AT TIME ZONE 'UTC')::date)::text AS completed_on FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,row.planId,row.dueOn])).rows[0];
       const next=(await db.query<{next:string}>(`SELECT ($1::date+$2::integer)::text AS next`,[row.dueOn,source.plan.interval_days])).rows[0].next;
       if(existing){if(existing.completed_by!==actor.userId||existing.observation!==row.observation||existing.completed_on!==asOf||source.plan.next_due!==next)throw conflict();}
-      else if(source.plan.today!==asOf||source.plan.next_due!==row.dueOn)throw conflict();
+      else if(source.blocked||source.plan.today!==asOf||source.plan.next_due!==row.dueOn)throw conflict();
       checked.push({row,source,existing,next});
     }
     const prior=checked.filter(r=>r.existing);
@@ -207,6 +210,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
         AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
       LEFT JOIN hoa_preventive_exceptions e ON e.tenant_id=p.tenant_id AND e.plan_id=p.plan_id AND e.original_due=p.next_due
       WHERE p.tenant_id=$1 AND p.next_due<$2::date AND (e.review_due IS NULL OR e.review_due<=$2::date)
+        AND NOT EXISTS(SELECT 1 FROM module_workflow_items m WHERE m.tenant_id=p.tenant_id AND m.module_slug='hoa-property-management' AND ((m.item_type='private_hoa_preventive_plan_retirement_v1' AND m.data->>'planId'=p.plan_id::text) OR (m.item_type='private_hoa_preventive_replacement_plan_v1' AND m.data->>'oldPlanId'=p.plan_id::text)))
         AND NOT EXISTS(SELECT 1 FROM hoa_preventive_completions c
           WHERE c.tenant_id=p.tenant_id AND c.plan_id=p.plan_id AND c.due_on=p.next_due)
       ORDER BY COALESCE(e.review_due,p.next_due),p.next_due,p.plan_id LIMIT $3
@@ -220,7 +224,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
    return managed(actor,async db=>{
     const plan=await inspect(db,actor.tenantId,id);
     if(expected){
-      if(plan.unit_id!==expected.unitId||plan.next_due!==expected.dueOn||plan.today!==expected.asOf||plan.next_due>=plan.today)throw conflict();
+      if(await unavailable(db,actor.tenantId,id)||plan.unit_id!==expected.unitId||plan.next_due!==expected.dueOn||plan.today!==expected.asOf||plan.next_due>=plan.today)throw conflict();
       const source=await db.query<{review_due:string|null;completed:boolean}>(`
         SELECT (SELECT review_due::text FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date) AS review_due,
           EXISTS(SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date) AS completed
@@ -279,7 +283,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
      if(prior.recorded_by!==actor.userId||prior.review_due!==reviewDue||prior.reason!==reason)throw conflict();
      return {created:false,exception:view(prior)};
     }
-    if(plan.next_due!==originalDue||originalDue>=plan.today||reviewDue<=plan.today)throw conflict();
+    if(await unavailable(db,actor.tenantId,id)||plan.next_due!==originalDue||originalDue>=plan.today||reviewDue<=plan.today)throw conflict();
     const result=await db.query<Receipt>(`INSERT INTO hoa_preventive_exceptions
       (tenant_id,plan_id,original_due,review_due,reason,recorded_by) VALUES($1,$2,$3::date,$4::date,$5,$6)
       RETURNING ${select}`,[actor.tenantId,id,originalDue,reviewDue,reason,actor.userId]);

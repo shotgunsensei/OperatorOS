@@ -20,11 +20,12 @@ function proof(raw:unknown):Proof[]{
   if(typeof raw!=='string')return [];
   try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
 }
-type Intent={consignorId:string;reference:string;share:number;lines:Omit<Proof,'id'>[]};
+type Intent={consignorId:string;reference:string;share:number;lines:Omit<Proof,'id'>[];reviewedBasis?:string};
+type Preparation={ready:boolean;reviewedBasis:string|null;conflicts:string[];referenceUsed:boolean;ambiguousTerms:boolean;shareMatches:boolean;custodyTerms:{expiresOn:string;minimumNoticeDays:number;donationAllowed:boolean}|null};
 function exactReceipt(row:IndustryRecord,tenantId:string,intent:Intent){
   if(!row.id||row.tenantId!==tenantId||row.kind!=='batch_intake'||row.status!=='recorded'||row.version!==1||
     row.data.consignorId!==intent.consignorId||row.data.reference!==intent.reference||row.data.consignorShareBps!==intent.share||
-    row.data.itemCount!==intent.lines.length||typeof row.data.receivedOn!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(row.data.receivedOn))return false;
+    (intent.reviewedBasis!==undefined&&row.data.reviewedBasis!==intent.reviewedBasis)||row.data.itemCount!==intent.lines.length||typeof row.data.receivedOn!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(row.data.receivedOn))return false;
   const lines=proof(row.data.receiptRows);
   return lines.length===intent.lines.length&&new Set(lines.map(line=>line?.id)).size===lines.length&&lines.every((line,index)=>
     line&&typeof line.id==='string'&&line.id.length>0&&(['sku','title','askingCents','condition','category'] as const).every(key=>line[key]===intent.lines[index][key]));
@@ -45,6 +46,8 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(initialConsignorId??''),[error,setError]=useState('');
   const [reference,setReference]=useState(''),[manualShare,setManualShare]=useState(''),[reviewedBasis,setReviewedBasis]=useState('');
+  const [preparation,setPreparation]=useState<{basis:string;value:Preparation}|null>(null),[preparing,setPreparing]=useState(false),[preparationAttempted,setPreparationAttempted]=useState(false);
+  const prepareReader=useRef<AbortController|null>(null);
   const [uncertain,setUncertain]=useState<Intent|null>(null),[checking,setChecking]=useState(false);
   const skuInputs=useRef<Record<number,HTMLInputElement|null>>({}),titleInputs=useRef<Record<number,HTMLInputElement|null>>({});
   const focusNextSku=useRef<number|null>(null);
@@ -52,7 +55,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   const duplicateAt=(index:number)=>!!skus[index]&&skus.some((sku,i)=>i!==index&&sku===skus[index]);
   useEffect(()=>{if(focusNextSku.current!==null){skuInputs.current[focusNextSku.current]?.focus();focusNextSku.current=null;}},[rows.length]);
   const formRef=useRef<HTMLFormElement>(null),locked=useRef(false),reader=useRef<AbortController|null>(null),mounted=useRef(false);
-  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;reader.current?.abort();};},[]);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;reader.current?.abort();prepareReader.current?.abort();};},[]);
   const parties=ops.records.filter(item=>item.kind==='consignor'&&item.tenantId===tenantId&&item.status==='active');
   const party=parties.find(row=>row.id===consignor);
   const today=new Date().toISOString().slice(0,10);
@@ -62,6 +65,8 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   if(!active){try{split=decimal(manualShare,10_000,0);}catch{split=null;}}
   const estimate=party?intakeBatchPreview(rows.map(row=>row.price),split):null;
   const basis=JSON.stringify([tenantId,party?.id,party?.version,reference,active?.id,active?.version,split,rows]);
+  const latestBasis=useRef(basis);latestBasis.current=basis;
+  const prepared=preparation?.basis===basis?preparation.value:null;
   const reviewed=Boolean(party&&estimate&&reviewedBasis===basis);
   function addRow(similar:boolean){
     if(!canEdit||uncertain||rows.length>=8)return;
@@ -74,7 +79,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
     setRows(current=>current.map((row,i)=>i===index?{...row,[key]:value}:row));
   }
   function reset(){
-    formRef.current?.reset();setRows([blank()]);setConsignor('');setReference('');setManualShare('');setReviewedBasis('');setUncertain(null);
+    formRef.current?.reset();setRows([blank()]);setConsignor('');setReference('');setManualShare('');setReviewedBasis('');setPreparation(null);setPreparationAttempted(false);setUncertain(null);
   }
   async function checkReceipt(){
     if(!uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
@@ -99,9 +104,24 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
     }catch{if(!controller.signal.aborted&&mounted.current)setError('The original receipt could not be verified. Do not receive these tags again until the batch has been checked.');}
     finally{reader.current=null;locked.current=false;if(mounted.current)setChecking(false);}
   }
+  async function prepare(){
+    if(!canEdit||!ops.canManage||ops.refreshRequired||uncertain||locked.current||prepareReader.current||!party||!estimate||getActiveTenantId()!==tenantId)return;
+    const ctl=new AbortController(),pin=basis;prepareReader.current=ctl;setPreparationAttempted(true);setPreparing(true);setPreparation(null);setReviewedBasis('');setError('');
+    try{
+      const packed=rows.map((row,i)=>({title:row.title.trim(),sku:skus[i],askingCents:decimal(row.price,99_999_999,1),condition:row.condition,category:row.category.trim()}));
+      const currentReference=reference.trim().toUpperCase(),share=Number(split);
+      const response=await fetch('/api/modules/consignment/industry-operations/batch-intake-preparation',{method:'POST',credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify({consignorId:consignor,reference:currentReference,consignorShareBps:share,rowsA:JSON.stringify(packed.slice(0,4)),rowsB:JSON.stringify(packed.slice(4)),verified:true})});
+      const value=await response.json();
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId||latestBasis.current!==pin)return;
+      if(!response.ok||value.consignorId!==consignor||value.reference!==currentReference||value.split!==share||typeof value.ready!=='boolean'||!Array.isArray(value.conflicts)||value.conflicts.some((sku:unknown)=>typeof sku!=='string'||!skus.includes(sku))||(value.ready&&(!/^[a-f0-9]{64}$/.test(String(value.reviewedBasis))||value.conflicts.length||value.referenceUsed||value.ambiguousTerms||!value.shareMatches)))throw Error('Could not verify the complete current intake draft.');
+      setPreparation({basis:pin,value});
+    }catch(e){if(!ctl.signal.aborted&&mounted.current&&getActiveTenantId()===tenantId&&latestBasis.current===pin)setError(e instanceof Error?e.message:'Current preparation unavailable.');}
+    finally{if(prepareReader.current===ctl){prepareReader.current=null;if(mounted.current)setPreparing(false);}}
+  }
   async function receive(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!canEdit||uncertain||locked.current||!ops.canManage||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+    if(!canEdit||uncertain||preparing||locked.current||!ops.canManage||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+    if(preparationAttempted&&(!prepared||!prepared.ready)){setError('Recheck the current intake preparation before sealing.');return;}
     if(!reviewed){setError('Review the current tags, prices, consignor and split before sealing this batch.');return;}
     onNotice('');setError('');
     const data=new FormData(event.currentTarget);
@@ -114,11 +134,11 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
         condition:row.condition as keyof typeof conditions,category:row.category.trim()}));
       const reference=String(data.get('reference')??'').trim().toUpperCase();
       const share=active?Number(active.data.consignorShareBps):decimal(String(data.get('share')??''),10_000,0);
-      const reviewed={consignorId:consignor,reference,share,lines:packed};
+      const reviewed={consignorId:consignor,reference,share,lines:packed,...(prepared?.reviewedBasis?{reviewedBasis:prepared.reviewedBasis}:{})};
       intent=reviewed;
       await ops.create({kind:'batch_intake',title:'Reviewed batch intake',data:{
         consignorId:consignor,reference,consignorShareBps:share,
-        rowsA:JSON.stringify(packed.slice(0,4)),rowsB:JSON.stringify(packed.slice(4)),verified:data.get('verified')==='on',
+        rowsA:JSON.stringify(packed.slice(0,4)),rowsB:JSON.stringify(packed.slice(4)),verified:data.get('verified')==='on',...(reviewed.reviewedBasis?{reviewedBasis:reviewed.reviewedBasis}:{}),
       }},saved=>exactReceipt(saved,tenantId,reviewed));
       if(!mounted.current||getActiveTenantId()!==tenantId)return;
       reset();onNotice('All batch items received. One intake receipt was sealed; no sales or balances changed.');ops.reload();
@@ -167,8 +187,22 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
         <small>Assumes each tag sells at its asking price, with per-item rounding. Not a sale or payable.</small>
       </section>}
       {party&&!estimate&&<small>Enter a valid asking price for every item and an exact split to see the batch estimate.</small>}
-      <label><input name="verified" type="checkbox" checked={reviewed} disabled={!party||!estimate} onChange={e=>setReviewedBasis(e.currentTarget.checked?basis:'')} required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
-      <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain}>Seal reviewed batch intake</button>
+      <section style={panel} aria-label="Prepare exact intake draft">
+        <strong>Check today's actual intake basis before sealing</strong><p>Check all tags across the shop, including retained sold and shop-owned stock, the receipt reference, and current written terms. This does not receive any items.</p>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||!party||!estimate||preparing||!!uncertain} onClick={()=>void prepare()}>{preparing?'Checking current draft…':'Check tags, reference and current terms'}</button>
+        {preparation&&!prepared&&<p role="alert">The original preparation changed. Check the current draft again.</p>}
+        {prepared&&<article style={panel}>
+          {prepared.ready?<strong>All original tags and reference are available now. Terms are pinned for the native intake.</strong>:<strong role="alert">Resolve these issues before receiving any item.</strong>}
+          {prepared.conflicts.length>0&&<p>Already assigned tags: {prepared.conflicts.join(', ')}. Use the correct distinct physical tags.</p>}
+          {prepared.referenceUsed&&<p>This intake receipt reference already exists. Open the original receipt or enter the correct new reference.</p>}
+          {prepared.ambiguousTerms&&<p>Current written agreement or custody terms are ambiguous. Manager review is required.</p>}
+          {!prepared.shareMatches&&<p>The current written split changed. Refresh before receiving.</p>}
+          {prepared.custodyTerms?<span>Frozen proposed sale-window end {prepared.custodyTerms.expiresOn} UTC · minimum notice {prepared.custodyTerms.minimumNoticeDays} days · donation {prepared.custodyTerms.donationAllowed?'permitted by written terms only':'not permitted'}</span>:<small>No current written custody terms were selected; no new terms are created here.</small>}
+          <small>Availability is not a reservation. The native locked intake rechecks this source before recording.</small>
+        </article>}
+      </section>
+      <label><input name="verified" type="checkbox" checked={reviewed} disabled={!party||!estimate||preparing||preparationAttempted&&(!prepared||!prepared.ready)} onChange={e=>setReviewedBasis(e.currentTarget.checked?basis:'')} required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
+      <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain||preparing||preparationAttempted&&(!prepared||!prepared.ready)}>Seal reviewed batch intake</button>
       </fieldset>
     </form>
     <ConsignmentIntakeIssueAgenda key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>
