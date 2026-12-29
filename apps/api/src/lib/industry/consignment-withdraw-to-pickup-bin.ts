@@ -27,13 +27,13 @@ function receipt(r:typeof activityFeed.$inferSelect,t:string,u:string){try{const
 // Explicit manager-only reorganization of stock already withdrawn for pickup.
 // The ordinary stock transfer authority deliberately still refuses withdrawn stock.
 const rebinPath='/v1/modules/consignment/industry-operations/pickup-bin-relocation',rebinKind='consignment_pickup_bin_relocation',rebinAction='consignment_pickup_bin_relocated';
-type RebinLine=Line&{noticeOn:string;noticeReference:string;pickupDueOn:string;termsId:string};
+type RebinLine=Omit<Line,'from'|'movementId'>&{from:string|null;movementId:string|null;noticeOn:string;noticeReference:string;pickupDueOn:string;termsId:string};
 type RebinCommand={requestId:string;consignorId:string;destination:string;reason:string;selection:RebinLine[];reviewed:true};
 function parseRebin(raw:unknown):RebinCommand|null{
  const r=exact(raw,['requestId','consignorId','destination','reason','selection','reviewed']);
  if(!r||!uuid(r.requestId)||!uuid(r.consignorId)||!bin(r.destination)||!text(r.reason,120)||r.reason.length<8||r.reviewed!==true||!Array.isArray(r.selection)||r.selection.length<1||r.selection.length>8)return null;
  const selection:RebinLine[]=[];
- for(const raw of r.selection){const p=exact(raw,['id','version','sku','from','movementId','noticeOn','noticeReference','pickupDueOn','termsId']);if(!p||!uuid(p.id)||typeof p.version!=='number'||!Number.isSafeInteger(p.version)||p.version<1||p.version>2147483646||!text(p.sku,48)||!bin(p.from)||p.from===r.destination||!uuid(p.movementId)||!day(p.noticeOn)||!text(p.noticeReference,90)||!day(p.pickupDueOn)||!uuid(p.termsId))return null;selection.push({id:p.id,version:p.version,sku:p.sku,from:p.from,movementId:p.movementId,noticeOn:p.noticeOn,noticeReference:p.noticeReference,pickupDueOn:p.pickupDueOn,termsId:p.termsId});}
+ for(const raw of r.selection){const p=exact(raw,['id','version','sku','from','movementId','noticeOn','noticeReference','pickupDueOn','termsId']);if(!p||!uuid(p.id)||typeof p.version!=='number'||!Number.isSafeInteger(p.version)||p.version<1||p.version>2147483646||!text(p.sku,48)||!(p.from===null&&p.movementId===null||bin(p.from)&&uuid(p.movementId))||p.from===r.destination||!day(p.noticeOn)||!text(p.noticeReference,90)||!day(p.pickupDueOn)||!uuid(p.termsId))return null;selection.push({id:p.id,version:p.version,sku:p.sku,from:p.from as string|null,movementId:p.movementId as string|null,noticeOn:p.noticeOn,noticeReference:p.noticeReference,pickupDueOn:p.pickupDueOn,termsId:p.termsId});}
  if(new Set(selection.map(p=>p.id)).size!==selection.length||new Set(selection.map(p=>p.sku.toUpperCase())).size!==selection.length)return null;
  return {requestId:r.requestId,consignorId:r.consignorId,destination:r.destination,reason:r.reason,selection,reviewed:true};
 }
@@ -55,9 +55,17 @@ function registerPickupRebin(app:FastifyInstance,manager:(r:unknown)=>boolean,lo
    const movementIds=[];
    for(const [i,p] of c.selection.entries()){
     const matches=await tx.select().from(items).where(and(...scope(tenant),inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${p.sku.toUpperCase()}`)).limit(2),s=matches[0];
-    if(matches.length!==1||s.itemType!==stockType||s.id!==p.id||s.version!==p.version||s.data.sku!==p.sku||s.status!=='withdrawn'||s.data.consignorId!==c.consignorId||s.data.binCode!==p.from||s.data.binTransferId!==p.movementId||s.data.custodyTermsId!==p.termsId||s.data.noticeSentOn!==p.noticeOn||s.data.noticeReference!==p.noticeReference||s.data.pickupDueOn!==p.pickupDueOn)throw changed();
-    const [m]=await tx.select().from(items).where(and(...scope(tenant),eq(items.id,p.movementId),eq(items.itemType,'industry_v1:bin_transfer'),eq(items.status,'recorded'))).limit(1),[terms]=await tx.select().from(items).where(and(...scope(tenant),eq(items.id,p.termsId),eq(items.itemType,'industry_v1:custody_terms'),eq(items.status,'recorded'))).limit(1);
-    if(!m||m.version!==1||m.data.stockId!==s.id||m.data.sku!==p.sku||m.data.destination!==p.from||!(m.data.stageAtMove==='withdrawn'&&m.data.newVersion===s.version||['received','on_floor'].includes(String(m.data.stageAtMove))&&m.data.newVersion===s.version-1)||!terms||terms.version!==1||terms.data.consignorId!==c.consignorId)throw changed();
+    if(matches.length!==1||s.itemType!==stockType||s.id!==p.id||s.version!==p.version||s.data.sku!==p.sku||s.status!=='withdrawn'||s.data.consignorId!==c.consignorId||(s.data.binCode??null)!==p.from||(s.data.binTransferId??null)!==p.movementId||s.data.custodyTermsId!==p.termsId||s.data.noticeSentOn!==p.noticeOn||s.data.noticeReference!==p.noticeReference||s.data.pickupDueOn!==p.pickupDueOn)throw changed();
+    const [terms]=await tx.select().from(items).where(and(...scope(tenant),eq(items.id,p.termsId),eq(items.itemType,'industry_v1:custody_terms'),eq(items.status,'recorded'))).limit(1);
+    if(!terms||terms.version!==1||terms.data.consignorId!==c.consignorId)throw changed();
+    if(p.from===null&&p.movementId===null){
+     // First physical placement is allowed only when there is no retained prior bin movement.
+     const prior=await tx.select({id:items.id}).from(items).where(and(...scope(tenant),eq(items.itemType,'industry_v1:bin_transfer'),sql`${items.data}->>'stockId'=${s.id}`)).limit(1);
+     if(prior.length)throw changed();
+    }else{
+     if(!p.movementId)throw changed();const [m]=await tx.select().from(items).where(and(...scope(tenant),eq(items.id,p.movementId),eq(items.itemType,'industry_v1:bin_transfer'),eq(items.status,'recorded'))).limit(1);
+     if(!m||m.version!==1||m.data.stockId!==s.id||m.data.sku!==p.sku||m.data.destination!==p.from||!(m.data.stageAtMove==='withdrawn'&&m.data.newVersion===s.version||['received','on_floor'].includes(String(m.data.stageAtMove))&&m.data.newVersion===s.version-1))throw changed();
+    }
     try{const frozen=readFrozenCustodyTerms(p.termsId,s.data.custodyTermsSnapshot);if(freezeConsignmentCustodyTerms(terms.id,terms.data,frozen.intakeOn)!==s.data.custodyTermsSnapshot)throw changed();const state={status:'withdrawn',data:consignmentContract.stock_item.parse(s.data)};validateConsignmentCustodyDates(state,new Date().toISOString().slice(0,10));consignmentContract.stock_item.validateState(state,s);}catch{throw changed();}
     const transfer=await recordConsignmentBinTransfer(tx,{tenantId:tenant,actorId:user},parseConsignmentBinTransfer({stockId:s.id,expectedVersion:s.version,expectedFrom:p.from,destination:c.destination,sku:p.sku,reference:'PICKUP-REBIN-'+c.requestId+'-'+(i+1),reason:c.reason,reviewed:true}),changed,changed,true);
     if(transfer.replay)throw changed();movementIds.push(transfer.record.id);
