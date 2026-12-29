@@ -1,6 +1,6 @@
 'use client';
 
-import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
+import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodShiftDiscrepancy,type FoodShiftDiscrepancyClose,type FoodShiftDiscrepancyInput} from '@/lib/auth';
 import type {StationCloseDay} from '@/lib/food-station-close-day';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -25,7 +25,7 @@ function matchesSeal(close:FoodShiftDiscrepancyClose|undefined,seal:StationSeal)
     String(close.countedCents)===seal.counted&&close.varianceCents===seal.variance;
 }
 
-export default function FoodTruckShiftDiscrepancy({tenant,station,drawer,stationSeal}:{tenant:string;station:string;drawer:string;stationSeal?:StationSeal}){
+export default function FoodTruckShiftDiscrepancy({tenant,station,drawer,stationSeal,onBusyChange}:{tenant:string;station:string;drawer:string;stationSeal?:StationSeal;onBusyChange?:(drawer:string,busy:boolean)=>void}){
   const [report,setReport]=useState<FoodShiftDiscrepancy|null>(null);
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
@@ -33,6 +33,7 @@ export default function FoodTruckShiftDiscrepancy({tenant,station,drawer,station
   const [notice,setNotice]=useState('');
   const lock=useRef(false);
   const disabled=busy||!!pending;
+  useEffect(()=>{onBusyChange?.(drawer,disabled);return()=>onBusyChange?.(drawer,false);},[drawer,disabled,onBusyChange]);
   const run=async(work:Work)=>{
     if(lock.current)return;lock.current=true;setBusy(true);setError('');
     try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not confirm the shift discrepancy review.');}

@@ -67,6 +67,20 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   for(const o of assetIntakeProof.orders){const [row]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(row.data.assetId,o.assetId);assert.equal(row.data.assetVersion,o.assetVersion);assert.equal(row.data.assetReviewConfirmed,true);assert.equal(row.data.unitId,unit.id);}
   check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,requestId:randomUUID()}),409);
   assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+assetIntakeCommand.requestId),200).receipt,assetIntakeProof);
+  const conditionAsset=await create('property_asset','Synthetic condition followup motor',{unitId:unit.id,assetTag:'CONDITION-FOLLOWUP-01',locationKind:'common_area',locationDetail:'Synthetic motor enclosure',category:'electrical',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'attention',conditionNote:'Observed fictional vibration requiring ordinary maintenance.',retiredReason:null,sourceConfirmed:true});
+  const conditionTarget={assetId:conditionAsset.id,assetVersion:conditionAsset.version,unitId:unit.id,unitVersion:unit.version};
+  check(await call(staff,'POST',internal+'/asset-condition-followup-review',conditionTarget),404);
+  check(await call(portal,'POST',internal+'/asset-condition-followup-review',conditionTarget),403);
+  const conditionReview=check(await call(manager,'POST',internal+'/asset-condition-followup-review',conditionTarget),200);
+  const conditionFollowupCommand={...conditionTarget,requestId:randomUUID(),observationDigest:conditionReview.observationDigest,priority:'planned',dueDate:today,reviewedRecordedCondition:true};
+  check(await call(manager,'POST',internal+'/asset-condition-followup',{...conditionFollowupCommand,observationDigest:'0'.repeat(64)}),409);
+  const conditionFollowupProof=check(await call(manager,'POST',internal+'/asset-condition-followup',conditionFollowupCommand),201).receipt;
+  const [conditionOrder]=await db.select().from(items).where(eq(items.id,conditionFollowupProof.workId));
+  assert.equal(conditionOrder.data.description,conditionReview.facts.observation);assert.equal(conditionOrder.status,'reported');assert.equal(conditionOrder.data.assetVersion,conditionAsset.version);
+  check(await call(manager,'POST',internal+'/asset-condition-followup',{...conditionFollowupCommand,requestId:randomUUID()}),409);
+  assert.deepEqual(check(await call(manager,'POST',internal+'/asset-condition-followup',conditionFollowupCommand),200).receipt,conditionFollowupProof);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/asset-condition-followup-receipts/'+conditionFollowupCommand.requestId),200).receipt,conditionFollowupProof);
+  const [unchangedCondition]=await db.select().from(items).where(eq(items.id,conditionAsset.id));assert.equal(unchangedCondition.version,conditionAsset.version);
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;

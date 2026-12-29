@@ -2551,6 +2551,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       `);
       const current = loaded.rows[0] as Row | undefined;
       if (!current) throw new CallCommandCommercialError('Receptionist was not found', 'CALLCOMMAND_PROFILE_NOT_FOUND', 404);
+      if (value.expectedVersion!==undefined&&(!Number.isSafeInteger(value.expectedVersion)||Number(value.expectedVersion)!==Number(current.version))) {
+        throw new CallCommandCommercialError('The receptionist changed. Refresh and review again.', 'CALLCOMMAND_PROFILE_VERSION_CONFLICT', 409);
+      }
       if (String(current.product_mode)==='general' && (current.status==='archived'||value.status!==undefined&&value.status!==current.status)) {
         throw new CallCommandCommercialError('Use the saved receptionist archive control to retire an unused configuration.', 'CALLCOMMAND_PROFILE_LIFECYCLE_CONTROL', 409);
       }
@@ -2603,6 +2606,14 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         );
       }
       const updated = await withCallCommandRoutingLock(tenant(request), async tx => {
+        if(String(current.product_mode)==='general'){
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant(request)},0))`);
+          const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant(request)}
+            AND (profile_id=${profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND profile_id=${profileId} AND deleted_at IS NULL))
+            AND provider='twilio' AND (status IN ('queued','ringing','in_progress','answered','connected')
+             OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=callcommand_calls.tenant_id AND l.call_id=callcommand_calls.id AND l.status='active')) LIMIT 1`);
+          if(open.rows.length)throw new CallCommandCommercialError('An incoming or outgoing call is still active. Wait until the call finishes before editing this receptionist.','CALLCOMMAND_PROFILE_CALL_ACTIVE',409);
+        }
         const fresh = await tx.execute(sql`SELECT status,version FROM callcommand_profiles WHERE tenant_id=${tenant(request)} AND id=${profileId} AND deleted_at IS NULL FOR UPDATE`);
         if (!fresh.rows[0]||fresh.rows[0].status==='archived'||Number(fresh.rows[0].version)!==Number(current.version)) throw new CallCommandCommercialError('The receptionist changed. Refresh and review again.', 'CALLCOMMAND_PROFILE_VERSION_CONFLICT', 409);
         if (value.isDefault === true) {

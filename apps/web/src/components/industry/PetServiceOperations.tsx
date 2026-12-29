@@ -1,4 +1,7 @@
 'use client';
+import {PetUnlinkedVisitAssignment} from './PetUnlinkedVisitAssignment';
+
+import {PetWorkerQualificationRenewal} from './PetWorkerQualificationRenewal';
 import {PetServiceEligibilityHold} from './PetServiceEligibilityHold';
 
 import {PetOwnerReportRelease,PetReportFollowupQueue} from './PetOwnerReports';
@@ -300,6 +303,7 @@ function PetWorkerRoster({tenantId, store, ready, canWrite}: {
     {qualifications.map(row=><article key={row.id} style={css.appointment}>
       <strong>{row.title} · {row.status==='qualified'?'Qualified':'Revoked'}</strong>
       <span>{s(row,'effectiveFrom')} through {s(row,'validThrough')}</span>
+      {canWrite&&row.status==='qualified'&&<PetWorkerQualificationRenewal record={row} store={store} ready={ready&&!saving&&!store.refreshRequired&&!store.error}/>}
       {canWrite&&row.status==='qualified'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
         onClick={()=>{if(window.confirm('Revoke this worker’s qualification? Their assigned visits will need review.'))void store.update(row,{status:'revoked'}).catch(()=>{});}}>Revoke qualification</button></div>}
     </article>)}
@@ -1268,6 +1272,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetWorkerReassignment key={'worker-reassignment:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetRoomRelocation key={'room-relocation:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetUnlinkedVisitAssignment key={'unlinked-assignment:'+tenantId} store={store} workers={workerChoices} ready={ready&&!store.refreshRequired&&!store.error}/>}
       {store.canManage&&canWrite&&<PetFindVisitSlot key={'find-visit:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetIrregularVisits key={'irregular-visits:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetHouseholdCancellation key={'household-cancel:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}

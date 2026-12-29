@@ -1,0 +1,36 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {useAuth} from '@/components/AuthProvider';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+type Row=IndustryRecord;type Store=ReturnType<typeof useIndustryRecords>;
+type Pin={visitId:string;visitVersion:number};
+type Command={date:string;commandId:string;qualificationId:string;qualificationVersion:number;selection:Pin[];confirmed:true};
+const panel={...cardStyle,padding:12,display:'grid',gap:9,minWidth:0,overflowWrap:'anywhere'} as const,field={width:'100%',minHeight:44} as const;
+export function PetUnlinkedVisitAssignment({store,ready,workers}:{store:Store;ready:boolean;workers:Row[]}){
+ const {user,captureIdentity}=useAuth(),tenantId=getActiveTenantId(),[day,setDay]=useState(''),[selected,setSelected]=useState<string[]>([]),[backup,setBackup]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[intent,setIntent]=useState<Command|null>(null),[message,setMessage]=useState('');
+ const pending=useRef<AbortController|null>(null),scope=JSON.stringify([tenantId,user?.id,ready,store.canManage]),latest=useRef(scope);latest.current=scope;
+ useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setSelected([]);setBackup('');setConfirmed(false);setIntent(null);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ const today=new Date().toISOString().slice(0,10),available=store.records.filter(v=>v.tenantId===tenantId&&v.kind==='service_booking'&&v.status==='booked'&&typeof v.data.date==='string'&&v.data.date>today&&(v.data.workerQualificationId??null)===null&&(v.data.packageId??null)===null&&v.data.visitSeriesId===undefined&&v.data.applyRequestReviewId===undefined);
+ const dates=Array.from(new Set(available.map(i=>String(i.data.date)))).sort(),onDay=available.filter(i=>i.data.date===day),chosen=onDay.filter(i=>selected.includes(i.id));
+ const options=workers.filter(q=>q.tenantId===tenantId&&q.status==='qualified'&&String(q.data.effectiveFrom)<=day&&String(q.data.validThrough)>=day),q=options.find(x=>x.id===backup);
+ async function run(recover=false){
+  if(!user||!tenantId||!ready||!store.canManage||pending.current||!navigator.onLine||recover&&!intent||!recover&&(!!intent||!confirmed||!q||chosen.length<1||chosen.length>12||chosen.length!==selected.length))return;
+  const p=recover?intent!:{date:day,commandId:crypto.randomUUID(),qualificationId:q!.id,qualificationVersion:q!.version,selection:chosen.map(i=>({visitId:i.id,visitVersion:i.version})),confirmed:true as const},ctl=new AbortController(),identity=captureIdentity(user),live=()=>!ctl.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+  pending.current=ctl;setBusy(true);setIntent(p);setConfirmed(false);setMessage('');
+  const endpoint='/api/modules/pet-service-manager/industry-operations/unlinked-visit-assignment';
+  async function call(write:boolean){if(!live())throw Error();const r=await fetch(endpoint+(write?'':'/receipt?commandId='+p.commandId),{method:write?'POST':'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId!,...(write?{'Content-Type':'application/json'}:{})},...(write?{body:JSON.stringify(p)}:{})});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();return r.json();}
+  try{if(!recover)try{await call(true);}catch{/* Read exact original intent, never automatically repeat. */}const v=await call(false),r=v.receipt;if(v.tenantId!==tenantId)throw Error();if(r===null){if(live()){setIntent(null);setMessage('No exact assignment recorded. Refresh appointments before choosing again.');store.reload();}return;}
+   if(!r||r.commandId!==p.commandId||r.date!==p.date||r.qualificationId!==p.qualificationId||r.qualificationVersion!==p.qualificationVersion||!Array.isArray(r.entries)||r.entries.length!==p.selection.length||r.entries.some((e:Pin&{nextVisitVersion:number},i:number)=>e.visitId!==p.selection[i].visitId||e.visitVersion!==p.selection[i].visitVersion||e.nextVisitVersion!==e.visitVersion+1))throw Error();
+   if(live()){setIntent(null);setSelected([]);setBackup('');setMessage('Exact '+p.selection.length+' previously unlinked appointments assigned to the selected qualified account. Visit times, pets and locations remain unchanged.');store.reload();}
+  }catch{if(live())setMessage('Exact assignment not confirmed. Check original receipt before another action.');}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
+ }
+ if(!user||!tenantId||!store.canManage||available.length<1&&!intent&&!message)return null;
+ return <details aria-label="Assign qualified account to unlinked appointments" style={panel}><summary>Assign unlinked or name-only appointments to a verified worker</summary><p>Choose 1–12 future ordinary uncredited appointments on one date, and deliberately choose the correct qualified account. A typed staff name is never matched automatically. Verified hours and native eligibility, class, schedule and time-off checks apply to every appointment; all or none.</p>
+ <label>Service date<select style={field} value={day} disabled={!ready||busy||!!intent} onChange={e=>{setDay(e.target.value);setSelected([]);setBackup('');setConfirmed(false);}}><option value="">Choose date</option>{dates.map(d=><option key={d}>{d}</option>)}</select></label>
+ {onDay.map(i=><label key={i.id}><input type="checkbox" checked={selected.includes(i.id)} disabled={!ready||busy||!!intent||selected.length>=12&&!selected.includes(i.id)} onChange={e=>{setSelected(old=>e.target.checked?[...old,i.id]:old.filter(x=>x!==i.id));setBackup('');setConfirmed(false);}}/> {String(i.data.startTime)} · {i.title} · recorded staff: {String(i.data.staff||'Unassigned')} · visit …{i.id.slice(-8)}</label>)}
+ <label>Qualified worker account<select style={field} value={backup} disabled={!ready||busy||!!intent||chosen.length<1} onChange={e=>{setBackup(e.target.value);setConfirmed(false);}}><option value="">Choose actual worker</option>{options.map(q=><option key={q.id} value={q.id}>{q.title} · account …{String(q.data.workerId).slice(-6)}</option>)}</select></label>
+ <label><input type="checkbox" checked={confirmed} disabled={!ready||busy||!!intent||!q||chosen.length<1} onChange={e=>setConfirmed(e.target.checked)}/> Confirm these {chosen.length} exact appointments should be assigned to this account.</label>
+ <button type="button" style={buttonStyles.primary} disabled={!ready||busy||!!intent||!confirmed||!q||chosen.length<1} onClick={()=>void run()}>Assign selected appointments</button>{intent&&<button type="button" style={buttonStyles.secondary} disabled={!ready||busy} onClick={()=>void run(true)}>Check original assignment receipt</button>}{message&&<p role="status">{message}</p>}</details>;
+}
