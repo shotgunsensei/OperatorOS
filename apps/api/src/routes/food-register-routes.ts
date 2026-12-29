@@ -19,7 +19,7 @@ import { reconcileOfflineCash,readOfflineCashRecovery,findClosedOfflineRecoveryD
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
-import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,listStationCashRefundRequests,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
+import {readCashRefundRequest,readExactCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,listStationCashRefundRequests,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
 import { listRegisterCashRefunds, readOwnRegisterCashRefund, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -401,6 +401,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   app.get(refundRequestPath,read,async(request,reply)=>{
     const p=receiptPath.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
     try{return await readCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId);}catch(e){return refundFailure(request,reply,e);}
+  });
+  app.get(refundRequestPath+'/:commandId',read,async(request,reply)=>{
+    const p=receiptPath.extend({commandId:id}).safeParse(request.params),q=z.object({kind:z.enum(['request','decision']),expectedActorId:id.optional()}).strict().safeParse(request.query);
+    if(!p.success||!q.success)return invalidRefund(reply);
+    try{return await readExactCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,q.data.kind,q.data.expectedActorId);}catch(e){return refundFailure(request,reply,e);}
   });
   app.put(refundRequestPath+'/:commandId',{...write,bodyLimit:2048},async(request,reply)=>{
     const p=receiptPath.extend({commandId:id}).safeParse(request.params),b=cashRefundRequestInput.safeParse(request.body);

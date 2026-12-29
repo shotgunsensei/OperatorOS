@@ -2969,6 +2969,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(managerQueue.stationId,refundRequestStation.split('/').at(-1));assert.equal(managerQueue.requests.length,1);assert.equal(managerQueue.requests[0].id,requestId);assert.equal(managerQueue.requests[0].canRecord,true);assert.equal(managerQueue.requests[0].sourceState,'current');
 
     assert.equal(asked.status,'pending');assert.deepEqual(check(await call('PUT',requestWrite,cashier,requestInput),200),asked);
+    assert.equal(check(await call('GET',requestWrite+'?kind=decision&expectedActorId='+manager.id,manager),200).request.status,'pending');
+    check(await call('GET',requestWrite+'?kind=decision&expectedActorId='+cashier.id,manager),404);
+    check(await call('GET',requestWrite+'?kind=decision',cashier),404);
+    assert.equal(check(await call('GET',requestWrite+'?kind=request&expectedActorId='+cashier.id,cashier),200).request.id,requestId);
+
     assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
     check(await call('PUT',requestLedger+'/'+randomUUID(),manager,{amountCents:50,reason:'Alternate direct refund'}),409);
     const decline={basis:requestInput.basis,outcome:'decline',reason:'Customer retained item',physicallyReturned:false};
@@ -2984,6 +2989,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,physicallyReturned:false}),400);
     const recordedRequest=check(await call('PUT',secondRequestWrite+'/decision',manager,returned),201);
     assert.equal(recordedRequest.status,'recorded');assert.equal(recordedRequest.refund.amountCents,50);
+    assert.deepEqual(check(await call('GET',secondRequestWrite+'?kind=decision&expectedActorId='+manager.id,manager),200),{actorId:manager.id,request:recordedRequest});
+    assert.deepEqual(check(await call('GET',requestWrite+'?kind=decision',manager),200).request,declined);
+    check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,expectedActorId:cashier.id}),404);
+
     assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,50);
     assert.deepEqual(check(await call('PUT',secondRequestWrite+'/decision',manager,returned),200),recordedRequest);
     check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,reason:'Different claim'}),409);
@@ -2994,6 +3003,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',closePath,cashier,{countedCents:counted,reviewBasis:afterDecline.basis}),409);
     const sealed=check(await call('PUT',closePath,cashier,{countedCents:counted,reviewBasis:afterRecord.basis}),201);
     assert.equal(sealed.refundedCashCents,50);assert.equal(sealed.varianceCents,0);
+    assert.equal(check(await call('GET',secondRequestWrite+'?kind=decision&expectedActorId='+manager.id,manager),200).request.refund.amountCents,50);
+
 
     }
 
