@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import CashDenominationCounter from './CashDenominationCounter';
+import ConsignmentOwnDrawerHistory from './ConsignmentOwnDrawerHistory';
 import ConsignmentEmptyDrawerVoid from './ConsignmentEmptyDrawerVoid';
 import {getActiveTenantId} from '@/lib/auth';
 
@@ -249,6 +250,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       <label><input type="checkbox" name="verified" required/> I counted the drawer independently. No refunds, drops or other cash movements are represented as linked sales.</label>
       <button style={buttonStyles.primary} disabled={pending||voidPending||!canEdit||(guardedCount&&!countBasis)}>Seal blind cash count</button>
     </form>}
+    {loaded&&<ConsignmentOwnDrawerHistory key={'historical:'+tenantId} tenantId={tenantId} disabled={pending||!!uncertain||voidPending||!canEdit}/>}
     {loaded&&recent&&<section aria-label="Last sealed cash close" style={panel}>
       <strong>Sealed cash close · {recent.shiftOn} UTC</strong>
       <span>Opening float: {money(recent.openingCents)}</span>
