@@ -15,6 +15,11 @@ const slug='pet-service-manager',bindingKind='industry_v1:private_pet_import_bin
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),ref=z.string().regex(petImportReference),count=z.number().int().min(0).max(100),version=z.number().int().positive().max(2147483646);
 const creditReviewKind='industry_v1:private_pet_credit_review';
 const correctionKind='industry_v1:private_pet_import_correction';
+const reversalKind='industry_v1:private_pet_import_reversal';
+const reversalBase=z.object({importRequestId:id,action:z.enum(['withdraw','restore'])}).strict();
+const reversalCommand=reversalBase.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const reversalFact=z.object({nativeId:id,bindingId:id,kind:z.enum(['household','pet']),fromVersion:version,toVersion:version}).strict();
+const reversalData=reversalBase.extend({commandId:id,reviewDigest:digest,importReceiptId:id,entriesJson:z.string().max(20000),entriesDigest:digest,recordedAt:z.string().datetime(),priorId:id.nullable()}).strict();
 const safeName=z.string().trim().min(1).max(100).refine(s=>!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)&&!/^[=+@-]/.test(s));
 const species=z.enum(['','Dog','Cat','Other']);
 const correctionInput=z.object({importRequestId:id,nativeId:id,correctedName:safeName,correctedSpecies:species,reason:z.enum(['source_name_error','source_species_error','source_name_and_species_error'])}).strict();
@@ -193,6 +198,59 @@ export function registerPetNativeImport(app:FastifyInstance,path:string,guards:p
   return reply.code(503).send({error:'Could not verify the exact intake. Reopen its receipt before retrying.'});
  }
 
+ async function reversalState(tx:Tx,a:Actor,importRequestId:string){
+  const original=await savedReceipt(tx,a,importRequestId);if(!original)throw missing();
+  if(!original.rows.length||original.rows.length>100||original.rows.some(r=>!r.created||!r.newBinding||r.version!==1))throw changed('Only an entirely newly created, unused import cohort can be withdrawn. Linked or already bound records stay unchanged.');
+  const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug))).limit(5001).for('share');if(all.length>5000)throw changed('Native records exceed bounded dependency review.');
+  const events=all.filter(x=>x.itemType===reversalKind&&x.data.importRequestId===importRequestId);
+  if(events.length>2||new Set(events.map(x=>x.data.action)).size!==events.length||new Set(events.map(x=>x.data.commandId)).size!==events.length)throw changed();
+  const parsed=events.map(row=>{const d=reversalData.safeParse(row.data);if(row.deletedAt||row.status!=='recorded'||row.version!==1||row.createdByUserId!==a.userId||!d.success||d.data.importReceiptId!==original.receiptId)throw changed();const facts=z.array(reversalFact).min(1).max(100).parse(JSON.parse(d.data.entriesJson));if(hash(facts)!==d.data.entriesDigest||facts.length!==original.rows.length||facts.some((f,i)=>f.nativeId!==original.rows[i].nativeId||f.bindingId!==original.rows[i].bindingId||f.kind!==original.rows[i].kind||f.fromVersion!==(d.data.action==='withdraw'?1:2)||f.toVersion!==f.fromVersion+1))throw changed();return {row,d:d.data,facts};});
+  const withdrawal=parsed.find(x=>x.d.action==='withdraw'),restoration=parsed.find(x=>x.d.action==='restore');
+  if(withdrawal&&withdrawal.d.priorId!==null||restoration&&(!withdrawal||restoration.d.priorId!==withdrawal.row.id||restoration.d.recordedAt<withdrawal.d.recordedAt))throw changed();
+  return {original,all,withdrawal,restoration};
+ }
+ async function reversalPlan(tx:Tx,a:Actor,p:z.infer<typeof reversalBase>){
+  const {original,all,withdrawal,restoration}=await reversalState(tx,a,p.importRequestId);
+  if(p.action==='withdraw'&&withdrawal||p.action==='restore'&&(!withdrawal||restoration))throw changed('This exact import is not at the requested reversal stage. Reopen the original recorded command.');
+  const byId=new Map(all.map(r=>[r.id,r])),rows:Item[]=[],allowed=new Set([original.receiptId,...original.rows.flatMap(r=>[r.nativeId,r.bindingId]),...(withdrawal?[withdrawal.row.id]:[])]);
+  const refs=[original.receiptId,original.requestId,...original.rows.flatMap(r=>[r.nativeId,r.bindingId])];
+  if(all.some(x=>!allowed.has(x.id)&&refs.some(v=>JSON.stringify(x.data).toLowerCase().includes(v.toLowerCase()))))throw changed('Later or linked appointment, clearance, payment, grant, correction or other operational evidence exists. This cohort cannot be withdrawn or restored here.');
+  for(const r of original.rows){
+   const current=byId.get(r.nativeId),b=byId.get(r.bindingId),binding=bindingSchema.safeParse(b?.data),expectedVersion=p.action==='withdraw'?1:2;
+   if(!current||current.itemType!==typeName(r.kind)||current.createdByUserId!==a.userId||current.status!=='active'||current.version!==expectedVersion||p.action==='withdraw'&&current.deletedAt||p.action==='restore'&&(!current.deletedAt||current.deletedAt.toISOString()!==withdrawal!.d.recordedAt)||!b||b.deletedAt||b.createdByUserId!==a.userId||!binding.success)throw changed('A native row or its source binding changed after the original import.');
+   const name=safeName.parse(current.title),sp=species.parse(r.kind==='pet'?current.data.species:''),houseRef=r.kind==='pet'?original.rows.find(h=>h.kind==='household'&&h.nativeId===r.householdId)?.ref??'':'';
+   if(r.kind==='pet'&&(!houseRef||current.data.householdId!==r.householdId||current.data.handling!=='')||r.kind==='household'&&current.data.handoff!==''||binding.data.sourceFingerprint!==fingerprint({line:0,kind:r.kind,ref:r.ref,householdRef:houseRef,name,species:sp,nativeId:null}))throw changed('The original empty intake source identity or private operational fields changed.');
+   const audit=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,a.tenantId),eq(activityFeed.entityId,r.nativeId))).limit(4);
+   if(audit.length!==expectedVersion||audit.filter(e=>e.action===slug+'_industry_created'&&e.userId===a.userId&&e.metadata?.source==='reviewed_native_import').length!==1||p.action==='restore'&&audit.filter(e=>e.action===slug+'_industry_updated'&&e.userId===a.userId&&e.metadata?.source==='reviewed_import_withdrawal'&&e.metadata?.version===2).length!==1)throw changed('Later native audit evidence exists.');
+   if(p.action==='restore'&&all.some(x=>!x.deletedAt&&!allowed.has(x.id)&&x.itemType===typeName(r.kind)&&collisionName(x.title)===collisionName(current.title)&&(r.kind==='household'||x.data.householdId===r.householdId)))throw changed('A current native display-name collision must be reviewed before restoring.');
+   rows.push(current);
+  }
+  const entries=original.rows.map(r=>({nativeId:r.nativeId,bindingId:r.bindingId,kind:r.kind,fromVersion:p.action==='withdraw'?1:2,toVersion:p.action==='withdraw'?2:3}));
+  const reviewDigest=hash(['pet-unused-import-reversal-v1',a.tenantId,a.userId,p.importRequestId,p.action,original.receiptId,withdrawal?.row.id??null,entries,rows.map(r=>[r.id,r.version,r.status,r.title,r.data,r.deletedAt])]);
+  return {rows,entries,priorId:withdrawal?.row.id??null,view:{tenantId:a.tenantId,...p,importReceiptId:original.receiptId,reviewDigest,entries,households:original.households,pets:original.pets}};
+ }
+ async function reversalReceipt(tx:Tx,a:Actor,commandId:string){
+  const found=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,reversalKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+  if(!found.length)return null;const r=found[0],d=reversalData.safeParse(r.data);if(found.length!==1||!d.success||r.deletedAt||r.createdByUserId!==a.userId)throw changed();
+  const s=await reversalState(tx,a,d.data.importRequestId),event=d.data.action==='withdraw'?s.withdrawal:s.restoration;if(!event||event.row.id!==r.id)throw changed();
+  const byId=new Map(s.all.map(x=>[x.id,x]));
+  for(const f of event.facts){const row=byId.get(f.nativeId);if(!row||row.version<f.toVersion||row.version===f.toVersion&&(row.status!=='active'||(d.data.action==='withdraw'?row.deletedAt?.toISOString()!==d.data.recordedAt:!!row.deletedAt)))throw changed();}
+  return {id:r.id,importRequestId:d.data.importRequestId,importReceiptId:d.data.importReceiptId,action:d.data.action,commandId,reviewDigest:d.data.reviewDigest,recordedAt:d.data.recordedAt,entries:event.facts};
+ }
+ app.get(path+'/reversal/state',options,async(req,reply)=>{try{const a=actor(req),p=z.object({importRequestId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const s=await reversalState(tx,a,p.importRequestId);return {tenantId:a.tenantId,importRequestId:p.importRequestId,importReceiptId:s.original.receiptId,state:s.restoration?'restored':s.withdrawal?'withdrawn':'original'};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/reversal/preview',options,async(req,reply)=>{try{const a=actor(req),p=reversalBase.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await reversalPlan(tx,a,p)).view;});}catch(e){return fail(reply,e);}});
+ app.get(path+'/reversal/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,receipt:await reversalReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/reversal',options,async(req,reply)=>{try{const a=actor(req),p=reversalCommand.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const old=await reversalReceipt(tx,a,p.commandId);if(old){if(old.action!==p.action||old.importRequestId!==p.importRequestId||old.reviewDigest!==p.reviewDigest)throw changed();return {tenantId:a.tenantId,receipt:old};}
+  const e=await reversalPlan(tx,a,p);if(e.view.reviewDigest!==p.reviewDigest)throw changed();
+  const clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`),at=z.string().datetime().parse(clock.rows[0]?.at);
+  // Withdraw children before parents; restore parents before children. No hard delete or binding removal.
+  const ordered=[...e.rows].sort((x,y)=>p.action==='withdraw'?Number(x.itemType.endsWith('household'))-Number(y.itemType.endsWith('household')):Number(y.itemType.endsWith('household'))-Number(x.itemType.endsWith('household')));
+  for(const row of ordered){const [saved]=await tx.update(items).set({deletedAt:p.action==='withdraw'?new Date(at):null,version:row.version+1,updatedAt:new Date(at)}).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'active'),p.action==='withdraw'?isNull(items.deletedAt):eq(items.deletedAt,row.deletedAt!))).returning();if(!saved)throw changed();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,status:'active',version:saved.version,source:p.action==='withdraw'?'reviewed_import_withdrawal':'reviewed_import_restoration'}});}
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:reversalKind,status:'recorded',title:'Private reviewed unused intake reversal',createdByUserId:a.userId,data:reversalData.parse({importRequestId:p.importRequestId,action:p.action,commandId:p.commandId,reviewDigest:p.reviewDigest,importReceiptId:e.view.importReceiptId,entriesJson:JSON.stringify(e.entries),entriesDigest:hash(e.entries),recordedAt:at,priorId:p.action==='restore'?e.priorId:null})});
+  return {tenantId:a.tenantId,receipt:await reversalReceipt(tx,a,p.commandId)};
+ });}catch(e){return fail(reply,e);}});
  async function correctionPlan(tx:Tx,a:Actor,p:z.infer<typeof correctionInput>){
   const original=await savedReceipt(tx,a,p.importRequestId);if(!original)throw missing();
   const r=original.rows.find(x=>x.nativeId===p.nativeId);if(!r||!r.created||!r.newBinding||r.version!==1)throw changed('Only a native record newly created by this original import can be corrected here.');

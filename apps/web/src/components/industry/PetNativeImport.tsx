@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState} from 'react';
+import {PetImportReversal} from './PetImportReversal';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -154,8 +155,9 @@ export default function PetNativeImport({tenantId,canManage,ready,records,reload
   {receipt&&<section aria-label="Recorded native intake receipt" style={panel}>
    <p><strong>Import receipt:</strong> {receipt.receiptId}<br/>Command ID: {receipt.requestId}<br/>Recorded at: {receipt.recordedAt}</p>
    <p>{receipt.households} households · {receipt.pets} pets · {receipt.created} created · {receipt.linked} linked · {receipt.existing} already bound · {receipt.repeated} repeats excluded.</p>
-   <p>Historical source-to-native mappings at intake, not current balances or grants. No automatic deletion or rollback. Keep the command ID above to reopen after refreshing the roster.</p>
+   <p>Historical source-to-native mappings at intake, not current balances or grants. No automatic removal; unused entirely newly created cohorts may be separately reviewed for explicit withdrawal. Keep the command ID above to reopen after refreshing the roster.</p>
    <button style={button} disabled={busy||!ready} onClick={reload}>Refresh native records</button>
+   <PetImportReversal key={receipt.receiptId} tenantId={tenantId} original={receipt} ready={ready&&!busy} reload={reload}/>
    {receipt.rows.map(r=><p key={r.ref}>{r.ref} · {r.kind} · {r.created?'Created':r.newBinding?'Linked existing':'Already bound'}<br/>Native ID: <code>{r.nativeId}</code> · version {r.version}{r.householdId&&<> · Household ID: <code>{r.householdId}</code></>}</p>)}
   </section>}
  </details>;
