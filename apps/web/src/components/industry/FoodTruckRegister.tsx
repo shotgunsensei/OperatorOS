@@ -1582,8 +1582,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <div style={{display:'grid',gap:4,textAlign:'end'}}><small>{recoveryNeeded?'Original reference needs review':ticket?'Original balance due':pendingLoaded?'Verified held tickets':'Held tickets not verified'}</small><strong style={{fontSize:26,fontVariantNumeric:'tabular-nums'}}>{recoveryNeeded?'—':ticket?usd(ticket.remainingCents):pendingLoaded?orders.length:'—'}</strong></div>
       </div>
       <div role="group" aria-label="Current drawer shortcuts" style={counterGrid}>
-        {composing&&menu&&<button type="button" style={counterPrimary} onClick={()=>focusCounterDesk(deskId('menu'))}>Go to ring items</button>}
-        {composing&&touchPicks.length>0&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(deskId('quick'),true)}>Go to quick picks</button>}
+        {composing&&menu&&<button type="button" style={touchPicks.length?counterKey:counterPrimary} onClick={()=>focusCounterDesk(deskId('menu'))}>Go to ring items</button>}
+        {composing&&touchPicks.length>0&&<button type="button" style={counterPrimary} onClick={()=>focusCounterDesk(deskId('quick'),true)}>Go to quick picks</button>}
         {composing&&cart.length>0&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(ticketDraftId)}>Go to draft ({draftUnits})</button>}
         {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<button type="button" style={counterPrimary} onClick={()=>focusCounterDesk(deskId('pay'))}>Go to cash payment</button>}
         {!closing&&closePending===null&&<button type="button" style={counterKey} onClick={()=>focusCounterDesk(deskId('held'))}>Go to held tickets</button>}
@@ -1700,15 +1700,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <div><button type="button" style={button} onClick={cancelChoice}>Discard item choice</button></div>
     </div>}
     {composing&&menu&&<div id={deskId('menu')} tabIndex={-1} style={{display:'grid',gap:12,minWidth:0,scrollMarginTop:16}}>
-      <header style={{...counterPanel,borderLeft:'4px solid #ffbf6b'}}><small style={{color:'#ffbf6b',fontWeight:900}}>RING ITEMS / CURRENT MENU</small><h3 style={{margin:0}}>{menu.definition.label}</h3></header>
-      <section aria-label="Reviewed stop register" style={section}>
-        <h4 style={{margin:0}}>Service stop</h4>
-        {stopContext?<><p><strong>{stopContext.title}</strong> — exact reviewed plan {stopContext.planRevision}</p>
-          <p>Window {stopContext.windowStart.slice(0,16).replace('T',' ')} to {stopContext.windowEnd.slice(0,16).replace('T',' ')} UTC.</p>
-          {stopMenuMismatch&&<p role="status">The stop menu must be refreshed or rechecked before starting new tickets. Existing tickets retain their prices.</p>}
-          <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>{setStopContext(null);setStopInvalid(false);setNotice('Ordinary station register selected. No stop was attached to a new ticket.');}}>Use ordinary register</button></>:<p>Ordinary station register. Select the manager-reviewed current stop to bind new tickets to its exact active menu. This does not reserve a pickup slot.</p>}
-        <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>void selectReviewedStop()}>{stopContext?'Recheck current reviewed stop':'Use current reviewed stop'}</button>
-      </section>
+      <header style={{...counterPanel,borderLeft:'4px solid #ffbf6b',padding:'12px 14px'}}><small style={{color:'#ffbf6b',fontWeight:900}}>RING ITEMS / CURRENT MENU</small><h3 style={{margin:0}}>{menu.definition.label}</h3><small>{stopContext?'Current stop: '+stopContext.title+(stopMenuMismatch?' · Recheck menu before new tickets':''):'Ordinary station register'}</small></header>
       <div role="group" aria-label="Register menu view" style={row}>
         {hasQuickPicks&&<>
           <button type="button" style={quickPicksOnly?button:primary} aria-pressed={!quickPicksOnly}
@@ -1723,8 +1715,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10,fontWeight:900,color:'#ffbf6b'}}>Quick-pick pad · {visibleTouchPicks.length}</summary>
         <section aria-label="One-time quick-pick quantity" style={{display:'grid',gap:6}}>
           <strong>Next quick pick: {nextQuickQuantity} {nextQuickQuantity===1?'item':'items'}</strong>
-          <div role="group" aria-label="Quantity for next quick pick" style={counterGrid}>
-            {[1,2,3,5,10].map(n=><button key={n} type="button" style={nextQuickQuantity===n?counterPrimary:counterKey} aria-label={'Next quick pick quantity '+n} aria-pressed={nextQuickQuantity===n} disabled={quickActionLocked} onClick={()=>setQuickQuantity(n===1?null:{menuId:menu.id,value:n})}>{n}×</button>)}
+          <div role="group" aria-label="Quantity for next quick pick" style={{display:'grid',gap:4,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,44px),1fr))'}}>
+            {[1,2,3,5,10].map(n=><button key={n} type="button" style={{...(nextQuickQuantity===n?counterPrimary:counterKey),padding:'6px 2px',minWidth:0}} aria-label={'Next quick pick quantity '+n} aria-pressed={nextQuickQuantity===n} disabled={quickActionLocked} onClick={()=>setQuickQuantity(n===1?null:{menuId:menu.id,value:n})}>{n}×</button>)}
           </div><small>Applies once to the next touch or keyboard quick pick. Required choices and allergy notes still open for review. Then returns to one.</small>
         </section>
         <div role="group" aria-label="Touch quick picks" style={{display:'grid',gap:6,
@@ -1736,17 +1728,25 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             const detail=preview.baseCents===null?'Price unavailable':
               (preview.review?(preview.from?'Base from ':'Base '):'')+usd(preview.baseCents);
             const description=unavailable?'Sold out':detail+' · '+(preview.review?(nextQuickQuantity===1?'Review item choices':'Review '+nextQuickQuantity+' item choices'):(nextQuickQuantity===1?'Adds one':'Adds '+nextQuickQuantity+' · '+(preview.baseCents===null?'Price unavailable':usd(preview.baseCents*nextQuickQuantity))+' before tax'));
-            return <button type="button" key={item.id} style={{...counterKey,minHeight:86,minWidth:0,padding:10,overflowWrap:'anywhere',opacity:unavailable?0.55:1,textAlign:'left'}}
+            return <button type="button" key={item.id} style={{...counterKey,minHeight:96,minWidth:0,padding:10,overflowWrap:'anywhere',borderColor:unavailable?'#73808b':'#8b9aa5',background:unavailable?'#202a34':'#233341',textAlign:'left'}}
               aria-label={['Add quick pick '+quickPickName(badge),item.name,unavailable?'Sold out':null].filter(Boolean).join(' · ')}
               aria-describedby={detailId}
               disabled={quickActionLocked||unavailable}
               onClick={event=>{setQuickPickStatus('');startItem(item,'pad',event.currentTarget);}}>
               <FoodTruckQuickPick badge={badge} counter/><span style={{display:'block',marginTop:6,fontWeight:800}}>{item.name}</span>
-              <small id={detailId} style={{display:'block',marginTop:4,fontWeight:500,color:'#e6edf2'}}>{description}</small>
+              <small id={detailId} style={{display:'block',marginTop:4,fontWeight:500,color:unavailable?'#ffcf93':'#e6edf2'}}>{description}</small>
             </button>;
           })}
         </div>
       </details>}
+      <section aria-label="Reviewed stop register" style={section}>
+        <h4 style={{margin:0}}>Service stop</h4>
+        {stopContext?<><p><strong>{stopContext.title}</strong> — exact reviewed plan {stopContext.planRevision}</p>
+          <p>Window {stopContext.windowStart.slice(0,16).replace('T',' ')} to {stopContext.windowEnd.slice(0,16).replace('T',' ')} UTC.</p>
+          {stopMenuMismatch&&<p role="status">The stop menu must be refreshed or rechecked before starting new tickets. Existing tickets retain their prices.</p>}
+          <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>{setStopContext(null);setStopInvalid(false);setNotice('Ordinary station register selected. No stop was attached to a new ticket.');}}>Use ordinary register</button></>:<p>Ordinary station register. Select the manager-reviewed current stop to bind new tickets to its exact active menu. This does not reserve a pickup slot.</p>}
+        <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>void selectReviewedStop()}>{stopContext?'Recheck current reviewed stop':'Use current reviewed stop'}</button>
+      </section>
       <label>Find a menu item<input ref={searchBox} style={input} type="search" value={search} placeholder="Item, size or quick pick"
         aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
