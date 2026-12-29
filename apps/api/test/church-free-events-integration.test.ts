@@ -114,6 +114,21 @@ test('Free Church event caps seats, protects other members and promotes oldest e
     assert.equal(check(await api(c),200).events[0].status,'closed');
     assert.equal(check(await api(a),200).events.length,0);
     check(await api(a,'/request',{...cmd(),eventVersion:closed.version}),409);
+    const repeatPath='/'+closed.id+'/coordinator/repeat-drafts';
+    const repeatInput={sourceVersion:closed.version,title:'Reviewed repeat service',dates:['2027-12-13','2027-12-20','2027-12-27'],time:'10:00',location:'Revised Hall',capacity:'5'};
+    check(await api(a,repeatPath+'/review',repeatInput),403);
+    check(await api(outsider,repeatPath+'/review',repeatInput),404);
+    const repeat=check(await api(owner,repeatPath+'/review',repeatInput),200);
+    const repeatCmd={...repeatInput,requestId:randomUUID(),digest:repeat.digest,confirmed:true};
+    check(await api(owner,repeatPath+'/confirm',{...repeatCmd,digest:'0'.repeat(64)}),409);
+    assert.equal(check(await api(c),200).events.length,1);
+    const repeats=await Promise.all([api(owner,repeatPath+'/confirm',repeatCmd),api(owner,repeatPath+'/confirm',repeatCmd)]);
+    const created=check(repeats[0],200);assert.deepEqual(check(repeats[1],200),created);
+    assert.equal(created.drafts.length,3);
+    assert.deepEqual(created.drafts.map((d:any)=>[d.status,d.data.date,d.data.capacity]),repeatInput.dates.map(d=>['draft',d,'5']));
+    assert.equal(check(await api(a),200).events.length,0);
+    assert.equal(check(await api(c),200).events.length,1);
+    check(await api(owner,repeatPath+'/review',repeatInput),409);
     const visible=check(await list(),200).records as Array<{kind:string}>;
     assert.equal(visible.some(row=>['church_free_registration','church_free_event_receipt'].includes(row.kind)),false);
   } finally {
