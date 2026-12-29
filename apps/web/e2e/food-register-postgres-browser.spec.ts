@@ -146,6 +146,24 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await third.getByLabel('Item name').fill('Plain biscuit');
   await editor.getByRole('button',{name:'Move Sweet tea earlier'}).click();
   const draftItem=(name:string)=>editor.locator('details').filter({has:page.locator('summary').filter({hasText:name})});
+  await editor.getByText('Program quick-pick layout',{exact:true}).first().click();
+  const layout=editor.getByRole('region',{name:'Program quick-pick layout'});
+  await layout.getByLabel('Menu item to program').selectOption({label:'Taco combo - T'});
+  await layout.getByLabel('Program marker').selectOption('number:7');
+  await expect(layout.getByText('Swap: Taco combo gets 7; Sweet tea gets T.')).toBeVisible();
+  await layout.getByRole('button',{name:'Swap draft quick picks'}).click();
+  await expect(draftItem('Taco combo').getByLabel('Marker number')).toHaveValue('7');
+  await expect(draftItem('Sweet tea').getByLabel('Marker letter')).toHaveValue('T');
+  await layout.getByLabel('Program marker').selectOption('letter:T');
+  await layout.getByRole('button',{name:'Swap draft quick picks'}).click();
+  await layout.getByLabel('Menu item to program').selectOption({label:'Plain biscuit - Meal'});
+  await layout.getByLabel('Program marker').selectOption('icon:drink');
+  await layout.getByRole('button',{name:'Apply draft quick pick'}).click();
+  await expect(draftItem('Plain biscuit').getByLabel('Marker icon')).toHaveValue('drink');
+  await layout.getByLabel('Program marker').selectOption('icon:meal');
+  await layout.getByRole('button',{name:'Apply draft quick pick'}).click();
+  await editor.getByText('Program quick-pick layout',{exact:true}).first().click();
+
   await expect(draftItem('Taco combo').getByLabel('Marker letter')).toHaveValue('T');
   await expect(draftItem('Sweet tea').getByLabel('Marker number')).toHaveValue('7');
   await expect(draftItem('Plain biscuit').getByLabel('Marker icon')).toHaveValue('meal');

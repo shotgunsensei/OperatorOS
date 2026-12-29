@@ -7,6 +7,8 @@ import {registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 import {foodQuickPickIcons} from './FoodTruckQuickPick';
 import {copyFoodMenuItem} from './food-menu-copy';
 import FoodTruckComboBuilder from './FoodTruckComboBuilder';
+import FoodTruckQuickPickLayout from './FoodTruckQuickPickLayout';
+import {applyFoodQuickPick} from './food-quick-pick-layout';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
 const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
@@ -202,6 +204,11 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
           <button type="button" style={btn} disabled={i===0} onClick={()=>setFavorites(v=>reorder(v,favorite,-1))} aria-label={'Move '+label+' earlier'}>Earlier</button>
           <button type="button" style={btn} disabled={i===favorites.length-1} onClick={()=>setFavorites(v=>reorder(v,favorite,1))} aria-label={'Move '+label+' later'}>Later</button>
         </div>;})}
+      {quickPickWrites&&<FoodTruckQuickPickLayout items={items} apply={(item,expected,badge,owner)=>{
+        if(locked.current||loading||busy||pending||inspected)return;
+        setItems(current=>applyFoodQuickPick(current,item,expected,badge,owner));
+        setError('');
+      }}/>}
       <FoodTruckComboBuilder items={items} disabled={loading||busy||!!pending||!!inspected||items.length>=60} add={(combo,pin)=>{
         if(locked.current||loading||busy||pending||inspected||items.length>=60)return;
         focusCopy.current=combo.id;setItems(values=>[...values,combo]);
