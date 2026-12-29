@@ -3,7 +3,7 @@ import {useState,useRef,useEffect,type FormEvent,type CSSProperties} from 'react
 import {getActiveTenantId} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {buttonStyles,semantic} from '@/lib/design-tokens';
-import {aiHistoryOutcome,carrierHistoryOutcome,safeHistoryLineMask} from './callcommand-live-history';
+import {aiHistoryOutcome,carrierHistoryOutcome,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 const field={minHeight:44,width:'100%',boxSizing:'border-box',background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
 type Rows=Record<string,unknown>[];
@@ -33,13 +33,13 @@ export default function CallCommandHistorySearch({numbers,onChoose}:{numbers:Row
   <p>Find older saved live calls across the authorized business lines, including failed and unfinished calls. This does not contact the provider or place a call.</p>
   <form onSubmit={submit} style={{display:'grid',gap:8}}><label>Business line<select style={field} value={draft.line} onChange={e=>change('line',e.target.value)}><option value="">All authorized general lines</option>{currentLines.map(n=><option key={String(n.id)} value={String(n.id)}>{String(n.name??n.friendlyName??'Business line')} {safeHistoryLineMask(n.phoneMasked)??''}</option>)}</select></label>
    <label>Call direction<select style={field} value={draft.direction} onChange={e=>change('direction',e.target.value)}><option value="">All directions</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option></select></label>
-   <label>Recorded outcome<select style={field} value={draft.outcome} onChange={e=>change('outcome',e.target.value)}><option value="">All outcomes</option><option value="failed">Call or AI failure</option><option value="completed">Saved completed state</option><option value="unfinished">Saved unfinished state</option></select></label>
+   <label>Recorded outcome<select style={field} value={draft.outcome} onChange={e=>change('outcome',e.target.value)}><option value="">All outcomes</option><option value="failed">Call, AI or human transfer failure</option><option value="completed">Saved completed state</option><option value="unfinished">Saved unfinished state</option></select></label>
    <label>Caller, masked digits, summary or saved status<input type="search" style={field} maxLength={100} value={draft.search} onChange={e=>change('search',e.target.value)}/></label>
    <button style={button} disabled={busy}>Search recorded calls</button>
   </form>{message&&<p role="status">{message}</p>}
   {items.map(r=><article key={String(r.id)} style={{display:'grid',gap:5,border:'1px solid '+semantic.border,padding:10,borderRadius:8}}>
    <strong>{String(r.subjectName??safeHistoryLineMask(r.phoneMasked)??'Caller')}</strong><time dateTime={String(r.createdAt)}>{new Date(String(r.createdAt)).toLocaleString()}</time>
-   <small>{String(r.direction)} - {carrierHistoryOutcome(r)} - {aiHistoryOutcome(r)}</small>{typeof r.summary==='string'&&<p>{r.summary}</p>}
+   <small>{String(r.direction)} - {carrierHistoryOutcome(r)} - {aiHistoryOutcome(r)}{transferHistoryOutcome(r)?' - '+transferHistoryOutcome(r):''}</small>{r.historicalLineRetired===true&&<small>Historical retired line: {String(r.historicalLineName??'Business number')}</small>}{typeof r.summary==='string'&&<p>{r.summary}</p>}
    <button type="button" style={button} disabled={busy} onClick={()=>onChoose(String(r.id))}>Review saved call {String(r.id).slice(-6).toUpperCase()}</button>
   </article>)}{next&&basis&&<button type="button" style={button} disabled={busy} onClick={()=>void read(basis,next)}>Load older matching calls</button>}
  </section></details>;
