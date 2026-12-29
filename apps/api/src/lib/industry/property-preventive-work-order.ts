@@ -29,6 +29,12 @@ export const preventiveAssetBindingInput=bindingInput;
 type BindingInput=z.infer<typeof bindingInput>;
 const bindingMarker=z.object({planId:acceptedId,unitId:acceptedId,assetId:acceptedId,assetVersion:z.number().int().positive(),
  planDigest:acceptedDigest}).strict();
+const successorKind='private_hoa_preventive_replacement_plan_v1';
+const physicalReplacementKind='private_hoa_asset_replacement_v1';
+const physicalReplacement=z.object({oldAssetId:acceptedId,oldTag:z.string(),oldVersion:z.number().int().positive(),retiredVersion:z.number().int().positive(),newAssetId:acceptedId,newTag:z.string(),newVersion:z.literal(1),unitId:acceptedId}).strict();
+export const preventiveSuccessorInput=z.object({newPlanId:acceptedId,sourceDigest:acceptedDigest,replacementAssetId:acceptedId,replacementAssetVersion:z.number().int().positive(),assetLabel:z.string().trim().min(2).max(100),firstDue:acceptedDay.refine(d=>d>='2000-01-01'&&d<='2099-12-31'),confirmed:z.literal(true)}).strict();
+type SuccessorInput=z.infer<typeof preventiveSuccessorInput>;
+const successorStored=preventiveSuccessorInput.omit({confirmed:true}).extend({oldPlanId:acceptedId,unitId:acceptedId,oldAssetId:acceptedId,replacementReceiptId:acceptedId,checkScope:z.string().min(8).max(1000),intervalDays:z.number().int().min(1).max(366),bindingDigest:acceptedDigest,actorId:acceptedId}).strict();
 const autoKind='private_hoa_preventive_auto_order_v1';
 const autoMarker=z.object({planId:acceptedId,assetId:acceptedId,assetVersion:z.number().int().positive(),bindingDigest:acceptedDigest,
  enabled:z.boolean(),authorizedBy:acceptedId}).strict();
@@ -121,6 +127,46 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
    FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:property_asset'
    AND id=$3 AND data->>'unitId'=$4 AND status='active' AND deleted_at IS NULL FOR SHARE`,
    [actor.tenantId,propertyModuleSlug,assetId,unitId])).rows[0]??null;
+ }
+ async function savedSuccessor(db:Query,actor:PropertyActor,planId:string,input?:SuccessorInput){
+  const rows=(await db.query<{data:unknown;status:string;version:number;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT data,status,version,deleted_at,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'oldPlanId'=$4 LIMIT 2 FOR SHARE`,[actor.tenantId,propertyModuleSlug,successorKind,planId])).rows;
+  if(!rows.length)return null;
+  const row=rows[0],d=successorStored.safeParse(row.data);
+  if(rows.length!==1||!d.success||row.version!==1||row.status!=='recorded'||row.deleted_at||row.created_by_user_id!==d.data.actorId||d.data.oldPlanId!==planId)throw conflict();
+  const v=d.data;
+  if(input&&(v.actorId!==actor.userId||Object.keys(input).some(k=>k!=='confirmed'&&input[k as keyof SuccessorInput]!==v[k as keyof typeof v])))throw conflict();
+  const next=(await db.query<Plan>(`SELECT unit_id,asset_label,check_scope,interval_days,first_due::text,next_due::text FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2 FOR SHARE`,[actor.tenantId,v.newPlanId])).rows[0],binding=await getBinding(db,actor,v.newPlanId);
+  if(!next||next.unit_id!==v.unitId||next.asset_label!==v.assetLabel||next.check_scope!==v.checkScope||next.interval_days!==v.intervalDays||next.first_due!==v.firstDue||
+    !binding||binding.unitId!==v.unitId||binding.assetId!==v.replacementAssetId||binding.assetVersion!==v.replacementAssetVersion||binding.planDigest!==v.bindingDigest)throw conflict();
+  const {actorId:_actor,...visible}=v;return visible;
+ }
+ async function replacementPlanReview(db:Query,actor:PropertyActor,planId:string){
+  const plan=await currentPlan(db,actor,planId),binding=await getBinding(db,actor,planId);
+  if(!binding||binding.unitId!==plan.unit_id)throw conflict();
+  const saved=await savedSuccessor(db,actor,planId);if(saved)return {planId,unitId:binding.unitId,sourceDigest:null,replacement:null,successor:saved};
+  const activeUnit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:unit' AND id=$3 AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,binding.unitId]);
+  if(activeUnit.rowCount!==1)throw missing();
+  if(await physicalAsset(db,actor,binding.unitId,binding.assetId))throw conflict();
+  const auto=await autoConfigRow(db,actor,planId);if(auto?.data.enabled)throw conflict();
+  const marker=(await db.query<{id:string;status:string;version:number;deleted_at:Date|null;data:{receipt?:string;receiptDigest?:string;oldAssetId?:string;newAssetId?:string}}>(`SELECT id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'oldAssetId'=$4 LIMIT 2 FOR SHARE`,[actor.tenantId,propertyModuleSlug,physicalReplacementKind,binding.assetId])).rows;
+  if(marker.length!==1||marker[0].status!=='recorded'||marker[0].deleted_at||marker[0].version!==1)throw conflict();
+  const m=marker[0],r=physicalReplacement.safeParse(typeof m.data.receipt==='string'?JSON.parse(m.data.receipt):null);
+  if(!r.success||createHash('sha256').update(JSON.stringify(r.data)).digest('hex')!==m.data.receiptDigest||r.data.oldAssetId!==binding.assetId||r.data.newAssetId!==m.data.newAssetId||r.data.unitId!==binding.unitId||r.data.retiredVersion!==r.data.oldVersion+1)throw conflict();
+  const old=(await db.query<{version:number;status:string;data:Record<string,unknown>}>(`SELECT version,status,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:property_asset' AND id=$3 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,binding.assetId])).rows[0];
+  const asset=await physicalAsset(db,actor,binding.unitId,r.data.newAssetId),replacement=(await db.query<{data:Record<string,unknown>}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type='industry_v1:property_asset' AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,r.data.newAssetId,propertyModuleSlug])).rows[0];
+  if(!old||old.status!=='retired'||old.version!==r.data.retiredVersion||old.data.assetTag!==r.data.oldTag||old.data.unitId!==binding.unitId||
+    !asset||!replacement||asset.assetTag!==r.data.newTag||replacement.data.locationKind!==old.data.locationKind||replacement.data.category!==old.data.category||asset.version<r.data.newVersion)throw conflict();
+  // Never abandon unsatisfied generated work, or automatically move old
+  // inspection evidence onto another physical asset.
+  const open=await db.query(`SELECT 1 FROM hoa_preventive_work_order_receipts w LEFT JOIN module_workflow_items i ON i.id=w.work_key AND i.tenant_id=w.tenant_id AND i.module_slug=$3 AND i.item_type='industry_v1:maintenance' AND i.deleted_at IS NULL
+    WHERE w.tenant_id=$1 AND w.plan_id=$2 AND (i.id IS NULL OR i.status<>'accepted' OR w.due_on=$4::date) LIMIT 1`,[actor.tenantId,planId,propertyModuleSlug,plan.next_due]);
+  if(open.rows.length)throw conflict();
+  const existing=await db.query(`SELECT 1 FROM module_workflow_items i JOIN hoa_preventive_plans p ON p.tenant_id=i.tenant_id AND p.plan_id::text=i.data->>'planId'
+   WHERE i.tenant_id=$1 AND i.module_slug=$2 AND i.item_type=$3 AND i.data->>'assetId'=$4 AND p.check_scope=$5 AND p.interval_days=$6 LIMIT 1`,
+   [actor.tenantId,propertyModuleSlug,bindingKind,asset.id,plan.check_scope,plan.interval_days]);
+  if(existing.rows.length)throw conflict();
+  const sourceDigest=hash(['hoa-replacement-plan-v1',actor.tenantId,actor.userId,planDigest(actor.tenantId,planId,plan),binding,m.id,m.data.receiptDigest,asset]);
+  return {planId,unitId:binding.unitId,sourceDigest,replacement:{...asset,oldAssetId:binding.assetId,receiptId:m.id,checkScope:plan.check_scope,intervalDays:plan.interval_days,today:plan.today,oldNextDue:plan.next_due},successor:null};
  }
  async function autoAuthority(db:Query,actor:PropertyActor){
   // Automation intentionally narrower than interactive manager access:
@@ -429,6 +475,25 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
       VALUES($1,$2,$3,$4,$5,'Preventive physical asset binding','recorded',$6::jsonb)`,
       [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,bindingKind,JSON.stringify(data)]);
     return {created:true,binding:data};
+   });
+  },
+  reviewReplacementPlan(actor:PropertyActor,planId:string){
+   return managed(actor,async db=>{await lockIndustry(db,actor);return replacementPlanReview(db,actor,planId);});
+  },
+  createReplacementPlan(actor:PropertyActor,planId:string,input:SuccessorInput,recover=false){
+   return managed(actor,async db=>{await lockIndustry(db,actor);await currentPlan(db,actor,planId);
+    const prior=await savedSuccessor(db,actor,planId,input);if(prior)return {created:false,receipt:prior};
+    if(recover||input.newPlanId===planId)throw conflict();
+    const v=await replacementPlanReview(db,actor,planId),r=v.replacement;
+    if(!r||v.sourceDigest!==input.sourceDigest||r.id!==input.replacementAssetId||r.version!==input.replacementAssetVersion||input.firstDue<r.today)throw conflict();
+    const next=(await db.query<Plan>(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,created_by,asset_label,check_scope,interval_days,first_due,next_due)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date) ON CONFLICT DO NOTHING RETURNING unit_id,asset_label,check_scope,interval_days,first_due::text,next_due::text`,
+     [actor.tenantId,input.newPlanId,v.unitId,actor.userId,input.assetLabel,r.checkScope,r.intervalDays,input.firstDue])).rows[0];if(!next)throw conflict();
+    const bindingDigest=planDigest(actor.tenantId,input.newPlanId,next),binding={planId:input.newPlanId,unitId:v.unitId,assetId:r.id,assetVersion:r.version,planDigest:bindingDigest};
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Preventive physical asset binding','recorded',$6::jsonb)`,[randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,bindingKind,JSON.stringify(binding)]);
+    const {confirmed:_confirmed,...source}=input,data=successorStored.parse({...source,oldPlanId:planId,unitId:v.unitId,oldAssetId:r.oldAssetId,replacementReceiptId:r.receiptId,checkScope:r.checkScope,intervalDays:r.intervalDays,bindingDigest,actorId:actor.userId});
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private preventive replacement plan lineage','recorded',$6::jsonb)`,[randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,successorKind,JSON.stringify(data)]);
+    const receipt=await savedSuccessor(db,actor,planId,input);if(!receipt)throw conflict();return {created:true,receipt};
    });
   },
   autoConfiguration(actor:PropertyActor,planId:string){

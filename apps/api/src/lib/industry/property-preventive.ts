@@ -114,6 +114,10 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
     if(result.rows.length!==1)throw absent();
     return result.rows[0];
   }
+  async function rejectSuperseded(db:Query,tenant:string,id:string){
+    const found=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type='private_hoa_preventive_replacement_plan_v1' AND data->>'oldPlanId'=$2 LIMIT 1`,[tenant,id]);
+    if(found.rows.length)throw conflict();
+  }
   return{
     create(actor:PropertyActor,id:string,input:Create){
       return managed(actor,async db=>{
@@ -158,9 +162,10 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
     },
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
-        const result=await db.query<Schedule & {timing:string}>(`
+        const result=await db.query<Schedule & {timing:string;superseded:boolean}>(`
           SELECT p.plan_id,p.unit_id,p.asset_label,p.check_scope,p.interval_days,p.first_due::text,p.next_due::text,
-            CASE WHEN u.id IS NULL THEN 'blocked'
+            EXISTS(SELECT 1 FROM module_workflow_items m WHERE m.tenant_id=p.tenant_id AND m.module_slug='hoa-property-management' AND m.item_type='private_hoa_preventive_replacement_plan_v1' AND m.data->>'oldPlanId'=p.plan_id::text) AS superseded,
+            CASE WHEN u.id IS NULL OR EXISTS(SELECT 1 FROM module_workflow_items m WHERE m.tenant_id=p.tenant_id AND m.module_slug='hoa-property-management' AND m.item_type='private_hoa_preventive_replacement_plan_v1' AND m.data->>'oldPlanId'=p.plan_id::text) THEN 'blocked'
               WHEN p.next_due<(now() AT TIME ZONE 'UTC')::date THEN 'overdue'
               WHEN p.next_due=(now() AT TIME ZONE 'UTC')::date THEN 'due' ELSE 'upcoming' END AS timing
           FROM hoa_preventive_plans p LEFT JOIN module_workflow_items u ON u.id=p.unit_id AND u.tenant_id=p.tenant_id
@@ -173,7 +178,7 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
             AND item_type='industry_v1:unit' AND deleted_at IS NULL AND status='active'
           ORDER BY name,id LIMIT 200
         `,[actor.tenantId]);
-        return {plans:result.rows.map(row=>({...planView(row),timing:row.timing})),units:units.rows};
+        return {plans:result.rows.map(row=>({...planView(row),timing:row.timing,...(row.superseded?{superseded:true as const}:{})})),units:units.rows};
       });
     },
     history(actor:PropertyActor,id:string){
@@ -203,7 +208,7 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
           const existing=(await db.query<Result&{completed_by:string|null}>(`SELECT due_on::text,completed_at,observation,completed_by FROM hoa_preventive_completions
             WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,item.id,item.dueOn])).rows[0];
           if(existing){if(existing.completed_by!==actor.userId||existing.observation!==item.observation)throw conflict();prior.set(item.id,existing);}
-          else if(row.next_due!==item.dueOn)throw conflict();
+          else{if(row.next_due!==item.dueOn)throw conflict();await rejectSuperseded(db,actor.tenantId,item.id);}
         }
         if(prior.size){
           if(prior.size!==items.length||new Set([...prior.values()].map(row=>row.completed_at.valueOf())).size!==1)throw conflict();
@@ -246,6 +251,7 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
           return {created:false,check:resultView(previous),plan:planView(row)};
         }
         if(!row.unit_id||row.next_due!==dueOn)throw conflict();
+        await rejectSuperseded(db,actor.tenantId,id);
         if(!review)await activeUnit(db,actor.tenantId,row.unit_id);
         const wrote=await db.query<Result>(`
           INSERT INTO hoa_preventive_completions(tenant_id,plan_id,due_on,completed_by,observation)

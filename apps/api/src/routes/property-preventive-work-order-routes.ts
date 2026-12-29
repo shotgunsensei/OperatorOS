@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -92,6 +92,11 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
   try{empty.parse(request.query);const result=await service.bindAsset(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveAssetBindingInput.parse(request.body));return reply.code(result.created?201:200).send(result.binding);}
   catch(error){return sendError(reply,request,error);}
  });
+ const replacementPath=base+'/:planId/replacement-plan';
+ app.get(replacementPath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
+ const replacementWrite={...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+ app.put(replacementPath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(replacementPath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
  const exact=base+'/:planId/occurrences/:dueOn';
  const accepted=exact+'/accepted-inspection';
  app.get(accepted,read,async(request,reply)=>{

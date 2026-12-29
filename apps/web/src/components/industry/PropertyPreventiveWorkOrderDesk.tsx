@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {PropertyReplacementPreventivePlan} from './PropertyReplacementPreventivePlan';
 import PropertyPreventiveAcceptedInspection from './PropertyPreventiveAcceptedInspection';
 export type PreventiveNativeOrder={workOrderId:string;unitId:string};
 type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string;verifiedCorrection?:boolean};
@@ -62,7 +63,7 @@ function ScheduledGeneration({tenantId,planId,unitId,onChanged}:{tenantId:string
   {pending&&<button type="button" disabled={busy} onClick={()=>{setPending(null);setSnapshot(null);setError('Previous operation remains unconfirmed. Review current saved setting.');}}>Discard unconfirmed selection</button>}
  </section>;
 }
-function PhysicalAssetBinding({tenantId,planId,unitId,onChanged}:{tenantId:string;planId:string;unitId:string|null;onChanged:()=>void}){
+function PhysicalAssetBinding({tenantId,planId,unitId,onChanged,onPlanReplaced}:{tenantId:string;planId:string;unitId:string|null;onChanged:()=>void;onPlanReplaced?:()=>void}){
  const [view,setView]=useState<BindingReview|null>(null),[choice,setChoice]=useState(''),[pending,setPending]=useState<Binding|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
  async function request<T>(signal:AbortSignal,body?:unknown):Promise<T>{
@@ -94,9 +95,10 @@ function PhysicalAssetBinding({tenantId,planId,unitId,onChanged}:{tenantId:strin
  <label>Active physical asset<select required value={choice} onChange={e=>setChoice(e.target.value)} disabled={busy} style={{display:'block',maxWidth:'100%'}}><option value="">Choose an asset</option>{view.assets.map(asset=><option key={asset.id} value={asset.id}>{asset.title} / {asset.assetTag} / v{asset.version}</option>)}</select></label>
  {view.more&&<p>First 50 assets only; unavailable assets are not inferred.</p>}
  <label><input type="checkbox" name="confirm" required/> Confirm this permanent exact plan-to-asset identity.</label><div><button type="submit" disabled={busy||!selected}>Bind physical asset</button></div></form>}
+ {view?.binding&&!view.currentAsset&&unitId&&<PropertyReplacementPreventivePlan tenantId={tenantId} planId={planId} unitId={unitId} oldAssetId={view.binding.assetId} onChanged={onPlanReplaced??onChanged}/>}
  </section>;
 }
-export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder,onInspectionRecorded}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void;onInspectionRecorded?:(nextDue:string)=>void}){
+export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder,onInspectionRecorded,onPlanReplaced}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void;onInspectionRecorded?:(nextDue:string)=>void;onPlanReplaced?:()=>void}){
  const root='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId);
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
  const [review,setReview]=useState<Review|null>(null),[archive,setArchive]=useState<Archive|null>(null);
@@ -207,7 +209,7 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,u
  }
  return <section aria-label="Preventive occurrence work order" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>Internal work order for {dueOn}</h3>
-  <PhysicalAssetBinding key={archiveScope} tenantId={tenantId} planId={planId} unitId={unitId} onChanged={()=>void run()}/>
+  <PhysicalAssetBinding key={archiveScope} tenantId={tenantId} planId={planId} unitId={unitId} onChanged={()=>void run()} onPlanReplaced={onPlanReplaced}/>
   <ScheduledGeneration key={archiveScope+"auto"} tenantId={tenantId} planId={planId} unitId={unitId} onChanged={()=>void run()}/>
   <p>Creates an unassigned native work order. It does not complete the inspection, dispatch a vendor, or notify anyone.</p>
   <div><button type="button" disabled={busy||archiveBusy} onClick={()=>void run()}>Refresh work order evidence</button></div>
