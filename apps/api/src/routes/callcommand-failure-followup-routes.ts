@@ -51,7 +51,7 @@ async function recorded(tx:Tx,a:Actor,callId:string,lock=true){
  // outage or release an admission from this investigation path.
  const locallyBlocked=row.status==='blocked'&&row.signed_incoming===true&&row.active_admission===false&&!row.realtime_connected_at;
  const admissionRefused=locallyBlocked&&['CAPACITY_NO_ACTIVE_CAPACITY','CAPACITY_CAPACITY_EXHAUSTED','CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED','CAPACITY_REFUSED'].includes(String(row.error_code));
- const configurationBlocked=locallyBlocked&&['CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED','CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED'].includes(String(row.error_code));
+ const configurationBlocked=locallyBlocked&&['CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED','CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED','CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE'].includes(String(row.error_code));
  const failureKind=admissionRefused?'local-admission-refused':configurationBlocked?'local-configuration-blocked':row.realtime_status==='failed'?'ai-failure':row.transfer_failed===true?'transfer-failure':
   row.terminal_reconciled_at&&['failed','busy','no_answer','canceled','refused'].includes(String(row.provider_outcome))?'carrier-failure':null;
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
