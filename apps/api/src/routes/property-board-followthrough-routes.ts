@@ -132,6 +132,12 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/:followId/progress',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.readProgress(actor(request),trackPath.parse(request.params).followId);}catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/progress',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const input=z.object({requestId:uuid,sourceDigest:digest,previousDigest:digest.nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().trim().min(5).max(600),forecastOn:dateOnly().nullable(),progressConfirmed:z.literal(true)}).strict().parse(request.body);const result=await service.recordProgress(actor(request),followId,input);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId/acknowledge',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params),a=acknowledgment.parse(request.body);

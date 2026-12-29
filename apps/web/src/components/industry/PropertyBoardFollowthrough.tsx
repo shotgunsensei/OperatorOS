@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyBoardProgress from './PropertyBoardProgress';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
 import {signedAssignmentDefaults,fillSignedAssignmentBlanks,eligibleAssignmentOfficers,type AssignmentFields} from './hoa-signed-assignment-defaults';
 import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
@@ -23,7 +24,7 @@ type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;ack
   returnReason?:string;returnDigest?:string;correctionCount?:number;returnLimitReached?:boolean};
 type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
-  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
+  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion;progressAccess?:boolean};
 type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
 type DeskView='actions'|'assigned-reviews';
 type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
@@ -414,6 +415,8 @@ function Desk({tenantId}:{tenantId:string}){
         <p style={{...wrap,marginBlock:space.xs}}>Signed action digest: {action.sourceDigest}</p>
       </details>
       {action.followthrough?<>
+        {action.progressAccess&&<PropertyBoardProgress key={action.followthrough.id+':'+action.sourceDigest} tenantId={tenantId} followId={action.followthrough.id} sourceDigest={action.sourceDigest} disabled={locked}/>}
+
         {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
         {action.canAcknowledge&&<form style={field} onSubmit={event=>ack(event,action)}>
           <label style={field}>Acknowledgment notes<textarea name="ack" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>

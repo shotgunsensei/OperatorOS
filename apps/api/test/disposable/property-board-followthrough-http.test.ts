@@ -126,6 +126,17 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(tracked.timing,'acknowledged'); // Retain the existing API field for older clients.
     assert.equal(tracked.dueTiming,'overdue'); // Acknowledging never resolves the due date.
     assert.equal(tracked.followthrough.dueOn,details.dueOn);
+    const progressPath='/'+newId+'/progress';assert.equal((await call('GET',progressPath,observer)).statusCode,404);
+    assert.equal((await call('GET',progressPath,reviewer)).json().canRecord,true);assert.equal((await call('GET',progressPath,manager)).json().canRecord,false);
+    const progress={requestId:randomUUID(),sourceDigest:tracked.sourceDigest,previousDigest:null,stage:'working',note:'Started physical inspection and documented the observed issue.',forecastOn:'2026-12-30',progressConfirmed:true};
+    assert.equal((await call('PUT',progressPath,manager,progress)).statusCode,404);
+    assert.equal((await call('PUT',progressPath,reviewer,{...progress,sourceDigest:'0'.repeat(64)})).statusCode,404);
+    const progressed=await Promise.all([1,2].map(()=>call('PUT',progressPath,reviewer,progress)));assert.deepEqual(progressed.map(r=>r.statusCode).sort(),[200,201],progressed.map(r=>r.body).join('\n'));assert.deepEqual(progressed[0].json(),progressed[1].json());
+    const step=progressed[0].json();assert.equal(step.sequence,1);assert.equal((await call('GET',progressPath,manager)).json().history[0].digest,step.digest);
+    assert.equal((await call('PUT',progressPath,reviewer,{...progress,requestId:randomUUID(),stage:'blocked',note:'Awaiting verified parts delivery.'})).statusCode,409);
+    const nextProgress={...progress,requestId:randomUUID(),previousDigest:step.digest,stage:'blocked',note:'Awaiting verified parts delivery.',forecastOn:'2026-12-31'};
+    assert.equal((await call('PUT',progressPath,reviewer,nextProgress)).statusCode,201);assert.equal((await call('GET',progressPath,manager)).json().history.length,2);
+    assert.equal((await call('GET','',manager)).json().current[0].followthrough.dueOn,details.dueOn);
     const evidence={sourceDigest:tracked.sourceDigest,acknowledgmentDigest:tracked.completion?.acknowledgmentDigest??'7'.repeat(64),
       reviewerId:manager.id,evidenceReference:'OPS-PRIVATE-248',completionSummary:'Inspected the shared gate and entered internal results.',
       workPerformedConfirmed:true};
@@ -142,6 +153,8 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.deepEqual(pending.map(r=>r.statusCode).sort(),[200,201],pending.map(r=>r.body).join('\n'));
     assert.deepEqual(pending[0].json(),pending[1].json());
     assert.equal(pending[0].json().status,'submitted');
+    assert.equal((await call('GET',progressPath,reviewer)).json().canRecord,false);
+    assert.equal((await call('PUT',progressPath,reviewer,{...nextProgress,requestId:randomUUID()})).statusCode,409);
     assert.equal((await call('PUT',complete,reviewer,{...evidence,completionSummary:'Changed witness result.'})).statusCode,409);
     const savedDigest=pending[0].json().evidenceDigest;
     const browserWitness=['hoa-board-completion-evidence-v1',tenant,newId,evidence.sourceDigest,evidence.acknowledgmentDigest,
