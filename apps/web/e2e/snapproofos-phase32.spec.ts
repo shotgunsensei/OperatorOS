@@ -236,8 +236,9 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     expect(draftDownload.suggestedFilename()).toBe('snapproof-'+result.report.id+'-r'+result.report.version+'-internal-draft.txt');
     await expect(preview.getByRole('status')).toContainText('No message, attachment or report was sent.');
 
+    await preview.getByLabel('I checked this exact saved report for independent review.').check();
     const [submitted]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/submit')),current.getByRole('button',{name:'Submit for review',exact:true}).click()]);
-    expect(submitted.status()).toBe(200);
+    expect(submitted.status()).toBe(200);expect(await submitted.json()).toMatchObject({id:result.report.id,contentHash:result.report.contentHash,version:result.report.version+1,status:'in_review',replayed:false,submissionReceiptId:expect.any(String),requestId:expect.any(String)});
     await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
     await preview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
     await expect(preview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();

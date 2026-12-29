@@ -2077,19 +2077,8 @@ function Reports({
                       : 'Report draft saved · no verified export yet'}
                 </div>
               )}
-              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
+              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} canSubmit={canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
               <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 12 }}>
-                {canWrite && ['draft', 'rejected'].includes(item.status) && (
-                  <button
-                    style={quiet}
-                    disabled={saving}
-                    onClick={() =>
-                      void mutate(() => moduleShellApi.snapproofos.submitReport(item.id))
-                    }
-                  >
-                    Submit for review
-                  </button>
-                )}
                 {canWrite && item.status === 'approved' && (
                   <>
                     <button style={quiet} disabled={saving||readingExport||recoveryRequired[item.id]?.includes('pdf')} onClick={() => exportReport(item.id, 'pdf')}>

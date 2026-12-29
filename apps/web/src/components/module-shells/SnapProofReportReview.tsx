@@ -24,10 +24,10 @@ function SnapshotRows({title,items,fields}:{title:string;items:Row[];fields:Reco
   {items.length>200&&<p>First 200 of this saved section shown. This preview cannot support a complete review.</p>}
  </details>;
 }
-export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:{job:Row;report:Row;canReview:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+export function SnapProofReportReview({job,report,canReview,canSubmit,saving,bind,mutate}:{job:Row;report:Row;canReview:boolean;canSubmit:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void}){
  const [snapshot,setSnapshot]=useState<ReviewReport>(),[working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[decision,setDecision]=useState<Decision>('reject'),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[uncertain,setUncertain]=useState(false);
  const [handoff,setHandoff]=useState(''),[handoffKind,setHandoffKind]=useState<'internal'|'customer'>('internal'),[handoffReady,setHandoffReady]=useState(false);
- const active=useRef<AbortController>(),current=useRef({canReview,saving,report,job});current.current={canReview,saving,report,job};
+ const active=useRef<AbortController>(),current=useRef({canReview,canSubmit,saving,report,job});current.current={canReview,canSubmit,saving,report,job};
  useEffect(()=>()=>active.current?.abort(),[]);
  async function read(signal:AbortSignal,owns:()=>boolean){
   const tenant=getActiveTenantId();if(!tenant||!owns())throw Error('Reopen the current organization and report.');
@@ -44,6 +44,22 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
   finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
  }
  const complete=!!snapshot&&sectionKeys.every(k=>rows(snapshot.content[k]).length<=200);
+ const [submitChecked,setSubmitChecked]=useState(false),[submitIntent,setSubmitIntent]=useState<{expectedVersion:number;expectedContentHash:string;requestId:string}>();
+ function submitSaved(){
+  if(!snapshot||!complete||!canSubmit||saving||working||active.current||(!submitChecked&&!submitIntent)||!['draft','rejected'].includes(snapshot.status))return;
+  const original=snapshot,command=submitIntent??{expectedVersion:original.version,expectedContentHash:original.contentHash,requestId:crypto.randomUUID()},owns=bind(String(job.id),true),c=new AbortController();if(!owns())return;
+  active.current=c;setWorking(true);setError('');setMessage('');setSubmitIntent(command);
+  void(async()=>{try{
+   const fresh=await read(c.signal,owns),now=current.current;
+   const prior= same(fresh,original)&&same(fresh,now.report),recovery=!!submitIntent&&fresh.version===original.version+1&&fresh.status==='in_review'&&fresh.contentHash===original.contentHash;
+   if(!now.canSubmit||!prior&&!recovery)throw Error('The exact draft or review state changed. No new submission was sent. Refresh the original report list.');
+   const receipt=await moduleShellApi.snapproofos.submitReport(original.id,command);
+   if(!owns()||c.signal.aborted)return;
+   if(receipt.id!==original.id||receipt.caseId!==original.caseId||receipt.version!==original.version+1||receipt.contentHash!==original.contentHash||receipt.status!=='in_review'||receipt.requestId!==command.requestId||!receipt.submissionReceiptId)throw Error('Exact submission receipt unconfirmed. Recover only this original request.');
+   setSubmitIntent(undefined);setSubmitChecked(false);setSnapshot(undefined);setMessage('Exact report submitted for independent review; no report was approved or sent.');mutate(async()=>{});
+  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'Submission unconfirmed. Recover only the original request.');}
+  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
+ }
  function record(){
   if(!snapshot||!complete||!confirmed||!canReview||saving||working||active.current||uncertain||snapshot.status!=='in_review'||(decision==='approve'&&job.proofStatus!=='approved')||(decision==='reject'&&!reason.trim()))return;
   const original=snapshot,selected=decision,explanation=reason.trim(),owns=bind(String(job.id),true),c=new AbortController();if(!owns())return;active.current=c;setWorking(true);setError('');setMessage('');
@@ -95,7 +111,7 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
 
  return <section aria-label="Private saved report review" style={{...cardStyle,...stack,padding:space.sm,marginTop:space.sm}}>
   <strong>Review saved field report</strong><p>Inspect the stored snapshot, not today's editable job. This is a private review aid, not an exported PDF or a customer share.</p>
-  <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={load}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
+  <button type="button" style={buttonStyles.secondary} disabled={working||saving||!!submitIntent} onClick={()=>{setSubmitChecked(false);load();}}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
   {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>mutate(async()=>{})}>Refresh current report list</button>}
   {snapshot&&c&&<>
@@ -124,6 +140,12 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
      <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>{setHandoff('');setHandoffReady(false);}}>Discard local draft</button>
     </>}
    </div>}
+   {canSubmit&&complete&&['draft','rejected'].includes(snapshot.status)&&<section aria-label="Submit exact saved report" style={{...stack,padding:space.md,border:'1px solid currentColor',borderRadius:8}}>
+    <strong>Send this exact frozen report to internal review</strong><p>Revision {snapshot.version} / {snapshot.contentHash}. Submission records this saved content; it does not approve the proof or send a customer message.</p>
+    <label><input type="checkbox" checked={submitChecked} disabled={working||saving||!!submitIntent} onChange={e=>setSubmitChecked(e.target.checked)}/> I checked this exact saved report for independent review.</label>
+    <button type="button" style={buttonStyles.primary} disabled={working||saving||!submitChecked&&!submitIntent} onClick={submitSaved}>{submitIntent?'Recover original report submission':'Submit for review'}</button>
+    {submitIntent&&<><small>Keep this original command; no different revision or automatic repeat is sent.</small><button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>mutate(async()=>{})}>Check current report list without submitting</button></>}
+   </section>}
    {canReview&&snapshot.status==='in_review'&&!uncertain&&<>
     <label>Internal decision<select value={decision} disabled={saving||working} onChange={e=>{setDecision(e.target.value as Decision);setConfirmed(false);}}><option value="reject">Return for changes</option><option value="approve" disabled={job.proofStatus!=='approved'}>Approve exact report</option></select></label>
     {job.proofStatus!=='approved'&&<p>Approval requires the existing approved proof case; return for changes is still available.</p>}
