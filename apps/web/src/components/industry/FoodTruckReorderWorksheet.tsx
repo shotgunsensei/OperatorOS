@@ -252,6 +252,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           {row.reviewedAt&&<p>Reviewed {local(row.reviewedAt)} · {row.reviewReason}</p>}
           {row.status==='reviewed'&&<button type="button" style={button} disabled={disabled}
             onClick={()=>downloadPlan(row)}>Download reviewed reorder plan</button>}
+          {row.status==='reviewed'&&desk.worksheets.find(w=>w.status==='reviewed')?.worksheetId===row.worksheetId&&<ReviewedReorderGuide/>}
           {row.reviewId&&<FoodTruckReorderDelivery key={row.worksheetId+':delivery'} tenant={tenant} station={station} ingredient={ingredient} worksheet={row} refresh={load}/>}
           {row.status==='draft'&&<form aria-label="Mark reorder worksheet reviewed" style={panel} onSubmit={e=>review(e,row)}>
             <label>Review note<input name="reason" style={input} maxLength={120} required disabled={disabled}/></label>
@@ -259,7 +260,6 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
             <button style={button} disabled={disabled}>Mark worksheet reviewed</button>
           </form>}
         </article>)}
-        {desk.worksheets.some(row=>row.status==='reviewed')&&<ReviewedReorderGuide/>}
       </>}
     </section>
   </details>;
