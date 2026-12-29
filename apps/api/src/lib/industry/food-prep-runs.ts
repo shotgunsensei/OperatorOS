@@ -101,6 +101,16 @@ export async function cancelPrepRun(s:Scope,planId:string,id:string,input:z.infe
     VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${cancelKind},'Private unstarted prep run cancellation','recorded',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];if(!saved)throw conflict();return {created:true,value:{id,...data}};
  });
 }
+// Return the oldest actual unfinished operation, even if it fell off the recent 25-run history.
+export async function nextUnfinishedPrepRun(s:Scope){return db.transaction(async tx=>{
+ await authorizeFoodStockManager(tx,s,false);
+ const row=(await tx.execute<Row>(sql`SELECT p.id,p.created_by_user_id AS "actorId",p.status,p.version,p.data FROM module_workflow_items p
+  WHERE p.tenant_id=${s.tenant} AND p.module_slug='food-truck-ops' AND p.item_type=${planKind} AND p.deleted_at IS NULL AND p.data->>'stationId'=${s.station}
+  AND NOT EXISTS(SELECT 1 FROM module_workflow_items outcome WHERE outcome.tenant_id=p.tenant_id AND outcome.module_slug=p.module_slug
+    AND outcome.item_type IN (${measureKind},${cancelKind}) AND outcome.deleted_at IS NULL AND outcome.data->>'stationId'=${s.station} AND outcome.data->>'planId'=p.id::text)
+  ORDER BY p.created_at,p.id LIMIT 1`)).rows[0];if(!row)return {run:null};
+ const plan=parsePlan(row,s);if(await readOutcome(tx,s,plan)||await readCancellation(tx,s,plan))throw changed();return {run:{...plan,measurement:null}};
+ },{isolationLevel:'repeatable read'});}
 export async function listPrepRuns(s:Scope){
   return db.transaction(async tx=>{
     await authorizeFoodStockManager(tx,s,false);

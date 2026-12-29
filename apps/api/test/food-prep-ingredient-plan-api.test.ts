@@ -69,6 +69,14 @@ test('signed manager prep ingredient snapshot combines exact variants without st
     const view=await call('GET',runRoot.slice(0,-1),200);assert.deepEqual(view.runs.find((r:any)=>r.id===runId).cancellation,cancelled);assert.equal(view.runs.find((r:any)=>r.id===runId).measurement,null);
     const measuredRun=runRoot+randomUUID();await call('PUT',measuredRun,201,{...planInput,reference:'MEASURED-01'});await call('PUT',measuredRun+'/measurement/'+randomUUID(),201,measurement);
     await call('PUT',measuredRun+'/cancellation/'+randomUUID(),409,cancelInput);
+    const nextPath=runRoot+'next-unfinished';assert.equal((await call('GET',nextPath,200)).run,null);
+    await call('GET',nextPath,403,undefined,cashier);await call('GET',nextPath,404,undefined,neighbor,neighbor.currentTenantId);
+    const oldRun=randomUUID();await call('PUT',runRoot+oldRun,201,{...planInput,reference:'OLD-UNFINISHED'});
+    await db.execute(sql`UPDATE module_workflow_items SET created_at=NOW()-INTERVAL '2 days' WHERE tenant_id=${tenant} AND id=${oldRun}`);
+    for(let i=0;i<26;i++){const newer=randomUUID();await call('PUT',runRoot+newer,201,{...planInput,reference:'NEW-'+i});}
+    assert.ok(!(await call('GET',runRoot.slice(0,-1),200)).runs.some((r:any)=>r.id===oldRun));
+    const old=await call('GET',nextPath,200);assert.equal(old.run.id,oldRun);assert.equal(old.run.basis,again.basis);assert.equal(old.run.measurement,null);
+    await call('PUT',runRoot+oldRun+'/measurement/'+randomUUID(),201,measurement);assert.notEqual((await call('GET',nextPath,200)).run.id,oldRun);
     // Planning did not create tickets, moves, claims or cash events; only the two explicit counts exist.
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_orders WHERE tenant_id=${tenant}`)).rows[0].n,0);
     assert.equal((await db.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM food_register_stock_movements WHERE tenant_id=${tenant}`)).rows[0].n,2);

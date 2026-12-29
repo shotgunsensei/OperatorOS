@@ -48,6 +48,11 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
     setRuns(data.runs);setMore(data.more);
     if(selected){const current=data.runs.find(r=>r.id===selected.id);if(current)open(current);}
   });
+  const nextUnfinished=()=>void work(async()=>{const data=await api.nextUnfinishedPrepRun(tenant,station);if(getActiveTenantId()!==tenant)return;
+    if(data.run===null){setSelected(null);setNotice('No unfinished prep runs on this station.');return;}
+    if(!verifiedPlan(data.run,station)||data.run.measurement||data.run.cancellation)throw Error('Could not verify the next unfinished run.');
+    const run=data.run;setRuns(prior=>[run,...(prior??[]).filter(r=>r.id!==run.id)]);open(run);setNotice('Oldest unfinished prep run opened. Record actual measurements or cancel only if prep never began.');
+  });
   function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!canSave||!result||blocked)return;
     const form=new FormData(e.currentTarget),reference=String(form.get('reference')??'').trim(),id=crypto.randomUUID();
@@ -98,6 +103,7 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
       <label>Prep run reference<input style={field} name="reference" maxLength={48} required disabled={blocked}/></label>
       <button type="submit" style={button} disabled={blocked}>Save reviewed prep run</button>
     </form>}
+    <button type="button" style={{...buttonStyles.primary,minHeight:46}} disabled={blocked} onClick={nextUnfinished}>Work next unfinished prep run</button>
     <button type="button" style={button} disabled={blocked} onClick={refresh}>Load saved prep runs</button>
     {runs?.length===0&&<p>No saved prep runs yet.</p>}{more&&<p>Showing the most recent 25 runs.</p>}
     {runs?.map(run=><button key={run.id} type="button" style={button} disabled={blocked} onClick={()=>open(run)}>{run.reference} | {run.cancellation?'Cancelled before prep':run.measurement?'Measured':'Awaiting actual counts'}</button>)}
@@ -109,9 +115,9 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
         {selected.measurement.ingredients.map(i=><p key={i.ingredientId}>{selected.snapshot.ingredients.find(c=>c.ingredientId===i.ingredientId)?.name} | Expected for measured output {i.expected} {i.unit}, measured use {i.measured}, variance {i.variance}</p>)}
       </section>:<form aria-label="Record actual prep measurements" onSubmit={finish} style={{display:'grid',gap:8}}>
         <p>Enter every physical count. Zero is a measurement; blank is not. Measure ingredient use separately, not from the recipe estimate.</p>
-        {selected.snapshot.lines.map((l,i)=><label key={i}>Line {i+1}: {l.name} | {l.variantName} | Planned {l.quantity}
+        {selected.snapshot.lines.map((l,i)=><div key={i} style={{...panel,padding:8}}><label>Line {i+1}: {l.name} | {l.variantName} | Planned {l.quantity}
           <input style={field} inputMode="numeric" maxLength={3} aria-label={'Actual portions for line '+(i+1)} value={outputs[i+1]??''} disabled={blocked}
-            onChange={e=>setOutputs(v=>({...v,[i+1]:e.target.value}))}/></label>)}
+            onChange={e=>setOutputs(v=>({...v,[i+1]:e.target.value}))}/></label><div style={{display:'flex',gap:6,flexWrap:'wrap'}}><button type="button" style={button} disabled={blocked} onClick={()=>setOutputs(v=>({...v,[i+1]:'0'}))}>Observed zero</button><button type="button" style={button} disabled={blocked||!(validQuantity(outputs[i+1],500)&&Number(outputs[i+1])>0)} onClick={()=>setOutputs(v=>({...v,[i+1]:String(Number(v[i+1])-1)}))}>−1 portion</button><button type="button" style={button} disabled={blocked||!!outputs[i+1]&&(!validQuantity(outputs[i+1],500)||Number(outputs[i+1])>=500)} onClick={()=>setOutputs(v=>({...v,[i+1]:String(Number(v[i+1]||0)+1)}))}>+1 observed portion</button></div></div>)}
         {selected.snapshot.ingredients.map(i=><label key={i.ingredientId}>{i.name} | Planned {i.required} {i.unit} | Historical available {i.onHand}
           <input style={field} inputMode="numeric" maxLength={9} aria-label={'Measured ingredient use '+i.name} value={consumed[i.ingredientId]??''} disabled={blocked}
             onChange={e=>setConsumed(v=>({...v,[i.ingredientId]:e.target.value}))}/></label>)}

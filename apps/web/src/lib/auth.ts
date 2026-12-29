@@ -3926,6 +3926,7 @@ export const foodRegisterApi = {
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),
   saveStockMovement:(tenant:string,station:string,ingredient:string,id:string,command:FoodStockMovementInput)=>
     foodRegisterFetch<FoodStockMovement>(tenant,stockIngredient(station,ingredient)+'/movements/'+encodeURIComponent(id),'PUT',command),
+  nextUnfinishedPrepRun:(tenant:string,station:string)=>foodRegisterFetch<{run:FoodPrepRun|null}>(tenant,stockPath(station)+'/prep-runs/next-unfinished'),
   prepRuns:(tenant:string,station:string)=>foodRegisterFetch<{runs:FoodPrepRun[];more:boolean}>(tenant,stockPath(station)+'/prep-runs'),
   savePrepRun:(tenant:string,station:string,id:string,input:{menuId:string;basis:string;reference:string;internalOnly:true;lines:FoodPrepPlanLine[]})=>
     foodRegisterFetch<FoodPrepRun>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(id),'PUT',input),
