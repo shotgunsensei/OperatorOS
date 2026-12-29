@@ -11,7 +11,7 @@ const field={display:'grid',gap:4,minWidth:0} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Choice={id:string;label:string};
-type Poll={id:string;question:string;choices:Choice[];status:'open'|'closed';closedAt?:string|null;
+type Poll={id:string;question:string;choices:Choice[];status:'open'|'closed';closedAt?:string|null;canFollowUp?:boolean;
   result:{suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null;cancelled?:true;cancellationReason?:string}|null};
 type Snapshot={poll:Poll;canVote:boolean;canClose:boolean;submitted:boolean};
 type Directory={polls:Poll[];officers:Array<{id:string;name:string}>};
@@ -141,7 +141,7 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>send(retry)}>{retry.writeVerified?'Check the saved advisory operation':'Retry the same advisory operation'}</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload advisory polls</button>
-    {overview&&<PropertyReviewedAdvisoryDrafts tenantId={tenantId} officers={overview.officers} disabled={locked} onFrozen={refresh}/>}
+    {overview&&<PropertyReviewedAdvisoryDrafts tenantId={tenantId} officers={overview.officers} closedPolls={overview.polls.filter(p=>p.canFollowUp===true&&p.status==='closed'&&!p.result?.cancelled)} disabled={locked} onFrozen={refresh}/>}
     <button type="button" style={buttonStyles.secondary} disabled={locked||!overview}
       onClick={()=>{setSnapshot(null);setSelected([]);setChoices(['','']);setCreating(true);}}>Create advisory poll</button>
     <label style={field}>Open eligible poll<select style={{minWidth:0,width:'100%'}} value={poll?.id??''} disabled={locked} onChange={e=>choose(e.target.value)}>

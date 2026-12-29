@@ -26,16 +26,19 @@ const uniquePoll=(p:PollInput)=>new Set(p.choices.map(c=>c.id)).size===p.choices
 const draftKind='private_hoa_reviewed_advisory_draft_v1';
 const returnEvidence=z.object({reason:z.string().trim().min(8).max(500),digest:z.string().regex(/^[a-f0-9]{64}$/),
   reviewerId:z.string().uuid(),fromVersion:z.number().int().positive(),returnedAt:z.string().datetime()}).strict();
-const storedDraft=pollInput.extend({reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+export const followUpSource=z.object({pollId:z.string().uuid().transform(id=>id.toLowerCase()),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type FollowUpSource=z.infer<typeof followUpSource>;
+const followUpDigest=(row:Poll)=>createHash('sha256').update(JSON.stringify(['hoa-advisory-follow-up-v1',row.poll_id,row.question,row.choices.map(c=>[c.id,c.label]),row.closed_at?.toISOString()])).digest('hex');
+const storedDraft=pollInput.extend({followUpOf:followUpSource.optional(),reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   returned:returnEvidence.optional()}).strict().refine(uniquePoll);
 type DraftData=z.infer<typeof storedDraft>;
 type DraftRow={id:string;created_by_user_id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';data:DraftData};
 const draftDigest=(row:DraftRow)=>createHash('sha256').update(JSON.stringify([draftKind,row.id,row.created_by_user_id,row.data.question,
-  row.data.choices.map(c=>[c.id,c.label]),[...row.data.officerIds].sort(),row.data.reviewerId])).digest('hex');
+  row.data.choices.map(c=>[c.id,c.label]),[...row.data.officerIds].sort(),row.data.reviewerId,...(row.data.followUpOf?[row.data.followUpOf.pollId,row.data.followUpOf.digest]:[])])).digest('hex');
 const draftView=(row:DraftRow,actor:PropertyActor)=>({id:row.id,version:row.version,status:row.status,question:row.data.question,
   choices:row.data.choices,officerIds:row.data.officerIds,reviewerId:row.data.reviewerId,digest:draftDigest(row),
   canEdit:row.created_by_user_id===actor.userId&&row.status!=='frozen',canReview:row.data.reviewerId===actor.userId&&row.status==='draft',
-  canFreeze:row.created_by_user_id===actor.userId&&row.status==='reviewed',...(row.data.returned?{returnReason:row.data.returned.reason}: {})});
+  canFreeze:row.created_by_user_id===actor.userId&&row.status==='reviewed',...(row.data.followUpOf?{followUpOf:row.data.followUpOf}:{}),...(row.data.returned?{returnReason:row.data.returned.reason}: {})});
 const MIN_VOTES=5;
 const MIN_NONEMPTY_CHOICE=2;
 
@@ -181,6 +184,11 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
     if(!parsed.success||!['draft','reviewed','returned','frozen'].includes(row.status)||!row.created_by_user_id||
       (['draft','returned'].includes(row.status)?parsed.data.approvedDigest!==null:parsed.data.approvedDigest===null))throw conflict();
     const saved={...row,data:parsed.data};
+    if(parsed.data.followUpOf){
+      const source=parsed.data.followUpOf,predecessor=await poll(db,tenant,source.pollId);
+      if(!predecessor||source.pollId===row.id||predecessor.author_id!==row.created_by_user_id||!predecessor.closed_at||!predecessor.result||predecessor.result.cancelled||
+        followUpDigest(predecessor)!==source.digest||parsed.data.choices.some(c=>predecessor.choices.some(old=>old.id===c.id)))throw conflict();
+    }
     if(row.status==='returned'){
       const r=parsed.data.returned;
       if(!r||r.reviewerId!==parsed.data.reviewerId||r.fromVersion!==row.version-1||r.digest!==draftDigest(saved))throw conflict();
@@ -206,7 +214,7 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
             AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId]);
-        return {polls:polls.rows.map(publicView),officers:candidates.rows};
+        return {polls:polls.rows.map(row=>({...publicView(row),canFollowUp:row.author_id===actor.userId&&!!row.closed_at&&!!row.result&&!row.result.cancelled})),officers:candidates.rows};
       });
     },
     create(actor:PropertyActor,id:string,input:PollInput){
@@ -226,14 +234,30 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         return {drafts};
       });
     },
-    saveDraft(actor:PropertyActor,id:string,version:number,input:PollInput&{reviewerId:string}){
+    followUpSource(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const row=await poll(db,actor.tenantId,id);
+        if(!row||row.author_id!==actor.userId)throw missing();
+        if(!row.closed_at||!row.result||row.result.cancelled)throw conflict();
+        return {pollId:row.poll_id,digest:followUpDigest(row),question:row.question,choiceLabels:row.choices.map(c=>c.label),closedAt:row.closed_at};
+      });
+    },
+    saveDraft(actor:PropertyActor,id:string,version:number,input:PollInput&{reviewerId:string;followUpOf?:FollowUpSource}){
       return managed(actor,async db=>{
         if(!uniquePoll(input)||input.reviewerId===actor.userId)throw conflict();
         await lockDraft(db,actor.tenantId,id);
         if(await poll(db,actor.tenantId,id,'plain'))throw conflict();
         const prior=await draft(db,actor.tenantId,id,true);
         if(prior&&prior.created_by_user_id!==actor.userId)throw missing();
-        const nextData:DraftData={question:input.question,choices:input.choices,officerIds:[...input.officerIds].sort(),reviewerId:input.reviewerId,approvedDigest:null};
+        const source=prior?.data.followUpOf??input.followUpOf;
+        if(input.followUpOf&&prior&&(!prior.data.followUpOf||input.followUpOf.pollId!==prior.data.followUpOf.pollId||input.followUpOf.digest!==prior.data.followUpOf.digest))throw conflict();
+        if(source){
+          const predecessor=await poll(db,actor.tenantId,source.pollId);
+          if(!predecessor||predecessor.author_id!==actor.userId)throw missing();
+          if(source.pollId===id||!predecessor.closed_at||!predecessor.result||predecessor.result.cancelled||followUpDigest(predecessor)!==source.digest||
+            input.choices.some(c=>predecessor.choices.some(old=>old.id===c.id)))throw conflict();
+        }
+        const nextData:DraftData={...(source?{followUpOf:source}:{}),question:input.question,choices:input.choices,officerIds:[...input.officerIds].sort(),reviewerId:input.reviewerId,approvedDigest:null};
         const nextDigest=draftDigest({id,created_by_user_id:actor.userId,version,status:'draft',data:nextData});
         if(prior?.status==='draft'&&prior.version===version+1&&draftDigest(prior)===nextDigest)return draftView(prior,actor);
         if((prior?.version??0)!==version||prior?.status==='frozen')throw conflict();
