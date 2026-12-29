@@ -25,8 +25,9 @@ export default function WorkspaceQuickSwitch({compact,onHome}:{compact:boolean;o
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[refresh,setRefresh]=useState(0);
  const [state,setState]=useState<{owns:()=>boolean;phase:'loading'|'error'|'ready';entries:Entry[]}|null>(null);
  const scope=useRef({user,tenantId});if(scope.current.user!==user||scope.current.tenantId!==tenantId)scope.current={user,tenantId};
- useEffect(()=>{setOpen(false);setQuery('');setState(null);},[user,tenantId]);
- useEffect(()=>{if(!open||!user?.id||!tenantId||tenantLoading)return;
+ const openedScope=useRef<typeof scope.current|null>(null);
+ useEffect(()=>{openedScope.current=null;setOpen(false);setQuery('');setState(null);},[user,tenantId]);
+ useEffect(()=>{if(!open||openedScope.current!==scope.current||!user?.id||!tenantId||tenantLoading)return;
   const expected=scope.current,identity=captureIdentity(user);let active=true;const owns=()=>active&&scope.current===expected&&identity()&&getActiveTenantId()===tenantId;
   if(!owns())return;setState({owns,phase:'loading',entries:[]});
   void modulesApi.list().then(data=>{if(owns())setState({owns,phase:'ready',entries:quickSwitchEntries(data.modules)});}).catch(()=>{if(owns())setState({owns,phase:'error',entries:[]});});
@@ -37,8 +38,8 @@ export default function WorkspaceQuickSwitch({compact,onHome}:{compact:boolean;o
  function record(e:Entry,event:React.MouseEvent<HTMLAnchorElement>){if(!current?.owns()||!user?.id||!tenantId||!current.entries.some(item=>item.slug===e.slug)){event.preventDefault();return;}
   const scopeKey=JSON.stringify([user.id,tenantId]);saveWorkspaceRecents(window.localStorage,scopeKey,[e.slug,...readWorkspaceRecents(window.localStorage,scopeKey)]);
  }
- function changeOpen(next:boolean){setOpen(next);setQuery('');if(!next)setState(null);}
- return <Dialog.Root open={open} onOpenChange={changeOpen}>
+ function changeOpen(next:boolean){openedScope.current=next?scope.current:null;setOpen(next);setQuery('');if(!next)setState(null);}
+ return <Dialog.Root open={open&&openedScope.current===scope.current} onOpenChange={changeOpen}>
   <Dialog.Trigger asChild><button type="button" aria-label="Switch OperatorOS tool" title="Switch module" className={styles.quickTrigger}><Grid2X2 size={16} aria-hidden="true"/>{!compact&&'Switch module'}</button></Dialog.Trigger>
   <Dialog.Portal><Dialog.Overlay className={styles.quickOverlay}/><Dialog.Content className={styles.quickDialog}>
    <header className={styles.quickHeader} style={{backgroundImage: "linear-gradient(90deg,#111b2cf5,#111b2cbf 65%,#111b2c70),url('/app-brand/operatoros-hero.webp')"}}><AppLogo slug="operatoros" name="OperatorOS" size={42}/><div><Dialog.Title>Switch workspace app</Dialog.Title><Dialog.Description>{activeTenant?.name??'No organization selected'} · Current tool access</Dialog.Description></div><Dialog.Close asChild><button type="button" className={styles.quickClose} aria-label="Close app switcher"><X size={21}/></button></Dialog.Close></header>
