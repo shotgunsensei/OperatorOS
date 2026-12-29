@@ -132,7 +132,7 @@ async function originalBatch(tx:Tx,actor:Actor,identity:LinkedIdentity,batchId:s
  return {command:body.data,view:{batchId,receiptId:row.id,results:results.data}};
 }
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
-  await registerChurchSelfAvailabilityRoutes(app);
+  await registerChurchSelfAvailabilityRoutes(app,hasManagerAccess);
   registerChurchPrivateCalendarSubscription(app,linkedIdentity);
   await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess,linkedIdentity);
   const noCache=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
