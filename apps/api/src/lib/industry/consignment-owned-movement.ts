@@ -126,16 +126,25 @@ export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknow
   try{
    const body=exact(request.body,['reference','action','destination','reason','selection','verified']);
    const reference=typeof body.reference==='string'?body.reference.trim().toUpperCase():'';
-   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact physical owned tags.'});
-   const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition']));
+   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine','release'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact physical owned tags.'});
+   const release=body.action==='release';
+   const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition',...(release?['sku','condition','finding']:[])]));
    if(new Set(selected.map(r=>r.stockId)).size!==selected.length)return reply.code(400).send({error:'Choose distinct owned tags.'});
-   const commands=selected.map((r,i)=>parseOwnedMovement({...r,action:body.action,destination:body.destination,condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:body.reason,verified:true}));
+   if(release&&(new Set(selected.map(r=>r.sku)).size!==selected.length||selected.some(r=>typeof r.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(r.sku)||typeof r.finding!=='string'||r.finding.trim().length<8||r.finding.trim().length>70||/[\x00-\x1f\x7f]/.test(r.finding))))return reply.code(400).send({error:'Every released tag needs its own exact SKU, observed condition and factual inspection finding.'});
+   const commands=selected.map((r,i)=>parseOwnedMovement({stockId:r.stockId,intakeId:r.intakeId,expectedVersion:r.expectedVersion,expectedStatus:r.expectedStatus,expectedBin:r.expectedBin,expectedCondition:r.expectedCondition,action:body.action,destination:body.destination,condition:release?r.condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:release?String(body.reason).trim()+'; '+String(r.finding).trim():body.reason,verified:true}));
    // Pin the complete ordered cohort in each existing immutable child receipt; a subset cannot replay the batch.
-   const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands})).digest('hex');
+   const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands,...(release?{skus:selected.map(r=>r.sku)}:{})})).digest('hex');
    const pinned=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
    const result=await db.transaction(async tx=>{
     await lock(tx,tenantId);const records=[];
-    for(const command of pinned)records.push(await recordOwnedMovement(tx,{tenantId,actorId},command,()=>Error('OWNED_BATCH_CONFLICT'),()=>Error('OWNED_BATCH_CONFLICT')));
+    for(let i=0;i<pinned.length;i++){
+     const command=pinned[i];
+     if(release){
+      const sku=String(selected[i].sku),matches=await tx.select().from(items).where(and(...lane(tenantId),inArray(items.itemType,[stock,'industry_v1:stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${sku}`)).limit(2);
+      if(matches.length!==1||matches[0].id!==command.stockId||matches[0].itemType!==stock||matches[0].data.sku!==sku)throw Error('OWNED_BATCH_CONFLICT');
+     }
+     records.push(await recordOwnedMovement(tx,{tenantId,actorId},command,()=>Error('OWNED_BATCH_CONFLICT'),()=>Error('OWNED_BATCH_CONFLICT')));
+    }
     if(records.some(r=>r.replay)!==records.every(r=>r.replay))throw Error('OWNED_BATCH_CONFLICT');
     return {reference,replay:records.every(r=>r.replay),records:records.map(r=>({id:r.record.id,stockId:r.record.data.stockId,reference:r.record.data.reference,expectedVersion:r.record.data.expectedVersion,newVersion:r.record.data.newVersion,newStatus:r.record.data.newStatus,destination:r.record.data.destination,condition:r.record.data.condition}))};
    });return reply.code(result.replay?200:201).send(result);
