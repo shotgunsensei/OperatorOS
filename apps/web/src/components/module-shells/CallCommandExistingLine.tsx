@@ -92,6 +92,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         {sharedWorkflowLines.length>1&&<DedicatedWorkflow key={tenant+':'+line.id+':'+line.version+':workflow-split'} tenant={tenant} line={line} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled} onRefresh={onRefresh}/>}
         <TicketRouteEditor tenant={tenant} lineId={String(line.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
           onContinue={()=>setStage('evidence')}/>
+        <CopyNativeTicketPreference key={tenant+':'+flow.id+':'+flow.activeVersion+':native-route-copy'} tenant={tenant} lineId={String(line.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled}
+          choices={flows.filter(f=>f.id!==flow.id&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0&&eligible.some(l=>l.activeFlowId===f.id)).map(f=>({id:String(f.id),version:Number(f.activeVersion),name:String(f.name??'Workflow'),lineId:String(eligible.find(l=>l.activeFlowId===f.id)!.id)}))}/>
+
       </div>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}
       {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
@@ -324,6 +327,47 @@ type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVer
  schedule?:WeeklySchedule|null;directForward?:{configured:boolean;usedBy:string[];canClear:boolean;targetLabel:string|null;verifiedMatch:boolean};voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
+type NativeRouteReview={flowId:string;flowVersion:number;configuration:{revision:number;destination:string};lineReview:{reviewDigest:string;affectedLines:{id:string;name:string;lifecycleState:string}[]}};
+function CopyNativeTicketPreference({tenant,lineId,flowId,flowVersion,choices,disabled}:{tenant:string;lineId:string;flowId:string;flowVersion:number;choices:{id:string;version:number;name:string;lineId:string}[];disabled:boolean}){
+ const [source,setSource]=useState<NativeRouteReview|null>(null),[selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<NativeRouteReview[]>([]),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const control=useRef<AbortController|null>(null);useEffect(()=>()=>control.current?.abort(),[]);
+ const native=['techdeck','tradeflowkit','pulsedesk'];
+ const names:Record<string,string>={techdeck:'TechDeck',tradeflowkit:'TradeFlowKit',pulsedesk:'PulseDesk'};
+ const path=(id:string,v:number)=>'/api/modules/callcommand-ai/product/ticket-routing/flows/'+encodeURIComponent(id)+'/'+v;
+ const valid=(v:NativeRouteReview,id:string,revision:number,expectedLine:string)=>v.flowId===id&&v.flowVersion===revision&&Number.isSafeInteger(v.configuration?.revision)&&typeof v.configuration.destination==='string'&&/^[a-f0-9]{64}$/.test(v.lineReview?.reviewDigest??'')&&Array.isArray(v.lineReview.affectedLines)&&v.lineReview.affectedLines.some(l=>l.id===expectedLine);
+ const copyable=(v:NativeRouteReview)=>v.configuration.revision===0&&v.configuration.destination==='none'&&v.lineReview.affectedLines.every(l=>!['RELEASE_PENDING','RELEASED'].includes(l.lifecycleState));
+ async function action(stage:'source'|'review'|'save'){
+  if(control.current||disabled||getActiveTenantId()!==tenant||stage==='save'&&(!source||!confirmed||!native.includes(source.configuration.destination)||reviewed.length!==selected.length||!reviewed.every(copyable)))return;
+  const c=new AbortController();control.current=c;setBusy(true);setNote('');
+  const response=async(id:string,v:number,expectedLine:string)=>{const r=await fetch(path(id,v),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});const data=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!valid(data,id,v,expectedLine))throw Error('Exact published workflow or affected numbers changed. Reload and review.');return data as NativeRouteReview;};
+  try{
+   if(stage==='source'){
+    const current=await response(flowId,flowVersion,lineId);if(c.signal.aborted||getActiveTenantId()!==tenant)return;setSource(current);setSelected([]);setReviewed([]);setConfirmed(false);
+   }else if(stage==='review'){
+    if(!source||!selected.length||selected.length>12)return;
+    const rows=await Promise.all(selected.map(id=>{const target=choices.find(x=>x.id===id);if(!target)throw Error('A selected workflow changed.');return response(target.id,target.version,target.lineId);}));
+    if(c.signal.aborted||getActiveTenantId()!==tenant)return;setReviewed(rows);setConfirmed(false);
+   }else{
+    const r=await fetch(path(flowId,flowVersion)+'/copy-native-destination',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({sourceLineId:lineId,sourceLineReviewDigest:source!.lineReview.reviewDigest,sourceRevision:source!.configuration.revision,destination:source!.configuration.destination,targets:reviewed.map(v=>({flowId:v.flowId,flowVersion:v.flowVersion,lineId:choices.find(x=>x.id===v.flowId)!.lineId,reviewDigest:v.lineReview.reviewDigest})),confirmed:true})});
+    const data=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||data.flowId!==flowId||data.flowVersion!==flowVersion||data.destination!==source!.configuration.destination||!Array.isArray(data.targets)||data.targets.length!==reviewed.length||!reviewed.every(old=>data.targets.some((v:NativeRouteReview)=>v.flowId===old.flowId&&v.flowVersion===old.flowVersion&&v.configuration.revision===1&&v.configuration.destination===source!.configuration.destination&&v.lineReview.reviewDigest===old.lineReview.reviewDigest)))throw Error(data.error??'Native destination copy unconfirmed. Reload affected workflows, do not repeat an uncertain request.');
+    setNote('Saved '+names[data.destination]+' as the reviewed native destination for '+reviewed.length+' previously unconfigured workflow(s). No ticket or external message was created.');setSelected([]);setReviewed([]);setConfirmed(false);
+   }
+  }catch(e){if(!c.signal.aborted){setReviewed([]);setConfirmed(false);setNote(e instanceof Error?e.message:'Native destination review unconfirmed.');}}
+  finally{if(control.current===c)control.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ if(!choices.length)return null;
+ return <details style={{...cardStyle,padding:10,minWidth:0}}><summary>Use this native ticket destination on other unconfigured workflows</summary><p>Copy only this exact saved native application preference to other published workflows. Existing preferences (including explicit no-ticket or external routes) are never overwritten.</p>
+ <button type="button" style={button} disabled={busy||disabled} onClick={()=>void action('source')}>Load exact native destination to copy</button>
+ {source&&(!native.includes(source.configuration.destination)||source.configuration.revision<1?<p>The selected workflow has no eligible saved native application preference. Choose TechDeck, TradeFlowKit or PulseDesk in its ticket destination first.</p>:<>
+  <strong>Saved preference: {names[source.configuration.destination]}</strong>
+  {choices.map(x=><label key={x.id} style={{display:'block'}}><input type="checkbox" checked={selected.includes(x.id)} disabled={busy||disabled||!selected.includes(x.id)&&selected.length>=12} onChange={e=>{setSelected(old=>e.target.checked?[...old,x.id]:old.filter(id=>id!==x.id));setReviewed([]);setConfirmed(false);}}/> {x.name} (published revision {x.version})</label>)}
+  <button type="button" style={button} disabled={busy||disabled||!selected.length} onClick={()=>void action('review')}>Review destination workflows and affected numbers</button>
+  {reviewed.length>0&&<><ul>{reviewed.map(v=><li key={v.flowId}><strong>{choices.find(x=>x.id===v.flowId)?.name}</strong>: {copyable(v)?'No saved preference; eligible for review':'Existing preference or unavailable number; remove from selection'}<ul>{v.lineReview.affectedLines.map(l=><li key={l.id}>{l.name}</li>)}</ul></li>)}</ul>
+  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!reviewed.every(copyable)} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed all affected numbers and want this same native application preference.</label>
+  <button type="button" style={button} disabled={busy||disabled||!confirmed||!reviewed.every(copyable)} onClick={()=>void action('save')}>Copy reviewed native ticket destination</button></>}
+ </>)}{note&&<p role="status">{note}</p>}</details>;
+}
 function CopySavedBusinessHours({tenant,source,lines,disabled,onSaved}:{tenant:string;source:AnsweringView;lines:{id:string;name:string;version:number}[];disabled:boolean;onSaved:()=>Promise<unknown>}){
  const [selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<AnsweringView[]>([]),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const work=useRef<AbortController|null>(null);

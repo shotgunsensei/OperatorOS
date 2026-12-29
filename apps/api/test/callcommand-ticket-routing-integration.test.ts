@@ -552,6 +552,24 @@ test('signed preferred published workflow route and reviewed external ticket que
   for(const prior of beforeCopies){const actual=await call('GET',route+'/lines/'+prior.lineId+'/answering-policy',200);assert.deepEqual(actual.schedule,copiedHours);assert.equal(actual.lineVersion,prior.lineVersion+1);assert.equal(actual.profileId,prior.profileId);assert.equal(actual.flowId,prior.flowId);assert.equal(actual.afterHoursBehavior,prior.afterHoursBehavior);assert.equal(actual.recordingEnabled,prior.recordingEnabled);}
   await call('POST',copyPath,409,copyCommand);
 
+  const copyNativeSourcePath=route+'/flows/'+createdFirst.workflow.id+'/1';
+  const copyNativeInitial=await call('GET',copyNativeSourcePath,200);
+  const copyNativeSource=await call('PUT',copyNativeSourcePath,200,{...config(copyNativeInitial.configuration.revision,'techdeck'),selectedLineId:firstRun.id,lineReviewDigest:copyNativeInitial.lineReview.reviewDigest});
+  const copyNativeTargetPath=route+'/flows/'+separated.workflow.id+'/1';
+  const copyNativeTarget=await call('GET',copyNativeTargetPath,200);
+  const previousExternal=await call('GET',nativeFlowRoute,200);
+  const copyNativeCommand={sourceLineId:firstRun.id,sourceLineReviewDigest:copyNativeSource.lineReview.reviewDigest,sourceRevision:copyNativeSource.configuration.revision,destination:'techdeck',confirmed:true,targets:[{flowId:separated.workflow.id,flowVersion:1,lineId:emptyLine,reviewDigest:copyNativeTarget.lineReview.reviewDigest}]};
+  const copyNativePath=copyNativeSourcePath+'/copy-native-destination';
+  await call('POST',copyNativePath,403,copyNativeCommand,staff);
+  await call('POST',copyNativePath,409,{...copyNativeCommand,targets:[...copyNativeCommand.targets,{flowId:dedicated.workflow.id,flowVersion:1,lineId:separateFlowLine.id,reviewDigest:previousExternal.lineReview.reviewDigest}]});
+  assert.equal((await call('GET',copyNativeTargetPath,200)).configuration.revision,0);
+  const copiedNative=await call('POST',copyNativePath,200,copyNativeCommand);
+  assert.equal(copiedNative.targets.length,1);assert.equal(copiedNative.targets[0].configuration.destination,'techdeck');
+  const nativeTargetSaved=await call('GET',copyNativeTargetPath,200);assert.equal(nativeTargetSaved.configuration.revision,1);assert.equal(nativeTargetSaved.configuration.destination,'techdeck');assert.equal(nativeTargetSaved.configuration.email,null);assert.equal(nativeTargetSaved.configuration.endpointId,null);
+  assert.deepEqual((await call('GET',nativeFlowRoute,200)).configuration,previousExternal.configuration);
+  await call('POST',copyNativePath,409,copyNativeCommand);
+
+
 
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
