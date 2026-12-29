@@ -44,6 +44,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [historic,setHistoric]=useState<Version|null>(null);
   const [editing,setEditing]=useState(false);
   const [items,setItems]=useState<Item[]>([]);
+  const [deferredSelection,setDeferredSelection]=useState<string[]>([]);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
@@ -71,7 +72,7 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{loadIndex();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadIndex]);
   async function read(id:string,signal:AbortSignal){
     const latest=await request<Status>(tenantId,ref(id),signal);
-    if(!signal.aborted){setStatus(latest);setStale(null);}
+    if(!signal.aborted){setStatus(latest);setStale(null);setDeferredSelection([]);}
   }
   function choose(id:string){
     if(pending.current)return;
@@ -80,6 +81,26 @@ function Desk({tenantId}:{tenantId:string}){
   }
   function begin(){
     setHistoric(null);setStale(null);setStatus(null);setItems([]);setEditing(true);
+  }
+  function prepareDeferred(version:Version){
+    if(pending.current||stale||!version.signedAt||!deferredSelection.length)return;
+    const selected=new Set(deferredSelection);
+    const reviewed=version.items.filter(item=>selected.has(item.id)&&item.decision==='deferred');
+    if(reviewed.length!==selected.size)return;
+    void run(async signal=>{
+      const latest=await request<Status>(tenantId,ref(version.meetingId),signal);
+      if(signal.aborted)return;
+      const fresh=latest.current;
+      if(!fresh||fresh.meetingId!==version.meetingId||fresh.revision!==version.revision||
+        fresh.digest!==version.digest||fresh.signedAt!==version.signedAt||
+        !reviewed.every(item=>fresh.items.some(row=>row.id===item.id&&row.topic===item.topic&&row.decision==='deferred'))){
+        setDeferredSelection([]);setStale(version.meetingId);throw new BoardError(409);
+      }
+      // This is only a new editable agenda, not a new signed record or carried assignment.
+      setStatus(null);setHistoric(null);setStale(null);setDeferredSelection([]);
+      setItems(reviewed.map(item=>({id:crypto.randomUUID(),topic:item.topic,minutes:null,decision:'none',action:null})));
+      setEditing(true);setMessage('Selected deferred topics copied into a new unsaved agenda. Enter a new meeting date and title.');
+    });
   }
   function revise(version:Version){
     setHistoric(null);setItems(version.items);setEditing(true);
@@ -195,6 +216,16 @@ function Desk({tenantId}:{tenantId:string}){
       <p style={wrap}>Snapshot digest: {current.digest}</p>
       {current.supersedesRevision&&<p style={wrap}>{current.signedAt?'Supersedes':'Proposes superseding'} version {current.supersedesRevision}: {current.correctionReason}</p>}
       {readItems(current)}
+      {!stale&&current.signedAt&&current.items.some(item=>item.decision==='deferred')&&<fieldset style={field}>
+        <legend>Prepare next meeting agenda</legend>
+        <p>Select deferred topics for a separate new meeting. Prior minutes, decisions, action owners, dates and signatures are not copied.</p>
+        {current.items.filter(item=>item.decision==='deferred').map(item=><label key={item.id} style={wrap}>
+          <input type="checkbox" disabled={locked} checked={deferredSelection.includes(item.id)}
+            onChange={event=>setDeferredSelection(list=>event.target.checked?[...list,item.id]:list.filter(id=>id!==item.id))}/> {item.topic}
+        </label>)}
+        <button type="button" disabled={locked||!deferredSelection.length} style={buttonStyles.secondary}
+          onClick={()=>prepareDeferred(current)}>Start separate agenda with selected topics</button>
+      </fieldset>}
       {current.signedAt&&current.boardCloseBundleAvailable===true&&<PropertyBoardCloseBundle key={current.digest} tenantId={tenantId} meetingId={current.meetingId} revision={current.revision} digest={current.digest}/>}
       {!stale&&<button type="button" disabled={locked} style={buttonStyles.secondary} onClick={()=>revise(current)}>
         {current.signedAt?'Draft a correction':'Create next draft'}</button>}
