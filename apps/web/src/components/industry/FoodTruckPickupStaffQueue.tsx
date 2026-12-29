@@ -25,21 +25,41 @@ export default function FoodTruckPickupStaffQueue({tenant,station,revision,canUs
  useEffect(()=>{setRemovalPending(null);setRemovalRetry(false);setRemovalBlocked(false);setRemoval(null);try{const m=readRemoval(tenant);if(m){if(m.station===station){setRemovalPending(m);if(details.current)details.current.open=true;}else setRemovalBlocked(true);}}catch{setRemovalBlocked(true);}},[tenant,station]);
  useEffect(()=>{onBatchBlocked(batchBlocked||removalBusy||!!removalPending||removalBlocked);return()=>onBatchBlocked(false);},[batchBlocked,removalBusy,removalPending,removalBlocked,onBatchBlocked]);
  const [queue,setQueue]=useState<FoodPickupStaffQueue|null>(null),[active,setActive]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [watching,setWatching]=useState(false),watchRef=useRef(false);
+ const endWatch=useCallback(()=>{watchRef.current=false;setWatching(false);},[]);
  const work=useRef<AbortController|null>(null),expiry=useRef<ReturnType<typeof setTimeout>|null>(null),fresh=useRef(false);
  const clear=useCallback(()=>{work.current?.abort();work.current=null;if(expiry.current)clearTimeout(expiry.current);expiry.current=null;fresh.current=false;setQueue(null);setBusy(false);},[]);
- const stop=useCallback(()=>{clear();setActive(false);setMessage('Queue paused. Refresh when online.');},[clear]);
+ const stop=useCallback(()=>{endWatch();clear();setActive(false);setMessage('Queue paused. Refresh when online.');},[clear,endWatch]);
  const load=useCallback(async()=>{
   clear();setMessage('');if(!navigator.onLine||document.hidden||getActiveTenantId()!==tenant){stop();return;}
   const controller=new AbortController();work.current=controller;setBusy(true);
-  expiry.current=setTimeout(()=>{if(work.current===controller||fresh.current){clear();setActive(false);setMessage('Queue expired. Refresh current pickups.');}},12000);
+  expiry.current=setTimeout(()=>{if(work.current===controller||fresh.current){endWatch();clear();setActive(false);setMessage('Queue expired. Refresh current pickups.');}},12000);
   try{const value=await api.pickupStaffQueue(tenant,station,controller.signal);
    if(controller.signal.aborted||getActiveTenantId()!==tenant||!navigator.onLine||document.hidden)return;
    if(!valid(value))throw Error('Unexpected staff queue');fresh.current=true;setQueue(value);setActive(true);
-  }catch{if(!controller.signal.aborted){clear();setActive(false);setMessage('Could not verify the staff queue. Refresh before acting.');}}
+  }catch{if(!controller.signal.aborted){endWatch();clear();setActive(false);setMessage('Could not verify the staff queue. Refresh before acting.');}}
   finally{if(work.current===controller){work.current=null;setBusy(false);}}
- },[tenant,station,clear,stop]);
+ },[tenant,station,clear,stop,endWatch]);
  useEffect(()=>{const lost=()=>stop(),hidden=()=>{if(document.hidden)stop();};window.addEventListener('offline',lost);document.addEventListener('visibilitychange',hidden);
   return()=>{window.removeEventListener('offline',lost);document.removeEventListener('visibilitychange',hidden);work.current?.abort();if(expiry.current)clearTimeout(expiry.current);fresh.current=false;};},[stop]);
+ // Explicit foreground watch only. Each poll uses the same signed private endpoint,
+ // and the existing expiry gate still removes any unverified/stale snapshot.
+ useEffect(()=>{endWatch();clear();setActive(false);},[tenant,station,endWatch,clear]);
+ const watchBlocked=!canUse||batchBlocked||!!removal||!!removalPending||removalBusy||removalBlocked;
+ useEffect(()=>{if(watchBlocked)endWatch();},[watchBlocked,endWatch]);
+ useEffect(()=>{
+  if(!watching||watchBlocked||busy||!active||!queue)return;
+  const timer=setTimeout(()=>{
+   if(!watchRef.current)return;
+   if(!details.current?.open||document.hidden||!navigator.onLine||getActiveTenantId()!==tenant){stop();return;}
+   void load();
+  },7000);
+  return()=>clearTimeout(timer);
+ },[watching,watchBlocked,busy,active,queue,tenant,load,stop]);
+ function startWatch(){
+  if(watchBlocked||busy||!navigator.onLine||document.hidden||getActiveTenantId()!==tenant||!details.current?.open)return;
+  watchRef.current=true;setWatching(true);void load();
+ }
  const previousRevision=useRef(revision);
  useEffect(()=>{if(previousRevision.current!==revision){previousRevision.current=revision;if(active)void load();}},[revision,active,load]);
  function finishRemoval(r:FoodPickupRemovalReceipt,m:RemovalMarker){if(getActiveTenantId()!==tenant||!exactRemoval(r,m)||JSON.stringify(readRemoval(tenant))!==JSON.stringify(m))throw Error('Exact original removal not verified');sessionStorage.removeItem(removalKey(tenant));setRemovalPending(null);setRemovalRetry(false);setRemoval(null);setConfirmed(false);setRemovalNotice('Original pickup removal verified. No refund or payment change.');onBatchRecorded();void load();}
@@ -58,10 +78,12 @@ export default function FoodTruckPickupStaffQueue({tenant,station,revision,canUs
    }catch{try{const saved=readRemoval(tenant);if(saved&&saved.station===station)setRemovalPending(saved);else if(saved)setRemovalBlocked(true);}catch{setRemovalBlocked(true);}setRemovalNotice('Removal unconfirmed. Check the original saved reference before another disposition.');}
    finally{removalLock.current=false;setRemovalBusy(false);}
  }
- const choose=(code:string,action:'collected'|'dismissed')=>{if(fresh.current&&canUse&&!batchBlocked&&!removalPending&&!removalBusy&&!removalBlocked&&navigator.onLine&&!document.hidden&&getActiveTenantId()===tenant)onChoose(code,action);};
+ const choose=(code:string,action:'collected'|'dismissed')=>{if(fresh.current&&canUse&&!batchBlocked&&!removalPending&&!removalBusy&&!removalBlocked&&navigator.onLine&&!document.hidden&&getActiveTenantId()===tenant){endWatch();onChoose(code,action);}};
  return <details ref={details} onToggle={e=>{if(!e.currentTarget.open)stop();}}><summary>Staff pickup queue</summary><section aria-label="Staff pickup queue" style={{...cardStyle,minWidth:0,display:'grid',gap:8,overflowWrap:'anywhere'}}>
   <p>Private staff view, not the customer screen. Shows recent anonymous pickups, prep progress, blocked handoff reasons and recorded outcomes. Select a code to fill the existing disposition form, then verify the physical handoff before recording it.</p>
   <button type="button" style={buttons} disabled={busy} onClick={()=>void load()}>{queue?'Refresh staff queue':'Load staff queue'}</button>
+  <button type="button" style={buttons} disabled={!watching&&(watchBlocked||busy)} aria-pressed={watching} onClick={()=>watching?endWatch():startWatch()}>{watching?'Pause live pickup watch':'Watch live pickup queue'}</button>
+  {watching&&<p role="status">Foreground live watch: refreshes current signed pickup states every seven seconds after a successful read. Select a customer code or pause to review a handoff; nothing is handed off automatically.</p>}
   {message&&<p role="status">{message}</p>}{removalNotice&&<p role="status">{removalNotice}</p>}
   {removalBlocked&&<p role="alert">Saved reviewed removal belongs to another station or is unreadable. Resolve the original reference before recording new dispositions.</p>}{removalPending?<><button type="button" style={buttons} disabled={removalBusy||!canUse} onClick={()=>void checkRemoval()}>Check original reviewed pickup removal</button>{removalRetry&&<button type="button" style={buttons} disabled={removalBusy||!canUse} onClick={()=>void reviewedRemoval()}>Retry original reviewed removal</button>}</>:removal&&<section aria-label="Review pickup removal" style={{display:'grid',gap:8}}><strong>Pickup {removal.code} - {labels[removal.state]}</strong><p>Remove from the customer ready display only. This does not refund payment, change inventory or mark prep complete.</p>
     <label>Observed removal reason<select value={reason} onChange={e=>{setReason(e.target.value as FoodPickupRemovalReason);setConfirmed(false);}}>{Object.entries(removalLabels).filter(([v])=>['ready','preparing'].includes(removal.state)?(v!=='customer_no_show'||removal.state==='ready'):v==='staff_verified_no_handoff').map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
@@ -75,13 +97,13 @@ export default function FoodTruckPickupStaffQueue({tenant,station,revision,canUs
     if(!rows.length)return null;return <div key={group} role="group" aria-label={group} style={{display:'grid',gap:5}}><h4 style={{margin:0}}>{group} ({rows.length})</h4>
      {rows.map(r=><article key={r.code} aria-label={'Pickup '+r.code} style={{...cardStyle,padding:8,display:'grid',gap:6,minWidth:0}}><strong>{r.code}</strong><span>{labels[r.state]} | admitted {r.waitingMinutes} min ago</span>
       {r.removalReason&&<span>Recorded reason: {removalLabels[r.removalReason]}</span>}
-      {r.canDismiss&&(['ready','preparing','refunded','drawer-closed','expired'].includes(r.state))&&<button type="button" style={buttons} disabled={!canUse||batchBlocked||removalBusy||!!removalPending||removalBlocked} onClick={()=>{setRemoval({code:r.code,state:r.state as FoodPickupRemovalInput['expectedState']});setReason('staff_verified_no_handoff');setConfirmed(false);setRemovalNotice('');}}>Review removal for {r.code}</button>}
+      {r.canDismiss&&(['ready','preparing','refunded','drawer-closed','expired'].includes(r.state))&&<button type="button" style={buttons} disabled={!canUse||batchBlocked||removalBusy||!!removalPending||removalBlocked} onClick={()=>{endWatch();setRemoval({code:r.code,state:r.state as FoodPickupRemovalInput['expectedState']});setReason('staff_verified_no_handoff');setConfirmed(false);setRemovalNotice('');}}>Review removal for {r.code}</button>}
       {r.canCollect&&<button type="button" style={buttons} disabled={!canUse||batchBlocked} onClick={()=>choose(r.code,'collected')}>Select {r.code} for handoff</button>}
       {r.canDismiss&&r.state==='unavailable'&&<button type="button" style={buttons} disabled={!canUse||batchBlocked} onClick={()=>choose(r.code,'dismissed')}>Select {r.code} for removal</button>}
      </article>)}
     </div>;
    })}
   </>}
-  <FoodTruckPickupDispositionBatch tenant={tenant} station={station} queue={queue} canUse={canUse&&!removalBusy&&!removalPending&&!removalBlocked} onBlocked={batchChange} onRecorded={onBatchRecorded}/>
+  <FoodTruckPickupDispositionBatch tenant={tenant} station={station} queue={queue} canUse={canUse&&!watching&&!removalBusy&&!removalPending&&!removalBlocked} onBlocked={batchChange} onRecorded={onBatchRecorded}/>
  </section></details>;
 }
