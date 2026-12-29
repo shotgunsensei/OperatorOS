@@ -4,6 +4,9 @@ import {createDeterministicZip} from '../techdeck-compliance-export.js';
 import {CorrectionError,readVerifiedCorrectionFileForCloseout} from './construction-correction-store.js';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
+import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import { constructionContract } from './construction.js';
+import { z } from 'zod';
 import { activityFeed, moduleWorkflowItems as items } from '../../schema.js';
 import { buildConstructionCloseout, inspectConstructionCloseoutReadiness, verifyConstructionCloseoutV2, type ConstructionPacketRow } from './construction-closeout-manifest.js';
 
@@ -541,4 +544,66 @@ export async function applyTurnoverDueRevision(s:Scope,c:TurnoverDueCommand){ret
  const facts={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,sourceSha256:source.sha256,reason:c.reason,changes};
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverDueType,status:'recorded',title:'Reviewed internal turnover due-date revision',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:commandSha,payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
  return {receipt:receipt(saved),replayed:false};
+});}
+
+// Actual received internal turnover sign-off intake. The software does not
+// sign for anyone, attest authority, or create a legal signature/acceptance.
+const signoffIntakeType='construction_turnover_signoff_intake_v1';
+const signoffId=z.string().uuid(),signoffVersion=z.number().int().positive();
+const signoffDay=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+const signoffBase=z.object({requestId:signoffId,expectedProjectVersion:signoffVersion,expectedItemVersion:signoffVersion,previousId:signoffId.nullable()});
+export const turnoverSignoffCommand=z.discriminatedUnion('action',[
+ signoffBase.extend({action:z.literal('offer'),signer:z.string().trim().min(2).max(120),receivedOn:signoffDay,reference:z.string().trim().min(3).max(160),confirmedActualInternalSignoff:z.literal(true)}).strict(),
+ signoffBase.extend({action:z.literal('review'),offerId:signoffId,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['record','return']),note:z.string().trim().min(3).max(400),confirmedActualInternalSignoff:z.literal(true)}).strict(),
+ signoffBase.extend({action:z.literal('withdraw'),offerId:signoffId,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),note:z.string().trim().min(3).max(400)}).strict(),
+]);
+type SignoffCommand=z.infer<typeof turnoverSignoffCommand>;
+async function exactSignoffManager(tx:Tx,s:Scope){
+ const q=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${s.actorId} AND roster.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF roster,u`);
+ if(q.rows.length!==1)throw missing();await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const a=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!(a.accessLevel==='manager'||a.accessLevel==='user'&&['owner','admin'].includes(q.rows[0].role)))throw missing();
+}
+const signoffRows=(s:Scope,id:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,signoffIntakeType),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'itemId'=${id}`);
+const signoffBad=()=>new ConstructionCloseoutError('BAD_PACKET','The received sign-off intake history could not be verified.');
+function signoffEntry(r:Snapshot,s:Scope,id:string){
+ const payload=r.data.payload;if(typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256||r.version!==1)throw signoffBad();let p;try{p=JSON.parse(payload);}catch{throw signoffBad();}
+ const c=turnoverSignoffCommand.safeParse(p?.command);if(!c.success||p.projectId!==s.projectId||p.itemId!==id||p.actorId!==r.createdByUserId||r.status!==c.data.action||r.data.requestId!==c.data.requestId||typeof p.sourceSha256!=='string'||!/^[a-f0-9]{64}$/.test(p.sourceSha256)||typeof p.nextNote!=='string'||p.nextNote.length>550)throw signoffBad();
+ return {id:r.id,sha256:String(r.data.sha256),actorId:String(p.actorId),command:c.data,sourceSha256:String(p.sourceSha256),nextNote:String(p.nextNote),nativeVersion:typeof p.nativeVersion==='number'?p.nativeVersion:null,recordedAt:r.createdAt.toISOString()};
+}
+async function signoffContext(tx:Tx,s:Scope,id:string){
+ await exactSignoffManager(tx,s);const [job]=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId),isNull(items.deletedAt))).limit(1);
+ const [item]=await tx.select().from(items).where(and(nativeTurnover(s),eq(items.id,id))).limit(1);if(!job||!item)throw missing();
+ const rows=await tx.select().from(items).where(signoffRows(s,id)).limit(41);if(rows.length>40)throw signoffBad();
+ const all=rows.map(r=>signoffEntry(r,s,id)),entries:typeof all=[];let previous:string|null=null;
+ while(true){const next=all.filter(r=>r.command.previousId===previous);if(!next.length)break;if(next.length!==1||entries.includes(next[0]))throw signoffBad();entries.push(next[0]);previous=next[0].id;}
+ if(entries.length!==all.length||new Set(entries.map(e=>e.command.requestId)).size!==entries.length)throw signoffBad();let accepted=false;
+ for(const [i,e] of entries.entries()){const prior=entries[i-1],c=e.command;if(accepted)throw signoffBad();
+  if(c.action==='offer'){if(prior&&prior.command.action==='offer'||e.nativeVersion!==null)throw signoffBad();}
+  else {if(!prior||prior.command.action!=='offer'||c.offerId!==prior.id||c.offerSha256!==prior.sha256||e.sourceSha256!==prior.sourceSha256||e.nextNote!==prior.nextNote||(c.action==='review'?e.actorId===prior.actorId:e.actorId!==prior.actorId))throw signoffBad();
+   if(c.action==='review'&&c.decision==='record'){if(e.nativeVersion!==c.expectedItemVersion+1)throw signoffBad();accepted=true;}else if(e.nativeVersion!==null)throw signoffBad();}
+ }
+ const tail=entries.at(-1),offer=tail?.command.action==='offer'?tail:null,sourceSha256=setupHash({projectId:job.id,projectVersion:job.version,itemId:item.id,itemVersion:item.version,title:item.title,status:item.status,data:item.data});
+ const open=item.status==='open'&&['active','on_hold'].includes(job.status),current=!!offer&&offer.sourceSha256===sourceSha256&&offer.command.expectedItemVersion===item.version&&offer.command.expectedProjectVersion===job.version;
+ return {job,item,entries,tail,offer,sourceSha256,canOffer:open&&!offer&&!accepted,canReview:open&&current&&offer!.actorId!==s.actorId,canWithdraw:!!offer&&offer.actorId===s.actorId};
+}
+function signoffView(s:Scope,b:Awaited<ReturnType<typeof signoffContext>>){return {projectId:s.projectId,itemId:b.item.id,title:b.item.title,status:b.item.status,projectVersion:b.job.version,itemVersion:b.item.version,due:b.item.data.due,signedBy:b.item.data.signedBy,note:b.item.data.note,canOffer:b.canOffer,canReview:b.canReview,canWithdraw:b.canWithdraw,entries:b.entries.map(e=>({id:e.id,sha256:e.sha256,recordedByMe:e.actorId===s.actorId,requestId:e.actorId===s.actorId?e.command.requestId:null,action:e.command.action,previousId:e.command.previousId,expectedProjectVersion:e.command.expectedProjectVersion,expectedItemVersion:e.command.expectedItemVersion,...(e.command.action==='offer'?{signer:e.command.signer,receivedOn:e.command.receivedOn,reference:e.command.reference}:{offerId:e.command.offerId,offerSha256:e.command.offerSha256,note:e.command.note,...(e.command.action==='review'?{decision:e.command.decision}:{})}),nativeVersion:e.nativeVersion,recordedAt:e.recordedAt}))};}
+export async function readTurnoverSignoffIntake(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return signoffView(s,await signoffContext(tx,s,id));});}
+export async function applyTurnoverSignoffIntake(s:Scope,id:string,c:SignoffCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const b=await signoffContext(tx,s,id),prior=b.entries.find(e=>e.command.requestId===c.requestId);if(prior){if(prior.actorId!==s.actorId||setupHash(prior.command)!==setupHash(c))throw signoffBad();return signoffView(s,b);}
+ if(c.expectedProjectVersion!==b.job.version||c.expectedItemVersion!==b.item.version||c.previousId!==(b.tail?.id??null)||b.entries.length>=40||!(c.action==='offer'?b.canOffer:c.action==='review'?b.canReview:b.canWithdraw))throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact turnover item or sign-off intake changed. Reload before proceeding.');
+ let sourceSha256=b.sourceSha256,nextNote='',nativeVersion:number|null=null;
+ if(c.action==='offer'){
+  if(c.receivedOn>new Date().toISOString().slice(0,10))throw new ConstructionCloseoutError('NOT_READY','Enter the actual received date, not a future date.');
+  nextNote=[String(b.item.data.note??''),'Received internal sign-off '+c.receivedOn+' · Ref '+c.reference].filter(Boolean).join('\n');if(nextNote.length>550)throw new ConstructionCloseoutError('NOT_READY','The original requirement and this receipt reference exceed the native note limit. Preserve the original note and use the existing review route.');
+ }else{
+  const offer=b.offer!;if(c.offerId!==offer.id||c.offerSha256!==offer.sha256)throw signoffBad();sourceSha256=offer.sourceSha256;nextNote=offer.nextNote;
+  if(c.action==='review'&&c.decision==='record'){
+   if(offer.command.action!=='offer')throw signoffBad();const data=constructionContract.closeout.parse({...b.item.data,signedBy:offer.command.signer,note:nextNote});constructionContract.closeout.validateState({status:'signed',data},{status:b.item.status,data:b.item.data});
+   const [saved]=await tx.update(items).set({status:'signed',data,version:b.item.version+1,updatedAt:new Date()}).where(and(nativeTurnover(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,b.item.version))).returning();if(!saved)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact native turnover item changed.');nativeVersion=saved.version;
+   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:saved.itemType,entityId:id,action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,status:'signed'}});
+  }
+ }
+ const payload={projectId:s.projectId,itemId:id,actorId:s.actorId,command:c,sourceSha256,nextNote,nativeVersion};const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:signoffIntakeType,title:'Received internal turnover sign-off intake',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,itemId:id,requestId:c.requestId,payload:JSON.stringify(payload),sha256:setupHash(payload)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:signoffIntakeType,entityId:saved.id,action:'permit_turnover_signoff_'+c.action,metadata:{projectId:s.projectId,itemId:id}});
+ return signoffView(s,await signoffContext(tx,s,id));
 });}
