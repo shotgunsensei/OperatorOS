@@ -641,13 +641,13 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
-        {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&history&&<ConstructionHomeownerScheduleStage key={'homeowner-stage:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones} openNative={()=>{setTab('estimates');void reload();}}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} projectVersion={selected.version}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
             setSelectedPermit('');setPacketPermit('');setJump({id:issue.id??'add-turnover'});}}/>}
-        {canManage && <ConstructionPrivateCloseout key={tenantId+':'+selected.id}
+        {canManage && <ConstructionPrivateCloseout key={'private-closeout:'+tenantId+':'+selected.id}
           tenantId={tenantId} projectId={selected.id} canAttest={canWrite&&canManage}/>}
         <div className={bench.jobBanner}><span className={bench.eyebrow}>OWNER HANDOFF</span><h3>Turnover checklist</h3>
           <p>Take a dated copy of the permits, inspection findings, source references, sign-offs and callbacks for this job.</p>
@@ -675,10 +675,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </div>
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
-        {canManage&&<HomeownerDefectIntake key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
-        {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&<HomeownerDefectIntake key={'homeowner-defect:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
+        {canManage&&<ConstructionWarrantyDuplicates key={'warranty-duplicates:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
-        {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
+        {canManage&&<ConstructionEquipmentWarranty key={'equipment-warranty:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
         {canManage&&<ConstructionWarrantyClock key={'clock:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} openClaim={id=>{setJump({id});void reload();}}/>}
         <h3>Warranty callback queue</h3>
         <details className={bench.history}><summary>Coverage register ({history?.terms.length ?? 0})</summary>

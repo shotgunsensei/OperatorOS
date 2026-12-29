@@ -490,3 +490,33 @@ export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.tran
   data:{projectId:s.projectId,requestId:c.requestId,commandSha256:setupHash(c),payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
  return {receipt:setupReceipt(saved,s),replayed:false};
 });}
+
+// Revised internal due dates preserve every existing requirement and source note.
+const turnoverDueType='construction_turnover_due_revision_v1';
+type TurnoverDueCommand={requestId:string;expectedProjectVersion:number;expectedSha256:string;reason:string;changes:{id:string;expectedVersion:number;due:string}[]};
+export async function applyTurnoverDueRevision(s:Scope,c:TurnoverDueCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await readOwnedProject(tx,s);
+ const prior=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,turnoverDueType),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ const commandSha=setupHash(c);
+ function receipt(row:Snapshot){const payload=row.data.payload;
+  if(row.createdByUserId!==s.actorId||typeof payload!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==row.data.sha256)throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');
+  let facts;try{facts=JSON.parse(payload);}catch{throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');}
+  if(facts?.projectId!==s.projectId||facts.actorId!==s.actorId||facts.requestId!==c.requestId||facts.sourceSha256!==c.expectedSha256||facts.reason!==c.reason||!Array.isArray(facts.changes)||facts.changes.length!==c.changes.length)throw new ConstructionCloseoutError('BAD_PACKET','The original due-date revision could not be verified.');
+  return {id:row.id,...facts};
+ }
+ if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==commandSha)throw new ConstructionCloseoutError('VERSION_CONFLICT','This revision request was already used.');return {receipt:receipt(prior[0]),replayed:true};}
+ const source=await turnoverSetupSource(tx,s);
+ if(source.projectVersion!==c.expectedProjectVersion||source.sha256!==c.expectedSha256||new Set(c.changes.map(r=>r.id)).size!==c.changes.length)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact job or checklist changed. Review again.');
+ const selected=c.changes.map(change=>({change,current:source.current.find(r=>r.id===change.id)}));
+ if(selected.some(({change,current})=>!current||current.status!=='open'||current.version!==change.expectedVersion||current.due===change.due))throw new ConstructionCloseoutError('NOT_READY','Only distinct current open requirements with an actual changed date may be revised.');
+ const changes=[];
+ for(const {change,current} of selected){
+  const [saved]=await tx.update(items).set({data:sql`jsonb_set(${items.data},'{due}',to_jsonb(${change.due}::text),false)`,version:sql`${items.version}+1`,updatedAt:new Date()}).where(and(nativeTurnover(s),eq(items.id,change.id),eq(items.version,change.expectedVersion),eq(items.status,'open'))).returning();
+  if(!saved||saved.data.due!==change.due)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact open requirement changed.');
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:saved.itemType,entityId:saved.id,action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,status:'open',previousDue:current!.due,newDue:change.due}});
+  changes.push({id:saved.id,title:saved.title,previousVersion:change.expectedVersion,version:saved.version,previousDue:current!.due,due:change.due,status:'open'});
+ }
+ const facts={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,sourceSha256:source.sha256,reason:c.reason,changes};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverDueType,status:'recorded',title:'Reviewed internal turnover due-date revision',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:commandSha,payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
+ return {receipt:receipt(saved),replayed:false};
+});}

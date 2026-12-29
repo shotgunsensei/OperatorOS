@@ -80,6 +80,22 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     for(const native of createdSetup.requirements)assert.ok(resultSetup.current.some((r:any)=>r.id===native.id&&r.status==='open'&&r.version===1));
     const nativeSetup=expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>createdSetup.requirements.some((x:any)=>x.id===r.id));
     assert.equal(nativeSetup.length,2);assert.ok(nativeSetup.every((r:any)=>r.status==='open'&&r.data.signedBy===''));
+    const revisionPath=setupPath+'/due-revision';
+    const changedRequirements=createdSetup.requirements.map((r:any,i:number)=>({id:r.id,expectedVersion:r.version,due:'2027-01-0'+(i+4)}));
+    const revision={requestId:randomUUID(),expectedProjectVersion:resultSetup.projectVersion,expectedSha256:resultSetup.sha256,reason:'Reviewed internal work sequence',confirmedInternalDates:true,changes:changedRequirements};
+    expectStatus(await call(staff,'POST',revisionPath,revision),404);
+    expectStatus(await call(other,'POST',revisionPath,revision),404);
+    expectStatus(await call(owner,'POST',revisionPath,{...revision,changes:[changedRequirements[0],{...changedRequirements[1],expectedVersion:99}]}),409);
+    assert.deepEqual(expectStatus(await call(owner,'GET',setupPath),200).current,resultSetup.current);
+    const revised=expectStatus(await call(owner,'POST',revisionPath,revision),201).receipt;
+    assert.deepEqual(revised.changes.map((r:any)=>[r.id,r.due,r.previousVersion,r.version,r.status]),changedRequirements.map((r:any)=>[r.id,r.due,r.expectedVersion,r.expectedVersion+1,'open']));
+    assert.deepEqual(expectStatus(await call(owner,'POST',revisionPath,revision),200).receipt,revised);
+    expectStatus(await call(reviewer,'POST',revisionPath,revision),409);
+    expectStatus(await call(owner,'POST',revisionPath,{...revision,requestId:randomUUID()}),409);
+    const revisedChecklist=expectStatus(await call(owner,'GET',setupPath),200).current;
+    for(const r of changedRequirements){const previous=resultSetup.current.find((x:any)=>x.id===r.id),current=revisedChecklist.find((x:any)=>x.id===r.id);assert.deepEqual(current,{...previous,due:r.due,version:previous.version+1});}
+    const revisedNative=expectStatus(await call(owner,'GET','/industry-operations'),200).records.filter((r:any)=>changedRequirements.some((x:any)=>x.id===r.id));
+    assert.ok(revisedNative.every((r:any)=>r.status==='open'&&r.data.signedBy===''));
     const setupBlocked=expectStatus(await call(owner,'GET','/projects/'+setupJob.id+'/closeout-packets/readiness'),200);
     assert.equal(setupBlocked.packetReady,false);assert.ok(setupBlocked.requirements.some((r:any)=>r.id===createdSetup.requirements[0].id&&r.state==='blocked'));
     const readiness='/projects/'+project.id+'/closeout-packets/readiness';
