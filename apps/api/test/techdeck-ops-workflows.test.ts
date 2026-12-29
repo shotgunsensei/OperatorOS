@@ -345,8 +345,25 @@ test('native TechDeck assigned technician attaches an exact approved runbook wit
   assert.equal(historical.current,false);assert.equal(historical.version,approved.version);
   assert.equal(check(await call('GET','/tickets/'+t.id,member),200).version,t.version);
   assert.equal(published.status,'published');
+  const resolutionPath='/tickets/'+t.id+'/runbook-resolution/'+randomUUID();
+  const resolution={ticketVersion:t.version,runbookId:draft.id,runbookVersion:approved.version,
+    referenceEvidenceId:saved.evidenceId,observedOutcome:'Synthetic service responds normally after human review.',verification:'Technician confirmed expected synthetic service response.',reviewed:true};
+  check(await call('PUT',resolutionPath,member,resolution),409);
+  const currentLink=check(await call('PUT',path+'/'+randomUUID(),member,{...input,runbookVersion:published.version}),201);
+  const confirmed={...resolution,runbookVersion:published.version,referenceEvidenceId:currentLink.evidenceId};
+  check(await call('PUT',resolutionPath,viewer,confirmed),403);check(await call('PUT',resolutionPath,ownerB,confirmed),404);check(await call('PUT',resolutionPath,ownerA,confirmed),409);
+  check(await call('PUT',resolutionPath,member,{...confirmed,referenceEvidenceId:randomUUID()}),409);
+  const resolved=check(await call('PUT',resolutionPath,member,confirmed),201);
+  assert.equal(resolved.version,t.version+1);assert.equal(resolved.referenceEvidenceId,currentLink.evidenceId);
+  const ticket=check(await call('GET','/tickets/'+t.id,member),200);
+  assert.equal(ticket.status,'resolved');assert.equal(ticket.respondedAt,t.respondedAt);assert.equal(ticket.closedAt,null);
+  assert.deepEqual(check(await call('PUT',resolutionPath,member,confirmed),200),resolved);
+  check(await call('PUT',resolutionPath,member,{...confirmed,verification:'Different verification after resolution'}),409);
+  const result=await db.execute(sql`SELECT c.body,e.evidence_type FROM techdeck_ticket_comments c JOIN techdeck_evidence e ON e.tenant_id=c.tenant_id AND e.ticket_id=c.ticket_id
+    WHERE c.tenant_id=${tenant} AND c.id=${resolved.commentId} AND e.id=${resolved.resultEvidenceId}`);
+  assert.equal(result.rows[0].evidence_type,'test_result');assert.match(String(result.rows[0].body),/Technician confirmed expected synthetic service response/);
  }finally{
-  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_runbook_reference_v1' AND data->>'ticketId'=${t.id}`);
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type IN ('private_techdeck_ticket_runbook_reference_v1','private_techdeck_runbook_resolution_v1') AND data->>'ticketId'=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_evidence WHERE tenant_id=${tenant} AND ticket_id=${t.id}`);
   await db.execute(sql`DELETE FROM techdeck_documents WHERE tenant_id=${tenant} AND id=${draft.id}`);
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${t.id}`);

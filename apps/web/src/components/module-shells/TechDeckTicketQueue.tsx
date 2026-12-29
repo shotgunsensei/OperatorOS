@@ -435,7 +435,7 @@ export default function TechDeckTicketQueue({
 
       {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId}/>}
+      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">
         <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
