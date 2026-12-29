@@ -20,9 +20,9 @@ type Line={id:string;version:number;sku:string};
 type Command={requestId:string;consignorId:string;bin:string;handoffOn:string;handoffReference:string;handoffRecipient:string;selection:Line[];donationAuthorization?:string};
 export const consignmentDonationBatchEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH==='1';
 type Evidence=Line&{noticeOn:string;due:string;termsId:string;binTransferId:string;title:string;expiresOn?:string;noticeReference?:string;termsReference?:string};
-function parse(raw:unknown):Command|null{
+function parse(raw:unknown,allowSingle=false):Command|null{
  const donation=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'donationAuthorization');
- if(!object(raw,['requestId','consignorId','bin','handoffOn','handoffReference','handoffRecipient','selection',...(donation?['donationAuthorization']:[])])||!uuid(raw.requestId)||!uuid(raw.consignorId)||typeof raw.bin!=='string'||! /^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(raw.bin)||typeof raw.handoffOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(raw.handoffOn)||!bounded(raw.handoffReference,90)||!bounded(raw.handoffRecipient,80)||!Array.isArray(raw.selection)||raw.selection.length<2||raw.selection.length>8)return null;
+ if(!object(raw,['requestId','consignorId','bin','handoffOn','handoffReference','handoffRecipient','selection',...(donation?['donationAuthorization']:[])])||!uuid(raw.requestId)||!uuid(raw.consignorId)||typeof raw.bin!=='string'||! /^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(raw.bin)||typeof raw.handoffOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(raw.handoffOn)||!bounded(raw.handoffReference,90)||!bounded(raw.handoffRecipient,80)||!Array.isArray(raw.selection)||raw.selection.length<(allowSingle&&!donation?1:2)||raw.selection.length>8)return null;
  if(donation&&!bounded(raw.donationAuthorization,90))return null;
  const selection:Line[]=[];
  for(const line of raw.selection){if(!object(line,['id','version','sku'])||!uuid(line.id)||typeof line.version!=='number'||!Number.isSafeInteger(line.version)||line.version<1||line.version>2147483646||!bounded(line.sku,48))return null;selection.push({id:line.id,version:line.version,sku:line.sku});}
@@ -33,7 +33,7 @@ const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).d
 const seal=(tenant:string,actor:string,command:Command,evidence:Evidence[],previewDigest:string)=>hash({tenant,actor,command,evidence,previewDigest});
 function receiptView(row:Row,tenant:string,actor:string){
  if(row.status!=='recorded'||row.version!==1||row.createdByUserId!==actor||typeof row.data.command!=='string'||typeof row.data.evidence!=='string'||typeof row.data.previewDigest!=='string')return null;
- try{const command=parse(JSON.parse(row.data.command)),evidence=JSON.parse(row.data.evidence) as Evidence[];
+ try{const command=parse(JSON.parse(row.data.command),true),evidence=JSON.parse(row.data.evidence) as Evidence[];
  if(!command||row.itemType!==(command.donationAuthorization?donationKind:kind)||row.data.requestId!==command.requestId||!Array.isArray(evidence)||evidence.length!==command.selection.length||evidence.some((line,i)=>line.id!==command.selection[i].id||line.version!==command.selection[i].version||line.sku!==command.selection[i].sku)||row.data.seal!==seal(tenant,actor,command,evidence,row.data.previewDigest))return null;
  return {tenantId:tenant,receiptId:row.id,requestId:command.requestId,consignorId:command.consignorId,bin:command.bin,handoffOn:command.handoffOn,previewDigest:row.data.previewDigest,...(command.donationAuthorization?{disposition:'donated',donationAuthorization:command.donationAuthorization}:{}),lines:evidence.map(line=>({...line,resultingVersion:line.version+1}))};
  }catch{return null;}
@@ -43,14 +43,14 @@ async function sources(tx:Tx,tenant:string,actor:string,command:Command){
  const [party]=await tx.select({id:items.id}).from(items).where(and(...native,eq(items.itemType,'industry_v1:consignor'),eq(items.id,command.consignorId))).limit(1);
  if(!party)return null;
  const key=sql<string>`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))`;
- const rows=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),inArray(key,command.selection.map(x=>tagKey(x.sku))))).limit(command.selection.length+1);
+ const rows=await tx.select().from(items).where(and(...native,inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),inArray(key,command.selection.map(x=>tagKey(x.sku))))).limit(command.selection.length+1);
  if(rows.length!==command.selection.length)return null;
  const used=await tx.select({id:items.id}).from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),inArray(items.status,['picked_up','donated']),sql`lower(${items.data}->>'handoffReference')=lower(${command.handoffReference})`)).limit(1);
  if(used.length)return null;
  const evidence:Evidence[]=[],updates:Array<{stock:Row;data:ReturnType<typeof consignmentContract.stock_item.parse>}>=[];
  for(const line of command.selection){
   const matches=rows.filter(r=>typeof r.data.sku==='string'&&tagKey(r.data.sku)===tagKey(line.sku)),stock=matches[0];
-  if(matches.length!==1||stock.id!==line.id||stock.data.sku!==line.sku||stock.data.consignorId!==command.consignorId||stock.data.binCode!==command.bin||!uuid(stock.data.binTransferId)||!uuid(stock.data.custodyTermsId))return null;
+  if(matches.length!==1||stock.itemType!=='industry_v1:stock_item'||stock.id!==line.id||stock.data.sku!==line.sku||stock.data.consignorId!==command.consignorId||stock.data.binCode!==command.bin||!uuid(stock.data.binTransferId)||!uuid(stock.data.custodyTermsId))return null;
   const facts=custodyQueueFacts(stock,line.version,today);if(!facts)return null;
   const [movement]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:bin_transfer'),eq(items.id,stock.data.binTransferId),eq(items.status,'recorded'))).limit(1);
   const [terms]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:custody_terms'),eq(items.id,stock.data.custodyTermsId),eq(items.status,'recorded'))).limit(1);
@@ -92,18 +92,19 @@ export function registerConsignmentPickupBatch(app:FastifyInstance,isManager:(r:
   const rows=await db.select().from(items).where(and(...scope(tenant,lane),inArray(items.itemType,[kind,donationKind]),sql`${items.data}->>'requestId'=${q.requestId}`)).limit(2);
   const view=rows.length===1?receiptView(rows[0],tenant,actorId):null;return view??reply.code(404).send({error:'Exact receipt not available. This check did not change stock.'});
  });
- app.post(path+'/preview',{preHandler:guards,bodyLimit:6000},async(request,reply)=>{
+ for(const single of [false,true]){const operation=single?path.replace(/-batch$/,'-single'):path;
+ app.post(operation+'/preview',{preHandler:guards,bodyLimit:6000},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
-  const {tenant,actorId}=actor(request),command=parse(request.body);if(!command)return reply.code(400).send({error:'Choose two to eight exact pickups in the same named bin.'});
+  const {tenant,actorId}=actor(request),command=parse(request.body,single);if(!command||single&&(command.selection.length!==1||command.donationAuthorization))return reply.code(400).send({error:single?'Choose one exact undonated pickup in its named bin.':'Choose two to eight exact pickups in the same named bin.'});
   if(command.donationAuthorization&&!consignmentDonationBatchEnabled())return reply.code(409).send({error:'Reviewed donation batches are not enabled.'});
   const basis=await db.transaction(async tx=>{await lock(tx,tenant);return sources(tx,tenant,actorId,command);});
   return basis?{tenantId:tenant,requestId:command.requestId,consignorId:command.consignorId,bin:command.bin,...(command.donationAuthorization?{disposition:'donated',donationAuthorization:command.donationAuthorization}:{}),lines:basis.evidence,previewDigest:basis.previewDigest}:reply.code(409).send(fail);
  });
- app.post(path,{preHandler:guards,bodyLimit:7000},async(request,reply)=>{
+ app.post(operation,{preHandler:guards,bodyLimit:7000},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
   const {tenant,actorId}=actor(request),raw=request.body;
   if(!object(raw,['command','previewDigest','confirmed'])||raw.confirmed!==true||typeof raw.previewDigest!=='string'||! /^[a-f0-9]{64}$/.test(raw.previewDigest))return reply.code(400).send({error:'Review the exact physical handback before confirmation.'});
-  const command=parse(raw.command),previewDigest=raw.previewDigest;if(!command)return reply.code(400).send({error:'Invalid pickup batch.'});
+  const command=parse(raw.command,single),previewDigest=raw.previewDigest;if(!command||single&&(command.selection.length!==1||command.donationAuthorization))return reply.code(400).send({error:'Invalid pickup batch.'});
   const result=await db.transaction(async tx=>{
    await lock(tx,tenant);
    const prior=await tx.select().from(items).where(and(...scope(tenant,lane),inArray(items.itemType,[kind,donationKind]),sql`${items.data}->>'requestId'=${command.requestId}`)).limit(2);
@@ -116,5 +117,5 @@ export function registerConsignmentPickupBatch(app:FastifyInstance,isManager:(r:
    await tx.insert(activityFeed).values([...basis.updates.map(({stock})=>({tenantId:tenant,userId:actorId,action:'consignment_industry_updated',entityType:stock.itemType,entityId:stock.id,metadata:{moduleSlug:slug,from:'withdrawn',status,version:stock.version+1,pickupBatchReceiptId:receipt.id}})),{tenantId:tenant,userId:actorId,action:command.donationAuthorization?'consignment_donation_batch_recorded':'consignment_pickup_batch_recorded',entityType:receiptKind,entityId:receipt.id,metadata:{moduleSlug:slug,count:basis.updates.length}}]);
    const view=receiptView(receipt,tenant,actorId);if(!view)throw new Error('Invalid pickup receipt');return {status:201 as const,view};
   });return 'view' in result?reply.code(result.status).send(result.view):reply.code(result.status).send(fail);
- });
+ }); }
 }
