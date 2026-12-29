@@ -13,11 +13,12 @@ const integer=(value:unknown):value is number=>typeof value==='number'&&Number.i
 const actual=(s:ServiceRow)=>s.status==='completed'&&integer(s.version)&&s.version>0&&typeof s.occurredAt==='string'&&Number.isFinite(Date.parse(s.occurredAt))&&Date.parse(s.occurredAt)<=Date.now();
 const active=(r:ReminderRow)=>['open','snoozed'].includes(r.status??'')&&integer(r.version)&&r.version>0;
 const when=(v:string)=>new Date(v).toLocaleDateString();
+const addDays=(value:string,days:number)=>{const d=new Date(value);d.setDate(d.getDate()+days);return d.toISOString();};
 export default function TorqueShedMaintenanceDesk({vehicle,tenant,actor,mileage,reminders,services,canWrite,onSaved}:{vehicle:string;tenant:string;actor:string;mileage:number|null;reminders:ReminderRow[];services:ServiceRow[];canWrite:boolean;onSaved:()=>void}){
  const [selected,setSelected]=useState(''),[serviceId,setServiceId]=useState(''),[roll,setRoll]=useState(false),[reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<{reminderId:string;commandId:string;input:CompletionInput}|null>(null),lock=useRef(false);
  const available=reminders.filter(active),completed=reminders.filter(r=>r.status==='completed'),records=services.filter(actual),reminder=available.find(r=>r.id===selected),service=records.find(r=>r.id===serviceId);
- const nextDate=roll&&service?.occurredAt&&reminder?.intervalDays?new Date(Date.parse(service.occurredAt)+reminder.intervalDays*86400000).toISOString():null;
+ const nextDate=roll&&service?.occurredAt&&reminder?.intervalDays?addDays(service.occurredAt,reminder.intervalDays):null;
  const nextMiles=roll&&integer(service?.mileage)&&reminder?.intervalMiles?Number(service?.mileage)+reminder.intervalMiles:null;
  const invalidRoll=roll&&(!reminder?.intervalDays&&!reminder?.intervalMiles||!!reminder?.intervalMiles&&nextMiles===null||nextMiles!==null&&nextMiles>10000000);
  async function save(m:NonNullable<typeof pending>){if(lock.current||!canWrite||getActiveTenantId()!==tenant||!navigator.onLine)return;lock.current=true;setPending(m);setBusy(true);setNotice('');
