@@ -40,8 +40,10 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const date=new Date().toISOString().slice(0,10);
     const through=new Date(Date.now()+86400000).toISOString().slice(0,10);
     const worker=await post('worker_qualification','Assigned account',{workerId:workerAccount.id,effectiveFrom:date,validThrough:through});
+    const goal=await post('training_goal','Synthetic recall',{petId:pet.id,goalLabel:'Synthetic recall',targetPercent:80,minimumTrials:5});
+    const alternate=await post('training_goal','Synthetic second goal',{petId:pet.id,goalLabel:'Synthetic second goal',targetPercent:70,minimumTrials:4});
     const booked=await post('service_booking','PRIVATE appointment',{petId:pet.id,date,startTime:'09:00',duration:30,
-      staff:workerAccount.name,location:'PRIVATE address',instruction:'PRIVATE notes',followUp:'',workerQualificationId:worker.id});
+      serviceType:'training',staff:workerAccount.name,location:'PRIVATE address',instruction:'PRIVATE notes',followUp:'',workerQualificationId:worker.id});
     const arrived=await patch(booked,workerAccount,{status:'arrived'});
     const timeline=ops+'/active-care-timeline',timelineKey={visitId:arrived.id,visitVersion:arrived.version};
     const timelineUrl=(version=arrived.version)=>timeline+'?'+new URLSearchParams({visitId:arrived.id,visitVersion:String(version)});
@@ -57,13 +59,22 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const water=check(await req('POST',timeline,workerAccount,next(active.events[0].id,'water_offered')),200);assert.equal(water.activityState,'in_progress');
     const paused=check(await req('POST',timeline,workerAccount,next(water.events[1].id,'activity_paused')),200);assert.equal(paused.activityState,'paused');
     const resumed=check(await req('POST',timeline,workerAccount,next(paused.events[2].id,'activity_resumed')),200);assert.equal(resumed.activityState,'in_progress');
-    const finished=check(await req('POST',timeline,workerAccount,next(resumed.events[3].id,'activity_finished')),200);assert.equal(finished.activityState,'finished');
+    const trial={...next(resumed.events[3].id,'training_trial_met'),goal:{goalId:goal.id,goalVersion:goal.version}};
+    check(await req('POST',timeline,manager,trial),404);
+    check(await req('POST',timeline,workerAccount,{...trial,goal:{goalId:goal.id,goalVersion:goal.version+1}}),409);
+    const observed=check(await req('POST',timeline,workerAccount,trial),200);
+    assert.deepEqual([observed.training.attempts,observed.training.successes],[1,1]);
+    assert.deepEqual(check(await req('POST',timeline,workerAccount,trial),200),observed);
+    const miss={...next(observed.events.at(-1).id,'training_trial_not_met'),goal:{goalId:goal.id,goalVersion:goal.version}};
+    check(await req('POST',timeline,workerAccount,{...miss,goal:{goalId:alternate.id,goalVersion:alternate.version}}),409);
+    const counted=check(await req('POST',timeline,workerAccount,miss),200);assert.deepEqual([counted.training.attempts,counted.training.successes],[2,1]);
+    const finished=check(await req('POST',timeline,workerAccount,next(counted.events.at(-1).id,'activity_finished')),200);assert.equal(finished.activityState,'finished');
     const managerTimeline=check(await req('GET',timelineUrl()),200);assert.deepEqual(managerTimeline.events,finished.events);assert.deepEqual(managerTimeline.available,[]);assert.doesNotMatch(JSON.stringify(managerTimeline),/PRIVATE|householdId|membershipId|qualificationId|workerId/);
     const [unchangedActive]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,arrived.id));assert.equal(unchangedActive.version,arrived.version);assert.deepEqual(unchangedActive.data,arrived.data);assert.equal(unchangedActive.status,'arrived');
     const done=await patch(arrived,workerAccount,{status:'completed',data:{followUp:'PRIVATE follow-up',careWater:'needs_followup',
       careActivity:'adapted',careCondition:'needs_followup',shareCareChecklist:false}});
-    const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);
-    check(await req('POST',timeline,workerAccount,{...next(finished.events[4].id,'rest_break_provided'),visitVersion:done.version}),404);
+    const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);assert.deepEqual([archivedTimeline.training.attempts,archivedTimeline.training.successes],[2,1]);assert.equal(done.data.observedAttempts,undefined);
+    check(await req('POST',timeline,workerAccount,{...next(finished.events.at(-1).id,'rest_break_provided'),visitVersion:done.version}),404);
 
     const endpoint=ops+'/completed-care-handoff',args={visitId:done.id,expectedVersion:done.version};
     const url=(version=done.version)=>endpoint+'?'+new URLSearchParams({visitId:done.id,expectedVersion:String(version)});
