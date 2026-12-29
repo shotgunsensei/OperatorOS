@@ -1995,8 +1995,8 @@ export const moduleShellApi = {
     abandon: (id: string, expectedVersion: number): Promise<Record<string, any>> =>
       apiFetch(`/modules/faultlinelab/sessions/${encodeURIComponent(id)}/abandon`, { method: 'POST', body: JSON.stringify({ expectedVersion }) }) as Promise<any>,
     progress: (): Promise<Record<string, any>> => apiFetch('/modules/faultlinelab/progress') as Promise<any>,
-    listAssignments: (): Promise<{ assignments: FaultlineAssignment[]; total: number }> =>
-      apiFetch('/modules/faultlinelab/assignments') as Promise<any>,
+    listAssignments: (tenantScope = false): Promise<{ assignments: FaultlineAssignment[]; total: number }> =>
+      apiFetch('/modules/faultlinelab/assignments'+(tenantScope?'?scope=tenant':'')) as Promise<any>,
     listMembers: (): Promise<{ members: Array<{ id: string; name: string; email: string; role: string }>; total: number }> =>
       apiFetch('/modules/faultlinelab/members') as Promise<any>,
     createAssignment: (input: Record<string, unknown>): Promise<{ assignment: FaultlineAssignment }> =>

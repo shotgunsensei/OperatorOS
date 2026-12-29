@@ -1422,6 +1422,36 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
     },
   );
 
+  app.get('/v1/modules/faultlinelab/assignments/:id', {preHandler:readGuards}, async(request,reply)=>{
+    const assignment=faultlineFirst(await db.execute(sql`
+      SELECT a.*, c.title AS challenge_title, c.slug AS challenge_slug, u.name AS assignee_name
+      FROM faultlinelab_assignments a JOIN faultlinelab_challenges c ON c.id=a.challenge_id AND c.tenant_id=a.tenant_id
+      JOIN users u ON u.id=a.assignee_user_id
+      WHERE a.tenant_id=${tenant(request)} AND a.id=${param(request)} AND a.archived_at IS NULL
+        AND (${canManage(request)} OR a.assignee_user_id=${user(request)})
+    `));
+    if(!assignment)return notFound(reply,'Assignment');
+    return reply.header('Cache-Control','private, no-store').send({assignment});
+  });
+  app.patch('/v1/modules/faultlinelab/assignments/:id/deadline',{preHandler:adminGuards},async(request,reply)=>{
+    try{
+      const id=param(request),input=body(request),expectedVersion=faultlineExpectedVersion(input.expectedVersion);
+      if(Object.keys(input).some(k=>!['expectedVersion','dueAt'].includes(k))||!Object.hasOwn(input,'dueAt'))throw new FaultlineValidationError('Only the exact assignment deadline may be changed','FAULTLINE_ASSIGNMENT_TRANSITION_INVALID',422);
+      const dueAt=input.dueAt===null?null:new Date(faultlineText(input.dueAt,'dueAt',100,{required:true,singleLine:true})!);
+      if(dueAt&&!Number.isFinite(dueAt.getTime()))throw new FaultlineValidationError('dueAt must be an ISO date','FAULTLINE_DATE_INVALID',400,'dueAt');
+      const assignment=faultlineFirst(await db.execute(sql`
+        UPDATE faultlinelab_assignments SET due_at=${dueAt},updated_at=NOW(),version=version+1
+        WHERE tenant_id=${tenant(request)} AND id=${id} AND version=${expectedVersion}
+          AND status IN ('assigned','in_progress') AND archived_at IS NULL RETURNING *
+      `));
+      if(!assignment){
+        const exists=faultlineFirst(await db.execute(sql`SELECT id FROM faultlinelab_assignments WHERE tenant_id=${tenant(request)} AND id=${id} AND archived_at IS NULL`));
+        return exists?reply.code(409).send({error:'Assignment changed or cannot be rescheduled',code:'FAULTLINE_VERSION_CONFLICT'}):notFound(reply,'Assignment');
+      }
+      await audit(request,'faultlinelab_assignment_deadline_changed','faultlinelab_assignment',id,{version:assignment.version,dueAt:dueAt?.toISOString()??null});
+      return reply.header('Cache-Control','private, no-store').send({assignment});
+    }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
+  });
   app.get(
     '/v1/modules/faultlinelab/members',
     { preHandler: adminGuards },

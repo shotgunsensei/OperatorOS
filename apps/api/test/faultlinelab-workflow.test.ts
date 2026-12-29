@@ -247,6 +247,28 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
     403,
   );
 
+  const assignmentPath=`/v1/modules/faultlinelab/assignments/${assignmentId}`;
+  const ownAssignment=await inject('GET',assignmentPath,viewer);
+  assert.equal(ownAssignment.statusCode,200,ownAssignment.body);
+  assert.equal(ownAssignment.json().assignment.challengeVersionNumber,assignmentResponse.json().assignment.challengeVersionNumber);
+  assert.match(String(ownAssignment.headers['cache-control']),/no-store/);
+  const teamAssignments=await inject('GET','/v1/modules/faultlinelab/assignments?scope=tenant',ownerA);
+  assert.ok(teamAssignments.json().assignments.some((r:any)=>r.id===assignmentId));
+  assert.equal((await inject('GET',assignmentPath,ownerB)).statusCode,404);
+  const deadline={expectedVersion:assignmentResponse.json().assignment.version,dueAt:'2028-01-15T15:00:00.000Z'};
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',viewer,deadline)).statusCode,403);
+  const scheduled=await inject('PATCH',assignmentPath+'/deadline',ownerA,deadline);
+  assert.equal(scheduled.statusCode,200,scheduled.body);
+  assert.equal(new Date(scheduled.json().assignment.dueAt).toISOString(),deadline.dueAt);
+  assert.equal(scheduled.json().assignment.instructions,assignmentResponse.json().assignment.instructions);
+  assert.equal(scheduled.json().assignment.assigneeUserId,viewer.id);
+  assert.equal(scheduled.json().assignment.challengeVersionNumber,assignmentResponse.json().assignment.challengeVersionNumber);
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',ownerA,deadline)).statusCode,409);
+  assert.equal((await inject('PATCH',assignmentPath+'/deadline',ownerA,{expectedVersion:scheduled.json().assignment.version,dueAt:null,assigneeUserId:ownerB.id})).statusCode,422);
+  const cleared=await inject('PATCH',assignmentPath+'/deadline',ownerA,{expectedVersion:scheduled.json().assignment.version,dueAt:null});
+  assert.equal(cleared.statusCode,200,cleared.body);
+  assert.equal(cleared.json().assignment.dueAt,null);
+
   const draftResponse = await inject(
     'POST',
     '/v1/modules/faultlinelab/authoring/challenges',
