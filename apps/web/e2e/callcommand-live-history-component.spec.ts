@@ -156,7 +156,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
    return <Existing lines={lines} profiles={${JSON.stringify(profiles)}} flows={${JSON.stringify(flows)}} numbers={lines} canAdmin disabled={false} runtimeConfigured={true} isSavedReady={()=>false} onSave={save} hrefFor={p=>p}/>;}
    createRoot(document.getElementById('root')).render(<Host/>);
  `},bundle:true,write:false,outfile:'existing-line.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
- const writes:unknown[]=[],reads:string[]=[];
+ const writes:unknown[]=[],reads:string[]=[],behaviorWrites:unknown[]=[];
  const root='/api/modules/callcommand-ai/product/ticket-routing';
  let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null};
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
@@ -166,6 +166,11 @@ test('390px existing-number setup uses one selected line through defaults, ticke
      if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
      else reads.push(url.pathname);
      return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[]}});
+   }
+   if(url.pathname===root+'/lines/'+lineB+'/receptionist'){
+     const behavior={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,profileName:'South Reception',greeting:'Welcome to South',voiceId:'alloy',fallbackBehavior:'voicemail',afterHoursInstructions:'',voicemailGreeting:'',affectedLines:[{id:lineB,version:2,name:'South business'}],digest:'b'.repeat(64)};
+     if(req.method()==='PATCH'){const change=req.postDataJSON();behaviorWrites.push(change);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...behavior,...change,profileVersion:2,digest:'c'.repeat(64)}});}
+     reads.push(url.pathname);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:behavior});
    }
    if(url.pathname===root+'/lines/'+lineB+'/evidence'){reads.push(url.pathname);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{
      lineId:lineB,lineVersion:2,profileId:pB,profileReady:true,profileVersion:1,flowId:fB,flowReady:true,flowVersion:4,
@@ -180,6 +185,10 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await desk.getByLabel('Receptionist for this number').selectOption(pB);await desk.getByLabel('Workflow for this number').selectOption(fB);
  await desk.getByRole('button',{name:'Save selected phone line assignment'}).click();
  await expect(desk).toContainText('South Workflow - revision 4');
+ await desk.getByRole('button',{name:'Review current receptionist behavior'}).click();
+ const behavior=desk.getByRole('region',{name:'Current receptionist behavior'});await behavior.getByRole('button',{name:'Load current receptionist behavior'}).click();
+ await expect(behavior.getByRole('list',{name:'Affected saved business lines'})).toContainText('South business');await behavior.getByLabel('Greeting callers hear').fill('New synthetic greeting');
+ await expect(behavior.getByRole('button',{name:'Save current receptionist behavior'})).toBeDisabled();await behavior.getByRole('checkbox').check();await behavior.getByRole('button',{name:'Save current receptionist behavior'}).click();await expect(behavior.getByRole('status')).toContainText('Saved receptionist behavior');expect(behaviorWrites).toHaveLength(1);
  await desk.getByRole('button',{name:'2. Choose the ticket destination'}).click();
  await desk.getByLabel('Where should reviewed ticket requests go?').selectOption('techdeck');
  await desk.getByRole('button',{name:'Save preferred ticket destination'}).click();
@@ -188,7 +197,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await desk.getByText("Verify this number's route and last inbound call",{exact:true}).click();
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
  await expect(desk).toContainText('No real inbound provider call has been recorded');
- expect(reads).toEqual([root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
+ expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist',root+'/flows/'+fB+'/4',root+'/lines/'+lineB+'/evidence']);
  expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
