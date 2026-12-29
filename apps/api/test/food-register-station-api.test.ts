@@ -3150,6 +3150,18 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',path,manager,{...input,changes:[{...changes[0],priceCents:changes[0].priceCents+1},changes[1]]}),409);
     }
 
+    {
+      const stationId=randomUUID(),oldMenu=randomUUID(),newMenu=randomUUID(),stockId=randomUUID(),spot='/stations/'+stationId,stock=spot+'/stock',item=definition.items[0],variant=item.variants[0];
+      check(await call('PUT',spot,manager,{...setup,label:'Recipe carry-forward station'}),201);check(await call('PUT',spot+'/menus/'+oldMenu,manager,definition),201);
+      const ingredient=stock+'/ingredients/'+stockId;check(await call('PUT',ingredient,manager,{name:'Carry-forward ingredient',unit:'g',lowStockAt:5}),201);check(await call('PUT',ingredient+'/movements/'+randomUUID(),manager,{kind:'count',quantity:1000,revision:0,reason:'Actual counted fixture'}),201);
+      const oldPath=stock+'/menus/'+oldMenu+'/recipes',recipe={baseRecipeId:null,itemId:item.id,variantId:variant.id,batchYield:4,ingredients:[{ingredientId:stockId,quantity:100}]};const saved=check(await call('PUT',oldPath+'/'+randomUUID(),manager,recipe),201);
+      check(await call('PUT',spot+'/menus/'+newMenu,manager,{...definition,label:'Revised carry-forward edition'}),201);
+      const current=stock+'/menus/'+newMenu+'/recipes',query='?'+new URLSearchParams({itemId:item.id,variantId:variant.id});assert.equal(check(await call('GET',current+query,manager),200).recipes.length,0);
+      const endpoint=current+'/carry-forward'+query;check(await call('GET',endpoint,cashier),403);check(await call('GET',endpoint,outsider,undefined,outsider.currentTenantId),404);check(await call('GET',oldPath+'/carry-forward'+query,manager),409);
+      const options=check(await call('GET',endpoint,manager),200);assert.equal(options.menuId,newMenu);assert.equal(options.candidates.length,1);assert.equal(options.candidates[0].id,saved.id);assert.equal(options.candidates[0].batchYield,4);assert.equal(options.candidates[0].ingredients[0].quantity,25);assert.equal(options.candidates[0].sourceItemName,item.name);
+      const carried=check(await call('PUT',current+'/'+randomUUID(),manager,recipe),201);assert.equal(carried.menuId,newMenu);assert.equal(carried.revision,1);assert.equal(carried.ingredients[0].quantity,25);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements.length,1);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements[0].onHand,1000);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {

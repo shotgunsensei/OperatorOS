@@ -3948,6 +3948,7 @@ export const foodRegisterApi = {
   recipes:(tenant:string,station:string,menu:string,itemId:string,variantId:string,after?:string)=>
     foodRegisterFetch<{recipes:FoodRecipe[];nextCursor:string|null}>(tenant,
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
+  recipeCarryForward:(tenant:string,station:string,menu:string,itemId:string,variantId:string)=>foodRegisterFetch<{stationId:string;menuId:string;itemId:string;variantId:string;candidates:(FoodRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string})[]}>(tenant,stockRecipes(station,menu)+'/carry-forward?'+new URLSearchParams({itemId,variantId})),
   publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
   reviewedPickupRemoval:(tenant:string,station:string,code:string,commandId:string,input:Pick<import('./food-pickup-staff-queue').FoodPickupRemovalInput,'expectedActorId'|'expectedState'>)=>foodRegisterFetch<{tenantId:string;stationId:string;actorId:string;code:string;commandId:string;state:'recorded'|'not_recorded';retryAllowed:boolean;receipt:import('./food-pickup-staff-queue').FoodPickupRemovalReceipt|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId)+'?'+new URLSearchParams(input).toString(),'GET'),
