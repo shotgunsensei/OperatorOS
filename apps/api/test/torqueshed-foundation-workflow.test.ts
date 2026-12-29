@@ -562,3 +562,21 @@ test('TorqueShed owner completes exact maintenance reminder and schedules next i
 
  }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND ((item_type='private_torqueshed_reminder_completion_v1' AND id=${command}) OR (item_type='private_torqueshed_reminder_plan_v1' AND id=${planCommand}) OR (item_type='private_torqueshed_reminder_reschedule_v1' AND id=${revisionCommand}))`);}
 });
+
+test('TorqueShed owner converts exact observed diagnostic into one reviewed workshop plan without claiming repairs',async()=>{
+ const base='/v1/modules/torqueshed',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const vehicle=check(await inject('POST',base+'/vehicles',ownerA,{year:2000,make:'Synthetic',model:'Diagnostic service fixture',currentMileage:20000,visibility:'private'}),201);
+ const diagnostic=check(await inject('POST',base+'/diagnostics',ownerA,{vehicleId:vehicle.id,title:'Private test concern',customerConcern:'Private concern text not copied',visibility:'private'}),201);
+ const vehiclePath=base+'/vehicles/'+vehicle.id,path=vehiclePath+'/diagnostics/'+diagnostic.id+'/service-plan',command=randomUUID(),endpoint=path+'/'+command;
+ const input={expectedVersion:diagnostic.version,title:'Review and inspect steering',targetAt:new Date(Date.now()+3600000).toISOString(),notes:'Owner reviewed work instructions only',reviewed:true};
+ try{
+  check(await inject('GET',path,member),404);check(await inject('PUT',endpoint,viewer,input),403);check(await inject('PUT',endpoint,ownerB,input),404);check(await inject('PUT',endpoint,ownerA,{...input,expectedVersion:diagnostic.version+1}),409);
+  assert.equal(check(await inject('GET',path,ownerA),200).canPlan,true);
+  const plan=check(await inject('PUT',endpoint,ownerA,input),201);assert.deepEqual(check(await inject('PUT',endpoint,ownerA,input),200),plan);check(await inject('PUT',endpoint,ownerA,{...input,title:'Changed scope'}),409);check(await inject('PUT',path+'/'+randomUUID(),ownerA,input),409);
+  const view=check(await inject('GET',path,ownerA),200);assert.equal(view.service.id,plan.serviceId);assert.equal(view.service.status,'planned');
+  const history=check(await inject('GET',vehiclePath,ownerA),200),service=history.serviceRecords.find((r:any)=>r.id===plan.serviceId);assert.equal(history.vehicle.currentMileage,20000);assert.equal(history.serviceRecords.length,1);assert.equal(service.title,input.title);assert.equal(service.description,input.notes);assert.equal(service.laborCostMinor,null);assert.equal(service.partsCostMinor,null);assert.equal(service.mileage,null);
+  const current=check(await inject('GET',base+'/diagnostics/'+diagnostic.id,ownerA),200).diagnostic;assert.equal(current.status,diagnostic.status);assert.equal(current.version,diagnostic.version);assert.equal(current.confirmedCause,null);
+  const closed=check(await inject('PUT',vehiclePath+'/service-records/'+plan.serviceId+'/closeout/'+randomUUID(),ownerA,{expectedVersion:view.service.version,occurredAt:new Date(Date.now()-3600000).toISOString(),mileage:20100,laborMinutes:25,laborCostMinor:2500,partsCostMinor:null,otherCostMinor:null,workPerformed:'Documented actual inspection',parts:[],reviewed:true}),201);assert.equal(closed.serviceId,plan.serviceId);
+  assert.equal(check(await inject('GET',path,ownerA),200).service.status,'completed');assert.equal(check(await inject('GET',base+'/diagnostics/'+diagnostic.id,ownerA),200).diagnostic.status,diagnostic.status);
+ }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_diagnostic_service_plan_v1' AND id=${command}`);}
+});

@@ -46,6 +46,7 @@ import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
 import TorqueShedCodeObservation from './TorqueShedCodeObservation';
 import TorqueShedMeasurementBay from './TorqueShedMeasurementBay';
 import TorqueShedDiagnosticCloseout from './TorqueShedDiagnosticCloseout';
+import TorqueShedDiagnosticServicePlan from './TorqueShedDiagnosticServicePlan';
 import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
@@ -1718,6 +1719,7 @@ function DiagnosticDetail({
           <Bot size={16} /> Open Torque Assist for this diagnostic
         </Link>
       )}
+      {!showAssist&&canWrite&&detail.diagnostic.ownerUserId===actor&&diagnostic.vehicleId&&<TorqueShedDiagnosticServicePlan key={diagnostic.id+':service-plan'} tenant={tenant} vehicle={diagnostic.vehicleId} diagnostic={diagnostic.id} version={diagnostic.version} actor={actor} disabled={!!busy}/>}
       {!showAssist&&<TorqueShedDiagnosticCloseout key={diagnostic.id+':'+diagnostic.version} diagnostic={diagnostic} tenant={tenant} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       {!showAssist&&<TorqueShedCodeObservation key={diagnostic.id+':code-observation'} diagnostic={diagnostic} rows={Array.isArray(detail.codes)?detail.codes:[]} tenant={tenant} actor={actor} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       {!showAssist&&<TorqueShedMeasurementBay key={diagnostic.id+':measurement-bay'} diagnostic={diagnostic} tenant={tenant} actor={actor} rows={Array.isArray(detail.entries)?detail.entries:[]} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
