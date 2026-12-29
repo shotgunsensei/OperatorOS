@@ -31,6 +31,15 @@ async function lock(tx:Tx,tenant:string){await tx.execute(sql`SELECT pg_advisory
 async function flow(ex:Executor,tenant:string,id:string,v:number){const r=await ex.execute(sql`SELECT f.id FROM callcommand_flows f JOIN callcommand_flow_versions fv ON fv.tenant_id=f.tenant_id AND fv.flow_id=f.id AND fv.version=${v} WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.product_mode='general' AND f.status='active' AND f.active_version=${v} AND f.deleted_at IS NULL LIMIT 1`);return !!r.rows[0];}
 async function config(ex:Executor,tenant:string,id:string,v:number){const rows=await ex.select().from(items).where(and(...scope(tenant,configKind),sql`${items.data}->>'flowId'=${id}`,sql`${items.data}->>'flowVersion'=${String(v)}`)).limit(2);if(rows.length>1)throw new Error('Ambiguous ticket route');return rows[0];}
 function configView(row:Row|undefined){return {revision:row?.version??0,destination:String(row?.data.destination??'none'),email:row?.data.email??null,endpointId:row?.data.endpointId??null,endpointVersion:row?.data.endpointVersion??null};}
+async function routeLineReview(ex:Executor,tenant:string,id:string,v:number){
+ const boundLimit=100;
+ const rows=await ex.execute(sql`SELECT id,name,version,product_mode,routing_mode,lifecycle_state FROM callcommand_channels
+   WHERE tenant_id=${tenant} AND active_flow_id=${id} AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED'
+   ORDER BY id LIMIT ${boundLimit+1}`);
+ if(rows.rows.length>boundLimit||rows.rows.some(r=>r.product_mode!=='general'||r.routing_mode==='msp'||!uuid(r.id)||!version(r.version)))return null;
+ const affectedLines=rows.rows.map(r=>({id:String(r.id),name:String(r.name),version:Number(r.version),lifecycleState:String(r.lifecycle_state)}));
+ return {affectedLines,reviewDigest:digest([tenant,id,v,affectedLines])};
+}
 async function endpointOptions(ex:Executor,tenant:string){const r=await ex.execute(sql`SELECT e.id,e.name,e.endpoint_url,e.version FROM shared_webhook_endpoints e JOIN modules m ON m.id=e.module_id AND m.slug=${slug} WHERE e.tenant_id=${tenant} AND e.enabled=TRUE AND e.archived_at IS NULL AND e.event_types_json ? ${eventType} ORDER BY e.name,e.id LIMIT 51`);if(r.rows.length>50)return [];
  return r.rows.flatMap(row=>{try{const url=validateOutboundWebhookUrl(String(row.endpoint_url));return [{id:String(row.id),label:String(row.name),host:url.host,version:Number(row.version),fingerprint:createHash('sha256').update(url.toString()).digest('hex')}];}catch{return [];}});}
 async function call(ex:Executor,tenant:string,id:string,lockSource=false){const r=await ex.execute(sql`SELECT c.id,c.flow_id,c.flow_version,c.status,c.updated_at,c.analyzed_at,c.priority FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id WHERE c.tenant_id=${tenant} AND c.id=${id} AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND c.direction IN ('inbound','outbound') AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id) LIMIT 1 ${lockSource?sql`FOR SHARE OF c,ch`:sql``}`);return r.rows[0];}
@@ -578,7 +587,9 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    });return saved??reply.code(409).send({error:'Destination, routing, or unfinished calls changed; review again.'});}catch{return reply.code(409).send({error:'Human destination schedule unconfirmed. Reload before editing.'});}
  });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
-  return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
+  try{return await withCallCommandRoutingLock(tenant,async tx=>{await lock(tx,tenant);if(!await flow(tx,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
+    return {flowId:params.id,flowVersion:v,configuration:configView(await config(tx,tenant,params.id,v)),endpoints:(await endpointOptions(tx,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType,lineReview:await routeLineReview(tx,tenant,params.id,v)};
+  });}catch{return reply.code(409).send({error:'Current assigned lines could not be reviewed. Refresh destination settings.'});}});
  // The latest published revision starts with no preference. Explicitly inspect
  // the prior same-flow configuration; never copy implicitly or deliver anything.
  app.get(root+'/flows/:id/:version/prior-destination',{preHandler:admin},async(req,reply)=>{
@@ -605,15 +616,23 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });
  });
  app.put(root+'/flows/:id/:version',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version),raw=req.body;
-  if(!uuid(params.id)||!version(v)||!exact(raw,['expectedRevision','destination','email','endpointId','endpointVersion'])||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<0||!destinations.includes(raw.destination as Destination))return reply.code(400).send({error:'Choose an exact published workflow and ticket destination.'});
+  const configKeys=['expectedRevision','destination','email','endpointId','endpointVersion'];
+  if(!uuid(params.id)||!version(v)||!exact(raw,configKeys)&&!exact(raw,[...configKeys,'selectedLineId','lineReviewDigest'])||!Number.isSafeInteger(raw.expectedRevision)||Number(raw.expectedRevision)<0||!destinations.includes(raw.destination as Destination))return reply.code(400).send({error:'Choose an exact published workflow and ticket destination.'});
+  const reviewed=Object.hasOwn(raw,'selectedLineId');
+  if(reviewed&&(!uuid(raw.selectedLineId)||typeof raw.lineReviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.lineReviewDigest)))return reply.code(400).send({error:'Review the exact selected number and all affected lines.'});
   const dest=raw.destination as Destination;if((dest==='email'?!validEmail(raw.email):raw.email!==null)||(dest==='webhook'?!uuid(raw.endpointId)||!version(raw.endpointVersion):raw.endpointId!==null||raw.endpointVersion!==null))return reply.code(400).send({error:'Review the exact destination settings.'});
   if(!external(dest)&&dest!=='none'){const access=await resolveTenantModuleAccess(actor,tenant,dest);if(!access.hasAccess||!['user','manager'].includes(String(access.accessLevel)))return reply.code(403).send({error:'Choose a module with current write access.'});}
-  const result=await db.transaction(async tx=>{await lock(tx,tenant);if(!await flow(tx,tenant,params.id,v))return null;const prior=await config(tx,tenant,params.id,v);if((prior?.version??0)!==raw.expectedRevision)return null;
+  const save=async(tx:Tx)=>{await lock(tx,tenant);if(!await flow(tx,tenant,params.id,v))return null;
+   const lineReview=await routeLineReview(tx,tenant,params.id,v);
+   if(reviewed&&(!lineReview||lineReview.reviewDigest!==raw.lineReviewDigest||!lineReview.affectedLines.some(l=>l.id===raw.selectedLineId&&!['RELEASE_PENDING','RELEASED'].includes(l.lifecycleState))))return null;
+   const prior=await config(tx,tenant,params.id,v);if((prior?.version??0)!==raw.expectedRevision)return null;
    if(dest==='webhook'&&!(await endpointOptions(tx,tenant)).some(e=>e.id===raw.endpointId&&e.version===raw.endpointVersion))return null;
    const data={flowId:params.id,flowVersion:v,destination:dest,email:raw.email as string|null,endpointId:raw.endpointId as string|null,endpointVersion:raw.endpointVersion as number|null};
    const rows=prior?await tx.update(items).set({data,version:prior.version+1,updatedAt:new Date()}).where(and(...scope(tenant,configKind),eq(items.id,prior.id),eq(items.version,prior.version))).returning():await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:configKind,status:'recorded',title:'Preferred reviewed ticket route',data}).returning();
-   if(!rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.configured',entityType:configKind,entityId:rows[0].id,metadata:{flowId:params.id,flowVersion:v,destination:dest}});return configView(rows[0]);});
-  return result?{flowId:params.id,flowVersion:v,configuration:result}:reply.code(409).send({error:'Workflow, destination or configuration changed. Refresh and review again.'});});
+   if(!rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.configured',entityType:configKind,entityId:rows[0].id,metadata:{flowId:params.id,flowVersion:v,destination:dest}});return {configuration:configView(rows[0]),lineReview};};
+  try{const result=reviewed?await withCallCommandRoutingLock(tenant,save):await db.transaction(save);
+    return result?{flowId:params.id,flowVersion:v,...result}:reply.code(409).send({error:'Workflow, assigned numbers, destination or configuration changed. Refresh and review again.'});
+  }catch{return reply.code(409).send({error:'Destination update unconfirmed. Refresh exact workflow and assigned numbers.'});}});
  // Reopen original native outcomes from a real call, independently of its
  // current preferred destination or later re-analysis. Only exact delivered
  // fabric relationships and current destination-manager access are accepted.

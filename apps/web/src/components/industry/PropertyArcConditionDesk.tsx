@@ -14,7 +14,9 @@ type Condition={id:string;caseId:string;title:string;unitId:string;sourceRevisio
   state:'pending'|'reinspection_due'|'satisfied';count:number;directive?:string;sourceHash?:string;digest?:string};
 type Attempt={id:string;attempt:number;scheduledDue:string;inspectedOn:string;outcome:'satisfied_internally'|'needs_reinspection';
   nextDue:string|null;referenceCode:string;finding:string;receiptHash:string};
-type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[]};
+type Reassignment={conditionId:string;requestId:string;sourceHash:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;newDigest:string;dueOn:string;sequence:number;reason?:string};
+type Replacement={conditionId:string;requestId:string;sourceHash:string;dueOn:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;reason:string;confirmed:true};
+type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[];canReassign?:true;previousInspectorId?:string;reassignmentHistory?:Reassignment[]};
 type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:InspectionWindow};
 type Overview={dueQueue?:Due[];moreConditions?:boolean;sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'inspect'};
@@ -51,6 +53,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
   const [retry,setRetry]=useState<Pending|null>(null);
+  const [transferPending,setTransferPending]=useState<Replacement|null>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Pending|null>(null);
   const detailAnchor=useRef<HTMLElement|null>(null);
@@ -63,7 +66,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof ConditionError&&[401,403].includes(cause.status)){
-          setOverview(null);setDetail(null);setSourceId('');setRetry(null);pending.current=null;
+          setOverview(null);setDetail(null);setSourceId('');setRetry(null);setTransferPending(null);pending.current=null;
           setQueueSearch('');setQueueWindow('all');
         }
         if(cause instanceof ConditionError&&[404,409].includes(cause.status))setDetail(null);
@@ -120,7 +123,7 @@ function Desk({tenantId}:{tenantId:string}){
       await read(draft.id,signal);await load(signal);
     });
   }
-  const locked=busy||Boolean(retry),source=overview?.sources.find(row=>row.caseId===sourceId),current=detail?.condition;
+  const locked=busy||Boolean(retry)||Boolean(transferPending),source=overview?.sources.find(row=>row.caseId===sourceId),current=detail?.condition;
   const assigned=overview?.dueQueue??[];
   const filtered=filterAssignedArcInspections(assigned,queueSearch,queueWindow);
   const queueFiltered=Boolean(queueSearch.trim())||queueWindow!=='all';
@@ -131,6 +134,29 @@ function Desk({tenantId}:{tenantId:string}){
     const id=crypto.randomUUID();
     save({id,path:ref(id),kind:'open',body:{caseId:source.caseId,revision:source.revision,decisionHash:source.decisionHash,
       title:value('title'),directive:value('directive'),inspectorId:value('inspector'),dueOn:value('due'),internalOnlyConfirmed:true}});
+  }
+  function replaceInspector(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.digest||!current.sourceHash||!current.nextDue||!detail?.canReassign||!detail.previousInspectorId||transferPending||pending.current)return;
+    const data=new FormData(event.currentTarget);if(data.get('confirm')!=='on')return;
+    const command:Replacement={conditionId:current.id,requestId:crypto.randomUUID(),sourceHash:current.sourceHash,dueOn:current.nextDue,
+      previousInspectorId:detail.previousInspectorId,inspectorId:String(data.get('officer')??''),snapshotDigest:current.digest,reason:String(data.get('reason')??'').trim(),confirmed:true};
+    if(!command.inspectorId||command.inspectorId===command.previousInspectorId||command.reason.length<8)return;
+    setTransferPending(command);confirmReplacement(command,true);
+  }
+  function confirmReplacement(command:Replacement,write:boolean){
+    if(active.current||pending.current)return;
+    void run(async signal=>{
+      const path=ref(command.conditionId)+'/inspector-reassignments'+ref(command.requestId);
+      if(write){try{const {conditionId:_c,requestId:_r,sourceHash:_s,dueOn:_d,...body}=command;await request(tenantId,path,signal,body);}
+        catch(cause){if(cause instanceof ConditionError&&[400,401,403,404,409].includes(cause.status)){setTransferPending(null);throw cause;}}}
+      const receipt=await request<Reassignment>(tenantId,path,signal);
+      if(signal.aborted)return;
+      if(receipt.conditionId!==command.conditionId||receipt.requestId!==command.requestId||receipt.sourceHash!==command.sourceHash||
+        receipt.previousInspectorId!==command.previousInspectorId||receipt.inspectorId!==command.inspectorId||receipt.snapshotDigest!==command.snapshotDigest||
+        receipt.dueOn!==command.dueOn||!/^([a-f0-9]{64})$/.test(receipt.newDigest))throw new ConditionError(409);
+      setTransferPending(null);setDetail(null);await read(command.conditionId,signal);await load(signal);
+      if(!signal.aborted)setNote('Exact internal inspection reassigned. Existing recommendation, due date and condition unchanged. No notice sent.');
+    });
   }
   function inspect(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.digest||!detail?.canInspect||pending.current)return;
@@ -146,6 +172,8 @@ function Desk({tenantId}:{tenantId:string}){
     <p>Internal observations tied to an exact recommendation and unit. No permit, notice, legal approval, or enforcement action.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same condition operation</button>}
+    {transferPending&&<><button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>confirmReplacement(transferPending,false)}>Check original inspector reassignment receipt</button>
+      <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setTransferPending(null);refresh();}}>Discard recovery and reload conditions</button></>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload conditions and recommendations</button>
     {overview&&<section aria-label="My due architectural inspections" style={card}>
       <h3>My due architectural inspections</h3>
@@ -204,6 +232,15 @@ function Desk({tenantId}:{tenantId:string}){
       <h3 style={wrap}>{current.title}</h3>
       <p>{labels[current.state]}{current.nextDue&&' · Next due '+current.nextDue}</p>
       <p style={wrap}>{current.directive}</p><p style={wrap}>ARC v{current.sourceRevision}: {current.sourceHash}</p>
+      {detail.canReassign&&<form key={current.digest} style={field} onSubmit={replaceInspector}>
+        <h4>Reassign this unstarted inspection</h4>
+        <p>The previous inspector loses access. Keep the same condition, signed recommendation and due date; the replacement must be independently eligible. After an actual finding, reassignment is unavailable.</p>
+        <label style={field}>Replacement inspector<select name="officer" required disabled={locked} defaultValue=""><option value="">Select a different officer</option>{overview?.officers.filter(o=>o.id!==detail.previousInspectorId&&!detail.reassignmentHistory?.some(h=>h.previousInspectorId===o.id)).map(o=><option value={o.id} key={o.id}>{o.name}</option>)}</select></label>
+        <label style={field}>Internal reassignment reason<textarea name="reason" minLength={8} maxLength={500} required rows={3} disabled={locked}/></label>
+        <label><input name="confirm" type="checkbox" required disabled={locked}/> I confirm this exact unstarted inspection reassignment only.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Reassign inspection</button>
+      </form>}
+      {!!detail.reassignmentHistory?.length&&<details><summary>Private reassignment history</summary>{detail.reassignmentHistory.map(h=><p key={h.requestId} style={wrap}>Assignment {h.sequence}: {h.previousInspectorId} → {h.inspectorId}. {h.reason} · Due {h.dueOn}</p>)}</details>}
       {detail.canInspect&&<form key={current.count} style={field} onSubmit={inspect}>
         <label style={field}>Actual inspection date<input name="inspected" type="date" required max={new Date().toISOString().slice(0,10)} disabled={locked}/></label>
         <label style={field}>Internal finding outcome<select value={outcome} required disabled={locked} onChange={e=>setOutcome(e.target.value)}>

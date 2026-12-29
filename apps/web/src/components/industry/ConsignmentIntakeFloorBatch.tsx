@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId,type IndustryRecord} from '@/lib/auth';
 import {buttonStyles} from '@/lib/design-tokens';
+import ConsignmentIntakeFloorPlacement from './ConsignmentIntakeFloorPlacement';
 
 type Line={id:string;version:number;sku:string;askingCents:number};
 type Command={requestId:string;batchVersion:number;handoffId:string;handoffVersion:number;reviewed:true;selection:Line[]};
@@ -31,12 +32,12 @@ const id=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=b[6]&15|64
 export default function ConsignmentIntakeFloorBatch({batch,review,records,disabled,onReload}:{batch:IndustryRecord;review:IndustryRecord;records:IndustryRecord[];disabled:boolean;onReload:()=>void}){
  const eligible=choices(batch,review,records),key=JSON.stringify([batch.version,review.id,review.version,eligible]);
  const [draft,setDraft]=useState<{key:string;ids:string[];checked:boolean}>({key:'',ids:[],checked:false});
- const [pending,setPending]=useState<Command|null>(null),[receipts,setReceipts]=useState<Receipt[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [pending,setPending]=useState<Command|null>(null),[receipts,setReceipts]=useState<Receipt[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[placementPending,setPlacementPending]=useState(false);
  const request=useRef<AbortController|null>(null);useEffect(()=>()=>request.current?.abort(),[]);
  const selected=draft.key===key?eligible.filter(x=>draft.ids.includes(x.id)):[],checked=draft.key===key&&draft.checked;
- const blocked=disabled||busy||!!pending;
+ const blocked=disabled||busy||!!pending||placementPending;
  async function work(mode:'save'|'check'|'history'){
-  if(request.current||disabled||getActiveTenantId()!==batch.tenantId)return;
+  if(request.current||disabled||placementPending||getActiveTenantId()!==batch.tenantId)return;
   let command=pending;if(mode==='save'){if(pending||selected.length<2||!checked)return;command={requestId:id(),batchVersion:batch.version,handoffId:review.id,handoffVersion:review.version,reviewed:true,selection:selected};setPending(command);}
   if(mode==='check'&&!command)return;
   const ctl=new AbortController();request.current=ctl;setBusy(true);setMessage('');
@@ -53,6 +54,7 @@ export default function ConsignmentIntakeFloorBatch({batch,review,records,disabl
  }
  return <section aria-label="Release matched intake batch" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h4>Release matched intake stock to floor</h4><p>Select 2–8 exact physically matched items already placed on the floor. Unresolved conditions, changed tags and exceptions must use their own review. No bin, price or payable changes.</p>
+  <ConsignmentIntakeFloorPlacement key={batch.id+':'+review.id} batch={batch} review={review} records={records} eligible={eligible} disabled={disabled||busy||!!pending} onPending={setPlacementPending} onReload={onReload}/>
   {!eligible.length?<p>No unchanged matched received items available.</p>:eligible.map(line=><label key={line.id} style={{minHeight:44,display:'flex',alignItems:'center',gap:8}}><input type="checkbox" disabled={blocked} checked={selected.some(x=>x.id===line.id)} onChange={e=>setDraft({key,ids:e.currentTarget.checked?[...selected.map(x=>x.id),line.id]:selected.filter(x=>x.id!==line.id).map(x=>x.id),checked:false})}/>{line.sku} · {money(line.askingCents)}</label>)}
   {eligible.length>=2&&<><label><input type="checkbox" disabled={blocked||selected.length<2} checked={checked} onChange={e=>setDraft({key,ids:selected.map(x=>x.id),checked:e.currentTarget.checked})}/> I physically matched every selected tag and confirmed floor placement.</label>
   <button type="button" style={{...buttonStyles.primary,minHeight:44,whiteSpace:'normal'}} disabled={blocked||selected.length<2||!checked} onClick={()=>void work('save')}>Release {selected.length} reviewed items together</button></>}

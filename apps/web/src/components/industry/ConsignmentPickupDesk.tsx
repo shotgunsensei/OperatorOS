@@ -8,6 +8,7 @@ import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import ConsignmentPickupFollowupBatch from './ConsignmentPickupFollowupBatch';
 import ConsignmentPickupBatch from './ConsignmentPickupBatch';
 import ConsignmentWithdrawToPickupBin from './ConsignmentWithdrawToPickupBin';
+import ConsignmentPickupRelocation from './ConsignmentPickupRelocation';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -180,6 +181,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     {canEdit&&<ConsignmentPickupFollowupBatch key={'pickup-followup-batch:'+tenantId} tenantId={tenantId} stock={stock} reviews={ops.records} canEdit={current&&!ops.working} onRecorded={ops.reload}/>}
     {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
+    {canEdit&&<ConsignmentPickupRelocation key={'pickup-relocation:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
     {canEdit&&<ConsignmentPickupBatch key={'pickup-batch:'+tenantId} tenantId={tenantId} stock={stock} donationEnabled={ops.consignmentDonationBatch} disabled={!current||ops.working} onReload={ops.reload}/>}
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
     <form aria-label="Find exact pickup tag" style={panel} onSubmit={find}>

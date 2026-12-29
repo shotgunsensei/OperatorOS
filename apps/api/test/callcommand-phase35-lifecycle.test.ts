@@ -897,7 +897,21 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   assert.equal((await req('POST',enrollmentBase,{requestId:randomUUID(),associations:[
     {...enrollment.associations[0],email:'fresh-enroll@example.invalid',code:'054123'},enrollment.associations[1]]})).statusCode,409);
   assert.ok(!(await req('GET',base)).json().associations.some((a:Row)=>a.email==='fresh-enroll@example.invalid'));
-  for(const a of enrolled.json().associations)assert.equal((await req('POST',base+'/associations/'+a.id+'/revoke',{expectedRevision:a.revision})).statusCode,200);
+  const revokeBatchPath=base+'/associations/revoke-batch';
+  const revokeBatch={requestId:randomUUID(),expectedActiveCount:(await req('GET',base)).json().associations.filter((a:Row)=>a.status==='active').length,confirmed:true,
+    selections:enrolled.json().associations.map((a:Row)=>({id:a.id,expectedRevision:a.revision}))};
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,expectedActiveCount:revokeBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,selections:[revokeBatch.selections[0],{...revokeBatch.selections[1],expectedRevision:2}]})).statusCode,409);
+  assert.equal((await req('POST',revokeBatchPath,revokeBatch,ownerB)).statusCode,409);
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,200);
+  const revokedRace=await Promise.all([req('POST',revokeBatchPath,revokeBatch),req('POST',revokeBatchPath,revokeBatch)]);
+  assert.deepEqual(revokedRace.map(r=>r.statusCode),[200,200]);assert.deepEqual(revokedRace[0].json(),revokedRace[1].json());
+  assert.equal(revokedRace[0].json().remainingAtCommit,revokeBatch.expectedActiveCount-2);
+  assert.ok(revokedRace[0].json().associations.every((a:Row)=>a.status==='revoked'&&a.revision===2));
+  assert.doesNotMatch(revokedRace[0].body,/037492|079183|codeDigest/);
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,expectedActiveCount:revokeBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('GET',base)).json().lines.find((line:Row)=>line.id===channelId).enabled,true);
+
   assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,404);
   const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974|037492|079183|054123/);
 });

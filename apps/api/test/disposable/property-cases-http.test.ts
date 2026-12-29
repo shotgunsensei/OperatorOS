@@ -470,6 +470,20 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:5,reviewerId:null})).statusCode,200);
     assert.equal((await call('PUT',startPath,backupReviewer,startBatch)).statusCode,404);
     assert.equal((await call('PUT',batchPath,manager,batch)).statusCode,409);
+    // Existing assigned cases can move together, with current reviewer and version pinned per row.
+    const reroutePath='/routing-batch/'+randomUUID(),reroute={reviewerId:reviewer.id,confirmed:true,
+      entries:[{id:batchIds[0],expectedVersion:6,expectedReviewerId:null},{id:batchIds[1],expectedVersion:4,expectedReviewerId:backupReviewer.id}]};
+    assert.equal((await call('PUT',reroutePath,backupReviewer,reroute)).statusCode,403);
+    assert.equal((await call('PUT',reroutePath,manager,{...reroute,entries:[reroute.entries[0],{...reroute.entries[1],expectedReviewerId:null}]})).statusCode,409);
+    assert.equal((await call('GET','/'+batchIds[0]+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('GET','/'+batchIds[1]+'/review',backupReviewer)).statusCode,200);
+    const moved=await Promise.all([call('PUT',reroutePath,manager,reroute),call('PUT',reroutePath,manager,reroute)]);
+    for(const r of moved)assert.equal(r.statusCode,200,r.body);assert.deepEqual(moved[0].json(),moved[1].json());
+    assert.ok(!moved[0].body.includes('Retained sensitive staff note'));
+    const rerouted=await call('GET','/'+batchIds[0]+'/review',reviewer);assert.equal(rerouted.statusCode,200);assert.equal(rerouted.json().internalNote,'Retained sensitive staff note');
+    assert.deepEqual((await call('GET','/'+batchIds[1],resident)).json(),{id:batchIds[1],version:5,status:'under_review',update:'The repair is awaiting follow-up verification.'});
+    assert.equal((await call('GET','/'+batchIds[1]+'/review',backupReviewer)).statusCode,404);
+    assert.equal((await call('PUT',reroutePath,manager,{...reroute,reviewerId:backupReviewer.id})).statusCode,409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     assert.equal((await call('PUT',command,backupReviewer,{expectedVersion:6,returnConfirmed:true})).statusCode,403);

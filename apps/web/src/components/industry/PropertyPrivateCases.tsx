@@ -33,7 +33,7 @@ type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
 type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
-type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
+type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number;expectedReviewerId?:string|null}[]};
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
 type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
 type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
@@ -282,9 +282,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   function routeBatch(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(routingNeedsRefresh||batchRetry||!batchConfirmed||!batchReviewer||batchSelection.length<2||batchSelection.length>20)return;
-    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.reviewerId===null&&row.status!=='closed');
+    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.status!=='closed'&&row.reviewerId!==batchReviewer&&(routingFilter==='all'||row.reviewerId===null));
     if(rows.length!==batchSelection.length){setRoutingNeedsRefresh(true);return;}
-    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version,...(routingFilter==='all'?{expectedReviewerId:row.reviewerId}:{} )}))});
   }
   function commitBatch(draft:RoutingBatch){
     setAnnouncement('');
@@ -298,7 +298,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           !draft.entries.every(entry=>saved.assignments.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1).length===1))
           throw new Error('The exact routing batch receipt could not be verified.');
         setBatchRetry(null);setBatchSelection([]);setBatchConfirmed(false);setOverview(null);
-        setAnnouncement('Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
+        setAnnouncement(draft.entries.some(e=>e.expectedReviewerId)?'Routed '+draft.entries.length+' private cases to the selected reviewer. Existing status and notes unchanged. No notices were sent.':'Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
       }catch(problem){
         if(signal.aborted)return;
         if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
@@ -617,16 +617,16 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
       {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
-      {routingFilter==='unassigned'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+      {((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
         <h3 style={{margin:0}}>Route several cases together</h3>
-        <small>Choose 2–20 unassigned cases and one eligible reviewer. Every case is checked again; if any is unavailable, none are assigned. No report content or notifications.</small>
-        {overview.routing?.filter(row=>row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
-          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+        <small>{routingFilter==='all'?'Choose 2–20 open cases and one eligible replacement reviewer different from their existing assignments. Reassignment ends the former reviewer’s access immediately; existing case status and notes remain.':'Choose 2–20 unassigned cases and one eligible reviewer.'} Every exact assignment is checked again; if any changed, none are assigned. No report content or notifications.</small>
+        {overview.routing?.filter(row=>routingFilter==='all'||row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
+          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||row.reviewerId===batchReviewer||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
             onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
-          {' '+row.id+' — '+statuses[row.status]}
+          {' '+row.id+' — '+statuses[row.status]}{routingFilter==='all'&&' · '+(row.reviewerId?(reviewerChoices.find(person=>person.id===row.reviewerId)?.name??'Existing reviewer'):'Unassigned')}
         </label>)}
         <label style={label}>Batch reviewer<select value={batchReviewer} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
-          onChange={event=>{setBatchReviewer(event.target.value);setBatchConfirmed(false);}}>
+          onChange={event=>{const next=event.target.value;setBatchReviewer(next);setBatchConfirmed(false);setBatchSelection(prior=>prior.filter(id=>!overview.routing?.some(row=>row.id===id&&row.reviewerId===next)));}}>
           <option value="">Select a reviewer</option>{reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
         <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}

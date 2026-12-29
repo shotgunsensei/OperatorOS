@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {z} from 'zod';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
@@ -27,6 +28,13 @@ function planSlot(tenant:string,requestId:string,index:number){
   const key=hash(['hoa-arc-condition-plan-v1',tenant,requestId,index]);
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 }
+const reassignmentKind='private_hoa_arc_inspector_reassignment_v1';
+const reassignmentData=z.object({conditionId:z.string().uuid(),requestId:z.string().uuid(),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),
+  previousInspectorId:z.string().uuid(),inspectorId:z.string().uuid(),snapshotDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().min(8).max(500),
+  dueOn:z.string(),newDigest:z.string().regex(/^[a-f0-9]{64}$/),sequence:z.number().int().min(1).max(10)}).strict();
+type Reassignment=z.infer<typeof reassignmentData>;
+type ReassignInput=Pick<Reassignment,'previousInspectorId'|'inspectorId'|'snapshotDigest'|'reason'>;
+function reassignmentKey(tenant:string,conditionId:string,requestId:string){const k=hash([reassignmentKind,tenant,conditionId,requestId]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);}
 const summary=(c:Condition)=>({id:c.condition_id,caseId:c.case_id,unitId:c.unit_id,sourceRevision:c.source_revision,title:c.title,
   nextDue:c.next_due,state:c.state,count:c.count});
 const viewAttempt=(a:Attempt)=>({id:a.attempt_id,attempt:a.attempt_no,scheduledDue:a.scheduled_due,inspectedOn:a.inspected_on,
@@ -163,6 +171,27 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
   function bind(c:Condition,s:Source|null):s is Source{
     return Boolean(s&&s.revision===c.source_revision&&s.decision_hash===c.source_hash&&s.unit_id===c.unit_id);
   }
+  async function reassignments(db:Query,actor:PropertyActor,c:Condition):Promise<Reassignment[]>{
+    const found=await db.query<{id:string;data:unknown;created_by_user_id:string|null;status:string;deleted_at:Date|null}>(`SELECT id,data,created_by_user_id,status,deleted_at FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'conditionId'=$3 LIMIT 11 FOR SHARE`,[actor.tenantId,reassignmentKind,c.condition_id]);
+    if(found.rows.length>10)throw conflict();
+    const entries=found.rows.map(row=>{const d=reassignmentData.parse(row.data);
+      if(row.id!==reassignmentKey(actor.tenantId,c.condition_id,d.requestId)||row.created_by_user_id!==c.recorded_by||row.status!=='recorded'||row.deleted_at||
+        d.sourceHash!==c.source_hash||d.dueOn!==c.initial_due)throw conflict();return d;}).sort((a,b)=>a.sequence-b.sequence);
+    if(entries.some((d,i)=>d.sequence!==i+1||(i>0&&d.previousInspectorId!==entries[i-1].inspectorId)||
+      d.snapshotDigest!==digest({...c,inspector_id:d.previousInspectorId,next_due:c.initial_due,count:0,state:'pending'},null)||
+      d.newDigest!==digest({...c,inspector_id:d.inspectorId,next_due:c.initial_due,count:0,state:'pending'},null))||
+      (entries.length&&c.inspector_id!==null&&entries[entries.length-1].inspectorId!==c.inspector_id))throw conflict();
+    return entries;
+  }
+  function transferReceipt(d:Reassignment){const {reason:_reason,...result}=d;return result;}
+  async function replacementScope(db:Query,actor:PropertyActor,id:string){
+    const c=await condition(db,actor.tenantId,id,'write');
+    if(!c||c.recorded_by!==actor.userId)throw missing();
+    const s=await source(db,actor.tenantId,c.case_id);
+    if(!bind(c,s)||!await unit(db,actor.tenantId,c.unit_id)||!(s.author_id===actor.userId||s.reviewer_id===actor.userId))throw conflict();
+    return {c,s,history:await reassignments(db,actor,c)};
+  }
   async function inspectOne(db:Query,actor:PropertyActor,id:string,key:string,input:Inspect){
         const c=await condition(db,actor.tenantId,id,'write');
         if(!c||c.inspector_id!==actor.userId)throw missing();
@@ -246,10 +275,29 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
           await eligible(db,actor.tenantId,s,actor.userId));
         if(c.recorded_by!==actor.userId&&!inspector)throw missing();
         const previous=await attempts(db,actor.tenantId,id);
-        return {condition:{...summary(c),directive:c.directive,sourceHash:c.source_hash,digest:digest(c,previous[0]??null)},
+        const author=c.recorded_by===actor.userId,history=author?await reassignments(db,actor,c):[];
+        const replacement=author&&bind(c,s)&&c.state==='pending'&&c.count===0&&!previous.length&&c.inspector_id&&history.length<10&&await unit(db,actor.tenantId,c.unit_id,false);
+        return {...(replacement?{canReassign:true as const,previousInspectorId:c.inspector_id}:{}),...(history.length?{reassignmentHistory:history}:{}),condition:{...summary(c),directive:c.directive,sourceHash:c.source_hash,digest:digest(c,previous[0]??null)},
           canInspect:inspector&&c.state!=='satisfied'&&c.count<20,attempts:previous.map(viewAttempt)};
       });
     },
+    reassignInspector(actor:PropertyActor,id:string,requestId:string,input:ReassignInput){return managed(actor,async db=>{
+      const {c,s,history}=await replacementScope(db,actor,id);
+      const prior=history.find(d=>d.requestId===requestId);
+      if(prior){if(prior.previousInspectorId!==input.previousInspectorId||prior.inspectorId!==input.inspectorId||prior.snapshotDigest!==input.snapshotDigest||prior.reason!==input.reason)throw conflict();
+        return {created:false,receipt:transferReceipt(prior)};}
+      if(c.state!=='pending'||c.count!==0||!c.next_due||c.inspector_id!==input.previousInspectorId||input.snapshotDigest!==digest(c,null)||
+        input.inspectorId===c.inspector_id||history.length>=10||history.some(d=>d.previousInspectorId===input.inspectorId)||
+        (await attempts(db,actor.tenantId,id)).length||!await eligible(db,actor.tenantId,s,input.inspectorId))throw conflict();
+      const saved=(await db.query<Condition>(`UPDATE hoa_arc_conditions SET inspector_id=$3 WHERE tenant_id=$1 AND condition_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.inspectorId])).rows[0];
+      if(!saved)throw conflict();const record=reassignmentData.parse({conditionId:id,requestId,sourceHash:c.source_hash,...input,dueOn:c.next_due,newDigest:digest(saved,null),sequence:history.length+1});
+      await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private ARC inspection reassignment','recorded',$5::jsonb)`,
+        [reassignmentKey(actor.tenantId,id,requestId),actor.tenantId,actor.userId,reassignmentKind,JSON.stringify(record)]);
+      return {created:true,receipt:transferReceipt(record)};
+    });},
+    recoverInspector(actor:PropertyActor,id:string,requestId:string){return managed(actor,async db=>{
+      const {history}=await replacementScope(db,actor,id);const prior=history.find(d=>d.requestId===requestId);if(!prior)throw missing();return transferReceipt(prior);
+    });},
     open(actor:PropertyActor,id:string,input:Open){
       return managed(actor,async db=>{
         const same=(c:Condition)=>c.recorded_by===actor.userId&&c.case_id===input.caseId&&c.source_revision===input.revision

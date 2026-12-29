@@ -3440,6 +3440,7 @@ export type FoodRegisterVoidRequest={id:string;requesterId:string;requestedAt:st
 export type FoodRegisterDiscountRequest={id:string;requesterId:string;requesterName:string;status:'pending'|'approved'|'declined'|'stale';canReview:boolean;requestedAt:string;
   stationId:string;drawerId:string;orderId:string;expectedVersion:number;amountCents:number;subtotalCents:number;taxCents:number;totalCents:number;
   reason:string;managerId?:string;decidedAt?:string;declineReason?:string;compLineIndex?:number;compLineName?:string;compVariantName?:string|null};
+export type FoodStationDiscountQueue={stationId:string;actorId:string;truncated:boolean;requests:(FoodRegisterDiscountRequest&{sourceState:'current'|'changed'|'drawer-closed'|'offline-held'|'unavailable';canDecline:boolean})[]};
 export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number;
   compLines?:{index:number;name:string;variantName:string|null;amountCents:number}[];discountRequest?:FoodRegisterDiscountRequest};
 type FoodRegisterApprovalBase={reason:string;expectedVersion:number};
@@ -4025,6 +4026,7 @@ export const foodRegisterApi = {
       '?base='+encodeURIComponent(base??'none')+(review?'&review='+encodeURIComponent(review):''),'PUT',definition),
   open: (tenant: string, station: string, drawer: string, floatCents: number) =>
     foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
+  stationDiscountRequests:(tenant:string,station:string)=>foodRegisterFetch<FoodStationDiscountQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/discount-requests'),
   discountCandidates:(tenant:string,drawer:string,after?:string)=>
     foodRegisterFetch<{tickets:FoodRegisterDiscountCandidate[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/discount-candidates'+registerParams(after)),
   voidRequest:(tenant:string,drawer:string,order:string)=>
@@ -4039,7 +4041,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<{request:FoodRegisterDiscountRequest|null}>(tenant,registerOrder(drawer,order)+'/discount-request'),
   createDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:FoodRegisterApprovalBase & ({amountCents:number}|{compLineIndex:number}))=>
     foodRegisterFetch<FoodRegisterDiscountRequest>(tenant,registerOrder(drawer,order)+'/discount-request/'+encodeURIComponent(id),'PUT',command),
-  declineDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:{expectedVersion:number;reason:string})=>
+  declineDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:{expectedVersion:number;reason:string;expectedActorId?:string})=>
     foodRegisterFetch<FoodRegisterDiscountRequest>(tenant,registerOrder(drawer,order)+'/discount-request/'+encodeURIComponent(id)+'/decline','PUT',command),
   approveDiscount:(tenant:string,drawer:string,order:string,id:string,command:FoodRegisterDiscountCommand)=>
     foodRegisterFetch<FoodRegisterDiscountAudit>(tenant,registerOrder(drawer,order)+'/discount/'+encodeURIComponent(id),'PUT',command),

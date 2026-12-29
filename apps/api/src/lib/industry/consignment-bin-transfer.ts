@@ -34,8 +34,8 @@ export function parseConsignmentBinTransfer(raw:unknown):Data{
   return {stockId:row.stockId,expectedVersion:row.expectedVersion,expectedFrom,destination,sku,reference,reason,
     ...(correcting?{correctsId:String(row.correctsId)}:{})};
 }
-export function consignmentBinTransferIsCurrent(cmd:Data,stock:{version:number;status:string;data:Record<string,unknown>}){
-  return (stock.status==='received'||stock.status==='on_floor')&&stock.version===cmd.expectedVersion&&
+export function consignmentBinTransferIsCurrent(cmd:Data,stock:{version:number;status:string;data:Record<string,unknown>},allowWithdrawn=false){
+  return (stock.status==='received'||stock.status==='on_floor'||allowWithdrawn&&stock.status==='withdrawn')&&stock.version===cmd.expectedVersion&&
     (stock.data.binCode??null)===cmd.expectedFrom&&String(stock.data.sku).toLowerCase()===String(cmd.sku).toLowerCase();
 }
 
@@ -51,7 +51,7 @@ export function originalConsignmentBinCorrectionMatches(cmd:Data,stock:{id:strin
 }
 
 /** Call only inside the existing tenant + Consignment advisory lock. No price, stock stage or ledger change. */
-export async function recordConsignmentBinTransfer(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Fail,notFound:()=>Error){
+export async function recordConsignmentBinTransfer(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Fail,notFound:()=>Error,allowWithdrawn=false){
   const scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
   const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,transferType),
     sql`${items.data}->>'reference' = ${data.reference}`)).limit(1);
@@ -63,7 +63,7 @@ export async function recordConsignmentBinTransfer(tx:Tx,{tenantId,actorId}:Scop
   }
   const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,String(data.stockId)))).limit(1);
   if(!stock)throw notFound();
-  if(!consignmentBinTransferIsCurrent(data,stock))
+  if(!consignmentBinTransferIsCurrent(data,stock,allowWithdrawn)||allowWithdrawn&&(stock.status!=='withdrawn'||!!data.correctsId))
     throw badState('The item tag, source bin, stage or version changed. Refresh and rescan; no location changed.');
   if(data.correctsId){
     const [original]=await tx.select().from(items).where(and(...scope,eq(items.id,String(data.correctsId)),eq(items.itemType,transferType))).limit(1);

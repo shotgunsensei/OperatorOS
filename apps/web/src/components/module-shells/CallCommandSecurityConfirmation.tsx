@@ -56,6 +56,7 @@ function Editor({tenant,lineScope}:{tenant:string;lineScope?:LineScope}){
     <button style={button} type="button" disabled={busy||!!revoke} onClick={()=>{setVisible(false);setDraft({...draft,code:randomSupportCode()});}}>Generate random six-digit code</button>
     <button style={button} type="button" disabled={busy||!draft.code} onClick={()=>setVisible(v=>!v)}>{visible?'Hide prepared code':'Reveal prepared code'}</button>
     </div>{edit&&<p role="status">Editing {edit.name} at {edit.company}. The current code will stop matching after a successful replacement; previously matched call identity may no longer resolve.</p>}<div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button style={{...button,background:'#126a58'}} type="button" disabled={buttonDisabled||!!revoke} onClick={()=>void run('/associations'+(edit?'/'+encodeURIComponent(edit.id):''),edit?'PUT':'POST',{name:draft.name.trim(),email:draft.email.trim(),company:draft.company.trim(),code:draft.code,expectedRevision:edit?.revision??0})}>{edit?'Rotate code and update association':'Save caller association'}</button>{edit&&<button style={button} type="button" onClick={()=>{setEdit(null);setDraft(empty);setVisible(false);}}>Cancel edit</button>}</div>
+    <CallerRetirementBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations} lines={data.lines}/>
     <CallerEnrollmentBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations}/>
     <div style={{display:'grid',gap:6}}><p style={{margin:0}}>{activeCount} active / {data.associations.length} total caller associations</p>
     <label>Find a caller by name, company or email<input style={field} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -129,4 +130,58 @@ function CallerEnrollmentBatch({tenant,disabled,onSaved,existing}:{tenant:string
         <button style={button} type="button" disabled={disabled||busy} onClick={()=>{setPending(null);setRows([]);setCompany('');setNote('Original result not assumed. Review the caller directory.');onSaved();}}>Clear unconfirmed drafts and refresh directory</button></>}
     </>}{note&&<p role="status">{note}</p>}
   </section>;
+}
+
+
+type RetirementCommand={requestId:string;expectedActiveCount:number;confirmed:true;selections:{id:string;expectedRevision:number}[]};
+function CallerRetirementBatch({tenant,disabled,onSaved,existing,lines}:{tenant:string;disabled:boolean;onSaved:()=>void;existing:Association[];lines:Line[]}){
+ const [open,setOpen]=useState(false),[company,setCompany]=useState(''),[selected,setSelected]=useState<Association[]>([]),[checked,setChecked]=useState(false);
+ const [pending,setPending]=useState<RetirementCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const controller=useRef<AbortController|null>(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const active=existing.filter(a=>a.status==='active'),companies=[...new Set(active.map(a=>a.company))].sort((a,b)=>a.localeCompare(b));
+ const blocked=disabled||busy||!!pending;
+ useEffect(()=>setChecked(false),[active.length]);
+ const selectedCurrent=selected.every(a=>active.some(c=>c.id===a.id&&c.revision===a.revision));
+ const remaining=active.length-selected.length;
+ const affectedLines=lines.filter(l=>l.enabled||l.configurationState==='workflow-changed').length;
+ function changeCompany(value:string){setCompany(value);setSelected([]);setChecked(false);setNote('');}
+ function choose(a:Association,checked:boolean){
+   setSelected(v=>checked?[...v,a]:v.filter(r=>r.id!==a.id));setChecked(false);
+ }
+ async function save(command:RetirementCommand){
+   if(controller.current||disabled||getActiveTenantId()!==tenant)return;
+   const c=new AbortController();controller.current=c;setBusy(true);setNote('');
+   try{
+     const r=await fetch(root+'/associations/revoke-batch',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+       headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(command)});
+     const v=await r.json() as {requestId:string;associations:Association[];remainingAtCommit:number;error?:string};
+     if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+     if(!r.ok)throw Error(v.error??'Original caller revocation unconfirmed.');
+     if(v.requestId!==command.requestId||v.remainingAtCommit!==command.expectedActiveCount-command.selections.length||!Array.isArray(v.associations)||v.associations.length!==command.selections.length||
+       command.selections.some(a=>!v.associations.some(b=>b.id===a.id&&b.revision===a.expectedRevision+1&&b.status==='revoked')))throw Error('Exact original caller revocation unconfirmed.');
+     setPending(null);setSelected([]);setChecked(false);setCompany('');setNote('Revoked '+v.associations.length+' selected codes. '+v.remainingAtCommit+' codes remained active at the time of revocation. Prior call history remains recorded.');onSaved();
+   }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Original caller revocation unconfirmed.');}
+   finally{if(controller.current===c){controller.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ function submit(){
+   if(blocked||!checked||!selectedCurrent||selected.length<2||selected.length>12)return;
+   const command:RetirementCommand={requestId:crypto.randomUUID(),expectedActiveCount:active.length,confirmed:true,
+     selections:selected.map(a=>({id:a.id,expectedRevision:a.revision}))};
+   setPending(command);void save(command);
+ }
+ return <section aria-label="Offboard selected caller codes" style={{...cardStyle,display:'grid',gap:8}}>
+  <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>{setOpen(v=>!v);changeCompany('');}}>{open?'Close reviewed offboarding':'Revoke several selected company caller codes'}</button>
+  {open&&<><p>Remove matching access codes when a customer contract or staff roster changes. Review each exact caller. This does not remove call history, accounts, tickets, or change line settings.</p>
+    {!pending&&<><label>Company<select style={field} value={company} disabled={blocked} onChange={e=>changeCompany(e.target.value)}><option value="">Select company</option>{companies.map(c=><option key={c} value={c}>{c}</option>)}</select></label>
+     {company&&active.filter(a=>a.company===company).map(a=><label key={a.id} style={{display:'block',minHeight:44}}><input type="checkbox" checked={selected.some(r=>r.id===a.id)} disabled={blocked||(!selected.some(r=>r.id===a.id)&&selected.length>=12)}
+       onChange={e=>choose(a,e.target.checked)}/> {a.name} ({a.email})</label>)}
+     {selected.length>0&&<p>{selected.length} selected; {remaining} active codes would remain. This applies across all organization lines, including {affectedLines} enabled or awaiting security review. {remaining===0?'No caller can match an active code after this change; guest handling stays as configured.':''}</p>}
+     {!selectedCurrent&&<p role="alert">An exact caller revision changed. Reselect the current callers before proceeding.</p>}
+     <label><input type="checkbox" checked={checked} disabled={blocked||selected.length<2||!selectedCurrent} onChange={e=>setChecked(e.target.checked)}/> I reviewed the selected callers and current organization-wide matching impact.</label>
+     <button type="button" style={{...button,background:'#733d35'}} disabled={blocked||!checked||!selectedCurrent||selected.length<2} onClick={submit}>Revoke {selected.length} individually reviewed codes</button></>}
+    {pending&&<><p>Original revocation request awaits verification. Do not submit a new batch.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void save(pending)}>Check or retry original code revocations</button>
+      <button type="button" style={button} disabled={disabled||busy} onClick={()=>{setPending(null);changeCompany('');onSaved();}}>Clear unconfirmed selection and refresh directory</button></>}
+  </>}{note&&<p role="status">{note}</p>}
+ </section>;
 }

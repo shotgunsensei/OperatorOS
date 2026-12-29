@@ -34,7 +34,9 @@ function profileKey(tenant:string,vendorId:string){
 // prove the original revocation and successor dispatch occurred together; no guessed lineage or free-text ID.
 function correctionId(tenant:string,id:string,digest:string){const key=createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-correction-v1',tenant,id,digest])).digest('hex');
  return `${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;}
-const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r)});
+const assignmentDigest=(r:Row)=>r.state==='dispatched'&&r.unit_id&&r.vendor_id&&r.proof===null
+ ?createHash('sha256').update(JSON.stringify(['hoa-vendor-assignment-v1',r.tenant_id,r.job_id,r.unit_id,r.vendor_id,r.instructions,r.dispatched_at.toISOString()])).digest('hex'):null;
+const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r),assignmentDigest:assignmentDigest(r)});
 
 export async function applyPropertyVendorWorkSchema(db:Query){
   await db.query(`
@@ -163,6 +165,33 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     return {created:true,prior:routingView(revoked),replacement:routingView(saved)};
   }
   return{
+    revokeUnstartedCohort(actor:PropertyActor,requestId:string,entries:{jobId:string;assignmentDigest:string}[],recover=false){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);
+        if(entries.length<2||entries.length>10||new Set(entries.map(e=>e.jobId)).size!==entries.length)throw conflict();
+        const ordered=[...entries].sort((a,b)=>a.jobId.localeCompare(b.jobId)),kind='private_hoa_vendor_revoke_cohort_v1';
+        const sha=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+        const commandDigest=sha([kind,actor.tenantId,actor.userId,requestId,ordered]),key=sha([kind,actor.tenantId,actor.userId,requestId]);
+        const slot=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[slot]);
+        const retained=(await db.query<{data:{commandDigest?:string};created_by_user_id:string|null;status:string;deleted_at:Date|null}>(`SELECT data,created_by_user_id,status,deleted_at FROM module_workflow_items
+          WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[actor.tenantId,slot,propertyModuleSlug,kind])).rows[0];
+        const locked=[];
+        for(const e of ordered){const old=await item(db,actor.tenantId,e.jobId);if(!old.unit_id||!old.vendor_id||assignmentDigest(old)!==e.assignmentDigest)throw conflict();locked.push(old);}
+        // Revocation never requires the vendor to remain eligible or the unit active: it removes access rather than grants it.
+        if(retained||recover){
+          if(!retained||retained.created_by_user_id!==actor.userId||retained.status!=='recorded'||retained.deleted_at||retained.data.commandDigest!==commandDigest||
+            !locked[0].revoked_at||locked.some(r=>r.revoked_by!==actor.userId||r.revoked_at?.getTime()!==locked[0].revoked_at?.getTime()))throw conflict();
+          return {created:false,requestId,work:locked.map(routingView)};
+        }
+        if(locked.some(r=>r.revoked_at))throw conflict();
+        const saved=[];
+        for(const old of locked){const row=(await db.query<Row>(`UPDATE hoa_vendor_work SET revoked_at=now(),revoked_by=$3 WHERE tenant_id=$1 AND job_id=$2 AND revoked_at IS NULL AND state='dispatched' RETURNING *`,[actor.tenantId,old.job_id,actor.userId])).rows[0];
+          if(!row)throw conflict();saved.push(row);}
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private unstarted vendor revocation cohort','recorded',$6::jsonb)`,[slot,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({commandDigest})]);
+        return {created:true,requestId,work:saved.map(routingView)};
+      });
+    },
     returnProofCohort(actor:PropertyActor,entries:{jobId:string;proofDigest:string;instructions:string}[],recover=false){
       return inTenant(actor,async db=>{
         await manager(db,actor);

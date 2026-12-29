@@ -358,7 +358,17 @@ test('signed preferred published workflow route and reviewed external ticket que
   // Create the exact shared saved assignment if channel creation takes only profile.
   await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${dedicated.workflow.id} WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`);
   const nativeFlowRoute=route+'/flows/'+dedicated.workflow.id+'/1';
-  await call('PUT',nativeFlowRoute,200,config(0,'email','original@example.invalid'));
+  const reviewedRoute=await call('GET',nativeFlowRoute,200);
+  assert.equal(reviewedRoute.lineReview.affectedLines.length,2);
+  const reviewedPreference={...config(0,'email','original@example.invalid'),selectedLineId:emptyLine,lineReviewDigest:reviewedRoute.lineReview.reviewDigest};
+  await call('PUT',nativeFlowRoute,403,reviewedPreference,staff);
+  await call('PUT',nativeFlowRoute,409,{...reviewedPreference,selectedLineId:channel});
+  await db.execute(sql`UPDATE callcommand_channels SET version=version+1 WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`);
+  await call('PUT',nativeFlowRoute,409,reviewedPreference);
+  const currentReview=await call('GET',nativeFlowRoute,200);
+  assert.equal(currentReview.configuration.revision,0);assert.notEqual(currentReview.lineReview.reviewDigest,reviewedPreference.lineReviewDigest);
+  const reviewedSaved=await call('PUT',nativeFlowRoute,200,{...reviewedPreference,lineReviewDigest:currentReview.lineReview.reviewDigest});
+  assert.equal(reviewedSaved.configuration.destination,'email');assert.deepEqual(reviewedSaved.lineReview,currentReview.lineReview);
   const separateFlowPath=route+'/lines/'+emptyLine+'/dedicated-workflow';
   await call('GET',separateFlowPath,403,undefined,staff);
   await call('GET',separateFlowPath,404,undefined,foreign,foreign.currentTenantId);

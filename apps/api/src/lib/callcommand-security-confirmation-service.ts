@@ -99,6 +99,56 @@ export async function revokeSecurityAssociation(tenant:string,actor:string,id:st
   if(!row)return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:row.id,metadata:{revision:row.version}});return publicAssociation(row);
 });}
 
+const retirementKind='security_confirmation_retirement_batch_v1';
+export function parseSecurityRetirement(raw:unknown){
+  if(!exact(raw,['requestId','expectedActiveCount','selections','confirmed'])||!securityUuid(raw.requestId)||raw.confirmed!==true||
+    !Number.isSafeInteger(raw.expectedActiveCount)||Number(raw.expectedActiveCount)<2||Number(raw.expectedActiveCount)>500||
+    !Array.isArray(raw.selections)||raw.selections.length<2||raw.selections.length>12||raw.selections.length>Number(raw.expectedActiveCount))return null;
+  const selections=[];
+  for(const v of raw.selections){
+    if(!exact(v,['id','expectedRevision'])||!securityUuid(v.id)||!Number.isSafeInteger(v.expectedRevision)||Number(v.expectedRevision)<1)return null;
+    selections.push({id:v.id,expectedRevision:Number(v.expectedRevision)});
+  }
+  if(new Set(selections.map(v=>v.id)).size!==selections.length)return null;
+  return {requestId:raw.requestId,expectedActiveCount:Number(raw.expectedActiveCount),selections:selections.sort((a,b)=>a.id.localeCompare(b.id))};
+}
+export async function retireSecurityAssociations(tenant:string,actor:string,input:NonNullable<ReturnType<typeof parseSecurityRetirement>>){
+  const commandHash=sha(JSON.stringify(input));
+  return db.transaction(async tx=>{
+    await lock(tx,tenant);
+    const known=await one(tx,tenant,retirementKind,'requestId',input.requestId);
+    if(known){
+      if(known.createdByUserId!==actor||known.data.commandHash!==commandHash||typeof known.data.refsJson!=='string')return null;
+      const refs:unknown=JSON.parse(known.data.refsJson);
+      if(!Array.isArray(refs)||refs.length!==input.selections.length)return null;
+      const associations=[];
+      for(const selection of input.selections){
+        if(!refs.some(v=>v?.id===selection.id&&v.revision===selection.expectedRevision+1))return null;
+        const [current]=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.id,selection.id),eq(items.version,selection.expectedRevision+1),eq(items.status,'revoked'))).limit(1);
+        if(!current)return null;
+        associations.push(publicAssociation(current));
+      }
+      return {requestId:input.requestId,associations,remainingAtCommit:Number(known.data.remainingAtCommit)};
+    }
+    const activeAssociationLimit=500;
+    const active=await tx.select().from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(activeAssociationLimit+1);
+    if(active.length!==input.expectedActiveCount||!input.selections.every(v=>active.some(a=>a.id===v.id&&a.version===v.expectedRevision)))return null;
+    const associations=[];
+    for(const v of input.selections){
+      const [saved]=await tx.update(items).set({status:'revoked',data:sql`${items.data}-'codeDigest'`,version:v.expectedRevision+1,updatedAt:new Date()})
+        .where(and(...scope(tenant,assocKind),eq(items.id,v.id),eq(items.version,v.expectedRevision),eq(items.status,'active'))).returning();
+      if(!saved)throw new Error('Exact caller revocation incomplete.');
+      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.association_revoked',entityType:assocKind,entityId:saved.id,metadata:{revision:saved.version}});
+      associations.push(publicAssociation(saved));
+    }
+    const remainingAtCommit=active.length-associations.length;
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:retirementKind,status:'recorded',title:'Reviewed caller revocation batch',data:{
+      requestId:input.requestId,commandHash,remainingAtCommit,refsJson:JSON.stringify(associations.map(a=>({id:a.id,revision:a.revision})))
+    }});
+    return {requestId:input.requestId,associations,remainingAtCommit};
+  });
+}
+
 export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
 // Redacted current policy evidence: no caller association, digest, PIN, or historical identity is returned.
 export async function securityLineReadiness(tenant:string,id:string,flowId:string|null,flowVersion:number|null){

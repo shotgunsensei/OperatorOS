@@ -1,7 +1,7 @@
 import type { FastifyInstance,FastifyRequest,FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import { approveRegisterDiscount,listDiscountCandidates,readRegisterDiscount,registerDiscountInput,createRegisterDiscountRequest,readRegisterDiscountRequest,declineRegisterDiscountRequest,registerDiscountRequestInput,registerDiscountDeclineInput,RegisterDiscountError } from '../lib/industry/food-register-discounts.js';
+import { approveRegisterDiscount,listDiscountCandidates,listStationDiscountRequests,readRegisterDiscount,registerDiscountInput,createRegisterDiscountRequest,readRegisterDiscountRequest,declineRegisterDiscountRequest,registerDiscountRequestInput,registerDiscountDeclineInput,RegisterDiscountError } from '../lib/industry/food-register-discounts.js';
 
 import {readVoidRequest,createVoidRequest,listVoidRequests,decideVoidRequest,voidRequestInput,voidDecisionInput,VoidRequestError} from '../lib/industry/food-void-request.js';
 
@@ -52,6 +52,11 @@ export async function registerFoodRegisterDiscountRoutes(app:FastifyInstance){
     const {tenantContext,user}=request as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};
     return tenantContext.viaPlatformRole?null:{tenant:tenantContext.tenantId,actor:user.id,drawer:drawerId};
   };
+  app.get('/v1/modules/'+slug+'/register/stations/:stationId/discount-requests',guards,async(request,reply)=>{
+    const path=z.object({stationId:id}).strict().safeParse(request.params);if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,path.data.stationId);if(!s)return forbidden(reply);
+    try{return await listStationDiscountRequests({tenant:s.tenant,actor:s.actor,station:path.data.stationId});}catch(error){return fail(request,reply,error);}
+  });
   app.get(root+'/orders/:orderId/void-request',guards,async(request,reply)=>{
     const p=order.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);

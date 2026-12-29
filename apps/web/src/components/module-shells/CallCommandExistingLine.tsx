@@ -89,7 +89,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
           <ul aria-label="Numbers sharing this workflow" style={{marginBlock:6,paddingInlineStart:20}}>{sharedWorkflowLines.map(l=><li key={l.id}>{lineLabel(l)}{l.id===line.id?' (selected number)':''}</li>)}</ul>
         </div>}
         {sharedWorkflowLines.length>1&&<DedicatedWorkflow key={tenant+':'+line.id+':'+line.version+':workflow-split'} tenant={tenant} line={line} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled} onRefresh={onRefresh}/>}
-        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+        <TicketRouteEditor tenant={tenant} lineId={String(line.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
           onContinue={()=>setStage('evidence')}/>
       </div>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}

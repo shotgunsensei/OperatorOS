@@ -164,7 +164,7 @@ const requestData=evidence.extend({stationId:uuid,drawerId:uuid,orderId:uuid,amo
   compLineIndex:z.number().int().min(0).max(49).optional(),compLineName:z.string().min(1).max(200).optional(),compVariantName:z.string().max(200).nullable().optional(),
   managerId:uuid.optional(),decidedAt:z.string().optional(),declineReason:z.string().max(240).optional()}).strict();
 export const registerDiscountRequestInput=z.union([evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),evidence.extend({compLineIndex:z.number().int().min(0).max(49)})]);
-export const registerDiscountDeclineInput=evidence;
+export const registerDiscountDeclineInput=evidence.extend({expectedActorId:uuid.optional()});
 type RequestInput=z.infer<typeof registerDiscountRequestInput>;
 type RequestRow={id:string;actorId:string;status:string;version:number;data:unknown;createdAt:Date|string};
 type RequestRecord=Omit<RequestRow,'data'>&{data:z.infer<typeof requestData>};
@@ -262,8 +262,51 @@ export async function readRegisterDiscountRequest(s:Scope,order:string){
       ?{...view,status:'stale' as const}:view};
   });
 }
+/** Manager discovery of exact still-pending decisions, including requests now
+ * stranded by a changed, paid, voided or closed ticket. No actual price write. */
+export async function listStationDiscountRequests(s:Omit<Scope,'drawer'>&{station:string}){
+  return db.transaction(async tx=>{
+    const member=(await tx.execute<{role:string}>(sql`SELECT m.role FROM food_register_stations st
+      JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
+      JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND m.role IN ('owner','admin','member') FOR SHARE OF st,m,u`)).rows[0];
+    if(!member)throw unavailable();
+    if(!['owner','admin'].includes(member.role)){
+      const grant=await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+        WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`);
+      if(!grant.rows.length)throw unavailable();
+    }
+    const rows=(await tx.execute<RequestRow>(sql`SELECT ${requestColumns} FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${REQUEST_KIND} AND deleted_at IS NULL
+        AND status='pending' AND data->>'stationId'=${s.station} ORDER BY created_at,id LIMIT 51`)).rows;
+    const requests=[];const offlineByDrawer=new Map<string,boolean>();
+    for(const raw of rows.slice(0,50)){
+      const request=parseRequest(raw);if(!request||request.data.stationId!==s.station)throw requestChanged();
+      const chosen=(await tx.execute<{closed:boolean;version:number|null;quote:unknown;totalCents:number|null;remainingCents:number|null;voided:boolean;tendered:boolean;discounted:boolean}>(sql`
+        SELECT d.closed_at IS NOT NULL AS closed,o.version,o.quote,o.total_cents AS "totalCents",o.remaining_cents AS "remainingCents",o.voided_at IS NOT NULL AS voided,
+        EXISTS(SELECT 1 FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id) AS tendered,
+        EXISTS(SELECT 1 FROM food_register_order_discounts a WHERE a.tenant_id=o.tenant_id AND a.drawer_id=o.drawer_id AND a.order_id=o.id) AS discounted
+        FROM food_register_drawers d LEFT JOIN food_register_orders o ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id AND o.station_id=d.station_id AND o.id=${request.data.orderId} AND o.menu_id IS NOT NULL
+        WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND d.id=${request.data.drawerId}`)).rows[0];
+      // No drawer scope means the existing decline route would also fail. Withhold action.
+      let sourceState:'current'|'changed'|'drawer-closed'|'offline-held'|'unavailable'='unavailable';
+      if(chosen){
+        if(chosen.closed)sourceState='drawer-closed';
+        else if(chosen.version===null)sourceState='unavailable';
+        else {
+          const q=readDiscountableRegisterQuote(chosen.quote);
+          if(chosen.voided||chosen.tendered||chosen.discounted||chosen.totalCents!==chosen.remainingCents||chosen.version!==request.data.expectedVersion||!q||q.totalCents!==chosen.totalCents||q.subtotalCents!==request.data.subtotalCents||q.taxCents!==request.data.taxCents||q.totalCents!==request.data.totalCents||(request.data.compLineIndex===undefined?request.data.amountCents>discountLimit(q.subtotalCents):!matchingComp(request,frozenRegisterCompLines(q))))sourceState='changed';
+          else {if(!offlineByDrawer.has(request.data.drawerId))offlineByDrawer.set(request.data.drawerId,await drawerHasOfflineHold(tx,s.tenant,request.data.drawerId));sourceState=offlineByDrawer.get(request.data.drawerId)?'offline-held':'current';}
+        }
+      }
+      requests.push({...requestView(request,s.actor),sourceState,canReview:sourceState==='current'&&request.actorId!==s.actor,canDecline:!!chosen&&request.actorId!==s.actor});
+    }
+    return {stationId:s.station,actorId:s.actor,requests,truncated:rows.length>50};
+  },{isolationLevel:'repeatable read'});
+}
 export async function declineRegisterDiscountRequest(s:Scope,order:string,id:string,input:z.infer<typeof registerDiscountDeclineInput>){
   return db.transaction(async tx=>{
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw unavailable();
     const drawer=await authorize(tx,s,true);
     const request=await requestById(tx,s,order,id);
     if(!request||request.actorId===s.actor||request.data.stationId!==drawer.stationId||request.data.expectedVersion!==input.expectedVersion)throw requestChanged();
