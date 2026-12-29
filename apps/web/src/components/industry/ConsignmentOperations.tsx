@@ -33,6 +33,7 @@ import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRec
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentReturnCounter from './ConsignmentReturnCounter';
 import ConsignmentReceiptCopy from './ConsignmentReceiptCopy';
+import ConsignmentExactReceiptLookup from './ConsignmentExactReceiptLookup';
 import ConsignmentConsignorCounter from './ConsignmentConsignorCounter';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementDocument from './ConsignmentAgreementDocument';
@@ -945,6 +946,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {ops.canManage&&<ConsignmentQuarantinePlacementBatch key={'ConsignmentQuarantinePlacementBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
         {ops.canManage&&<ConsignmentQuarantineHandoffBatch key={'ConsignmentQuarantineHandoffBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/> }
         <ConsignmentReturnCounter key={'ConsignmentReturnCounter:'+tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} manager={ops.canManage} onOpen={(receiptId,reference,stockId)=>{setReceiptLookup(reference);setSavedReceipt(receiptId);setReturnCounterLine({tenantId,receiptId,stockId});}}/>
+        {canWrite&&<ConsignmentExactReceiptLookup key={'exact-receipt:'+tenantId} tenantId={tenantId} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} loadedIds={ops.records.filter(r=>r.kind==='recorded_cart').map(r=>r.id)} onOpen={(id,reference)=>{setReceiptLookup(reference);setSavedReceipt(id);}}/>}
         <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
         {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
         {receipts.map(r=><details key={r.id} open={savedReceipt===r.id?true:undefined}>
