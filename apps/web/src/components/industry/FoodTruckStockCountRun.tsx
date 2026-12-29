@@ -13,11 +13,11 @@ const field={boxSizing:'border-box',width:'100%',minHeight:44,background:semanti
 export type FoodCountRunBasis=Pick<FoodStockIngredient,'id'|'name'|'unit'|'revision'>;
 type CountRun={items:FoodCountRunBasis[];index:number;priorRecorded:number;reason:string;stale:boolean;skipped:FoodCountRunBasis[]};
 type Props={ingredients:FoodStockIngredient[];disabled:boolean;refresh:()=>void;
-  spotCountRequest?:number; reportDraft?:(hasDraft:boolean)=>void;
+  spotCountRequest?:number; prepCountRequest?:{requestId:string;ingredient:FoodCountRunBasis}; reportDraft?:(hasDraft:boolean)=>void;
   record:(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void)=>void};
 const exactBasis=({id,name,unit,revision}:FoodStockIngredient):FoodCountRunBasis=>({id,name,unit,revision});
 
-export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,reportDraft}:Props){
+export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,prepCountRequest,reportDraft}:Props){
   const skipNote=useId();
   const [chosen,setChosen]=useState<string[]>([]);
   const [reason,setReason]=useState('');
@@ -54,6 +54,16 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     details.current.open=true;
     summary.current?.focus();
   },[disabled,hasDraft,spotCountRequest]);
+  const handledPrepCount=useRef('');
+  useEffect(()=>{
+    if(disabled||!prepCountRequest||prepCountRequest.requestId===handledPrepCount.current)return;
+    handledPrepCount.current=prepCountRequest.requestId;
+    if(hasDraft||!details.current)return;
+    const expected=prepCountRequest.ingredient;
+    if(!ingredients.some(row=>row.id===expected.id&&row.name===expected.name&&row.unit===expected.unit&&row.revision===expected.revision))return;
+    setChosen([expected.id]);setReason('Physical recount from reviewed prep plan');setIngredientSearch('');
+    details.current.open=true;summary.current?.focus();
+  },[disabled,hasDraft,prepCountRequest,ingredients]);
   function start(){
     if(disabled||!reason.trim()||!chosen.length||chosen.length>limit)return;
     const items=chosen.flatMap(id=>ingredients.filter(row=>row.id===id).map(exactBasis));

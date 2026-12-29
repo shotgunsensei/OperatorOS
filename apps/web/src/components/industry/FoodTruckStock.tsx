@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
-import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
+import { foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
   type FoodStockCountBatchInput,type FoodStockWasteBatchInput,type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderDeliveryBatch from './FoodTruckReorderDeliveryBatch';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
@@ -54,6 +54,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
   const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
   const [spotCountRequest,setSpotCountRequest]=useState(0);
+  const [prepCountRequest,setPrepCountRequest]=useState<{requestId:string;ingredient:FoodCountRunBasis}>();
   const [countDraft,setCountDraft]=useState(false);
   const [recountReceipt,setRecountReceipt]=useState('');
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
@@ -106,7 +107,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   }
   const loadStock=(after?:string)=>void run(async()=>{
     const result=await api.stockIngredients(tenant,station,after);
-    setStock(prev=>({...result,ingredients:after?[...(prev?.ingredients??[]),...result.ingredients]:result.ingredients}));
+    setStock(prev=>({...result,ingredients:after?[...(prev?.ingredients??[]).filter(i=>!result.ingredients.some(row=>row.id===i.id)),...result.ingredients]:result.ingredients}));
     if(!after)setHistory(null);
   });
   const openSpotCount=()=>void run(async()=>{
@@ -114,6 +115,18 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
     const fresh=await api.stockIngredients(tenant,station);
     setStock(fresh);setHistory(null);
     setSpotCountRequest(request=>request+1);
+  });
+  const openPrepCount=(item:FoodPrepIngredientPlan['ingredients'][number])=>void run(async()=>{
+    if(disabled||countDraft||pending||getActiveTenantId()!==tenant||!navigator.onLine)return;
+    const [review,page]=await Promise.all([api.stockThresholdReview(tenant,station,item.ingredientId),api.stockIngredients(tenant,station)]);
+    const row=review.ingredient;
+    if(getActiveTenantId()!==tenant||review.stationId!==station||row.id!==item.ingredientId||row.name!==item.name||row.unit!==item.unit||
+      !Number.isSafeInteger(row.revision)||row.revision<0)throw Error('Could not verify the exact prep ingredient. Recalculate the plan.');
+    const current=page.ingredients.find(i=>i.id===row.id);
+    if(current&&(current.revision!==row.revision||current.name!==row.name||current.unit!==row.unit))throw Error('Ingredient changed during review. Recalculate the plan.');
+    setStock({...page,ingredients:current?page.ingredients:[row,...page.ingredients]});setHistory(null);
+    setPrepCountRequest({requestId:crypto.randomUUID(),ingredient:{id:row.id,name:row.name,unit:row.unit,revision:row.revision}});
+    setNotice('Current ingredient selected for physical recount. No stock changed. Recalculate prep needs after recording the actual measurement.');
   });
   const loadWaste=()=>void run(async()=>{
     setWaste(null);
@@ -319,7 +332,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
             setStock(null);setHistory(null);setWaste(null);loadStock();
           }}/>}
       </section>
-      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled} onAvailabilityReview={onAvailabilityReview}/>
+      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled} onAvailabilityReview={onAvailabilityReview} onCountReview={countDraft?undefined:openPrepCount}/>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>
           <label>Ingredient name<input style={field} name="name" required maxLength={80} disabled={disabled}/></label>
@@ -328,7 +341,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
           <button style={button} disabled={disabled}>Add ingredient</button>
         </form>
         <FoodTruckStockCountRun key={tenant+':'+station} ingredients={stock.ingredients} disabled={disabled}
-          refresh={()=>loadStock()} record={countRunMovement} spotCountRequest={spotCountRequest} reportDraft={setCountDraft}/>
+          refresh={()=>loadStock()} record={countRunMovement} spotCountRequest={spotCountRequest} prepCountRequest={prepCountRequest} reportDraft={setCountDraft}/>
         <FoodTruckStockCountBatch ingredients={stock.ingredients} disabled={disabled} record={countBatch}/>
         <FoodTruckStockWasteBatch ingredients={stock.ingredients} disabled={disabled} record={wasteBatch}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{

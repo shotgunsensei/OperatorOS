@@ -236,6 +236,10 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const atBoundary=check(await post(pet,inRoom(blockedPet.id,unassigned,'10:40'),staff),201);
     check(await patch(pet,atBoundary,{data:{startTime:'10:39'}},staff),409);
     check(await patch(pet,room,{status:'retired'}),409);
+    const closureInput={kind:'pet_room_closure',title:'Synthetic maintenance closure',data:{roomId:room.id,roomVersion:room.version,fromDate:'2027-07-08',throughDate:'2027-07-09',reason:'maintenance'}};
+    check(await post(pet,closureInput,staff),403);
+    check(await post(pet,closureInput),409); // Open room appointments must be resolved first.
+
     check(await patch(pet,slots[0],{status:'cancelled'},staff),200);
     const movedEarlier=check(await patch(pet,atBoundary,{data:{startTime:'10:30'}},staff),200);
     assert.equal(movedEarlier.data.startTime,'10:30');
@@ -247,6 +251,19 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(check(await list(pet,other),200).records.some((r:{id:string})=>r.id===room.id),false);
     check(await patch(pet,slots[1],{status:'cancelled'},staff),200);
     check(await patch(pet,movedEarlier,{status:'cancelled'},staff),200);
+    const closure=check(await post(pet,closureInput),201);
+    check(await post(pet,closureInput),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===closure.id),false);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
+    check(await post(pet,{...inRoom(blockedPet.id,unassigned,'14:00'),data:{...inRoom(blockedPet.id,unassigned,'14:00').data,date:'2027-07-09'}},staff),409);
+    const otherDay=check(await post(pet,{...inRoom(blockedPet.id,unassigned,'14:00'),data:{...inRoom(blockedPet.id,unassigned,'14:00').data,date:'2027-07-10'}},staff),201);
+    check(await patch(pet,otherDay,{data:{date:'2027-07-09'}},staff),409);
+    check(await patch(pet,otherDay,{status:'cancelled'},staff),200);
+    check(await patch(pet,room,{status:'retired'}),409);
+    check(await patch(pet,closure,{status:'released',data:{throughDate:'2027-07-10'}}),409);
+    check(await patch(pet,closure,{status:'released'}),200);
+    const reopened=check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),201);
+    check(await patch(pet,reopened,{status:'cancelled'},staff),200);
     check(await patch(pet,room,{status:'retired'}),200);
     check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
 

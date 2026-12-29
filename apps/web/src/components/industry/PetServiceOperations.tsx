@@ -305,9 +305,14 @@ function PetWorkerRoster({tenantId, store, ready, canWrite}: {
 function PetRoomSetup({ store, ready, canWrite }: {
   store: ReturnType<typeof useIndustryRecords>; ready: boolean; canWrite: boolean;
 }) {
-  const [adding,setAdding]=useState(false);
+  const [adding,setAdding]=useState(false),[closing,setClosing]=useState<string|null>(null);
   if(!store.canManage)return null;
-  const rooms=store.records.filter(row=>row.kind==='pet_room');
+  const rooms=store.records.filter(row=>row.kind==='pet_room'),closures=store.records.filter(row=>row.kind==='pet_room_closure');
+  async function closeDates(event:FormEvent<HTMLFormElement>,room:Row){
+    const f=fields(event);
+    if(!ready||!canWrite||!window.confirm('Block new or moved visits on these full room dates? Existing visits must first be moved or finished.'))return;
+    try{await store.create({kind:'pet_room_closure',title:'Room booking closure',data:{roomId:room.id,roomVersion:room.version,fromDate:get(f,'fromDate'),throughDate:get(f,'throughDate'),reason:get(f,'reason')}});setClosing(null);}catch{/* Keep draft, existing workspace handles uncertain write. */}
+  }
   async function save(event: FormEvent<HTMLFormElement>) {
     const f=fields(event), roomLabel=get(f,'roomLabel');
     try {
@@ -334,7 +339,9 @@ function PetRoomSetup({ store, ready, canWrite }: {
       <strong>{s(room,'roomLabel')} · {room.status==='available'?'Available':'Retired'}</strong>
       <span>{s(room,'capacity')} simultaneous visit(s) · {s(room,'turnaroundMinutes')} minute turnaround</span>
       {canWrite&&room.status==='available'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
-        onClick={()=>{if(window.confirm('Retire this room for future bookings?'))void store.update(room,{status:'retired'}).catch(()=>{});}}>Retire room</button></div>}
+        onClick={()=>{if(window.confirm('Retire this room for future bookings?'))void store.update(room,{status:'retired'}).catch(()=>{});}}>Retire room</button><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>setClosing(closing===room.id?null:room.id)}>Close future room dates</button></div>}
+      {canWrite&&closing===room.id&&room.status==='available'&&<form aria-label="Close selected room dates" style={css.day} onSubmit={event=>void closeDates(event,room)}><p style={css.quiet}>Block whole service dates, starting after today UTC, up to 31 days. Move existing appointments first. Releasing the closure reopens ordinary booking; no appointment is changed.</p><div style={css.fields}><Field label="First closed date"><input name="fromDate" type="date" required style={css.input}/></Field><Field label="Last closed date"><input name="throughDate" type="date" required style={css.input}/></Field><Field label="Operational reason"><select name="reason" style={css.input}><option value="maintenance">Maintenance</option><option value="cleaning">Cleaning</option><option value="operational_unavailability">Operational unavailability</option></select></Field></div><button disabled={!ready} style={buttonStyles.primary}>Confirm date closure</button></form>}
+      {closures.filter(c=>c.data.roomId===room.id).map(c=><div key={c.id} style={css.day}><strong>{s(c,'fromDate')} through {s(c,'throughDate')} · {c.status==='closed_for_booking'?'Closed for booking':'Released'}</strong><span>{s(c,'reason').replaceAll('_',' ')}</span>{canWrite&&c.status==='closed_for_booking'&&<button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Release this exact room closure?'))void store.update(c,{status:'released'}).catch(()=>{});}}>Release closure</button>}</div>)}
     </article>)}
   </details>;
 }

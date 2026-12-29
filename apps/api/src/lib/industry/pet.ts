@@ -808,6 +808,22 @@ export const petContract = {
         throw new Error('Room settings cannot be changed. Retire the room when it has no open visits.');
     },
   },
+  pet_room_closure: {
+    managerOnly:true,initial:'closed_for_booking',transitions:{closed_for_booking:['released'],released:[]},
+    parent:{kind:'pet_room',field:'roomId'},
+    parse(raw:unknown):Data {
+      const r=exact(raw,['roomId','roomVersion','fromDate','throughDate','reason']);
+      const fromDate=date(r.fromDate),throughDate=date(r.throughDate);
+      if(throughDate<fromDate||Date.parse(throughDate)-Date.parse(fromDate)>30*86400000||
+        typeof r.roomVersion!=='number'||!Number.isSafeInteger(r.roomVersion)||r.roomVersion<1||
+        !['maintenance','cleaning','operational_unavailability'].includes(String(r.reason)))throw new Error('PET_ROOM_CLOSURE_INVALID');
+      return {roomId:id(r.roomId),roomVersion:r.roomVersion,fromDate,throughDate,reason:String(r.reason)};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}) {
+      if(current&&(current.status!=='closed_for_booking'||next.status!=='released'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+        throw new Error('Release the exact recorded room closure without changing its dates.');
+    },
+  },
   worker_qualification: {
     managerOnly: true, initial: 'qualified', transitions: { qualified: ['revoked'], revoked: [] },
     parse(raw: unknown): Data {

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyApprovedCrewShift,reviewCombinedApprovedSchedule,applyCombinedApprovedSchedule,readCombinedApprovedSchedule,readApprovedCrewShiftReceipt,readActualCostGroup,reviewActualCostGroup,applyActualCostGroup,inspectApprovedTurnover,applyApprovedTurnover,inspectApprovedCrewImpact,listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
+import {readTradeReceiving,writeTradeReceiving,applyApprovedCrewShift,reviewCombinedApprovedSchedule,applyCombinedApprovedSchedule,readCombinedApprovedSchedule,readApprovedCrewShiftReceipt,readActualCostGroup,reviewActualCostGroup,applyActualCostGroup,inspectApprovedTurnover,applyApprovedTurnover,inspectApprovedCrewImpact,listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -48,6 +48,19 @@ export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:un
   const actual=base+'/actual-cost-group';
   const actualGroup=z.object({sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),lines:z.array(z.object({requestId:uuid,commitmentId:uuid,amountCents:cents,sourceReference:reference,occurredOn:date}).strict()).min(1).max(12)}).strict();
   const actualManager=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  const receivingPath=base+'/commitments/:commitmentId/receiving';
+  const receivingDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;});
+  const receivingBase=z.object({requestId:uuid,previousId:uuid.nullable(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/)});
+  const receivingCommand=z.discriminatedUnion('action',[
+   receivingBase.extend({action:z.literal('plan'),expectedOn:receivingDay,location:z.string().trim().min(2).max(200),lines:z.array(z.object({label:z.string().trim().min(2).max(140),unit:z.string().trim().min(1).max(40),expected:z.number().int().min(1).max(100000)}).strict()).min(1).max(12),confirmedInternalPlan:z.literal(true)}).strict(),
+   receivingBase.extend({action:z.literal('revise_date'),expectedOn:receivingDay,reason:z.string().trim().min(6).max(300)}).strict(),
+   receivingBase.extend({action:z.literal('receive'),receivedOn:date,reference:z.string().trim().min(3).max(160),lines:z.array(z.object({index:z.number().int().min(0).max(11),accepted:z.number().int().min(0).max(100000),rejected:z.number().int().min(0).max(100000),note:z.string().trim().max(300)}).strict()).min(1).max(12),confirmedPhysicalReceipt:z.literal(true)}).strict(),
+   receivingBase.extend({action:z.literal('withdraw'),reason:z.string().trim().min(6).max(300)}).strict()
+  ]);
+  for(const method of ['GET','POST'] as const)app.route({method,url:receivingPath,onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:16384}:{}),handler:async(r,reply)=>{
+   if(!actualManager(r))return hide(reply);const p=ids.extend({commitmentId:uuid}).safeParse(r.params),c=method==='POST'?receivingCommand.safeParse(r.body):undefined;if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const {commitmentId,...selected}=p.data;try{return c?.success?await writeTradeReceiving(scope(r,selected),commitmentId,c.data):await readTradeReceiving(scope(r,selected),commitmentId);}catch(e){return failure(r,reply,e);}
+  }});
   app.get(actual,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!actualManager(r))return hide(reply);const p=ids.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readActualCostGroup(scope(r,p.data));}catch(e){return failure(r,reply,e);}});
   app.post(actual+'/review',{onRequest:noStore,preHandler:read,bodyLimit:16384},async(r,reply)=>{if(!actualManager(r))return hide(reply);const p=ids.safeParse(r.params),b=actualGroup.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{return await reviewActualCostGroup(scope(r,p.data),b.data);}catch(e){return failure(r,reply,e);}});
   app.post(actual+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{if(!actualManager(r))return hide(reply);const p=ids.safeParse(r.params),b=actualGroup.extend({expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedActualReferences:z.literal(true)}).strict().safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const {confirmedActualReferences:_,...c}=b.data,result=await applyActualCostGroup(scope(r,p.data),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(r,reply,e);}});

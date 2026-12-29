@@ -1,3 +1,4 @@
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {applyWrittenCrewShiftLocked,DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
 import {createHash} from 'node:crypto';
 import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
@@ -705,4 +706,63 @@ export async function applyCombinedApprovedSchedule(s:Scope,id:string,c:Combined
  if(crew.replayed||target.replayed)throw blocked('A prior native receipt cannot be reused by another combined change.');
  const receipt={...scopes(s),approvalId:id,requestId:c.requestId,binding,expectedSha256:c.expectedSha256,reason:c.reason,crew:crew.receipt,target:target.receipt,costChanged:false,authorityBooking:false},payload=JSON.stringify(receipt);
  const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:combinedScheduleType,title:'Reviewed combined internal project target and crew window',status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),approvalId:id,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
+});}
+
+// Private physical receiving tracker for an existing documented trade commitment.
+// No prices, order issuance, inventory posting, invoices, or vendor communications.
+const receivingType='construction_trade_receiving_v1';
+type ReceivingLine={label:string;unit:string;expected:number};
+type ReceivingCommand={requestId:string;previousId:string|null;sourceSha256:string}&(
+ {action:'plan';expectedOn:string;location:string;lines:ReceivingLine[];confirmedInternalPlan:true}|
+ {action:'revise_date';expectedOn:string;reason:string}|
+ {action:'receive';receivedOn:string;reference:string;lines:{index:number;accepted:number;rejected:number;note:string}[];confirmedPhysicalReceipt:true}|
+ {action:'withdraw';reason:string});
+type ReceivingFact={projectId:string;estimateId:string;commitmentId:string;actorId:string;command:ReceivingCommand};
+const receiveRows=(s:Scope,id:string)=>and(base(s),eq(items.itemType,receivingType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'commitmentId'=${id}`);
+async function receivingManager(tx:Tx,s:Scope){
+ const m=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${s.actorId} AND roster.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF roster,u`);if(m.rows.length!==1)throw missing();
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(m.rows[0].role)))throw missing();
+}
+const receivingDate=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+function boundedText(v:unknown,min:number,max:number):v is string{return typeof v==='string'&&v.trim().length>=min&&v.length<=max;}
+function receivingState(chain:{id:string;at:string;fact:ReceivingFact}[]){
+ let plan:Extract<ReceivingCommand,{action:'plan'}>|undefined,expectedOn='',withdrawn=false,lines:(ReceivingLine&{accepted:number;rejected:number})[]=[];const refs=new Set<string>();
+ for(const e of chain){const c=e.fact.command;if(withdrawn||!c||!(/^[a-f0-9]{64}$/.test(c.sourceSha256)))throw blocked('The receiving history is inconsistent.');
+  if(c.action==='plan'){
+   if(plan||c.confirmedInternalPlan!==true||!receivingDate(c.expectedOn)||!boundedText(c.location,2,200)||!Array.isArray(c.lines)||!c.lines.length||c.lines.length>12||c.lines.some(l=>!boundedText(l.label,2,140)||!boundedText(l.unit,1,40)||!Number.isSafeInteger(l.expected)||l.expected<1||l.expected>100000)||new Set(c.lines.map(l=>normalize(l.label)+'|'+normalize(l.unit))).size!==c.lines.length)throw blocked('Invalid receiving plan.');
+   plan=c;expectedOn=c.expectedOn;lines=c.lines.map(l=>({...l,accepted:0,rejected:0}));
+  }else if(!plan||lines.every(l=>l.accepted===l.expected))throw blocked('Receiving work is already complete.');
+  else if(c.action==='revise_date'){if(!receivingDate(c.expectedOn)||c.expectedOn===expectedOn||!boundedText(c.reason,6,300))throw blocked('Invalid expected date revision.');expectedOn=c.expectedOn;}
+  else if(c.action==='receive'){
+   const key=normalize(c.reference);if(c.confirmedPhysicalReceipt!==true||!receivingDate(c.receivedOn)||c.receivedOn>e.at.slice(0,10)||!boundedText(c.reference,3,160)||refs.has(key)||!Array.isArray(c.lines)||!c.lines.length||c.lines.length>12||new Set(c.lines.map(l=>l.index)).size!==c.lines.length)throw blocked('Invalid physical receiving evidence.');refs.add(key);
+   for(const l of c.lines){const target=lines[l.index];if(!Number.isInteger(l.index)||!target||!Number.isSafeInteger(l.accepted)||!Number.isSafeInteger(l.rejected)||l.accepted<0||l.rejected<0||l.accepted+l.rejected<=0||l.accepted+l.rejected>target.expected-target.accepted||!boundedText(l.note,l.rejected?6:0,300))throw blocked('Each shipment line must fit the actual remaining planned quantity; record an actual rejection reason.');target.accepted+=l.accepted;target.rejected+=l.rejected;}
+  }else if(c.action==='withdraw'){if(!boundedText(c.reason,6,300))throw blocked('Invalid internal preparation withdrawal.');withdrawn=true;}
+  else throw blocked('The receiving history is inconsistent.');
+ }
+ return {plan,expectedOn,withdrawn,lines,complete:!!plan&&lines.every(l=>l.accepted===l.expected)};
+}
+async function receivingContext(tx:Tx,s:Scope,id:string){
+ await receivingManager(tx,s);const {estimate}=await accepted(tx,s),rows=await ledgers(tx,s),commitment=rows.find(r=>r.itemType===commitmentType&&r.id===id);if(!commitment||commitment.status!=='recorded')throw missing();
+ const releases=rows.filter(r=>r.itemType===releaseType&&r.data.commitmentId===id);if(releases.length>1)throw blocked('The current commitment release is inconsistent.');
+ const released=!!releases.length,sourceSha256=digest({projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version,commitmentId:id,commitmentVersion:commitment.version,description:commitment.data.description,reference:commitment.data.sourceReference,recordedOn:commitment.data.occurredOn,releaseId:releases[0]?.id??null});
+ const records=await tx.select().from(items).where(receiveRows(s,id)).limit(81);if(records.length>80)throw blocked('The receiving history limit has been reached.');
+ const all=records.map(r=>{const p=r.data.payload;if(typeof p!=='string'||createHash('sha256').update(p).digest('hex')!==r.data.sha256||r.version!==1)throw blocked('The saved receiving history is invalid.');let fact:ReceivingFact;try{fact=JSON.parse(p);}catch{throw blocked('The saved receiving history is invalid.');}
+  if(fact?.projectId!==s.projectId||fact.estimateId!==s.estimateId||fact.commitmentId!==id||fact.actorId!==r.createdByUserId||fact.command?.action!==r.status||fact.command.requestId!==r.data.requestId||!fact.command.requestId)throw blocked('The saved receiving history is invalid.');return {id:r.id,at:r.createdAt.toISOString(),fact};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(r=>r.fact.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('The saved receiving sequence is invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.fact.command.requestId)).size!==chain.length)throw blocked('Receiving request duplicated.');
+ const state=receivingState(chain),active=!!state.plan&&!state.withdrawn&&!state.complete;
+ return {chain,state,sourceSha256,released,commitmentTitle:commitment.title,recordedOn:field(commitment,'occurredOn'),canPlan:!state.plan&&!released,canReceive:active,canRevise:active&&!released,canWithdraw:active};
+}
+function receivingView(s:Scope,id:string,b:Awaited<ReturnType<typeof receivingContext>>){const {state}=b;return {projectId:s.projectId,estimateId:s.estimateId,commitmentId:id,sourceSha256:b.sourceSha256,commitmentTitle:b.commitmentTitle,recordedOn:b.recordedOn,released:b.released,canPlan:b.canPlan,canReceive:b.canReceive,canRevise:b.canRevise,canWithdraw:b.canWithdraw,expectedOn:state.expectedOn,location:state.plan?.location??'',complete:state.complete,withdrawn:state.withdrawn,lines:state.lines,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.actorId,command:{...e.fact.command,requestId:e.fact.actorId===s.actorId?e.fact.command.requestId:null}}))};}
+export function readTradeReceiving(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return receivingView(s,id,await receivingContext(tx,s,id));});}
+export function writeTradeReceiving(s:Scope,id:string,c:ReceivingCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await receivingContext(tx,s,id),prior=b.chain.find(e=>e.fact.command.requestId===c.requestId);
+ if(prior){if(prior.fact.actorId!==s.actorId||digest(prior.fact.command)!==digest(c))throw blocked('Original receiving request differs.');return receivingView(s,id,b);}
+ if(c.previousId!==(b.chain.at(-1)?.id??null)||c.sourceSha256!==b.sourceSha256||b.chain.length>=80||!(c.action==='plan'?b.canPlan:c.action==='receive'?b.canReceive:c.action==='revise_date'?b.canRevise:b.canWithdraw))throw blocked('The exact current receiving work changed. Reload before continuing.');
+ if(c.action==='plan'&&c.expectedOn<new Date().toISOString().slice(0,10)||c.action==='revise_date'&&c.expectedOn<new Date().toISOString().slice(0,10))throw blocked('Expected internal receiving date must be today or later.');
+ if(c.action==='receive'&&c.receivedOn<b.recordedOn)throw blocked('The actual receiving date precedes this documented commitment.');
+ const fact:ReceivingFact={...scopes(s),commitmentId:id,actorId:s.actorId,command:c};receivingState([...b.chain,{id:'preview',at:new Date().toISOString(),fact}]);
+ const payload=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:receivingType,title:'Internal physical receiving work',status:c.action,createdByUserId:s.actorId,data:{...scopes(s),commitmentId:id,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:receivingType,entityId:saved.id,action:'permit_trade_receiving_'+c.action,metadata:{projectId:s.projectId,commitmentId:id}});
+ return receivingView(s,id,await receivingContext(tx,s,id));
 });}
