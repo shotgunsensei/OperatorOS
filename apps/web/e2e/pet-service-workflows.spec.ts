@@ -4466,3 +4466,25 @@ test('mobile manager opens exact appointment no-send reminder review from agenda
  await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('mobile manager reserves and waitlists exact selected pet from current household profile',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-11',records=[row('house','household','Current household','active',{handoff:'Private notes'}),row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+ row('open','group_class','Open group class','open',{classLabel:'Open group class',date,startTime:'09:00',duration:45,capacity:2}),row('full','group_class','Full group class','open',{classLabel:'Full group class',date,startTime:'11:00',duration:30,capacity:1}),
+ row('existing','class_enrollment','Existing reservation','reserved',{classId:'full',petId:'birch'})];
+ const other=structuredClone(records[5]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profiles=page.getByRole('region',{name:'Households and pets'}),desk=page.getByRole('region',{name:'Group class desk'});
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const pinned=desk.getByRole('region',{name:'Class registration from exact pet profile'});await expect(pinned).toContainText('Moss');
+ await profiles.getByRole('button',{name:'Birch',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Birch'}).click();
+ await expect(desk).toContainText('Finish or clear the current class draft');await expect(pinned).toContainText('Moss');
+ const open=desk.getByRole('article',{name:'Open group class'});await open.getByRole('button',{name:'Show class roster'}).click();
+ const reserve=open.getByRole('form',{name:'Reserve class seat'});await expect(reserve.locator('input[name=pet]')).toHaveValue('moss');expect(writes).toEqual([]);
+ await reserve.getByRole('button',{name:'Reserve seat'}).click();await expect(desk).toContainText('Exact class reservation recorded');await expect(pinned).toHaveCount(0);
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const full=desk.getByRole('article',{name:'Full group class'});await full.getByRole('button',{name:'Show class roster'}).click();
+ await expect(full.getByRole('form',{name:'Reserve class seat'})).toHaveCount(0);const queue=full.getByRole('form',{name:'Join class waitlist'});await expect(queue.locator('input[name=pet]')).toHaveValue('moss');
+ await queue.getByRole('button',{name:'Add to waitlist'}).click();await expect(desk).toContainText('Exact class waitlist entry recorded');
+ expect(writes).toEqual([{kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:'open',petId:'moss'}},{kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:'full',petId:'moss'}}]);expect(records.find(r=>r.id==='existing')).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

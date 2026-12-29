@@ -60,7 +60,7 @@ import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
-import { PetGroupClasses } from './PetGroupClasses';
+import { PetGroupClasses,type PetGroupClassesHandle } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, eligibleVisitPackages, creditState,petVisitServices } from './PetPackageWallet';
 import {PetRenewalBatch} from './PetRenewalBatch';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -313,6 +313,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const intakeDesk=useRef<PetIntakeHandle>(null);
   const staffRequestDesk=useRef<PetStaffRequestIntakeHandle>(null);
   const reminderDesk=useRef<PetReminderReviewHandle>(null);
+  const classDesk=useRef<PetGroupClassesHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
   const [exceptionRevision,setExceptionRevision]=useState(0);
   const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
@@ -1094,6 +1095,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               }}>Start current intake for {pet.title}</button>}
 
             {canWrite&&store.canManage&&pet.status==='active'&&household.status==='active'&&pet.tenantId===tenantId&&household.tenantId===tenantId&&<button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!bookingShortcutsReady||!!adding||!!editingProfile||!!guide||editingVisible||!eligibleBookingPets.some(choice=>choice.id===pet.id&&choice.householdId===household.id)} onClick={()=>openProfileBooking(pet,household)}>Book new service for {pet.title}</button>}
+            {canWrite&&store.canManage&&pet.status==='active'&&household.status==='active'&&pet.tenantId===tenantId&&household.tenantId===tenantId&&store.records.some(record=>record.tenantId===tenantId&&record.kind==='group_class'&&record.status==='open')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!bookingShortcutsReady||!!adding||!!editingProfile||!!guide||editingVisible} onClick={()=>classDesk.current?.openProfileRegistration({tenantId,petId:pet.id,petVersion:pet.version,householdId:household.id,householdVersion:household.version})}>Register class for {pet.title}</button>}
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
@@ -1187,7 +1189,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>
       <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
-      <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetGroupClasses ref={classDesk} tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
