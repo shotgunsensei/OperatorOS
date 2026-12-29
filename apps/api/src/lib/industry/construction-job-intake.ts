@@ -6,6 +6,7 @@ import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 
 const slug='permit-warranty';
 const leadType='construction_job_lead_v1';
+const followupType='construction_lead_followup_v1';
 const jobType='industry_v1:project';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Lead=typeof items.$inferSelect;
@@ -36,6 +37,8 @@ function closureOf(row:Lead){
 function represent(row:Lead){
   const {site,contact,targetDate,scopeNote,jobId,receiptBy,receiptAt,disposition,reason}=row.data;
   return {id:row.id,title:row.title,status:row.status,version:row.version,site,contact,targetDate,scopeNote,
+    followup:typeof row.data.followupEventId==='string'?{eventId:row.data.followupEventId,state:row.data.followupState,
+      ownerId:row.data.followupOwnerId,due:row.data.followupDue,note:row.data.followupNote,recordedAt:row.data.followupRecordedAt}:null,
     closure:closureOf(row),receipt:typeof jobId==='string'?{id:row.id,jobId,reviewedBy:receiptBy,recordedAt:receiptAt,disposition,reason}:null};
 }
 async function findLead(tx:Tx,s:Scope,id:string) {
@@ -65,7 +68,7 @@ async function matches(tx:Tx,s:Scope,lead:Lead) {
   return {reviewToken:digest({leadId:lead.id,version:lead.version,matches:result.rows}),matches:result.rows,matchLimitExceeded:false};
 }
 export async function listIntake(s:Scope){
-  const rows=await db.select().from(items).where(privateLeads(s)).orderBy(sql`(${items.status}='pending') DESC`,sql`${items.createdAt} DESC`,items.id).limit(101);
+  const rows=await db.select().from(items).where(privateLeads(s)).orderBy(sql`(${items.status}='pending') DESC`,sql`CASE WHEN ${items.status}='pending' AND ${items.data}->>'followupState'='planned' THEN ${items.data}->>'followupDue' ELSE NULL END ASC NULLS LAST`,sql`${items.createdAt} DESC`,items.id).limit(101);
   return {leads:rows.slice(0,100).map(represent),hasMore:rows.length>100};
 }
 export async function createIntake(s:Scope,input:Intake){
@@ -239,5 +242,49 @@ export async function disposeIntake(s:Scope,id:string,c:IntakeDisposition){
   const result=await exactDisposition(tx,s,saved,c.requestId,c.expectedVersion);
   if(!result)throw conflict('The exact disposition cannot be verified.');
   return {result,replayed:false};
+ });
+}
+
+
+export type LeadFollowup={requestId:string;expectedVersion:number;expectedEventId:string|null;note:string}&
+ ({action:'plan';due:string}|{action:'complete'});
+export async function recordIntakeFollowup(s:Scope,id:string,c:LeadFollowup){
+ const requestDigest=digest({id,...c});
+ return db.transaction(async tx=>{
+  await locked(tx,s);await verifyDispositionManager(tx,s);
+  const lead=await findLead(tx,s,id);
+  const [prior]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,followupType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+  const receipt=(event:Lead)=>{
+   const d=event.data;
+   if(event.createdByUserId!==s.userId||d.leadId!==id||d.requestId!==c.requestId||d.requestDigest!==requestDigest||
+     d.previousVersion!==c.expectedVersion||d.previousEventId!==c.expectedEventId||d.note!==c.note||
+     event.status!==(c.action==='plan'?'planned':'completed')||(c.action==='plan'&&d.due!==c.due))
+    throw conflict('This follow-up request already belongs to another action.');
+   return {id:event.id,leadId:id,requestId:c.requestId,action:c.action,actorId:s.userId,previousVersion:c.expectedVersion,
+    nextVersion:c.expectedVersion+1,state:event.status,due:d.due,note:d.note,recordedAt:event.createdAt.toISOString()};
+  };
+  if(prior)return {receipt:receipt(prior),lead:represent(lead),replayed:true};
+  if(lead.status!=='pending'||lead.version!==c.expectedVersion||(lead.data.followupEventId??null)!==c.expectedEventId)
+   throw conflict('This pending lead or current follow-up changed. Reopen its review.');
+  const active=lead.data.followupState==='planned';
+  if(active&&lead.data.followupOwnerId!==s.userId)throw conflict('This follow-up is already owned by another manager.');
+  if(c.action==='complete'&&!active)throw conflict('Only the current planned internal follow-up can be completed.');
+  if(c.expectedEventId){
+   const [source]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,followupType),eq(items.id,c.expectedEventId),
+    sql`${items.data}->>'leadId'=${id}`)).limit(1);
+   if(!source||source.status!==lead.data.followupState||source.data.due!==lead.data.followupDue||source.data.note!==lead.data.followupNote||
+    source.createdByUserId!==lead.data.followupOwnerId)throw conflict('The original follow-up evidence is unavailable.');
+  }
+  const state=c.action==='plan'?'planned':'completed',due=c.action==='plan'?c.due:String(lead.data.followupDue);
+  const [event]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:followupType,createdByUserId:s.userId,
+   title:c.action==='plan'?'Internal lead follow-up planned':'Internal lead follow-up completed',status:state,
+   data:{leadId:id,requestId:c.requestId,requestDigest,previousVersion:lead.version,previousEventId:c.expectedEventId,due,note:c.note}}).returning();
+  const [saved]=await tx.update(items).set({version:lead.version+1,updatedAt:new Date(),data:{...lead.data,followupEventId:event.id,
+    followupState:state,followupOwnerId:s.userId,followupDue:due,followupNote:c.note,followupRecordedAt:event.createdAt.toISOString()}})
+   .where(and(privateLeads(s),eq(items.id,id),eq(items.version,lead.version),eq(items.status,'pending'))).returning();
+  if(!saved)throw conflict('This lead changed. Reopen the current review.');
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadType,entityId:id,
+    action:'permit_job_lead_followup_'+state,metadata:{version:saved.version,eventId:event.id}});
+  return {receipt:receipt(event),lead:represent(saved),replayed:false};
  });
 }
