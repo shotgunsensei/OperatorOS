@@ -988,11 +988,14 @@ type TargetSchedule={always:boolean;timezone:string;weekly:Record<string,{open:s
 type TargetHoursView={targetId:string;label:string;affectedLines:{id:string;name:string;version:number}[];eligible:boolean;reasons:string[];schedule:TargetSchedule|null;digest:string;legacyTimezoneRelative:boolean};
 function TransferTargetAvailability({target,disabled,onRefresh}:{target:Row;disabled:boolean;onRefresh:()=>Promise<unknown>}){
  const tenant=getActiveTenantId()??'',ref=useRef<AbortController|null>(null),[view,setView]=useState<TargetHoursView|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
- const [editing,setEditing]=useState(false),[always,setAlways]=useState(true),[timezone,setTimezone]=useState(''),[days,setDays]=useState(['mon','tue','wed','thu','fri']),[start,setStart]=useState('09:00'),[end,setEnd]=useState('17:00'),[confirmed,setConfirmed]=useState(false);
+ const [editing,setEditing]=useState(false),[always,setAlways]=useState(true),[timezone,setTimezone]=useState(''),[weekly,setWeekly]=useState<TargetSchedule['weekly']>(()=>Object.fromEntries(targetDays.map(day=>[day,[]]))),[confirmed,setConfirmed]=useState(false);
  useEffect(()=>()=>ref.current?.abort(),[]);
- function edit(v:TargetHoursView){setEditing(true);setAlways(v.schedule?.always??false);setTimezone(v.schedule?.timezone??'');setDays(['mon','tue','wed','thu','fri']);setStart('09:00');setEnd('17:00');setConfirmed(false);}
- const proposed:TargetSchedule={always,timezone:timezone.trim(),weekly:Object.fromEntries(targetDays.map(day=>[day,!always&&days.includes(day)?[{open:start,close:end}]:[]]))};
- const validSchedule=!!timezone.trim()&&(always||!!days.length&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(start)&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(end)&&start<end);
+ const emptyWeek=()=>Object.fromEntries(targetDays.map(day=>[day,[]]));
+ function edit(v:TargetHoursView){setEditing(true);setAlways(v.schedule?.always??false);setTimezone(v.schedule?.timezone??'');setWeekly(Object.fromEntries(targetDays.map(day=>[day,(v.schedule?.weekly[day]??[]).map(r=>({...r}))])));setConfirmed(false);}
+ function setIntervals(day:string,intervals:{open:string;close:string}[]){setWeekly(old=>({...old,[day]:intervals}));setConfirmed(false);}
+ const proposed:TargetSchedule={always,timezone:timezone.trim(),weekly:always?emptyWeek():Object.fromEntries(targetDays.map(day=>[day,[...weekly[day]].sort((a,b)=>a.open.localeCompare(b.open))]))};
+ const timeValid=(v:string)=>/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v);
+ const validSchedule=!!timezone.trim()&&(always||targetDays.some(day=>weekly[day].length>0)&&targetDays.every(day=>proposed.weekly[day].length<=4&&proposed.weekly[day].every((r,i,all)=>timeValid(r.open)&&timeValid(r.close)&&r.open<r.close&&(!i||all[i-1].close<=r.open))));
  async function act(save=false){if(ref.current||disabled||!tenant||getActiveTenantId()!==tenant||save&&(!view?.eligible||!confirmed||!validSchedule))return;
   const c=new AbortController();ref.current=c;setBusy(true);setNote('');
   try{const response=await fetch('/api/modules/callcommand-ai/product/ticket-routing/transfer-targets/'+encodeURIComponent(String(target.id))+'/availability',{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},...(save?{body:JSON.stringify({digest:view!.digest,schedule:proposed,confirmed:true})}:{})});
@@ -1011,7 +1014,17 @@ function TransferTargetAvailability({target,disabled,onRefresh}:{target:Row;disa
  {view.eligible&&!editing&&<button type="button" style={quiet} disabled={disabled||busy} onClick={()=>edit(view)}>Review replacement transfer hours</button>}
  {editing&&<><label>Schedule timezone <input style={field} value={timezone} placeholder="America/New_York" disabled={busy||disabled} onChange={e=>{setTimezone(e.target.value);setConfirmed(false);}}/></label>
  <label><input type="checkbox" checked={always} disabled={busy||disabled} onChange={e=>{setAlways(e.target.checked);setConfirmed(false);}}/> Always available</label>
- {!always&&<><p>Select working days with one common daytime shift. This replaces all prior shifts.</p>{targetDays.map(day=><label key={day}><input type="checkbox" checked={days.includes(day)} disabled={busy||disabled} onChange={e=>{setDays(old=>e.target.checked?[...old,day]:old.filter(d=>d!==day));setConfirmed(false);}}/> {day}</label>)}<label>Shift start <input type="time" style={field} value={start} onChange={e=>{setStart(e.target.value);setConfirmed(false);}}/></label><label>Shift end <input type="time" style={field} value={end} onChange={e=>{setEnd(e.target.value);setConfirmed(false);}}/></label></>}
+ {!always&&<><p>Retain existing shifts, adjust one day, or explicitly apply weekday hours. Up to four non-overlapping intervals per day, in the destination's timezone. Empty days are closed.</p>
+ <div style={{display:'flex',flexWrap:'wrap',gap:6}}><button type="button" style={quiet} disabled={busy||disabled} onClick={()=>{setWeekly(Object.fromEntries(targetDays.map((day,i)=>[day,i<5?[{open:'09:00',close:'17:00'}]:[]])));setConfirmed(false);}}>Replace with weekday 9 am-5 pm</button><button type="button" style={quiet} disabled={busy||disabled} onClick={()=>{setWeekly(Object.fromEntries(targetDays.map(day=>[day,[{open:'09:00',close:'17:00'}]])));setConfirmed(false);}}>Replace with daily 9 am-5 pm</button></div>
+ {targetDays.map(day=><fieldset key={day} style={{display:'grid',gap:6,minWidth:0}}><legend style={{textTransform:'capitalize'}}>{day}</legend>
+ {!weekly[day].length&&<span>Closed</span>}
+ {weekly[day].map((interval,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(125px,1fr))',gap:6}}>
+ <label>Start {day} shift {i+1}<input type="time" style={{...field,minWidth:0}} value={interval.open} disabled={busy||disabled} onChange={e=>setIntervals(day,weekly[day].map((r,j)=>j===i?{...r,open:e.target.value}:r))}/></label>
+ <label>End {day} shift {i+1}<input type="time" style={{...field,minWidth:0}} value={interval.close} disabled={busy||disabled} onChange={e=>setIntervals(day,weekly[day].map((r,j)=>j===i?{...r,close:e.target.value}:r))}/></label>
+ <button type="button" style={quiet} disabled={busy||disabled} onClick={()=>setIntervals(day,weekly[day].filter((_,j)=>j!==i))}>Remove {day} shift {i+1}</button></div>)}
+ <button type="button" style={quiet} disabled={busy||disabled||weekly[day].length>=4} onClick={()=>setIntervals(day,[...weekly[day],{open:'',close:''}])}>Add {day} shift</button></fieldset>)}
+ {!validSchedule&&<p role="status">Enter a timezone and complete, non-overlapping shifts before saving.</p>}</>}
+
  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed all affected lines and the replacement availability schedule.</label>
  <button type="button" style={quiet} disabled={busy||disabled||!confirmed||!validSchedule||JSON.stringify(proposed)===JSON.stringify(view.schedule)} onClick={()=>void act(true)}>Save reviewed transfer hours</button>
  <button type="button" style={quiet} disabled={busy} onClick={()=>setEditing(false)}>Cancel replacement</button></>}
