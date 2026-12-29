@@ -1,14 +1,20 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
+import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {db} from '../db.js';
-import {activityFeed,techdeckEvidence} from '../schema.js';
+import {activityFeed,techdeckEvidence,techdeckTicketComments} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {documentRoles,resolutionDocumentReadable,resolutionDocumentCurrent} from '../lib/techdeck-document-policy.js';
 const root='/v1/modules/techdeck',kind='private_techdeck_ticket_runbook_reference_v1';
 const id=z.string().uuid(),params=z.object({ticketId:id}).strict();
 const input=z.object({ticketVersion:z.number().int().min(1),runbookId:id,runbookVersion:z.number().int().min(1),reviewed:z.literal(true)}).strict();
 const record=z.object({ticketId:id,actorId:id,commandId:id,evidenceId:id,input,recordedAt:z.string().datetime()}).strict();
+const resolutionKind='private_techdeck_runbook_resolution_v1';
+const resolutionInput=z.object({ticketVersion:z.number().int().min(1).max(2147483646),runbookId:id,runbookVersion:z.number().int().min(1),
+ referenceEvidenceId:id,observedOutcome:z.string().trim().min(10).max(3000),verification:z.string().trim().min(10).max(3000),reviewed:z.literal(true)}).strict();
+const resolutionReceipt=z.object({ticketId:id,actorId:id,commandId:id,referenceEvidenceId:id,resultEvidenceId:id,commentId:id,
+ runbookId:id,runbookVersion:z.number().int().min(1),version:z.number().int().min(2),digest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime()}).strict();
 function scope(r:FastifyRequest){const q=r as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};return !q.tenantContext.viaPlatformRole&&q.tenantContext.status==='active'?{tenant:q.tenantContext.tenantId,actor:q.user.id,role:q.tenantContext.role}:null;}
 function docGate(s:NonNullable<ReturnType<typeof scope>>){return sql`d.tenant_id=${s.tenant} AND d.page_type='runbook' AND d.archived_at IS NULL
   AND d.minimum_role IN (${sql.join(documentRoles(s.role).map(x=>sql`${x}`),sql`,`)}) AND ${resolutionDocumentReadable({tenantId:s.tenant,actorUserId:s.actor,role:s.role},sql`d.id`)}`;}
@@ -77,4 +83,56 @@ export function registerTechDeckTicketRunbooks(app:FastifyInstance){
    return reply.code(result.created?201:200).send(result.data);
   }catch{request.log.error('Ticket runbook reference could not be confirmed');return reply.code(503).send({code:'TICKET_RUNBOOK_RETRY',error:'Retry the original reference.'});}
  });
+ app.put(root+'/tickets/:ticketId/runbook-resolution/:commandId',{...guard,bodyLimit:32768},async(request,reply)=>{
+  const s=scope(request);if(!s)return missing(reply);
+  const p=params.extend({commandId:id}).safeParse(request.params),b=resolutionInput.safeParse(request.body);
+  if(!p.success||!b.success||!z.object({}).strict().safeParse(request.query).success)return invalid(reply);
+  const {ticketId,commandId}=p.data,command=b.data,digest=createHash('sha256').update(JSON.stringify(command)).digest('hex');
+  try{
+   const result=await db.transaction(async tx=>{
+    const membership=(await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active'
+     WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`)).rows[0];
+    if(!membership)return {state:'missing' as const};
+    const t=(await tx.execute<{version:number;status:string;assignedToUserId:string|null;number:number}>(sql`SELECT version,status,assigned_to_user_id AS "assignedToUserId",number FROM techdeck_tickets
+      WHERE tenant_id=${s.tenant} AND id=${ticketId} AND deleted_at IS NULL FOR UPDATE`)).rows[0];
+    if(!t)return {state:'missing' as const};
+    const doc=(await tx.execute<{id:string;version:number}>(sql`SELECT d.id,d.version FROM techdeck_documents d WHERE ${docGate(s)} AND d.id=${command.runbookId} FOR SHARE OF d`)).rows[0];
+    if(!doc)return {state:'missing' as const};
+    const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='techdeck' AND item_type=${resolutionKind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
+    if(prior){const old=resolutionReceipt.safeParse(prior.data);
+      if(!old.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||old.data.actorId!==s.actor||old.data.ticketId!==ticketId||old.data.commandId!==commandId||old.data.digest!==digest)return {state:'changed' as const};
+      return {state:'ok' as const,created:false,data:old.data};}
+    if(t.version!==command.ticketVersion||t.assignedToUserId!==s.actor||['closed','resolved'].includes(t.status)||doc.version!==command.runbookVersion)return {state:'changed' as const};
+    if(!(await tx.execute(sql`SELECT 1 FROM techdeck_documents d WHERE ${docGate(s)} AND d.id=${doc.id} AND ${approved} AND ${resolutionDocumentCurrent(s.tenant,sql`d.id`)}`)).rows.length)return {state:'changed' as const};
+    const links=(await tx.execute<{data:unknown}>(sql`SELECT w.data FROM module_workflow_items w JOIN techdeck_evidence e ON e.tenant_id=w.tenant_id AND e.id=w.data->>'evidenceId'
+      WHERE w.tenant_id=${s.tenant} AND w.module_slug='techdeck' AND w.item_type=${kind} AND w.status='recorded' AND w.version=1 AND w.deleted_at IS NULL
+       AND w.data->>'ticketId'=${ticketId} AND e.id=${command.referenceEvidenceId} AND e.ticket_id=${ticketId} AND e.document_id=${doc.id}
+       AND e.version=1 AND e.archived_at IS NULL AND e.source_reference=${'techdeck-runbook:'+doc.id+':version:'+doc.version} LIMIT 2`)).rows;
+    const link=record.safeParse(links[0]?.data);
+    if(links.length!==1||!link.success||link.data.input.runbookVersion!==doc.version||link.data.input.runbookId!==doc.id||link.data.ticketId!==ticketId||
+      link.data.evidenceId!==command.referenceEvidenceId)return {state:'changed' as const};
+    const now=new Date(),updated=(await tx.execute<{version:number}>(sql`UPDATE techdeck_tickets SET status='resolved',resolved_at=${now},closed_at=NULL,
+      version=version+1,updated_at=${now} WHERE tenant_id=${s.tenant} AND id=${ticketId} AND version=${t.version} AND deleted_at IS NULL RETURNING version`)).rows[0];
+    if(updated?.version!==t.version+1)throw Error('Resolution did not persist');
+    const [comment]=await tx.insert(techdeckTicketComments).values({tenantId:s.tenant,ticketId,authorUserId:s.actor,
+      body:'Technician-observed outcome: '+command.observedOutcome+'\nVerification performed: '+command.verification}).returning({id:techdeckTicketComments.id});
+    const [evidence]=await tx.insert(techdeckEvidence).values({tenantId:s.tenant,ticketId,documentId:doc.id,title:'Technician-verified resolution outcome',evidenceType:'test_result',
+      summary:'Technician-submitted verification; no script execution or service contact inferred.',sourceReference:'techdeck-runbook:'+doc.id+':version:'+doc.version,
+      observedAt:now,createdByUserId:s.actor,tags:['runbook-resolution']}).returning({id:techdeckEvidence.id});
+    if(!comment||!evidence)throw Error('Resolution evidence did not persist');
+    const data=resolutionReceipt.parse({ticketId,actorId:s.actor,commandId,referenceEvidenceId:command.referenceEvidenceId,resultEvidenceId:evidence.id,commentId:comment.id,
+      runbookId:doc.id,runbookVersion:doc.version,version:updated.version,digest,recordedAt:now.toISOString()});
+    const marker=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${commandId},${s.tenant},${s.actor},'techdeck',${resolutionKind},'Private technician-verified resolution','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(marker.rows.length!==1)throw Error('Resolution reference conflict');
+    await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.actor,action:'status_changed',entityType:'techdeck_ticket',entityId:ticketId,metadata:{
+      number:t.number,fromStatus:t.status,toStatus:'resolved',resolutionCommandId:commandId,resultEvidenceId:evidence.id,commentId:comment.id}});
+    return {state:'ok' as const,created:true,data};
+   });
+   if(result.state==='missing')return missing(reply);if(result.state==='changed')return changed(reply);return reply.code(result.created?201:200).send(result.data);
+  }catch{request.log.error('Ticket verified resolution could not be confirmed');return reply.code(503).send({code:'TICKET_RUNBOOK_RETRY',error:'Retry the original resolution reference.'});}
+ });
+
 }
