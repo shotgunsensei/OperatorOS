@@ -604,20 +604,39 @@ async function addTimeEntry(request: FastifyRequest, reply: FastifyReply) {
 }
 
 /** A delivered CallCommand handoff is provenance, not a verified caller identity. Never create another ticket. */
-async function exactCallIntakeSource(executor:Pick<typeof db,'execute'>,tenantId:string,ticketId:string){
- const result=await executor.execute(sql`SELECT l.id AS link_id,r.id AS run_id,e.id AS event_id FROM shared_resource_links l
+function callIntakeEvidence(tenantId:string){return sql`FROM shared_resource_links l
  JOIN shared_workflow_runs r ON r.tenant_id=l.tenant_id AND r.id=l.workflow_run_id AND r.source_reference_id=l.source_reference_id AND r.destination_reference_id=l.destination_reference_id
  JOIN shared_domain_events e ON e.tenant_id=l.tenant_id AND e.id=l.event_id AND e.workflow_run_id=r.id AND e.source_module_id=r.source_module_id
  JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id AND src.module_id=r.source_module_id
  JOIN shared_resource_references dest ON dest.tenant_id=l.tenant_id AND dest.id=l.destination_reference_id AND dest.module_id=r.destination_module_id
  JOIN modules sm ON sm.id=r.source_module_id AND sm.slug='callcommand-ai' JOIN modules dm ON dm.id=r.destination_module_id AND dm.slug='pulsedesk'
  JOIN callcommand_calls c ON c.tenant_id=l.tenant_id AND c.id=src.resource_id AND e.aggregate_id=c.id
- WHERE l.tenant_id=${tenantId} AND dest.resource_id=${ticketId} AND dest.resource_type='pulsedesk_request' AND dest.status='active' AND dest.archived_at IS NULL
+ WHERE l.tenant_id=${tenantId} AND dest.resource_type='pulsedesk_request' AND dest.status='active' AND dest.archived_at IS NULL
  AND src.resource_type='callcommand_call' AND src.status='active' AND src.archived_at IS NULL AND l.relationship='call_generated_ticket'
  AND l.metadata_json->>'operationsOnlyApproved'='true' AND r.workflow_key='callcommand.analysis_to_pulsedesk' AND r.status='completed'
  AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered' AND e.payload_json->>'operationsOnlyApproved'='true'
- AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND c.status='completed' AND c.analyzed_at IS NOT NULL LIMIT 2`);
+ AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND c.status='completed' AND c.analyzed_at IS NOT NULL`;}
+async function exactCallIntakeSource(executor:Pick<typeof db,'execute'>,tenantId:string,ticketId:string){
+ const result=await executor.execute(sql`SELECT l.id AS link_id,r.id AS run_id,e.id AS event_id ${callIntakeEvidence(tenantId)} AND dest.resource_id=${ticketId} LIMIT 2`);
  return result.rows.length===1?{linkId:String(result.rows[0].link_id),runId:String(result.rows[0].run_id),eventId:String(result.rows[0].event_id)}:null;
+}
+async function listPendingCallIntakes(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');
+ try{
+  const query=pulseDeskObject(request.query);if(Object.keys(query).some(k=>k!=='after'))throw new PulseDeskServiceDeskError('Unsupported intake page query','PULSEDESK_INTAKE_PAGE_INVALID');
+  const after=query.after===undefined?null:pulseDeskId(query.after,'after',false),tenantId=tenant(request);
+  const rows=(await db.execute<{id:string;number:number;priority:string;createdAt:string|Date;version:number}>(sql`
+   WITH exact AS (SELECT dest.resource_id AS id ${callIntakeEvidence(tenantId)} GROUP BY dest.resource_id HAVING count(*)=1),
+   anchor AS (SELECT created_at,id FROM pulsedesk_requests WHERE tenant_id=${tenantId} AND id=${after})
+   SELECT t.id,t.number,t.priority,t.created_at AS "createdAt",t.version FROM pulsedesk_requests t JOIN exact x ON x.id=t.id
+   WHERE t.tenant_id=${tenantId} AND t.status='new' AND t.archived_at IS NULL
+   AND NOT EXISTS(SELECT 1 FROM pulsedesk_request_events e WHERE e.tenant_id=t.tenant_id AND e.request_id=t.id
+    AND e.event_type='status_changed' AND e.metadata->>'action'='callcommand_intake_reviewed')
+   AND (${after}::varchar IS NULL OR (t.created_at,t.id)>(SELECT created_at,id FROM anchor))
+   ORDER BY t.created_at,t.id LIMIT 51`)).rows;
+  const entries=rows.slice(0,50).map(r=>({id:r.id,humanId:pulseDeskHumanId(r.number),priority:r.priority,createdAt:new Date(r.createdAt).toISOString(),version:r.version}));
+  return {tenantId,entries,nextCursor:rows.length>50?entries.at(-1)?.id??null:null};
+ }catch(error){if(handleError(reply,error))return;throw error;}
 }
 const intakeDigest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 async function readCallIntakeReview(request:FastifyRequest,reply:FastifyReply){
@@ -1419,6 +1438,7 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
   app.post('/v1/modules/pulsedesk/tickets/:id/notes', { preHandler: writeGuards }, addMessage);
   app.post('/v1/modules/pulsedesk/tickets/:id/time-entries', { preHandler: internalGuards }, addTimeEntry);
+  app.get('/v1/modules/pulsedesk/call-intakes/pending', { preHandler: internalGuards }, listPendingCallIntakes);
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
   app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
