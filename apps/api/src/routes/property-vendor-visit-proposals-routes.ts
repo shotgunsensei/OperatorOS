@@ -73,6 +73,15 @@ export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=
    }catch(error){return sendError(reply,request,error);}
   });
  }
+ const cancel=z.object({proposalHash:hash,revision:z.number().int().positive(),reason:z.string().trim().min(8).max(500),requestId:uuid,internalOnlyConfirmed:z.literal(true)}).strict();
+ app.put(base+'/:jobId/cancel',write,async(request,reply)=>{
+  try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=cancel.parse(request.body);const result=await service.cancel(actor(request),path.parse(request.params).jobId,input);return reply.code(result.created?201:200).send(result.receipt);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.post(base+'/:jobId/cancel/recover',write,async(request,reply)=>{
+  try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=cancel.parse(request.body);return (await service.cancel(actor(request),path.parse(request.params).jobId,input,true)).receipt;}
+  catch(error){return sendError(reply,request,error);}
+ });
  app.put(base+'/:jobId/proposals/:proposalId',write,async(request,reply)=>{
   try{
    empty.parse(request.query);
