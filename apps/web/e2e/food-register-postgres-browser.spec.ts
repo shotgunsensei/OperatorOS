@@ -293,12 +293,17 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await simpleTile.click();
   await expect(page.getByRole('region',{name:'Ticket draft'}).getByText('Sweet tea',{exact:true})).toBeVisible();
   const tip=page.getByLabel('Optional cash tip (dollars)');
+  const liveDraftPrice=page.getByRole('region',{name:'Current draft price review'});
   await expect(tip).toBeEmpty();
+  await expect(liveDraftPrice).toContainText('Estimated total $2.16');
+  await expect(liveDraftPrice).toContainText('Items $2.00 · Tax $0.16 · Requested tip $0.00');
   await tip.fill('0.501');
+  await expect(liveDraftPrice).toHaveCount(0);
   await page.getByRole('button',{name:'Hold ticket'}).click();
   await expect(page.getByRole('alert').filter({hasText:'with up to two decimal places'})).toBeVisible();
   expect(tippedHolds).toHaveLength(0);
   await tip.fill('0.50');
+  await expect(liveDraftPrice).toContainText('Estimated total $2.66');
   showStaleHeld=true;
   await page.getByRole('button',{name:'Hold ticket'}).click();
   await expect(page.getByRole('button',{name:'Retry holding ticket'})).toBeVisible();

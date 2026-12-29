@@ -1455,6 +1455,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const nextQuickQuantity=quickQuantity?.menuId===menu?.id?quickQuantity?.value??1:1;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
+  // Show the same exact-cent pricing algorithm as native hold, but only from
+  // the current non-stale menu and complete draft. Never infer a held price.
+  const draftTip=cashTip.trim()===''?0:cents(cashTip);
+  let draftQuote:ReturnType<typeof quoteRegisterMenuSelection>|null=null;
+  if(menu&&cart.length&&composing&&!saveAttempt&&!outdatedDraft&&!unavailableInCart&&!stopMenuMismatch&&draftTip!==null){
+    try{draftQuote=quoteRegisterMenuSelection(menu.definition,{lines:cart.map(entry=>entry.line),tipCents:draftTip});}catch{/* An invalid or incomplete draft has no reliable price. */}
+  }
+
   const simpleDraftItems=new Set((menu?.definition.items??[]).filter(item=>item.variants.length===1&&
     item.modifierGroups.length===0&&!item.allergyNotes&&!soldOut.has(item.id)&&cart.filter(entry=>entry.line.itemId===item.id).every(entry=>entry.line.variantId===item.variants[0].id)).map(item=>item.id));
   const compactDraft=compactSimpleFoodDraft(cart,simpleDraftItems);
@@ -1767,6 +1775,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             <div style={{flex:'1 1 160px',minWidth:0}}>
               <span>{quantity>1?quantity+' × ':''}{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
               {entry.choiceLabel&&<small style={{display:'block',color:semantic.textMuted,overflowWrap:'anywhere'}}>{entry.choiceLabel}</small>}
+              {draftQuote&&<small style={{display:'block',fontVariantNumeric:'tabular-nums'}}>Draft line {usd(draftQuote.lines[i].lineCents)} before tax</small>}
             </div>
             <div role="group" aria-label={'Quantity for '+entry.label+' line '+(i+1)} style={{...row,alignItems:'center'}}>
               <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity<=1}
@@ -1796,6 +1805,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <label>Optional cash tip (dollars)<input style={input} inputMode="decimal" maxLength={10}
           value={cashTip} disabled={busy||!!saveAttempt} onChange={e=>setCashTip(e.currentTarget.value)}/></label>
         <p>Enter a cash tip only if the customer requests it. Leave blank for no tip. The tip is separate from tax; holding the ticket does not record cash.</p>
+        {draftQuote?<section aria-label="Current draft price review" style={{...section,display:'grid',gap:6}}>
+          <strong style={{fontSize:24,fontVariantNumeric:'tabular-nums'}} aria-live="polite">Estimated total {usd(draftQuote.totalCents)}</strong>
+          <span>Items {usd(draftQuote.subtotalCents)} · Tax {usd(draftQuote.taxCents)} · Requested tip {usd(draftQuote.tipCents)}</span>
+          <small>Current menu estimate only. Holding verifies the exact server-priced ticket; no cash has been recorded.</small>
+        </section>:!saveAttempt&&composing&&<p role="status">Draft price unavailable until all selections, current availability and requested tip can be verified.</p>}
+
         <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
         {channel==='pickup'&&stopContext&&!saveAttempt&&<section aria-label="Scheduled pickup hold" style={section}>
           <p>Hold this exact pickup ticket and one reviewed pickup window together. No cash or kitchen admission is recorded.</p>
