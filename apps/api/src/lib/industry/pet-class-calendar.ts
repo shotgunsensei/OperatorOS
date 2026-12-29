@@ -17,7 +17,7 @@ export function normalizePetClassZone(timeZone:string) {
 export function petClassAttendanceWindow(data:Record<string,unknown>){
   if(['seriesId','timeZone','startsAtUtc'].every(key=>data[key]===undefined))return 'legacy';
   const {seriesId,timeZone,startsAtUtc,date,startTime,duration}=data;
-  if(typeof seriesId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(seriesId))||
+  if(Object.hasOwn(data,'seriesId')&&(typeof seriesId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(seriesId)))||
     typeof timeZone!=='string'||typeof startsAtUtc!=='string'||!/T\d{2}:\d{2}:00\.000Z$/.test(startsAtUtc)||
     typeof date!=='string'||typeof startTime!=='string'||typeof duration!=='number'||
     !Number.isInteger(duration)||duration<5||duration>480||!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime))
@@ -30,6 +30,7 @@ export function petClassAttendanceWindow(data:Record<string,unknown>){
     const fmt=formatter(timeZone);
     const local=Object.fromEntries(fmt.formatToParts(start).map(part=>[part.type,part.value]));
     if(local.year+'-'+local.month+'-'+local.day!==date||local.hour+':'+local.minute!==startTime)return null;
+    if(seriesId===undefined&&resolvePetOccurrence(date,startTime,timeZone,duration).startsAtUtc!==startsAtUtc)return null;
     return {start,end:start+duration*minute};
   }catch{return null;}
 }
