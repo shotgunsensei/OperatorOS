@@ -79,6 +79,13 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/correct-initial-draft',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(120),
+      summary:z.string().trim().min(10).max(1500),reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
+      const {confirmed:_confirmed,...command}=input;
+      return await service.correctInitialDraft(actor(request),issuePath.parse(request.params).issueId,command);
+    }catch(error){return sendError(reply,request,error);}
+  });
   const followUp=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldDueOn:dateOnly(),newDueOn:dateOnly(),reason:z.string().trim().min(8).max(500),internalOnlyConfirmed:z.literal(true)}).strict();
   const followRound=z.object({entries:z.array(followUp.extend({issueId:uuid,unitId:uuid})).min(2).max(8)}).strict();
   app.put(base+'/internal-follow-up-round',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.rescheduleFollowUpRound(actor(request),followRound.parse(request.body).entries);}catch(error){return sendError(reply,request,error);}});
