@@ -1062,20 +1062,24 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  // Reopen original native outcomes from a real call, independently of its
  // current preferred destination or later re-analysis. Only exact delivered
  // fabric relationships and current destination-manager access are accepted.
- app.get(root+'/calls/:id/native-outcomes',{preHandler:admin},async(req,reply)=>{
-   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
-   if(!uuid(params.id)||!await call(db,tenant,params.id))return reply.code(404).send({error:'Exact live call unavailable.'});
+ const nativeResolutionKind='ticket_native_resolution_review_v1';
+ async function nativeOutcomes(ex:Executor,tenant:string,actor:string,callId:string,review=false,write=false){
+   if(!await call(ex,tenant,callId,write))return null;
    const kinds=[
-     {module:'techdeck',type:'techdeck_ticket',relationship:'call_generated_ticket',workflow:'callcommand.analysis_to_techdeck',table:'techdeck_tickets',removed:'deleted_at',path:'tickets'},
-     {module:'pulsedesk',type:'pulsedesk_request',relationship:'call_generated_ticket',workflow:'callcommand.analysis_to_pulsedesk',table:'pulsedesk_requests',removed:'archived_at',path:'tickets'},
-     {module:'tradeflowkit',type:'tradeflowkit_job',relationship:'call_generated_job',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_jobs',removed:'deleted_at',path:'jobs'},
-     {module:'tradeflowkit',type:'tradeflowkit_lead',relationship:'call_generated_lead',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_leads',removed:'deleted_at',path:'leads'}
+     {terminal:['resolved','closed'],module:'techdeck',type:'techdeck_ticket',relationship:'call_generated_ticket',workflow:'callcommand.analysis_to_techdeck',table:'techdeck_tickets',removed:'deleted_at',path:'tickets'},
+     {terminal:['resolved','closed'],module:'pulsedesk',type:'pulsedesk_request',relationship:'call_generated_ticket',workflow:'callcommand.analysis_to_pulsedesk',table:'pulsedesk_requests',removed:'archived_at',path:'tickets'},
+     {terminal:['done','invoiced','paid','canceled'],module:'tradeflowkit',type:'tradeflowkit_job',relationship:'call_generated_job',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_jobs',removed:'deleted_at',path:'jobs'},
+     {terminal:['converted','lost'],module:'tradeflowkit',type:'tradeflowkit_lead',relationship:'call_generated_lead',workflow:'callcommand.analysis_to_tradeflowkit',table:'tradeflowkit_leads',removed:'deleted_at',path:'leads'}
    ];
-   const results:{kind:string;state:'linked'|'unavailable'|'conflict';recordId:string|null;path:string|null}[]=[];
+   const results:{kind:string;state:'linked'|'unavailable'|'conflict';recordId:string|null;path:string|null;currentStatus?:string;recordVersion?:number;reviewDigest?:string|null;reviewedAt?:string|null}[]=[];
    for(const kind of kinds){
-     const permission=await resolveTenantModuleAccess(actor,tenant,kind.module);
-     if(!permission.hasAccess||permission.accessLevel!=='manager')continue;
-     const link=await db.execute(sql`SELECT d.resource_id,d.status,d.archived_at
+     if(review&&write){
+       await ex.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules m ON m.id=tm.module_id AND m.slug=${kind.module} WHERE tm.tenant_id=${tenant} FOR SHARE OF tm`);
+       await ex.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules m ON m.id=g.module_id AND m.slug=${kind.module} WHERE g.tenant_id=${tenant} AND g.user_id=${actor} FOR SHARE OF g`);
+     }
+     const permission=await resolveTenantModuleAccess(actor,tenant,kind.module,review?{requireTenantGrants:true}:undefined);
+     if(!permission.hasAccess||permission.accessLevel!=='manager'||review&&permission.viaPlatformRole)continue;
+     const link=await ex.execute(sql`SELECT l.id AS link_id,d.resource_id,d.status,d.archived_at
        FROM shared_resource_links l
        JOIN shared_resource_references s ON s.tenant_id=l.tenant_id AND s.id=l.source_reference_id
        JOIN shared_resource_references d ON d.tenant_id=l.tenant_id AND d.id=l.destination_reference_id
@@ -1084,19 +1088,64 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
        JOIN modules sm ON sm.id=s.module_id AND sm.slug=${slug}
        JOIN modules dm ON dm.id=d.module_id AND dm.slug=${kind.module}
        WHERE l.tenant_id=${tenant} AND l.relationship=${kind.relationship}
-       AND s.resource_type='callcommand_call' AND s.resource_id=${params.id} AND d.resource_type=${kind.type}
+       AND s.resource_type='callcommand_call' AND s.resource_id=${callId} AND d.resource_type=${kind.type}
        AND r.source_module_id=s.module_id AND r.destination_module_id=d.module_id AND r.source_reference_id=s.id AND r.destination_reference_id=d.id
        AND r.workflow_key=${kind.workflow} AND r.status='completed'
-       AND e.aggregate_id=${params.id} AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
-       ${kind.module==='pulsedesk'?sql`AND l.metadata_json->>'operationsOnlyApproved'='true'`:sql``} LIMIT 2`);
+       AND e.aggregate_id=${callId} AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
+       ${kind.module==='pulsedesk'?sql`AND l.metadata_json->>'operationsOnlyApproved'='true'`:sql``} LIMIT 2 ${write?sql`FOR SHARE OF l,s,d,r,e`:sql``}`);
      if(!link.rows.length)continue;
      if(link.rows.length!==1||!uuid(link.rows[0].resource_id)){results.push({kind:kind.type,state:'conflict',recordId:null,path:null});continue;}
-     const row=link.rows[0],native=await db.execute(sql`SELECT id,${sql.identifier(kind.removed)} AS removed FROM ${sql.identifier(kind.table)}
-       WHERE tenant_id=${tenant} AND id=${row.resource_id} LIMIT 1`);
+     const row=link.rows[0],native=await ex.execute(sql`SELECT id,${sql.identifier(kind.removed)} AS removed ${review?sql`,status,version,updated_at`:sql``} FROM ${sql.identifier(kind.table)}
+       WHERE tenant_id=${tenant} AND id=${row.resource_id} ${kind.module==='pulsedesk'?sql`AND is_patient_impacting=FALSE`:sql``} LIMIT 1 ${write?sql`FOR SHARE`:sql``}`);
      if(row.status!=='active'||row.archived_at||!native.rows[0]||native.rows[0].removed){results.push({kind:kind.type,state:'unavailable',recordId:null,path:null});continue;}
-     results.push({kind:kind.type,state:'linked',recordId:String(row.resource_id),path:'/modules/'+kind.module+'/'+kind.path+'/'+String(row.resource_id)});
+     const linked={kind:kind.type,state:'linked' as const,recordId:String(row.resource_id),path:'/modules/'+kind.module+'/'+kind.path+'/'+String(row.resource_id)};
+     if(!review){results.push(linked);continue;}
+     const current=native.rows[0],status=String(current.status),recordVersion=current.version;
+     if(!version(recordVersion)||!/^[a-z_]{1,40}$/.test(status)||!uuid(row.link_id))return null;
+     const updatedAt=(current.updated_at instanceof Date?current.updated_at:new Date(String(current.updated_at))).toISOString(),facts={callId,kind:kind.type,recordId:linked.recordId,linkId:row.link_id,recordVersion,status,updatedAt};
+     const prior=await ex.select().from(items).where(and(...scope(tenant,nativeResolutionKind),sql`${items.data}->>'callId'=${callId}`,sql`${items.data}->>'kind'=${kind.type}`,sql`${items.data}->>'recordId'=${linked.recordId}`,sql`${items.data}->>'recordVersion'=${String(recordVersion)}`,sql`${items.data}->>'status'=${status}`,sql`${items.data}->>'updatedAt'=${updatedAt}`)).limit(2);
+     if(prior.length>1||prior[0]&&(prior[0].status!=='recorded'||prior[0].data.linkId!==row.link_id))return null;
+     results.push({...linked,currentStatus:status,recordVersion,reviewedAt:prior[0]?.createdAt.toISOString()??null,reviewDigest:!prior.length&&kind.terminal.includes(status)?digest([tenant,actor,facts]):null});
+
    }
-   return {callId:params.id,results};
+   return {callId,results};
+ }
+ app.get(root+'/calls/:id/native-outcomes',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+   const result=uuid(params.id)?await nativeOutcomes(db,tenant,actor,params.id):null;
+   return result??reply.code(404).send({error:'Exact live call unavailable.'});
+ });
+ app.get(root+'/calls/:id/native-resolution',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+   const result=uuid(params.id)?await nativeOutcomes(db,tenant,actor,params.id,true):null;
+   return result??reply.code(404).send({error:'Exact live call and native resolution unavailable.'});
+ });
+ app.post(root+'/calls/:id/native-resolution',{preHandler:admin,bodyLimit:1024},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['kind','recordId','reviewDigest','confirmed'])||!uuid(raw.recordId)||typeof raw.kind!=='string'||!['techdeck_ticket','pulsedesk_request','tradeflowkit_job','tradeflowkit_lead'].includes(raw.kind)||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||raw.confirmed!==true)return reply.code(400).send({error:'Review an exact linked native terminal outcome.'});
+   const recordId=raw.recordId,kind=raw.kind,reviewDigest=raw.reviewDigest;
+   try{const result=await db.transaction(async tx=>{
+     await lock(tx,tenant);
+     const current=await nativeOutcomes(tx,tenant,actor,params.id,true,true),target=current?.results.find(x=>x.kind===kind&&x.recordId===recordId&&x.state==='linked');
+     if(!target||target.reviewDigest!==reviewDigest||!target.currentStatus||!target.recordVersion)return null;
+     // Rebind exact link and unchanged native row using the same immutable
+     // digest basis; the prior helper locked the link and native row.
+     const table=kind==='techdeck_ticket'?'techdeck_tickets':kind==='pulsedesk_request'?'pulsedesk_requests':kind==='tradeflowkit_job'?'tradeflowkit_jobs':'tradeflowkit_leads';
+     const row=(await tx.execute(sql`SELECT updated_at FROM ${sql.identifier(table)} WHERE tenant_id=${tenant} AND id=${recordId}`)).rows[0];
+     const links=await tx.execute(sql`SELECT l.id FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id
+      JOIN shared_resource_references dst ON dst.tenant_id=l.tenant_id AND dst.id=l.destination_reference_id WHERE l.tenant_id=${tenant} AND src.resource_type='callcommand_call'
+      AND src.resource_id=${params.id} AND dst.resource_type=${kind} AND dst.resource_id=${recordId} LIMIT 2`);
+     if(!row||links.rows.length!==1||!uuid(links.rows[0].id))return null;
+     const facts={callId:params.id,kind,recordId,linkId:links.rows[0].id,recordVersion:target.recordVersion,status:target.currentStatus,updatedAt:(row.updated_at instanceof Date?row.updated_at:new Date(String(row.updated_at))).toISOString()};
+     if(digest([tenant,actor,facts])!==reviewDigest)return null;
+     const [saved]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:nativeResolutionKind,status:'recorded',title:'Reviewed native ticket status',data:{...facts,reviewDigest}}).returning();
+     if(!saved)throw Error('Native resolution review unconfirmed.');
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.native_resolution_reviewed',entityType:nativeResolutionKind,entityId:saved.id,metadata:{callId:params.id,kind,recordId,status:target.currentStatus,recordVersion:target.recordVersion}});
+     const readback=await nativeOutcomes(tx,tenant,actor,params.id,true);
+     if(!readback?.results.some(x=>x.kind===kind&&x.recordId===recordId&&x.reviewedAt&&x.reviewDigest===null))throw Error('Native review readback unavailable.');
+     return readback;
+   });return result??reply.code(409).send({error:'The linked native outcome changed or was already reviewed. Reload the original call.'});}
+   catch{return reply.code(409).send({error:'Review unconfirmed. Reload the original native outcome; no ticket was changed.'});}
  });
  app.get(root+'/calls/:id',{preHandler:read},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params,admin:canAdmin}=authority(req);const found=uuid(params.id)?await routeForCall(db,tenant,params.id):null;if(!found)return reply.code(404).send({error:'Exact live call unavailable.'});return {callId:params.id,flowId:found.c.flow_id,flowVersion:found.c.flow_version,sourceVersion:found.sourceVersion,destination:configView(found.route).destination,callerIdentity:await securityIdentityForCall(db,tenant,params.id),canCheckExternalReceipt:canAdmin,canExternalReview:canAdmin&&found.c.status==='completed'&&!!found.c.analyzed_at&&external(found.route?.data.destination)};});
  app.post(root+'/calls/:id/preview',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,false);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Enter a reviewed, redacted ticket summary.'});const p=await preview(db,tenant,actor,params.id,input.text,input.sourceVersion,false,input.includeIdentity===true);return p?{callId:params.id,previewDigest:p.previewDigest,delivery:p.delivery}:reply.code(409).send({error:'Exact live call or configured external destination is unavailable.'});});
@@ -1137,6 +1186,38 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   const reviewDigest=!row&&original.outcome==='queued'&&consistent&&['delivered','dead_letter'].includes(status)?digest([tenant,actor,facts]):null;
   return {...facts,operatorReportedTicket,reviewDigest};
  }
+ // Workday for original actor-owned external requests still awaiting
+ // independent review. Never reveal target addresses, redacted body, remote
+ // reference or credentials here, and never contact or retry a transport.
+ app.get(root+'/external-delivery-workday',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req);
+  const limit=50;
+  const found=await db.execute(sql`SELECT receipt.id,receipt.data->>'callId' AS call_id,receipt.created_at,ch.name AS line_name
+    FROM module_workflow_items receipt JOIN callcommand_calls c ON c.tenant_id=receipt.tenant_id AND c.id::text=receipt.data->>'callId'
+    JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+    WHERE receipt.tenant_id=${tenant} AND receipt.created_by_user_id=${actor} AND receipt.module_slug=${lane} AND receipt.item_type=${receiptKind}
+    AND receipt.status='recorded' AND receipt.deleted_at IS NULL AND receipt.data->>'destination' IN ('email','webhook')
+    AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+    AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+    AND NOT EXISTS(SELECT 1 FROM module_workflow_items reviewed WHERE reviewed.tenant_id=receipt.tenant_id AND reviewed.created_by_user_id=${actor}
+      AND reviewed.module_slug=${lane} AND reviewed.item_type=${remoteReviewKind} AND reviewed.deleted_at IS NULL AND reviewed.status='recorded'
+      AND reviewed.data->>'originalReceiptId'=receipt.id::text AND reviewed.data->>'callId'=c.id::text AND reviewed.data->>'deliveryId'=receipt.data->>'deliveryId')
+    ORDER BY receipt.created_at DESC,receipt.id DESC LIMIT ${limit+1}`);
+  const work=[],seen=new Set<string>();
+  for(const row of found.rows.slice(0,limit)){
+   if(!uuid(row.call_id)||!uuid(row.id)||seen.has(row.call_id))return reply.code(409).send({error:'Ambiguous original external ticket receipt; review the original saved call.'});
+   seen.add(row.call_id);
+   const state=await deliveryState(db,tenant,actor,row.call_id);
+   if(!state||state.receiptId!==row.id)return reply.code(409).send({error:'Original external ticket receipt changed or is unavailable. Refresh the workday.'});
+   if(state.operatorReportedTicket)continue;
+   work.push({callId:state.callId,receiptId:state.receiptId,destination:state.destination,originalOutcome:state.originalOutcome,
+    transportStatus:state.transportStatus,attempts:state.attempts,maxAttempts:state.maxAttempts,updatedAt:state.updatedAt,transportAcceptedAt:state.transportAcceptedAt,
+    independentReviewAvailable:!!state.reviewDigest,remoteTicketConfirmed:false,createdAt:new Date(String(row.created_at)).toISOString(),lineName:String(row.line_name??'Business number')});
+  }
+  const order=['dead_letter','unverified','delivered','disabled','cancelled','retry','processing','pending','recorded'];
+  work.sort((a,b)=>order.indexOf(a.transportStatus)-order.indexOf(b.transportStatus)||b.createdAt.localeCompare(a.createdAt));
+  return {items:work,truncated:found.rows.length>limit};
+ });
  app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
    if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});

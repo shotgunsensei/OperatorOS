@@ -974,6 +974,16 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await taskRow.getByRole('button',{name:'Return Pack fixture cooler to prep'}).click();
   await expect(taskRow).toContainText('To prep');
   await expect(taskRow).toContainText('Keep actual packing note');
+  await taskRow.getByRole('button',{name:'Hand off Pack fixture cooler to another crew member'}).click();
+  const ownerHandoff=taskRow.getByRole('form',{name:'Reassign prep owner for Pack fixture cooler'});
+  await expect(ownerHandoff).toContainText('Current owner: Return fixture lead');
+  await expect(ownerHandoff.getByRole('button',{name:'Confirm prep owner handoff'})).toBeDisabled();
+  await ownerHandoff.getByLabel('New prep owner').fill('Replacement prep crew');
+  await ownerHandoff.getByRole('button',{name:'Confirm prep owner handoff'}).click();
+  await expect(taskRow).toContainText('Replacement prep crew');
+  await expect(taskRow).toContainText('To prep');
+  await expect(taskRow).toContainText('2 tubs');
+  await expect(taskRow).toContainText('Keep actual packing note');
 
   page.once('dialog',dialog=>void dialog.accept());
   await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();

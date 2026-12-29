@@ -22,3 +22,11 @@ export type FoodShiftHandoffFollowupDesk={handoffId:string;basis:string;canRevie
 
 export type FoodShiftHandoffBatchInput={entries:(FoodShiftHandoffInput&{drawerId:string})[]};
 export type FoodShiftHandoffBatchReceipt={id:string;stationId:string;actorId:string;input:FoodShiftHandoffBatchInput;receipts:FoodShiftHandoffReceipt[]};
+
+export type FoodCashCustodyManifestSnapshot={stationId:string;drawerId:string;closedAt:string;countedCents:number;closeVarianceCents:number;
+  remainingDrawer:{id:string;reference:string;receivedCents:number;receivedAt:string};
+  drops:{movementId:string;commandId:string;reference:string;amountCents:number;acceptedAt:string;movedAt:string}[];preparedCents:number};
+export type FoodCashCustodyManifestInput={expectedActorId:string;basis:string;reference:string;note:string;reviewed:true};
+export type FoodCashCustodyManifestReceipt={id:string;stationId:string;drawerId:string;actorId:string;basis:string;reference:string;note:string;recordedAt:string;snapshot:FoodCashCustodyManifestSnapshot};
+export type FoodCashCustodyManifestDesk={stationId:string;drawerId:string;actorId:string;state:'awaiting-drawer-custody'|'custody-difference'|'awaiting-safe-drops'|'duplicate-reference'|'ready';
+  snapshot:FoodCashCustodyManifestSnapshot|null;waitingDrops:number|null;basis:string|null;canPrepare:boolean;receipt:FoodCashCustodyManifestReceipt|null};

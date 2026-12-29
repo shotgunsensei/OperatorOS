@@ -77,6 +77,26 @@ test('signed worker time-off request becomes one native conflict-reviewed draft,
   const withdraw={action:'withdraw',requestId:next.id,expectedVersion:next.version,confirmed:true};
   assert.equal(check(await call('POST',endpoint,worker,withdraw),200).request.status,'withdrawn');
   check(await call('POST',endpoint,manager,{...withdraw,action:'prepare'}),409);
+  // Worker can replace their own exact unreviewed dates atomically; no native
+  // block is created, and a manager cannot approve the obsolete revision.
+  const correctionSource=check(await call('POST',endpoint,worker,{...payload,commandId:randomUUID(),from:later,through:later}),200).request;
+  const competing=check(await call('POST',endpoint,worker,{...payload,commandId:randomUUID()}),200).request;
+  assert.equal(correctionSource.canAmend,true);
+  const amend={...payload,action:'amend',commandId:randomUUID(),requestId:correctionSource.id,expectedVersion:correctionSource.version};
+  check(await call('POST',endpoint,manager,amend),404);
+  check(await call('POST',endpoint,other,amend),404);
+  check(await call('POST',endpoint,worker,amend),409);
+  assert.equal(check(await call('GET',endpoint+'?requestId='+correctionSource.id,worker),200).requests[0].status,'pending');
+  check(await call('POST',endpoint,worker,{action:'withdraw',requestId:competing.id,expectedVersion:competing.version,confirmed:true}),200);
+  const replacement=check(await call('POST',endpoint,worker,amend),200).request;
+  assert.notEqual(replacement.id,correctionSource.id);assert.equal(replacement.status,'pending');assert.equal(replacement.supersedesRequestId,correctionSource.id);assert.equal(replacement.canAmend,false);
+  assert.deepEqual(check(await call('POST',endpoint,worker,amend),200).request,replacement);
+  assert.equal(check(await call('GET',endpoint+'?commandId='+amend.commandId,worker),200).requests[0].id,replacement.id);
+  assert.equal(check(await call('GET',endpoint+'?requestId='+correctionSource.id,worker),200).requests[0].status,'withdrawn');
+  check(await call('POST',endpoint,manager,{action:'prepare',requestId:correctionSource.id,expectedVersion:correctionSource.version,confirmed:true}),409);
+  check(await call('POST',endpoint,worker,{...amend,commandId:randomUUID(),requestId:replacement.id,expectedVersion:replacement.version,from:later,through:later}),409);
+  const pendingCorrected=check(await call('GET',endpoint+'?queue=pending'),200).requests;
+  assert.ok(pendingCorrected.some((r:any)=>r.id===replacement.id));assert.ok(!pendingCorrected.some((r:any)=>r.id===correctionSource.id));
   assert.equal((await ordinary()).filter(row=>row.kind==='worker_time_off').length,1);
   assert.equal((await ordinary()).some(row=>row.kind==='private_worker_absence_request'),false);
  }finally{

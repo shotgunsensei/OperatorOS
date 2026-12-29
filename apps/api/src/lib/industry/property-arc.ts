@@ -10,6 +10,9 @@ type Packet={revision:number;draft_id:string;summary:string;amendment_reason:str
   decision_reason:string|null;decided_at:Date|null;decision_hash:string|null};
 type Guideline={documentId:string;revision:number;digest:string};
 type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null;previousDecisionHash?:string;guideline?:Guideline};
+const withdrawalKind='private_hoa_arc_staff_withdrawal_v1',residentIntakeKind='private_hoa_arc_resident_intake_v1';
+type WithdrawalInput={requestId:string;revision:number;packetDigest:string;reason:string};
+type Withdrawal=WithdrawalInput&{caseId:string;unitId:string;draftId:string;reviewerId:string|null;withdrawnAt:string;digest:string};
 const guidelinePrefix='[Indexed internal policy edition] ';
 type IndexedPolicy={document_id:string;title:string;revision:number;version_id:string;source_ref:string;note:string};
 const policyDigest=(row:IndexedPolicy)=>hash([row.document_id,row.title,row.revision,row.version_id,row.source_ref,row.note]);
@@ -129,11 +132,28 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     if(result.rows.length!==1)throw missing();
   }
-  async function arc(db:Query,tenant:string,id:string,write=false){
+  const withdrawalKey=(tenant:string,id:string)=>{const h=hash([withdrawalKind,tenant,id]);return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);};
+  async function withdrawalMarker(db:Query,tenant:string,id:string){
+    return (await db.query<{data:Withdrawal;created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null}>(`SELECT data,created_by_user_id,status,version,deleted_at FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 FOR SHARE`,[withdrawalKey(tenant,id),tenant,withdrawalKind])).rows[0];
+  }
+  const withdrawalDigest=(tenant:string,actor:string|null,w:Omit<Withdrawal,'digest'>)=>hash([withdrawalKind,tenant,actor,w.caseId,w.unitId,w.draftId,w.reviewerId,w.requestId,w.revision,w.packetDigest,w.reason,w.withdrawnAt]);
+  function validateWithdrawal(tenant:string,c:Case,p:Packet,marker:NonNullable<Awaited<ReturnType<typeof withdrawalMarker>>>){
+    const w=marker.data;if(marker.created_by_user_id!==c.author_id||marker.deleted_at||marker.status!=='recorded'||marker.version!==1||w.caseId!==c.case_id||w.unitId!==c.unit_id||w.revision!==p.revision||w.draftId!==p.draft_id||w.reviewerId!==p.reviewer_id||w.packetDigest!==digest(c,p)||typeof w.withdrawnAt!=='string'||!Number.isFinite(Date.parse(w.withdrawnAt))||typeof w.reason!=='string'||w.digest!==withdrawalDigest(tenant,c.author_id,w))throw conflict();return w;
+  }
+  async function withdrawalAllowed(db:Query,tenant:string,c:Case,p:Packet){
+    if(!c.unit_id||p.decided_at)return false;
+    const active=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL LIMIT 1`,[tenant,c.unit_id]);
+    if(!active.rows.length)return false;
+    const linked=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type=$3 LIMIT 1`,[tenant,c.case_id,residentIntakeKind]);
+    const decided=await db.query(`SELECT 1 FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND decided_at IS NOT NULL LIMIT 1`,[tenant,c.case_id]);
+    return !linked.rows.length&&!decided.rows.length;
+  }
+  async function arc(db:Query,tenant:string,id:string,write=false,allowWithdrawn=false){
     const result=await db.query<Case>(`
       SELECT case_id,unit_id,title,author_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2 ${write?'FOR UPDATE':'FOR SHARE'}
     `,[tenant,id]);
     if(!result.rows[0])throw missing();
+    if(write&&!allowWithdrawn&&await withdrawalMarker(db,tenant,id))throw conflict();
     return result.rows[0];
   }
   async function latest(db:Query,tenant:string,id:string){
@@ -186,13 +206,15 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
         // List routing metadata only; packet evidence is restricted to author/current named reviewer.
-        const rows=await db.query<Case & Packet>(`
-          SELECT c.case_id,c.unit_id,c.title,p.revision,p.draft_id,p.reviewer_id,p.recused_at,p.decided_at
+        const rows=await db.query<Case & Packet & {withdrawn:boolean}>(`
+          WITH current AS (SELECT c.case_id,c.unit_id,c.title,p.revision,p.draft_id,p.reviewer_id,p.recused_at,p.decided_at,
+            EXISTS(SELECT 1 FROM module_workflow_items w WHERE w.tenant_id=c.tenant_id AND w.module_slug='hoa-property-management' AND w.item_type=$2 AND w.data->>'caseId'=c.case_id::text) AS withdrawn
           FROM hoa_arc_cases c JOIN LATERAL(SELECT revision,draft_id,reviewer_id,recused_at,decided_at FROM hoa_arc_packets
-            WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true
-          WHERE c.tenant_id=$1 ORDER BY c.title,c.case_id LIMIT 100
-        `,[actor.tenantId]);
-        return {requests:rows.rows.map(row=>view(row,row,false))};
+            WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true WHERE c.tenant_id=$1),
+          ranked AS (SELECT *,row_number() OVER(PARTITION BY withdrawn ORDER BY title,case_id) AS ranking FROM current)
+          SELECT * FROM ranked WHERE ranking<=CASE WHEN withdrawn THEN 50 ELSE 100 END ORDER BY withdrawn,title,case_id
+        `,[actor.tenantId,withdrawalKind]);
+        return {requests:rows.rows.map(row=>({...view(row,row,false),...(row.withdrawn?{status:'withdrawn'}:{})}))};
       });
     },
     options(actor:PropertyActor){
@@ -218,20 +240,36 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         const packet=await latest(db,actor.tenantId,id);
         if(!packet)throw missing();
         const author=c.author_id===actor.userId;
-        const reviewer=packet.reviewer_id===actor.userId&&!packet.recused_at&&await eligible(db,actor,c,actor.userId);
+        const marker=await withdrawalMarker(db,actor.tenantId,id);
+        const reviewer=!marker&&packet.reviewer_id===actor.userId&&!packet.recused_at&&await eligible(db,actor,c,actor.userId);
         const history=author?await db.query<{revision:number;outcome:Packet['outcome'];decided_at:Date|null;decision_hash:string|null;decision_reason:string|null;reviewer_id:string|null;amendment_reason:string|null;recused_at:Date|null}>(`
           SELECT revision,outcome,decided_at,decision_hash,decision_reason,reviewer_id,amendment_reason,recused_at FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2
           ORDER BY revision DESC LIMIT 100
         `,[actor.tenantId,id]):null;
+        const retainedHistory=history?history.rows.map(row=>({revision:row.revision,outcome:row.outcome,decidedAt:row.decided_at,
+            decisionHash:row.decision_hash,decisionReason:row.decision_reason,reviewerId:row.reviewer_id,amendmentReason:row.amendment_reason,recusedAt:row.recused_at})):[];
+        if(marker){const withdrawn=validateWithdrawal(actor.tenantId,c,packet,marker);return {current:{...view(c,packet,author),status:'withdrawn'},canEdit:false,canResubmit:false,canAssign:false,canDecide:false,canRecuse:false,canReplaceUnavailable:false,canWithdraw:false,history:retainedHistory,...(author?{withdrawal:withdrawn}:{})};}
         return {current:view(c,packet,author||reviewer),canEdit:author&&(!packet.decided_at||packet.outcome==='more_information'),
           canResubmit:author&&Boolean(declinedBasis(c,packet)),
+          ...(author&&await withdrawalAllowed(db,actor.tenantId,c,packet)?{canWithdraw:true}:{}),
           canReplaceUnavailable:author&&!!packet.reviewer_id&&!packet.recused_at&&!packet.decided_at&&!(await eligible(db,actor,c,packet.reviewer_id)),
           canAssign:!packet.reviewer_id&&!packet.decided_at&&!packet.recused_at,canDecide:reviewer&&!packet.decided_at,
           canRecuse:packet.reviewer_id===actor.userId&&!packet.recused_at&&!packet.decided_at,
-          history:history?history.rows.map(row=>({revision:row.revision,outcome:row.outcome,decidedAt:row.decided_at,
-            decisionHash:row.decision_hash,decisionReason:row.decision_reason,reviewerId:row.reviewer_id,amendmentReason:row.amendment_reason,recusedAt:row.recused_at})):[]};
+          history:retainedHistory};
       });
     },
+    withdrawStaffPacket(actor:PropertyActor,id:string,input:WithdrawalInput,recover=false){return managed(actor,async db=>{
+      const c=await arc(db,actor.tenantId,id,true,true),p=await latest(db,actor.tenantId,id);
+      if(c.author_id!==actor.userId||!c.unit_id||!p)throw missing();
+      const prior=await withdrawalMarker(db,actor.tenantId,id);
+      if(prior){const w=validateWithdrawal(actor.tenantId,c,p,prior);if(w.requestId!==input.requestId||w.revision!==input.revision||w.packetDigest!==input.packetDigest||w.reason!==input.reason)throw conflict();return {created:false,withdrawal:w};}
+      if(recover||p.revision!==input.revision||digest(c,p)!==input.packetDigest||!await withdrawalAllowed(db,actor.tenantId,c,p))throw conflict();
+      await unit(db,actor.tenantId,c.unit_id);
+      const data={caseId:id,unitId:c.unit_id,draftId:p.draft_id,reviewerId:p.reviewer_id,...input,withdrawnAt:new Date().toISOString()},withdrawal={...data,digest:withdrawalDigest(actor.tenantId,actor.userId,data)};
+      await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES($1,$2,$3,'hoa-property-management',$4,'Private staff-only architectural withdrawal','recorded',$5::jsonb)`,[withdrawalKey(actor.tenantId,id),actor.tenantId,actor.userId,withdrawalKind,JSON.stringify(withdrawal)]);
+      return {created:true,withdrawal};
+    });},
     save(actor:PropertyActor,id:string,draftId:string,input:Draft){
       return managed(actor,async db=>{
         if(input.expectedRevision===null){
@@ -359,10 +397,12 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
           JOIN module_workflow_items u ON u.id=c.unit_id AND u.tenant_id=c.tenant_id AND u.module_slug='hoa-property-management'
             AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
           WHERE c.tenant_id=$1 AND p.reviewer_id=$2 AND p.recused_at IS NULL AND p.decided_at IS NULL
-          ORDER BY c.case_id LIMIT 50`,[actor.tenantId,actor.userId]);
+            AND NOT EXISTS(SELECT 1 FROM module_workflow_items w WHERE w.tenant_id=c.tenant_id AND w.module_slug='hoa-property-management' AND w.item_type=$3 AND w.data->>'caseId'=c.case_id::text)
+          ORDER BY c.case_id LIMIT 50`,[actor.tenantId,actor.userId,withdrawalKind]);
         const packets=[];
         for(const item of candidates.rows){
           const c=await arc(db,actor.tenantId,item.case_id);
+          if(await withdrawalMarker(db,actor.tenantId,item.case_id))continue;
           const p=await latest(db,actor.tenantId,c.case_id);
           if(!p||p.reviewer_id!==actor.userId||p.recused_at||p.decided_at||!(await eligible(db,actor,c,actor.userId)))continue;
           await unit(db,actor.tenantId,c.unit_id,false);

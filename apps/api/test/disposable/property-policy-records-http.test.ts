@@ -329,6 +329,35 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[...exactIndexCommand.rows].reverse()})).json(),exactIntakePair[0].json());
     assert.equal((await call('POST',indexImportPath+'/recover',reviewer,exactIndexCommand)).statusCode,409);
     assert.equal((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[exactIndexCommand.rows[0],{...exactIndexCommand.rows[1],note:'Different proposed note.'}]})).statusCode,409);
+    const editionA=importedDoc.json(),editionB=exactIntakePair[0].json().documents.find((d:{id:string})=>d.id===correctedIntake[1].documentId);
+    const preparationBeforeBatch=randomUUID(),preparationBody={documentId:editionA.id,revision:editionA.revision,digest:editionA.digest,officerId:reviewer.id,purpose:'Prepare this original verified internal source for separate review.'};
+    assert.equal((await call('PUT',req(preparationBeforeBatch),manager,preparationBody)).statusCode,201);
+    const editionRows=[editionA,editionB].map((d:{id:string;revision:number;digest:string},i:number)=>({documentId:d.id,versionId:randomUUID(),expectedRevision:d.revision,expectedDigest:d.digest,sourceRef:'EDITION-BATCH-'+(i+1),note:'Verified successor reference in the fictional policy collection.'}));
+    const editionPreviewPath='/edition-batches/preview',editionBatchPath='/edition-batches/'+randomUUID();
+    assert.equal((await call('POST',editionPreviewPath,vendor,{rows:editionRows})).statusCode,403);
+    assert.equal((await call('POST',editionPreviewPath,reviewer,{rows:editionRows})).statusCode,404);
+    assert.equal((await call('POST',editionPreviewPath,manager,{rows:[editionRows[0],{...editionRows[1],expectedDigest:'0'.repeat(64)}]})).statusCode,409);
+    const editionPreview=await call('POST',editionPreviewPath,manager,{rows:editionRows});assert.equal(editionPreview.statusCode,200,editionPreview.body);
+    assert.equal((await call('GET','/documents/'+editionA.id,manager)).json().versions[0].revision,editionA.revision);
+    const competingEdition=await call('PUT','/documents/'+editionB.id+'/versions/'+randomUUID(),manager,{title:editionB.title,expectedRevision:editionB.revision,sourceRef:'EDITION-INDIVIDUAL',note:'Verified separately advanced fictional index edition.'});assert.equal(competingEdition.statusCode,201,competingEdition.body);
+    const staleEditionCommand={rows:editionPreview.json().rows,previewDigest:editionPreview.json().previewDigest,eachEditionReviewed:true};
+    assert.equal((await call('PUT',editionBatchPath,manager,staleEditionCommand)).statusCode,409);
+    assert.equal((await call('GET','/documents/'+editionA.id,manager)).json().versions[0].revision,editionA.revision);
+    const freshRows=[editionRows[0],{...editionRows[1],expectedRevision:competingEdition.json().revision,expectedDigest:competingEdition.json().digest}];
+    const refreshedEditions=await call('POST',editionPreviewPath,manager,{rows:freshRows});assert.equal(refreshedEditions.statusCode,200,refreshedEditions.body);
+    const editionCommand={rows:refreshedEditions.json().rows,previewDigest:refreshedEditions.json().previewDigest,eachEditionReviewed:true};
+    assert.equal((await call('POST',editionBatchPath+'/recover',manager,editionCommand)).statusCode,409);
+    const editionRace=await Promise.all([call('PUT',editionBatchPath,manager,editionCommand),call('PUT',editionBatchPath,manager,editionCommand)]);
+    assert.deepEqual(editionRace.map(r=>r.statusCode).sort(),[200,201],editionRace.map(r=>r.body).join('\n'));assert.deepEqual(editionRace[0].json(),editionRace[1].json());
+    const editionProof=editionRace[0].json();assert.equal(editionProof.documents.length,2);
+    assert.ok(freshRows.every(r=>editionProof.documents.some((d:{id:string;revision:number;versionId:string;sourceRef:string})=>d.id===r.documentId&&d.revision===r.expectedRevision+1&&d.versionId===r.versionId&&d.sourceRef===r.sourceRef)));
+    const heldPreparation=(await call('GET',req(preparationBeforeBatch),reviewer)).json();assert.equal(heldPreparation.request.requestedRevision,editionA.revision);assert.equal(heldPreparation.request.requestedDigest,editionA.digest);assert.equal(heldPreparation.request.state,'open');
+    const latestEdition=editionProof.documents.find((d:{id:string})=>d.id===editionA.id);
+    assert.equal((await call('PUT','/documents/'+latestEdition.id+'/versions/'+randomUUID(),manager,{title:latestEdition.title,expectedRevision:latestEdition.revision,sourceRef:'EDITION-LATER-REF',note:'Verified later independent fictional edition.'})).statusCode,201);
+    assert.deepEqual((await call('POST',editionBatchPath+'/recover',manager,{...editionCommand,rows:[...editionCommand.rows].reverse()})).json(),editionProof);
+    assert.equal((await call('POST',editionBatchPath+'/recover',reviewer,editionCommand)).statusCode,409);
+    assert.equal((await call('PUT',editionBatchPath,manager,{...editionCommand,rows:[editionCommand.rows[0],{...editionCommand.rows[1],note:'Altered request cannot change retained batch.'}]})).statusCode,409);
+
 
 
   } finally {

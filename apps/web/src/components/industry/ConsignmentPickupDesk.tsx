@@ -4,7 +4,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentPhysicalHandback from './ConsignmentPhysicalHandback';
 import {findHandoffTag} from './consignment-handoff-tag';
-import ConsignmentPickupRetrieval from './ConsignmentPickupRetrieval';
+import ConsignmentPickupRetrieval,{type RetrievalPartyPin} from './ConsignmentPickupRetrieval';
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import ConsignmentPickupFollowupBatch from './ConsignmentPickupFollowupBatch';
 import ConsignmentPickupBatch,{type PickupStageHandle} from './ConsignmentPickupBatch';
@@ -80,9 +80,9 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
     </details>}
   </details>;
 }
-export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
+export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen,initialParty,onInitialConsumed}:{
   tenantId:string;
-  ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onOpen:(id:string)=>void;
+  ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onOpen:(id:string)=>void;initialParty?:RetrievalPartyPin;onInitialConsumed?:()=>void;
 }){
   const now=Date.now(),today=new Date(now).toISOString().slice(0,10);
   const maxDate=new Date(now+90*86_400_000).toISOString().slice(0,10),weekEnd=new Date(now+7*86_400_000).toISOString().slice(0,10);
@@ -179,7 +179,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   }
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
-    <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen} onStage={canEdit?(...args)=>stageRef.current?.stage(...args)??false:undefined}/>
+    <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen} initialParty={initialParty} onInitialConsumed={onInitialConsumed} onStage={canEdit?(...args)=>stageRef.current?.stage(...args)??false:undefined}/>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     {canEdit&&<ConsignmentPickupFollowupBatch key={'pickup-followup-batch:'+tenantId} tenantId={tenantId} stock={stock} reviews={ops.records} canEdit={current&&!ops.working} onRecorded={ops.reload}/>}
     {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}

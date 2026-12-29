@@ -5,6 +5,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,listTurnoverSetupWork,applyTurnoverSetupWork,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview,turnoverSignoffCommand,readTurnoverSignoffIntake,applyTurnoverSignoffIntake} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionTurnoverKit} from './construction-turnover-kit-routes.js';
+import {registerConstructionProjectResponsibility} from './construction-project-responsibility-routes.js';
 import {registerConstructionProjectSelections} from './construction-project-selections-routes.js';
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
@@ -57,6 +58,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionProjectHold(app,hasManagerAccess);
   registerConstructionProjectSelections(app,hasManagerAccess);
+  registerConstructionProjectResponsibility(app,hasManagerAccess);
   registerConstructionTurnoverKit(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);

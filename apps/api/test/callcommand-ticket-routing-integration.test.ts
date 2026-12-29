@@ -158,6 +158,16 @@ test('signed preferred published workflow route and reviewed external ticket que
 
   const failedState=await call('GET',wc+'/delivery-state',200);assert.equal(failedState.transportStatus,'dead_letter');assert.equal(failedState.transportAcceptedAt,null);assert.equal(failedState.remoteTicketConfirmed,false);
   const oldRouteState=await call('GET',c+'/delivery-state',200);assert.equal(oldRouteState.destination,'email');assert.equal(oldRouteState.transportStatus,'pending');assert.equal(oldRouteState.receiptId,saved.receiptId);
+  const externalWorkdayPath=route+'/external-delivery-workday';
+  await call('GET',externalWorkdayPath,403,undefined,staff);
+  assert.deepEqual((await call('GET',externalWorkdayPath,200,undefined,foreign,foreign.currentTenantId)).items,[]);
+  const externalWorkday=await call('GET',externalWorkdayPath,200);
+  assert.equal(externalWorkday.items[0].callId,webhookCall);assert.equal(externalWorkday.items[0].transportStatus,'dead_letter');
+  assert.equal(externalWorkday.items[0].independentReviewAvailable,true);assert.equal(externalWorkday.items[0].remoteTicketConfirmed,false);
+  assert.equal(externalWorkday.items.find((x:{callId:string})=>x.callId===live)?.transportStatus,'pending');
+  assert.equal(externalWorkday.items.find((x:{callId:string})=>x.callId===unchangedWebhookCall)?.transportStatus,'recorded');
+  assert.doesNotMatch(JSON.stringify(externalWorkday),/intake@example|Redacted|synthetic-only/);
+
   // A manual confirmation is a distinct retained report, never a retry or an
   // API-verified remote ticket. Synthetic recorded and pending deliveries
   // cannot be marked as confirmed by this workflow.
@@ -177,6 +187,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   const gotReport=await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody);
   assert.equal(gotReport.operatorReportedTicket.reference,manualConfirmation.remoteReference);assert.equal(gotReport.operatorReportedTicket.assurance,'operator-reported-only');
   assert.equal(gotReport.remoteTicketConfirmed,false);assert.equal(gotReport.transportStatus,'dead_letter');assert.equal(gotReport.reviewDigest,null);
+  const externalAfterReview=await call('GET',externalWorkdayPath,200);
+  assert.equal(externalAfterReview.items.some((x:{callId:string})=>x.callId===webhookCall),false);
+  assert.equal(externalAfterReview.items.some((x:{callId:string})=>x.callId===live),true);
+
   assert.deepEqual(await call('GET',wc+'/delivery-state',200),gotReport);
   assert.deepEqual(await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody),gotReport);
   await call('POST',wc+'/delivery-state/operator-confirmation',409,{...confirmBody,remoteReference:'TKT-DIFFERENT'});

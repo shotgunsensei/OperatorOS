@@ -27,7 +27,11 @@ export function PulseDeskBulkAssignment({tenantKey,tickets,selected,configuratio
  }
  if(!user||getActiveTenantId()!==tenantKey)return null;
  const lock=busy||running||!!attempt;
+ const common=rows.length>=2&&rows.length<=20&&selected.size===rows.length&&rows.every(r=>!r.archivedAt&&!['resolved','closed'].includes(r.status)&&r.queueId===rows[0].queueId&&r.teamId===rows[0].teamId)?{queueId:rows[0].queueId,teamId:rows[0].teamId}:null;
+ const keepRoute=common&&(!common.queueId||queues.some(q=>q.id===common.queueId))&&(!common.teamId||teams.some(t=>t.id===common.teamId&&(!t.queueId||t.queueId===common.queueId)));
+
  return <details className="pds-card pds-form" aria-label="Batch ticket assignment"><summary>Route selected tickets together</summary><p>Assign two to twenty explicit current open tickets to the same eligible destination. All selected tickets are checked and committed together; no membership, messages or billing are created.</p><p>{selected.size} selected. {selected.size!==rows.length?'Some selections are not currently visible; return to the original list.':''}</p>
+ {keepRoute&&common&&assignees.some(a=>a.id===user.id)&&rows.every(r=>r.assignedToUserId!==user.id)&&<button type="button" className="pds-secondary" style={{minHeight:44}} disabled={lock||!!review} onClick={()=>change({...common,assignedToUserId:user.id})}>Take selected tickets · keep common queue and team</button>}
  <label>Batch operator<select value={route.assignedToUserId??''} disabled={lock||!!review} onChange={e=>change({...route,assignedToUserId:e.target.value||null})}><option value="">Unassigned</option>{assignees.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
  <label>Batch queue<select value={route.queueId??''} disabled={lock||!!review} onChange={e=>change({...route,queueId:e.target.value||null})}><option value="">No queue</option>{queues.map(q=><option key={q.id} value={q.id}>{q.name}</option>)}</select></label>
  <label>Batch team<select value={route.teamId??''} disabled={lock||!!review} onChange={e=>{const t=teams.find(t=>t.id===e.target.value);change({...route,teamId:t?.id??null,queueId:t?.queueId??route.queueId});}}><option value="">No team</option>{teams.map(t=><option key={t.id} value={t.id}>{t.name}{t.queueId?' (sets queue)':''}</option>)}</select></label>

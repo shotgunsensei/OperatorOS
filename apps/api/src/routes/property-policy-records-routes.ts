@@ -68,6 +68,11 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{empty.parse(request.query);const input=indexImport.parse(request.body);const {created:_created,...r}=await service.importIndex(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest,true);return r;}
     catch(error){return sendError(reply,request,error);}
   });
+  const editionRows=z.array(z.object({documentId:uuid,versionId:uuid,expectedRevision:revision,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),sourceRef:reference,note:z.string().trim().min(8).max(300)}).strict()).min(2).max(8);
+  const editionCommand=z.object({rows:editionRows,previewDigest:z.string().regex(/^[a-f0-9]{64}$/),eachEditionReviewed:z.literal(true)}).strict();
+  app.post(base+'/edition-batches/preview',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.previewEditions(actor(request),z.object({rows:editionRows}).strict().parse(request.body).rows);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/edition-batches/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const input=editionCommand.parse(request.body),{created,...r}=await service.supersedeEditions(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest);return reply.code(created?201:200).send(r);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/edition-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const input=editionCommand.parse(request.body),{created,...r}=await service.supersedeEditions(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest,true);return r;}catch(error){return sendError(reply,request,error);}});
   app.get(base+'/documents/:documentId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.document(actor(request),docPath.parse(request.params).documentId);}
     catch(error){return sendError(reply,request,error);}

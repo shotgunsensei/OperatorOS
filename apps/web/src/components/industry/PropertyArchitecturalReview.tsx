@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyArcDecisionRound from './PropertyArcDecisionRound';
+import PropertyArcStaffWithdrawal from './PropertyArcStaffWithdrawal';
 import PropertyArcRoutingRound from './PropertyArcRoutingRound';
 import PropertyResidentArcIntake from './PropertyResidentArcIntake';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -14,13 +15,13 @@ type Choice={id:string;name:string};
 type Guideline={documentId:string;title:string;revision:number;digest:string};
 const originalProposal=(summary:string)=>summary.startsWith('[Indexed internal policy edition] ')&&summary.includes('\n')?summary.slice(summary.indexOf('\n')+1):summary;
 type Outcome='recommended'|'not_recommended'|'more_information';
-type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided';
+type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided'|'withdrawn';
   draftId?:string;reviewerId?:string|null;summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
-type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canReplaceUnavailable?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
+type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canReplaceUnavailable?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;canWithdraw?:boolean;withdrawal?:{reason:string;withdrawnAt:string};
   history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null;reviewerId?:string|null;amendmentReason?:string|null;recusedAt?:string|null}>};
 type Pending={caseId:string;path:string;body:unknown;action:'draft'|'resubmit'|'assign'|'recuse'|'decide'|'replace-unavailable'};
 const outcomes={recommended:'Recommended internally',not_recommended:'Not recommended internally',more_information:'More information requested'};
-const statuses={unassigned:'Awaiting reviewer',assigned:'Assigned',recused:'Reviewer recused',decided:'Internal decision recorded'};
+const statuses={unassigned:'Awaiting reviewer',assigned:'Assigned',recused:'Reviewer recused',decided:'Internal decision recorded',withdrawn:'Withdrawn privately'};
 const errors:Record<number,string>={400:'Check the required request fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'The request or unit is unavailable.',409:'This version changed or the reviewer is ineligible. Reload the request to verify current access.'};
 class ArcError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
@@ -177,6 +178,9 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
       {current.digest&&<p style={wrap}>Packet digest: {current.digest}</p>}
       {current.decisionHash&&<p style={wrap}>Decision receipt: {current.decisionHash}</p>}
       {current.outcome&&<p style={wrap}>{outcomes[current.outcome]} · {current.decisionReason}</p>}
+      {details?.withdrawal&&<p style={wrap}>Internal withdrawal recorded {details.withdrawal.withdrawnAt.slice(0,10)}: {details.withdrawal.reason}. No recommendation or resident disposition recorded.</p>}
+      {details?.canWithdraw&&current.digest&&<PropertyArcStaffWithdrawal key={current.id+':'+current.revision} tenantId={tenantId} caseId={current.id} revision={current.revision} digest={current.digest} disabled={locked} onChanged={()=>{setQueue(rows=>rows.map(row=>row.id===current.id?{...row,status:'withdrawn'}:row));open(current.id);}}/>}
+
       {resubmit&&<button type="button" style={buttonStyles.secondary} disabled={locked}
         onClick={()=>setEditing(true)}>Revise and resubmit for another review</button>}
       {details?.canEdit&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setEditing(true)}>Prepare next version</button>}

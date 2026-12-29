@@ -27,7 +27,7 @@ function parsePin(raw:unknown,held=false):Pin|HeldPin|null{
 }
 function parse(v:unknown):Command|null{
  const append=!!v&&typeof v==='object'&&Object.hasOwn(v,'existing'),swap=!!v&&typeof v==='object'&&Object.hasOwn(v,'replace'),c=exact(v,['requestId','selection','reviewed',...(append?['existing']:[]),...(swap?['replace','confirmedNoTender','confirmedPhysical']:[])]);
- if(!c||!uuid(c.requestId)||c.reviewed!==true||!Array.isArray(c.selection)||c.selection.length<(swap?1:2)||c.selection.length>8||(swap&&(!append||c.selection.length!==1||c.confirmedNoTender!==true||c.confirmedPhysical!==true)))return null;
+ if(!c||!uuid(c.requestId)||c.reviewed!==true||!Array.isArray(c.selection)||c.selection.length<(append?1:2)||c.selection.length>8||(swap&&(!append||c.selection.length!==1||c.confirmedNoTender!==true||c.confirmedPhysical!==true)))return null;
  const selection:Pin[]=[];for(const raw of c.selection){const p=parsePin(raw);if(!p)return null;selection.push(p);}
  const existing:HeldPin[]=[];
  if(append){if(!Array.isArray(c.existing)||c.existing.length<(swap?0:1)||c.existing.length+selection.length>8)return null;for(const raw of c.existing){const p=parsePin(raw,true);if(!p||!('holdUntil' in p))return null;existing.push(p);}}
@@ -48,7 +48,7 @@ async function resolveExisting(tx:Tx,tenant:string,user:string,p:HeldPin,now:num
 }
 export function registerConsignmentUnpaidHoldBatch(app:FastifyInstance,lock:(tx:Tx,t:string)=>Promise<void>){const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
  app.get(path,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const q=exact(r.query,['requestId']),{tenant,user}=actor(r);if(!q||!uuid(q.requestId))return reply.code(400).send({error:'Choose original unpaid hold request.'});const ref=q.requestId,rows=await db.transaction(tx=>prior(tx,tenant,ref)),saved=rows.length===1?view(rows[0],tenant,user):null;return saved??reply.code(404).send({error:'Original unpaid hold request unavailable.'});});
- app.post(path,{preHandler:guards,bodyLimit:6000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const c=parse(r.body),{tenant,user}=actor(r);if(!c)return reply.code(400).send({error:'Review exact current unpaid tags and up to eight distinct available consigned tags.'});const digest=hash([tenant,user,c]);
+ for(const singleAppend of [false,true])app.post(path+(singleAppend?'/append-single':''),{preHandler:guards,bodyLimit:6000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const c=parse(r.body),{tenant,user}=actor(r);if(!c||singleAppend!==Boolean(c.existing?.length&&!c.replace&&c.selection.length===1))return reply.code(400).send({error:'Review exact current unpaid tags and up to eight distinct available consigned tags.'});const digest=hash([tenant,user,c]);
  try{const result=await db.transaction(async tx=>{await lock(tx,tenant);const old=await prior(tx,tenant,c.requestId);if(old.length){const saved=old.length===1&&old[0].metadata?.digest===digest?view(old[0],tenant,user):null;if(!saved)throw Error('HOLD_BATCH_CHANGED');return {status:200,saved};}
  if(c.replace&&process.env.OPERATOROS_CONSIGNMENT_UNPAID_HOLD_RELEASE!=='1')throw Error('HOLD_BATCH_CHANGED');
  const now=new Date(),holdUntil=new Date(+now+15*60_000).toISOString();

@@ -10,6 +10,10 @@ type State='open'|'working'|'closed'|'withdrawn';
 type Move=Exclude<State,'open'>;
 type Req={request_id:string;document_id:string;requested_revision:number;requested_digest:string;requester_id:string|null;officer_id:string|null;
   purpose:string;state:State;version:number;opened_at:Date};
+type EditionRow={documentId:string;versionId:string;expectedRevision:number;expectedDigest:string;sourceRef:string;note:string};
+const editionKind='private_hoa_policy_edition_batch_v1';
+const editionDigest=(actor:PropertyActor,rows:EditionRow[])=>createHash('sha256').update(JSON.stringify([editionKind,actor.tenantId,actor.userId,rows])).digest('hex');
+const editionKey=(actor:PropertyActor,id:string)=>{const h=createHash('sha256').update(JSON.stringify([editionKind,actor.tenantId,actor.userId,id])).digest('hex');return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);};
 type IndexImportRow={documentId:string;versionId:string;title:string;sourceRef:string;note:string};
 const indexImportKind='private_hoa_policy_index_intake_v1';
 const indexImportKey=(actor:PropertyActor,id:string)=>{const h=createHash('sha256').update(JSON.stringify([indexImportKind,actor.tenantId,actor.userId,id])).digest('hex');return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);};
@@ -148,6 +152,10 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=$1 AND p.user_id=$2) FOR SHARE OF m,u
     `,[tenant,id]);
     return found.rows.length===1;
+  }
+  function orderedEditions(rows:EditionRow[]){
+    if(rows.length<2||rows.length>8||new Set(rows.map(r=>r.documentId)).size!==rows.length||new Set(rows.map(r=>r.versionId)).size!==rows.length)throw conflict();
+    return [...rows].sort((a,b)=>a.documentId.localeCompare(b.documentId));
   }
   function indexImportRows(rows:IndexImportRow[]){
     if(rows.length<2||rows.length>8||new Set(rows.map(r=>r.documentId)).size!==rows.length||new Set(rows.map(r=>r.versionId)).size!==rows.length||
@@ -358,6 +366,47 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           INSERT INTO hoa_policy_versions(tenant_id,document_id,revision,version_id,source_ref,note) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${versionFields}
         `,[actor.tenantId,id,(base?.revision??0)+1,key,input.sourceRef,input.note]);
         return {created:true,document:documentView(d,saved.rows[0])};
+      });
+    },
+    previewEditions(actor:PropertyActor,input:EditionRow[]){
+      return managed(actor,async db=>{
+        const rows=orderedEditions(input);
+        const current=[];
+        for(const row of rows){const d=await document(db,actor.tenantId,row.documentId),v=await version(db,actor.tenantId,row.documentId);
+          if(d.created_by!==actor.userId||!v)throw missing();
+          if(v.revision!==row.expectedRevision||digest(d,v)!==row.expectedDigest||v.source_ref===row.sourceRef)throw conflict();
+          current.push(documentView(d,v));}
+        return {rows,current,previewDigest:editionDigest(actor,rows)};
+      });
+    },
+    supersedeEditions(actor:PropertyActor,batchId:string,input:EditionRow[],previewDigest:string,recover=false){
+      return managed(actor,async db=>{
+        const rows=orderedEditions(input),seal=editionDigest(actor,rows),marker=editionKey(actor,batchId);
+        if(seal!==previewDigest)throw conflict();
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[editionKind+':'+marker]);
+        const stored=(await db.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{batchId?:string;digest?:string}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND id=$3 FOR SHARE`,[actor.tenantId,editionKind,marker])).rows[0];
+        if(stored||recover){
+          if(!stored||stored.created_by_user_id!==actor.userId||stored.status!=='recorded'||stored.version!==1||stored.deleted_at||stored.data.batchId!==batchId||stored.data.digest!==seal)throw conflict();
+          const documents=[];
+          for(const row of rows){const d=await document(db,actor.tenantId,row.documentId),old=await version(db,actor.tenantId,row.documentId,row.expectedRevision),v=await version(db,actor.tenantId,row.documentId,row.expectedRevision+1);
+            if(d.created_by!==actor.userId||!old||digest(d,old)!==row.expectedDigest||!v||v.version_id!==row.versionId||v.source_ref!==row.sourceRef||v.note!==row.note)throw conflict();
+            documents.push(documentView(d,v));}
+          return {created:false,batchId,previewDigest:seal,documents};
+        }
+        const selected=[];
+        // Existing single-edition writer locks the same document row. All exact bases
+        // must still be current before any successor is inserted.
+        for(const row of rows){const d=await document(db,actor.tenantId,row.documentId,true),old=await version(db,actor.tenantId,row.documentId);
+          if(d.created_by!==actor.userId||!old)throw missing();
+          if(old.revision!==row.expectedRevision||digest(d,old)!==row.expectedDigest||old.source_ref===row.sourceRef)throw conflict();
+          const versionKey=await db.query(`SELECT 1 FROM hoa_policy_versions WHERE tenant_id=$1 AND document_id=$2 AND version_id=$3 LIMIT 1`,[actor.tenantId,row.documentId,row.versionId]);
+          if(versionKey.rows.length)throw conflict();
+          selected.push({row,d});}
+        const documents=[];
+        for(const {row,d} of selected){const v=(await db.query<Version>(`INSERT INTO hoa_policy_versions(tenant_id,document_id,revision,version_id,source_ref,note) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${versionFields}`,[actor.tenantId,row.documentId,row.expectedRevision+1,row.versionId,row.sourceRef,row.note])).rows[0];
+          if(!v)throw conflict();documents.push(documentView(d,v));}
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private policy reference edition batch','recorded',$5::jsonb)`,[marker,actor.tenantId,actor.userId,editionKind,JSON.stringify({batchId,digest:seal})]);
+        return {created:true,batchId,previewDigest:seal,documents};
       });
     },
     previewIndexImport(actor:PropertyActor,input:IndexImportRow[]){
