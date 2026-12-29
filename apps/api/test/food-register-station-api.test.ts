@@ -2637,6 +2637,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     }
     const priorQueue=check(await call('GET',expHot,cashier),200);
     assert.deepEqual(priorQueue.tickets.map((row:{orderId:string})=>row.orderId),[ordinaryId,expeditedId]);
+    const delayPath=expeditePath(expeditedId).replace('/expedite','/delay'),delay={action:'report',reason:'ingredient_wait',ticketRevision:0,expectedDelayId:null,commandId:randomUUID()};
+    check(await call('PUT',delayPath,coworker,delay),404);check(await call('PUT',delayPath,outsider,delay,outsider.currentTenantId),404);
+    const delayed=check(await call('PUT',delayPath,cashier,delay),201);
+    assert.deepEqual(check(await call('PUT',delayPath,cashier,delay),200),delayed);
+    check(await call('PUT',delayPath,cashier,{...delay,reason:'equipment_wait'}),409);
+    const visibleDelay=check(await call('GET',expHot,manager),200).tickets.find((r:any)=>r.orderId===expeditedId);
+    assert.equal(visibleDelay.delay.reason,'ingredient_wait');assert.equal(visibleDelay.readyAt,null);assert.equal(visibleDelay.revision,0);assert.equal('actorId' in visibleDelay.delay,false);
+    const clearDelay={action:'clear',reason:null,ticketRevision:0,expectedDelayId:delayed.commandId,commandId:randomUUID()};
+    check(await call('PUT',delayPath,manager,clearDelay),201);
+    check(await call('PUT',delayPath,cashier,{...delay,commandId:randomUUID()}),409);
+    assert.equal(check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId).delay.action,'clear');
     check(await call('GET',expeditePath(expeditedId),cashier),403);
     check(await call('PUT',expeditePath(expeditedId),cashier,askPriority),403);
     check(await call('PUT',expeditePath(expeditedId),outsider,askPriority,outsider.currentTenantId),404);

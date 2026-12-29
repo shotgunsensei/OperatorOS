@@ -3606,7 +3606,11 @@ export type FoodKitchenExpedite={eligible:boolean;canApprove:boolean;revision:nu
   current:FoodKitchenExpediteEvent|null;audit:FoodKitchenExpediteEvent[]};
 export type FoodKitchenPickupWindow={state:'recorded'|'historical';start:string;end:string;date:string;timezone:string;localStart:string;localEnd:string}|
   {state:'unassigned'|'review_required'};
-export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;pickupWindow?:FoodKitchenPickupWindow;lines:{
+export type FoodKitchenDelayReason='ingredient_wait'|'equipment_wait'|'prep_capacity'|'order_clarification'|'other_delay';
+export type FoodKitchenDelayInput={commandId:string;ticketRevision:number;expectedDelayId:string|null;action:'report'|'clear';reason:FoodKitchenDelayReason|null};
+export type FoodKitchenDelay={id:string;action:'report'|'clear';reason:FoodKitchenDelayReason|null;recordedAt:string};
+export type FoodKitchenDelayReceipt={commandId:string;actorId:string;stationId:string;drawerId:string;orderId:string;lane:FoodRegisterPrepLane;ticketRevision:number;sequence:number;input:FoodKitchenDelayInput;recordedAt:string};
+export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;delay?:FoodKitchenDelay;pickupWindow?:FoodKitchenPickupWindow;lines:{
   name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
 }[]};
 const kitchenPath=(station:string,lane:FoodRegisterPrepLane)=>'/stations/'+encodeURIComponent(station)+'/kitchen/'+lane;
@@ -3711,6 +3715,8 @@ export const foodRegisterApi = {
   kitchenLanes:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen'+registerParams(after),'GET',undefined,signal),
   exactStationKitchenLanes:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen?station='+encodeURIComponent(station),'GET',undefined,signal),
+  changeKitchenDelay:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenDelayInput)=>
+    foodRegisterFetch<FoodKitchenDelayReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/delay','PUT',command),
   kitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor)=>
     foodRegisterFetch<FoodKitchenExpedite>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite'),
   changeKitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenExpediteInput)=>
