@@ -1,5 +1,6 @@
 'use client';
 import TradeFlowKitQuoteFollowup from './TradeFlowKitQuoteFollowup';
+import {quoteRevisionTotals,matchesQuoteRevision} from './tradeflow-quote-revision';
 
 import SharedCustomerPicker from './SharedCustomerPicker';
 
@@ -654,11 +655,33 @@ function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, select
   current: () => boolean; hasInvoice: boolean; selected: boolean;
   pending: boolean; canManage: boolean; run: (fn: () => Promise<unknown>) => Promise<void>; routePrefix: string; onPublicLink: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<TradeFlowKitQuote|null>(null);
+  const [attempt,setAttempt]=useState<DocumentEditInput|null>(null);
+  const submitting=useRef(false);
   if (editing && canManage) {
-    return <DocumentEditor kind="quote" document={quote} customer={customer} job={job} current={current} pending={pending} onCancel={() => setEditing(false)} onSave={(input) => run(async () => {
-      await moduleShellApi.tradeflowkit.updateQuote(quote.id, { ...input, expectedVersion: quote.version, expiresAt: input.documentDate });
-      setEditing(false);
+    const original=editing, unchanged=quote.version===original.version&&quote.status==='draft';
+    async function recover(input:DocumentEditInput){
+      const readback=await moduleShellApi.tradeflowkit.revenueRecord('quotes',original.id,undefined,tenantKey);
+      if(!current()||getActiveTenantId()!==tenantKey)return false;
+      return matchesQuoteRevision(readback.item,original,tenantKey,input);
+    }
+    return <DocumentEditor kind="quote" document={original} customer={customer} job={job} current={current} pending={pending}
+      revisionChanged={!unchanged} unverifiedSave={!!attempt} onCheckSave={attempt?()=>run(async()=>{
+        if(await recover(attempt)){setAttempt(null);setEditing(null);return;}
+        throw Error('Exact original draft revision not confirmed. Keep this draft and inspect the current saved quote before deciding.');
+      }):undefined}
+      onCancel={()=>{setAttempt(null);setEditing(null);}} onSave={(input) => run(async () => {
+      if(submitting.current||attempt||!unchanged||!current()||getActiveTenantId()!==tenantKey)return;
+      submitting.current=true;setAttempt(input);
+      try{
+        const saved=await moduleShellApi.tradeflowkit.updateQuote(original.id,{...input,expectedVersion:original.version,expiresAt:input.documentDate});
+        if(!current()||getActiveTenantId()!==tenantKey)return;
+        if(!matchesQuoteRevision(saved,original,tenantKey,input))throw Error('Exact quote revision not confirmed.');
+        setAttempt(null);setEditing(null);
+      }catch{
+        if(await recover(input)){setAttempt(null);setEditing(null);return;}
+        throw Error('Draft revision not confirmed. Check the saved quote before repeating any changes.');
+      }finally{submitting.current=false;}
     })} />;
   }
   const archivable = ['draft', 'declined', 'expired', 'void'].includes(quote.status) && !hasInvoice;
@@ -671,7 +694,7 @@ function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, select
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <a href={`${routePrefix}/quotes/${quote.id}`} style={{ color: c.blue, fontSize: 12 }}>Open quote</a>
         {canManage && <Action disabled={pending} label="Create secure quote link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
-        {canManage && quote.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark as sent" onClick={() => {
+        {canManage && quote.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(quote)} /><Action disabled={pending} label="Mark as sent" onClick={() => {
           if (window.confirm('Mark this quote as sent? This only updates the shared status. It does not email or deliver the quote.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'sent'));
         }} /></>}
         {canManage && quote.status === 'sent' && <><Action disabled={pending} label="Record customer acceptance" onClick={() => {
@@ -775,10 +798,10 @@ function matchesInvoiceSave(
 
 type EditableLineItem = { description: string; quantity: string; unitPrice: string };
 
-function DocumentEditor({ kind, document, customer, job, current, pending, unverifiedSave = false, onCancel, onSave }: {
+function DocumentEditor({ kind, document, customer, job, current, pending, unverifiedSave = false, revisionChanged=false,onCheckSave,onCancel,onSave }: {
   kind: 'quote' | 'invoice'; document: TradeFlowKitQuote | TradeFlowKitInvoice;
   customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
-  current: () => boolean; pending: boolean; unverifiedSave?: boolean;
+  current: () => boolean; pending: boolean; unverifiedSave?: boolean;revisionChanged?:boolean;onCheckSave?:()=>Promise<void>;
   onCancel: () => void; onSave: (input: DocumentEditInput) => Promise<void>;
 }) {
   const [customerId, setCustomerId] = useState(document.customerId);
@@ -795,6 +818,10 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
   const [notes, setNotes] = useState(document.notes ?? '');
   const rawDate = kind === 'quote' ? document.expiresAt : (document as TradeFlowKitInvoice).dueDate;
   const [documentDate, setDocumentDate] = useState(rawDate?.slice(0, 10) ?? '');
+  const [reviewedBasis,setReviewedBasis]=useState('');
+  const quoteTotals=kind==='quote'?quoteRevisionTotals(lineItems,taxRate,discount):null;
+  const reviewBasis=JSON.stringify([customerId,jobId,lineItems,taxRate,discount,notes,documentDate]);
+  const reviewed=reviewedBasis===reviewBasis;
   const inputStyle: React.CSSProperties = { width: '100%', boxSizing: 'border-box', border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 9px', background: c.soft, color: c.ink };
   const updateLine = (index: number, patch: Partial<EditableLineItem>) => setLineItems((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
   const valid = customerReady && jobReady && !!customerId && lineItems.length > 0 && lineItems.every((item) =>
@@ -807,16 +834,16 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
   return (
     <form data-testid={`tradeflowkit-${kind}-editor`} onSubmit={(event) => {
       event.preventDefault();
-      if (!valid || pending || unverifiedSave) return;
+      if (!valid || pending || unverifiedSave || revisionChanged || kind==='quote'&&(!quoteTotals||!reviewed)) return;
       void onSave({
         customerId, jobId: jobId || undefined,
-        lineItems: lineItems.map((item) => ({
+        lineItems: quoteTotals?.lineItems??lineItems.map((item) => ({
           description: item.description.trim(),
           quantity: Number(item.quantity),
           unitPriceCents: Math.round(Number(item.unitPrice) * 100),
         })),
-        taxRateBps: Math.round(Number(taxRate) * 100),
-        discountCents: Math.round(Number(discount) * 100),
+        taxRateBps: quoteTotals?.taxRateBps??Math.round(Number(taxRate) * 100),
+        discountCents: quoteTotals?.discountCents??Math.round(Number(discount) * 100),
         notes: notes || undefined, documentDate: documentDate || undefined,
       });
     }} style={{ border: `1px solid ${c.gold}`, borderRadius: 8, padding: 12, background: 'rgba(251,191,36,.08)', display: 'grid', gap: 9 }}>
@@ -824,8 +851,9 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
         <strong style={{ color: c.ink }}>Edit {kind}{document.number ? ` #${document.number}` : ''}</strong>
         <button type="button" aria-label="Cancel editing" disabled={pending} onClick={onCancel} style={{ border: 0, background: 'transparent', color: c.muted, cursor: 'pointer' }}><X size={18} /></button>
       </div>
+      {revisionChanged&&<p role="alert">The original draft version changed. Reopen the current quote before editing it again.</p>}
       {unverifiedSave && <div role="alert" style={{ color: c.ink }}>
-        <strong>Save could not be verified.</strong> Copy any changes you need to keep, then reopen the invoice to check the saved version.
+        <strong>Save could not be verified.</strong> Copy any changes you need to keep, then reopen the {kind} to check the saved version. {onCheckSave&&<button type="button" disabled={pending} onClick={()=>void onCheckSave()}>Check exact saved quote revision</button>}
       </div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={current} disabled={pending} onValidityChange={setCustomerReady} historicalLabel={customerId === document.customerId ? customer?.name : undefined} />
@@ -840,15 +868,16 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
           <button type="button" aria-label={`Remove line ${index + 1}`} disabled={pending || lineItems.length === 1} onClick={() => setLineItems((current) => current.filter((_, itemIndex) => itemIndex !== index))} style={{ border: `1px solid ${c.border}`, borderRadius: 7, background: c.soft, color: c.red, opacity: lineItems.length === 1 ? .4 : 1 }}><Trash2 size={14} /></button>
         </div>
       ))}
-      <button type="button" disabled={pending} onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
+      <button type="button" disabled={pending||lineItems.length>=50} onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <input aria-label="Edit tax percent" type="number" min="0" max="100" step="0.01" readOnly={pending} value={taxRate} onChange={(event) => setTaxRate(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
         <input aria-label="Edit discount dollars" type="number" min="0" step="0.01" readOnly={pending} value={discount} onChange={(event) => setDiscount(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
         <input aria-label="Edit document notes" maxLength={4000} readOnly={pending} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notes" style={{ ...inputStyle, flex: '3 1 240px' }} />
       </div>
+      {kind==='quote'&&<section aria-label="Quote revision review" style={{display:'grid',gap:6,border:'1px solid '+c.border,padding:10,borderRadius:8}}><strong>Original recorded draft total: {money(document.totalCents)}</strong>{quoteTotals?<><span>Revised subtotal {money(quoteTotals.subtotalCents)} · Tax {money(quoteTotals.taxCents)} · Discount {money(quoteTotals.discountCents)}</span><strong>Revised total: {money(quoteTotals.totalCents)} ({money(quoteTotals.totalCents-document.totalCents)} change)</strong></>:<p>Enter exact valid quantities, prices, tax and discount before reviewing.</p>}<label><input type="checkbox" checked={reviewed} disabled={pending||!valid||!quoteTotals||revisionChanged||unverifiedSave} onChange={e=>setReviewedBasis(e.target.checked?reviewBasis:'')}/> I reviewed the revised customer, job, line items and total. Save as draft only.</label></section>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" disabled={pending} onClick={onCancel} style={{ border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 11px', background: c.soft, color: c.ink, fontWeight: 800 }}>Cancel</button>
-        <button disabled={pending || !valid || unverifiedSave} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid || unverifiedSave ? .55 : 1 }}>Save {kind}</button>
+        <button disabled={pending || !valid || unverifiedSave || revisionChanged || kind==='quote'&&(!quoteTotals||!reviewed)} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid || unverifiedSave ? .55 : 1 }}>Save {kind}</button>
       </div>
     </form>
   );
