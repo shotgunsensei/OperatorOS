@@ -16,7 +16,7 @@ const progress=z.discriminatedUnion('action',[
  z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome,confirmed:z.literal(true)}).strict(),
 ]);
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-type Actor={tenantId:string;userId:string;tenantManager?:boolean};
+type Actor={tenantId:string;userId:string;tenantManager?:boolean;nativeAccessCache?:Map<string,boolean>};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
 const missing=()=>new Refusal(404,'No eligible recorded business call is available.');
 const stale=()=>new Refusal(409,'The source call changed. Load the current failure evidence again.');
@@ -107,9 +107,36 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
      AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
      ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
+   const routed=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,run.id AS run_id,
+     run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,
+     run.safe_result->'callerNativeReviewReceipts' AS native_reviews,ch.name AS line_name,
+     ch.deleted_at IS NOT NULL OR ch.status='archived' OR ch.lifecycle_state='RELEASED' AS line_retired
+     FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
+     JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
+     JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     LEFT JOIN techdeck_tickets td ON td.tenant_id=task.tenant_id AND td.id=run.safe_result->>'callerNativeRecordId' AND run.safe_result->>'callerNativeDestination'='techdeck' AND td.deleted_at IS NULL
+     LEFT JOIN pulsedesk_requests pd ON pd.tenant_id=task.tenant_id AND pd.id=run.safe_result->>'callerNativeRecordId' AND run.safe_result->>'callerNativeDestination'='pulsedesk' AND pd.archived_at IS NULL AND pd.is_patient_impacting=FALSE
+     LEFT JOIN tradeflowkit_leads tf ON tf.tenant_id=task.tenant_id AND tf.id=run.safe_result->>'callerNativeRecordId' AND run.safe_result->>'callerNativeDestination'='tradeflowkit' AND tf.deleted_at IS NULL
+     WHERE task.tenant_id=${a.tenantId} AND task.status='completed' AND (task.assigned_user_id=${a.userId} OR ${a.tenantManager===true})
+     AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(run.safe_result->'callerNativeReviewReceipts')='array'
+       THEN run.safe_result->'callerNativeReviewReceipts' ELSE '[]'::jsonb END) review
+       WHERE review->>'recordVersion'=COALESCE(td.version,pd.version,tf.version)::text AND review->>'status'=COALESCE(td.status,pd.status,tf.status))
+     AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1'
+     AND run.safe_result->>'callerRequestedFollowup'='true' AND run.safe_result->>'callerReviewOutcome'='native-request-created'
+     AND run.provider='operatoros' AND run.action_type='task' AND run.reservation_status='completed' AND run.status='completed'
+     AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+     AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
+     ORDER BY task.updated_at DESC,task.id LIMIT ${limit+1}`);
+   const handoffs=[];
+   for(const row of routed.rows.slice(0,limit)){
+    const receipt=await nativeReceipt(tx,a,row);
+    if(!receipt||receipt.reviewed)continue;
+    handoffs.push({taskId:String(row.id),callId:String(row.call_id),assignedToMe:row.assigned_user_id===a.userId,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),
+      lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true,receipt});
+   }
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),
      assignedToMe:row.assigned_user_id===a.userId,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),
-     lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true}))};
+     lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true})),handoffs,handoffsTruncated:routed.rows.length>limit};
   });
  }catch(e){return fail(reply,e);}});
  app.get(base+'/:id',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
@@ -122,7 +149,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const callerOutcome=z.enum(['no-further-action','operator-reported-handled','native-request-created']);
  const nativeDestination=z.enum(['techdeck','tradeflowkit','pulsedesk']);
  type NativeDestination=z.infer<typeof nativeDestination>;
- const nativeAccess=async(a:Actor,destination:NativeDestination)=>{const access=await resolveTenantModuleAccess(a.userId,a.tenantId,destination,{requireTenantGrants:true});return access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&a.tenantManager===true);};
+ const nativeAccess=async(a:Actor,destination:NativeDestination)=>{const cache=a.nativeAccessCache??(a.nativeAccessCache=new Map());if(cache.has(destination))return cache.get(destination)===true;const access=await resolveTenantModuleAccess(a.userId,a.tenantId,destination,{requireTenantGrants:true});const allowed=access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&a.tenantManager===true);cache.set(destination,allowed);return allowed;};
  const nativeKind={techdeck:{table:'techdeck_tickets',removed:'deleted_at',path:'tickets'},pulsedesk:{table:'pulsedesk_requests',removed:'archived_at',path:'tickets'},tradeflowkit:{table:'tradeflowkit_leads',removed:'deleted_at',path:'leads'}} as const;
  async function nativeRoute(tx:Tx,a:Actor,callId:string){
   const r=await tx.execute(sql`SELECT ch.id AS line_id,ch.version AS line_version,f.id AS flow_id,f.active_version AS flow_version,i.id AS route_id,i.version AS route_version,i.data->>'destination' AS destination
@@ -137,19 +164,38 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   if(!dest.success||!await nativeAccess(a,dest.data))return null;
   return {destination:dest.data,digest:createHash('sha256').update(JSON.stringify([a.tenantId,callId,row.line_id,row.line_version,row.flow_id,row.flow_version,row.route_id,row.route_version,dest.data])).digest('hex')};
  }
- async function nativeReceipt(tx:Tx,a:Actor,row:Record<string,unknown>){
+ const nativeStatuses:Record<NativeDestination,readonly string[]>={techdeck:['open','in_progress','waiting_on_client','resolved','closed'],
+  pulsedesk:['new','triage','assigned','waiting_department','waiting_vendor','in_progress','escalated','resolved','closed'],
+  tradeflowkit:['new','contacted','qualified','follow_up','converted','lost']};
+ const terminalNative=(destination:NativeDestination,status:string)=>destination==='tradeflowkit'?['converted','lost'].includes(status):['resolved','closed'].includes(status);
+ const nativeReviewItem=z.object({recordVersion:z.number().int().positive(),status:z.string().max(40),reviewedAt:sourceVersion,digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+ const nativeReviewHistory=z.array(nativeReviewItem).max(12);
+ async function nativeReceipt(tx:Tx,a:Actor,row:Record<string,unknown>,locked=false){
   const d=nativeDestination.safeParse(row.native_destination),r=id.safeParse(row.native_record);if(!d.success||!r.success||!await nativeAccess(a,d.data))return null;
-  const kind=nativeKind[d.data];const found=await tx.execute(sql`SELECT id FROM ${sql.identifier(kind.table)} WHERE tenant_id=${a.tenantId} AND id=${r.data} AND ${sql.identifier(kind.removed)} IS NULL LIMIT 1`);
-  return {destination:d.data,path:found.rows.length===1?'/modules/'+d.data+'/'+kind.path+'/'+r.data:null};
+  const kind=nativeKind[d.data],history=nativeReviewHistory.safeParse(row.native_reviews??[]);
+  if(!history.success||new Set(history.data.map(x=>x.recordVersion+':'+x.status)).size!==history.data.length||
+     history.data.some(x=>!terminalNative(d.data,x.status)))throw stale();
+  const found=await tx.execute(sql`SELECT id,status,version,updated_at FROM ${sql.identifier(kind.table)}
+    WHERE tenant_id=${a.tenantId} AND id=${r.data} AND ${sql.identifier(kind.removed)} IS NULL
+    ${d.data==='pulsedesk'?sql`AND is_patient_impacting=FALSE`:sql``} LIMIT 1 ${locked?sql`FOR SHARE`:sql``}`);
+  const latest=history.data.at(-1),receipt=found.rows[0],status=String(receipt?.status??''),recordVersion=Number(receipt?.version);
+  const available=found.rows.length===1&&nativeStatuses[d.data].includes(status)&&Number.isSafeInteger(recordVersion)&&recordVersion>0;
+  const terminal=available&&terminalNative(d.data,status),reviewed=available&&history.data.some(x=>x.recordVersion===recordVersion&&x.status===status);
+  const mayReview=(row.assigned_user_id===a.userId||a.tenantManager===true)&&terminal&&(locked||!reviewed&&history.data.length<12);
+  const reviewDigest=mayReview?createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,row.id,row.run_id,d.data,r.data,status,recordVersion,iso(receipt.updated_at)])).digest('hex'):null;
+  return {destination:d.data,path:available?'/modules/'+d.data+'/'+kind.path+'/'+r.data:null,
+    currentStatus:available?status:null,recordVersion:available?recordVersion:null,terminal,reviewed,reviewDigest,
+    lastReview:latest?{status:latest.status,recordVersion:latest.recordVersion,reviewedAt:latest.reviewedAt}:null};
  }
  const callerAction=z.discriminatedUnion('action',[
   z.object({action:z.literal('claim'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
   z.object({action:z.literal('release'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
   z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome:z.enum(['no-further-action','operator-reported-handled']),confirmed:z.literal(true)}).strict(),
-  z.object({action:z.literal('route-native'),taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true),operationsOnlyApproved:z.boolean()}).strict()
+  z.object({action:z.literal('route-native'),taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true),operationsOnlyApproved:z.boolean()}).strict(),
+  z.object({action:z.literal('review-native'),taskId:id,expectedUpdatedAt:sourceVersion,reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict()
  ]);
  async function callerTasks(tx:Tx,a:Actor,callId:string){
-  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record
+  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,run.safe_result->'callerNativeReviewReceipts' AS native_reviews
     FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
     WHERE task.tenant_id=${a.tenantId} AND task.call_id=${callId} AND run.provider='operatoros' AND run.action_type='task'
     AND run.status='completed' AND run.reservation_status='completed' AND run.safe_result->>'callerRequestedFollowup'='true'
@@ -168,6 +214,26 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   return await transaction(a,callId,async tx=>{
    const current=await recorded(tx,a,callId);const row=(await callerTasks(tx,a,callId)).find(r=>r.id===input.taskId);
    if(!row)throw missing();
+   // A native request is not resolved merely because it was routed. Record
+   // an independent review of its current terminal native row, not contact.
+   if(input.action==='review-native'){
+    if(row.status!=='completed'||row.outcome!=='native-request-created'||(row.assigned_user_id!==a.userId&&!a.tenantManager)||
+      iso(row.updated_at)!==input.expectedUpdatedAt)throw stale();
+    const receipt=await nativeReceipt(tx,a,row,true);
+    if(!receipt||!receipt.path||!receipt.terminal)throw stale();
+    const known=nativeReviewHistory.parse(row.native_reviews??[]);
+    if(known.some(x=>x.digest===input.reviewDigest&&receipt.reviewDigest===input.reviewDigest&&x.recordVersion===receipt.recordVersion&&x.status===receipt.currentStatus)){
+      return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(r=>callerTaskView(tx,a,r)))};
+    }
+    if(receipt.reviewed||receipt.reviewDigest!==input.reviewDigest||!receipt.recordVersion||!receipt.currentStatus||known.length>=12)throw stale();
+    const reviewedAt=new Date().toISOString();
+    const review=nativeReviewItem.parse({recordVersion:receipt.recordVersion,status:receipt.currentStatus,reviewedAt,digest:input.reviewDigest});
+    await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=safe_result||${JSON.stringify({callerNativeReviewReceipts:[...known,review]})}::jsonb,updated_at=NOW()
+      WHERE tenant_id=${a.tenantId} AND id=${String(row.run_id)}`);
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.native_outcome_reviewed',entityType:'task',entityId:input.taskId,
+      metadata:{moduleSlug:slug,callId,destination:receipt.destination,recordVersion:review.recordVersion,status:review.status}});
+    return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(r=>callerTaskView(tx,a,r)))};
+   }
    if(input.action==='claim'?row.assigned_user_id!==null:row.assigned_user_id!==a.userId)throw missing();
    const expected=input.action==='claim'?'open':'in_progress',next=input.action==='claim'?'in_progress':input.action==='release'?'open':'completed';
    if(row.status!==expected||iso(row.updated_at)!==input.expectedUpdatedAt)throw stale();
