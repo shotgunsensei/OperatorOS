@@ -1,0 +1,56 @@
+import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
+import {sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {activityFeed} from '../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+const kind='private_torqueshed_reminder_completion_v1',id=z.string().uuid();
+const revision=z.number().int().min(1).max(2147483646);
+const input=z.object({expectedVersion:revision,serviceId:id,serviceVersion:revision,scheduleNext:z.boolean(),reviewed:z.literal(true)}).strict();
+const receipt=z.object({commandId:id,vehicleId:id,reminderId:id,actorId:id,input,completedVersion:z.number().int().min(2),nextReminderId:id.nullable(),nextDueAt:z.string().datetime().nullable(),nextDueMileage:z.number().int().min(0).max(10000000).nullable(),recordedAt:z.string().datetime()}).strict();
+const missing=(r:FastifyReply)=>r.code(404).send({error:'This owned vehicle or exact maintenance record is unavailable.',code:'TORQUESHED_NOT_FOUND'});
+const changed=(r:FastifyReply)=>r.code(409).send({error:'Reminder, service evidence, or next interval changed. Review the current vehicle history.',code:'TORQUESHED_REMINDER_CHANGED'});
+export function registerTorqueShedReminderCompletion(app:FastifyInstance){
+ app.put('/v1/modules/torqueshed/vehicles/:vehicleId/reminders/:reminderId/complete/:commandId',{preHandler:[requireTenantMember,requireTenantModuleAccess('torqueshed'),requireTenantModuleWriteAccess],bodyLimit:2048,
+  onRequest:async(_r,reply)=>{reply.header('Cache-Control','private, no-store');}},async(request,reply)=>{
+  const q=request as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};if(q.tenantContext.viaPlatformRole||q.tenantContext.status!=='active')return missing(reply);
+  const tenant=q.tenantContext.tenantId,actor=q.user.id,p=z.object({vehicleId:id,reminderId:id,commandId:id}).strict().safeParse(request.params),b=input.safeParse(request.body);
+  if(!p.success||!b.success||!z.object({}).strict().safeParse(request.query).success)return reply.code(400).send({error:'Review an exact completed service record and reminder.',code:'TORQUESHED_REMINDER_INVALID'});
+  const {vehicleId,reminderId,commandId}=p.data,c=b.data;
+  try{const result=await db.transaction(async tx=>{
+    const member=await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' WHERE m.tenant_id=${tenant} AND m.user_id=${actor} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`);
+    if(!member.rows.length)return {state:'missing' as const};
+    const vehicle=await tx.execute(sql`SELECT id FROM torqueshed_vehicles WHERE tenant_id=${tenant} AND id=${vehicleId} AND owner_user_id=${actor} AND archived_at IS NULL FOR UPDATE`);
+    if(!vehicle.rows.length)return {state:'missing' as const};
+    const r=(await tx.execute<{version:number;status:string;title:string;notes:string|null;intervalDays:number|null;intervalMiles:number|null}>(sql`SELECT version,status,title,notes,interval_days AS "intervalDays",interval_miles AS "intervalMiles"
+      FROM torqueshed_service_reminders WHERE tenant_id=${tenant} AND vehicle_id=${vehicleId} AND id=${reminderId} AND archived_at IS NULL FOR UPDATE`)).rows[0];
+    if(!r)return {state:'missing' as const};
+    const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='torqueshed' AND item_type=${kind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
+    if(prior){const v=receipt.safeParse(prior.data);if(!v.success||prior.actorId!==actor||prior.status!=='recorded'||prior.version!==1||v.data.actorId!==actor||v.data.commandId!==commandId||v.data.vehicleId!==vehicleId||v.data.reminderId!==reminderId||JSON.stringify(v.data.input)!==JSON.stringify(c))return {state:'changed' as const};return {state:'ok' as const,created:false,value:v.data};}
+    if(!['open','snoozed'].includes(r.status)||r.version!==c.expectedVersion)return {state:'changed' as const};
+    const service=(await tx.execute<{version:number;status:string;mileage:number|null;occurredAt:string|Date}>(sql`SELECT version,status,mileage,occurred_at AT TIME ZONE 'UTC' AS "occurredAt"
+      FROM torqueshed_service_records WHERE tenant_id=${tenant} AND vehicle_id=${vehicleId} AND id=${c.serviceId} AND archived_at IS NULL FOR SHARE`)).rows[0];
+    if(!service)return {state:'missing' as const};
+    if(service.status!=='completed'||service.version!==c.serviceVersion||new Date(service.occurredAt).valueOf()>Date.now())return {state:'changed' as const};
+    const used=await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='torqueshed' AND item_type=${kind} AND status='recorded' AND version=1 AND deleted_at IS NULL
+      AND data->>'vehicleId'=${vehicleId} AND data->'input'->>'serviceId'=${c.serviceId} LIMIT 1`);if(used.rows.length)return {state:'changed' as const};
+    let nextDueAt:string|null=null,nextDueMileage:number|null=null,nextReminderId:string|null=null;
+    if(c.scheduleNext){if(!r.intervalDays&&!r.intervalMiles||r.intervalMiles!==null&&service.mileage===null)return {state:'changed' as const};
+      if(r.intervalDays)nextDueAt=new Date(new Date(service.occurredAt).valueOf()+r.intervalDays*86400000).toISOString();
+      if(r.intervalMiles)nextDueMileage=service.mileage!+r.intervalMiles;
+      if(nextDueMileage!==null&&nextDueMileage>10000000||nextDueAt&&Number(nextDueAt.slice(0,4))>9999)return {state:'changed' as const};
+      const next=(await tx.execute<{id:string}>(sql`INSERT INTO torqueshed_service_reminders(tenant_id,vehicle_id,title,notes,due_at,due_mileage,interval_days,interval_miles,status,created_by_user_id,updated_by_user_id)
+        VALUES(${tenant},${vehicleId},${r.title},${r.notes},${nextDueAt}::timestamptz AT TIME ZONE 'UTC',${nextDueMileage},${r.intervalDays},${r.intervalMiles},'open',${actor},${actor}) RETURNING id`)).rows[0];if(!next)throw Error('Next reminder missing');nextReminderId=next.id;}
+    const updated=(await tx.execute<{version:number}>(sql`UPDATE torqueshed_service_reminders SET status='completed',version=version+1,updated_by_user_id=${actor},updated_at=NOW()
+       WHERE tenant_id=${tenant} AND vehicle_id=${vehicleId} AND id=${reminderId} AND version=${r.version} AND archived_at IS NULL RETURNING version`)).rows[0];
+    if(updated?.version!==r.version+1)throw Error('Completion missing');
+    const value=receipt.parse({commandId,vehicleId,reminderId,actorId:actor,input:c,completedVersion:updated.version,nextReminderId,nextDueAt,nextDueMileage,recordedAt:new Date().toISOString()});
+    const marker=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+       VALUES(${commandId},${tenant},${actor},'torqueshed',${kind},'Exact native service reminder completion','recorded',${JSON.stringify(value)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);
+    if(marker.rows.length!==1)throw Error('Reminder completion reference conflict');
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'status_changed',entityType:'reminder',entityId:reminderId,metadata:{vehicleId,serviceId:c.serviceId,commandId,nextReminderId}});
+    return {state:'ok' as const,created:true,value};
+  });if(result.state==='missing')return missing(reply);if(result.state==='changed')return changed(reply);return reply.code(result.created?201:200).send(result.value);}
+  catch{request.log.error('Exact maintenance reminder completion could not be confirmed');return reply.code(503).send({code:'TORQUESHED_REMINDER_RETRY',error:'Retry the original completion reference.'});}
+ });
+}
