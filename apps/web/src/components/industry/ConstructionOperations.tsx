@@ -1,5 +1,6 @@
 'use client';
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
+import {ConstructionPacketReviewWorkday} from './ConstructionPacketReviewWorkday';
 import {ConstructionPermitConditions} from './ConstructionPermitConditions';
 import {ConstructionProjectResponsibility,ConstructionProjectResponsibilityQueue} from './ConstructionProjectResponsibility';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
@@ -347,6 +348,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showCorrectionReviews&&canManage&&<ConstructionCorrectionReviewWork key={'correction-reviews:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowCorrectionReviews(false);setJump({id});}}/>}
     {showMyPacketCollection&&<ConstructionMyPacketCollection key={'my-packet-collection:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {canManage&&<ConstructionPacketReviewWorkday key={'packet-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
