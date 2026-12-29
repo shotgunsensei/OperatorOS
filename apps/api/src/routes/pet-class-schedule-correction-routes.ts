@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {enforcePetGroupClass} from '../lib/industry/pet-group-class.js';
+import {enforcePetGroupClass,verifyPetClassMember} from '../lib/industry/pet-group-class.js';
 import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -8,6 +8,8 @@ import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {Refusal,verifyCurrentManager} from './pet-owner-report-routes.js';
 import {petContract} from '../lib/industry/pet.js';
 import {petClassAttendanceWindow} from '../lib/industry/pet-class-calendar.js';
+import {currentPetEligibilityReview} from '../lib/industry/pet-eligibility.js';
+import {petIntakeClearanceEvidence} from '../lib/industry/pet-intake.js';
 import {checkPetClassPrerequisite} from '../lib/industry/pet-class-prerequisite.js';
 import type {TenantContext} from '../lib/tenant-auth.js';
 const slug='pet-service-manager',kind='industry_v1:private_class_schedule_correction';
@@ -18,7 +20,9 @@ const terms=z.object({date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),startTime:z.s
 const choice=z.object({id,version,action:z.enum(['cancel_seat','withdraw_queue'])}).strict();
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const command=pin.extend({commandId:id,terms,action:z.enum(['correct','cancel']).optional(),linkedDigest:digest.optional(),choices:z.array(choice).max(250).optional(),confirmed:z.literal(true)}).strict();
-const receiptSchema=pin.extend({commandId:id,prior:z.string(),next:z.string(),action:z.enum(['correct','cancel']).optional(),linkedDigest:digest.optional(),choices:z.array(choice).max(250).optional(),recordedAt:z.string().datetime(),savedVersion:version}).strict();
+const rosterEntry=z.object({seatId:id,seatVersion:version,petId:id,petVersion:version,householdId:id,householdVersion:version}).strict();
+const rosterInput=pin.extend({terms}).strict(),rosterCommand=rosterInput.extend({commandId:id,rosterDigest:digest,confirmed:z.literal(true)}).strict();
+const receiptSchema=pin.extend({commandId:id,prior:z.string(),next:z.string(),action:z.enum(['correct','cancel','move_roster']).optional(),rosterDigest:digest.optional(),rosterJson:z.string().max(6000).optional(),linkedDigest:digest.optional(),choices:z.array(choice).max(250).optional(),recordedAt:z.string().datetime(),savedVersion:version}).strict();
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,k),isNull(items.deletedAt));
 const missing=()=>new Refusal(404,'Exact standalone class or authorization unavailable.');
 const changed=(message='Class schedule changed; reopen the exact current class.')=>new Refusal(409,message);
@@ -59,15 +63,67 @@ async function linkedPlan(tx:Tx,t:string,session:Link){
  return {rows,plans,proposed,linkedDigest,canCancel:plans.every(x=>x.action!=='blocked')};
 }
 const exactTerms=(data:Record<string,unknown>)=>terms.parse({date:data.date,startTime:data.startTime,duration:data.duration,capacity:data.capacity});
+async function correctedTerms(tx:Tx,t:string,row:Link,nextTerms:z.infer<typeof terms>){
+  let corrected:ReturnType<typeof petContract.group_class.parse>;try{const {startsAtUtc:_discard,...original}=row.data;corrected=petContract.group_class.parse({...original,...nextTerms});}catch{throw changed('Choose a valid local date, time, duration and capacity; skipped or repeated clock times are refused.');}
+  const window=petClassAttendanceWindow(corrected);if(!window||window==='legacy'||window.start<=await clock(tx))throw changed('The new exact class must be in the future.');
+  await checkPetClassPrerequisite(tx,t,corrected.prerequisiteId,String(corrected.date),changed,missing);
+  const clash=await tx.execute<{id:string}>(sql`select id::text from module_workflow_items where tenant_id=${t} and module_slug=${slug} and item_type='industry_v1:group_class' and id<>${row.id} and deleted_at is null and status<>'cancelled' and lower(data->>'classLabel')=lower(${corrected.classLabel}) and data->>'date'=${corrected.date} and data->>'startTime'=${corrected.startTime} limit 1 for share`);
+  if(clash.rows.length)throw changed('This class slot is already scheduled.');
+ return corrected;
+}
+async function rosterMove(tx:Tx,t:string,actor:string,p:z.infer<typeof rosterInput>){
+ const row=await read(tx,t,p,true),before=exactTerms(row.data);
+ if(JSON.stringify(before)===JSON.stringify(p.terms))throw changed('Choose a real schedule or capacity change.');
+ const corrected=await correctedTerms(tx,t,row,p.terms),linked=await linkedPlan(tx,t,row);
+ // Untouched ordinary internal reservations only. No queue/owner/makeup/attendance,
+ // historical staffing or downstream prerequisite links may move with the class.
+ if(linked.rows.length<1||linked.rows.length>20||linked.rows.length>Number(row.data.capacity)||linked.rows.length>p.terms.capacity||
+  linked.rows.some(r=>r.deletedAt||r.itemType!=='industry_v1:class_enrollment'||r.status!=='reserved'||r.version!==1||r.data.classId!==row.id))throw changed('Only a complete untouched ordinary reserved roster that fits the proposed capacity can be moved here.');
+ const roster:z.infer<typeof rosterEntry>[]=[];
+ const evidence:unknown[]=[];
+ for(const seat of linked.rows){
+  const data=petContract.class_enrollment.parse(seat.data),petId=String(data.petId);
+  const audit=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,seat.id),sql`${activityFeed.action} in (${slug+'_industry_created'},${slug+'_industry_updated'})`)).limit(2);
+  if(audit.length!==1||audit[0].action!==slug+'_industry_created'||audit[0].entityType!==seat.itemType||audit[0].metadata?.moduleSlug!==slug||audit[0].metadata.status!=='reserved'||audit[0].metadata.source!==undefined||audit[0].createdAt.getTime()!==seat.createdAt.getTime())throw changed('A reservation has another or unverified creation workflow.');
+  const references=await tx.execute<{id:string}>(sql`select id::text from module_workflow_items where tenant_id=${t} and module_slug=${slug} and id<>${seat.id} and item_type<>${kind} and data::text like ${'%'+seat.id+'%'} limit 1 for share`);
+  if(references.rows.length)throw changed('A selected reservation has independent linked evidence.');
+  const [pet]=await tx.select().from(items).where(and(scope(t,'industry_v1:pet_profile'),eq(items.id,petId),eq(items.status,'active'))).limit(1).for('share');
+  if(!pet||!id.safeParse(pet.data.householdId).success)throw changed();
+  const [house]=await tx.select().from(items).where(and(scope(t,'industry_v1:household'),eq(items.id,String(pet.data.householdId)),eq(items.status,'active'))).limit(1).for('share');
+  if(!house)throw changed();
+  await verifyPetClassMember(tx,t,row.id,petId,corrected,changed,missing);
+  const current=rosterEntry.parse({seatId:seat.id,seatVersion:seat.version,petId,petVersion:pet.version,householdId:house.id,householdVersion:house.version});roster.push(current);
+  evidence.push([current,audit[0].id,await currentPetEligibilityReview(tx,t,petId,p.terms.date),await petIntakeClearanceEvidence(tx,t,petId)]);
+ }
+ if(new Set(roster.map(r=>r.petId)).size!==roster.length)throw changed('Duplicate pet reservation evidence.');
+ const rosterDigest=createHash('sha256').update(JSON.stringify(['standalone-roster-move-v1',actor,p,before,linked.linkedDigest,evidence])).digest('hex');
+ return {row,before,corrected,roster,rosterDigest};
+}
 async function receipt(tx:Tx,t:string,actor:string,key:string){
  const all=await tx.select().from(items).where(and(scope(t,kind),sql`${items.data}->>'commandId'=${key}`)).limit(2);if(!all.length)return null;
  const r=all[0],d=receiptSchema.safeParse(r.data);if(all.length!==1||!d.success||r.createdByUserId!==actor||r.status!=='recorded'||r.version!==1||d.data.savedVersion!==d.data.classVersion+1)throw changed();
- return {...d.data,id:r.id,prior:terms.parse(JSON.parse(d.data.prior)),next:terms.parse(JSON.parse(d.data.next))};
+ const {rosterJson,...facts}=d.data;
+ const roster=rosterJson?z.array(rosterEntry).min(1).max(20).parse(JSON.parse(rosterJson)):undefined;
+ if((d.data.action==='move_roster')!==!!roster||!!roster!==!!d.data.rosterDigest||roster&&(new Set(roster.map(x=>x.seatId)).size!==roster.length||new Set(roster.map(x=>x.petId)).size!==roster.length||roster.length>terms.parse(JSON.parse(d.data.next)).capacity))throw changed();
+ return {...facts,...(roster?{roster}:{}),id:r.id,prior:terms.parse(JSON.parse(d.data.prior)),next:terms.parse(JSON.parse(d.data.next))};
 }
 export function registerPetClassScheduleCorrection(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
  const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
  function actor(request:FastifyRequest){const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};const c=r.tenantContext;if(!canManage(request)||!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||!r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();return {tenantId:c.tenantId,userId:r.user.id};}
  const fail=(reply:FastifyReply,e:unknown)=>e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose an exact class, schedule and confirmation.'}):reply.code(503).send({error:'Class correction unavailable. Reopen the exact receipt first.'});
+ app.post(path+'/roster-preview',opts,async(req,reply)=>{try{const a=actor(req),p=rosterInput.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const plan=await rosterMove(tx,a.tenantId,a.userId,p);return {tenantId:a.tenantId,...p,prior:plan.before,roster:plan.roster,rosterDigest:plan.rosterDigest};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/roster',opts,async(req,reply)=>{try{const a=actor(req),p=rosterCommand.parse(req.body);const result=await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+  const prior=await receipt(tx,a.tenantId,a.userId,p.commandId);
+  if(prior){if(prior.action!=='move_roster'||prior.classId!==p.classId||prior.classVersion!==p.classVersion||prior.rosterDigest!==p.rosterDigest||JSON.stringify(prior.next)!==JSON.stringify(p.terms))throw changed();return {receipt:prior,replayed:true};}
+  const {commandId,rosterDigest,confirmed,...pins}=p;void confirmed;
+  const plan=await rosterMove(tx,a.tenantId,a.userId,pins);if(plan.rosterDigest!==rosterDigest)throw changed();
+  const [saved]=await tx.update(items).set({data:plan.corrected,version:plan.row.version+1,updatedAt:new Date()}).where(and(scope(a.tenantId,'industry_v1:group_class'),eq(items.id,plan.row.id),eq(items.version,plan.row.version),eq(items.status,'open'))).returning();if(!saved)throw changed();
+  const data=receiptSchema.parse({classId:p.classId,classVersion:p.classVersion,commandId,action:'move_roster',rosterDigest,rosterJson:JSON.stringify(plan.roster),prior:JSON.stringify(plan.before),next:JSON.stringify(exactTerms(saved.data)),recordedAt:new Date(await clock(tx)).toISOString(),savedVersion:saved.version});
+  const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:kind,status:'recorded',title:'Private standalone class roster schedule move',createdByUserId:a.userId,data}).returning();
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:plan.row.itemType,entityId:plan.row.id,metadata:{moduleSlug:slug,status:'open',version:saved.version,source:'standalone_class_roster_move',receiptId:r.id}});
+  const record=await receipt(tx,a.tenantId,a.userId,commandId);if(!record)throw changed();return {receipt:record,replayed:false};
+ });return reply.code(result.replayed?200:201).send({tenantId:a.tenantId,...result});}catch(e){return fail(reply,e);}});
  app.get(path,opts,async(req,reply)=>{try{const a=actor(req),p=query.parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const row=await read(tx,a.tenantId,p,p.mode==='cancel');const plan=p.mode==='cancel'?await linkedPlan(tx,a.tenantId,row):null;return {tenantId:a.tenantId,...p,terms:exactTerms(row.data),timeZone:row.data.timeZone,...(plan?{linked:{rows:plan.plans,linkedDigest:plan.linkedDigest,canCancel:plan.canCancel}}:{})};});}catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);const result=await db.transaction(async tx=>{
   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
@@ -77,11 +133,7 @@ export function registerPetClassScheduleCorrection(app:FastifyInstance,path:stri
   if(cancelling?!same:same)throw changed(cancelling?'Cancellation must retain the exact current terms.':'Choose a real change to the schedule or capacity.');
   let data=row.data;
   if(!cancelling){
-  let corrected:ReturnType<typeof petContract.group_class.parse>;try{const {startsAtUtc:_discard,...original}=row.data;corrected=petContract.group_class.parse({...original,...p.terms});}catch{throw changed('Choose a valid local date, time, duration and capacity; skipped or repeated clock times are refused.');}
-  const window=petClassAttendanceWindow(corrected);if(!window||window==='legacy'||window.start<=await clock(tx))throw changed('The new exact class must be in the future.');
-  await checkPetClassPrerequisite(tx,a.tenantId,corrected.prerequisiteId,String(corrected.date),changed,missing);
-  const clash=await tx.execute<{id:string}>(sql`select id::text from module_workflow_items where tenant_id=${a.tenantId} and module_slug=${slug} and item_type='industry_v1:group_class' and id<>${row.id} and deleted_at is null and status<>'cancelled' and lower(data->>'classLabel')=lower(${corrected.classLabel}) and data->>'date'=${corrected.date} and data->>'startTime'=${corrected.startTime} limit 1 for share`);
-  if(clash.rows.length)throw changed('This class slot is already scheduled.');
+  const corrected=await correctedTerms(tx,a.tenantId,row,p.terms);
   data=corrected;
   }
   if(linked){

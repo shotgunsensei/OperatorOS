@@ -18,6 +18,38 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const slot=(data:Record<string,unknown>)=>petRoomInterval(String(data.startTime),Number(data.duration),0);
 const occupying=(state:string)=>['reserved','attended','no_show'].includes(state);
 
+async function classConflict(tx:Tx,tenantId:string,petId:string,data:Record<string,unknown>,omittedClass:string|undefined,badState:(message:string)=>Error){
+    const candidate=slot(data);
+    if(!candidate)throw badState('Use a valid same-day service time.');
+    const signed=await tx.execute<{data:Record<string,unknown>}>(sql`
+      select session.data from module_workflow_items seat
+      join module_workflow_items session on session.tenant_id=seat.tenant_id and session.module_slug=seat.module_slug
+        and session.id::text=seat.data->>'classId'
+      where seat.tenant_id=${tenantId} and seat.module_slug='pet-service-manager' and seat.item_type='industry_v1:class_enrollment'
+        and seat.deleted_at is null and seat.status in ('reserved','attended') and seat.data->>'petId'=${petId}
+        and session.item_type='industry_v1:group_class' and session.deleted_at is null and session.status<>'cancelled'
+        and session.data->>'date'=${String(data.date)} and session.id::text<>${omittedClass??''}`);
+    const overlaps=(other:Record<string,unknown>)=>{
+      const scheduled=slot(other);
+      return scheduled===null||(candidate.start<scheduled.end&&scheduled.start<candidate.end);
+  }
+    if(signed.rows.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping group class.');
+    return overlaps;
+}
+export async function verifyPetClassMember(tx:Tx,tenantId:string,classId:string,petId:string,data:Data,badState:(message:string)=>Error,notFound:()=>Error){
+  const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
+  const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
+  if(!pet)throw notFound();
+  await assertPetEligibleOnDate(tx,tenantId,petId,String(data.date),badState,'training');
+  if(!await petHasClassPrerequisite(tx,tenantId,data.prerequisiteId,petId))
+    throw badState('This pet has no attended record for the required prerequisite class.');
+  const overlaps=await classConflict(tx,tenantId,petId,data,classId,badState);
+  const visits=await tx.select({data:items.data}).from(items).where(and(scope('service_booking'),
+    sql`${items.data}->>'petId'=${petId}`,sql`${items.data}->>'date'=${String(data.date)}`,
+    sql`${items.status} in ('booked','arrived','completed')`));
+  if(visits.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping individual visit.');
+}
+
 export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }) {
@@ -74,26 +106,8 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
     await closeClassQueue(tx,tenantId,current.id);
     return;
   }
-  const classConflict=async(petId:string,data:Record<string,unknown>,omittedClass?:string)=>{
-    const candidate=slot(data);
-    if(!candidate)throw badState('Use a valid same-day service time.');
-    const signed=await tx.execute<{data:Record<string,unknown>}>(sql`
-      select session.data from module_workflow_items seat
-      join module_workflow_items session on session.tenant_id=seat.tenant_id and session.module_slug=seat.module_slug
-        and session.id::text=seat.data->>'classId'
-      where seat.tenant_id=${tenantId} and seat.module_slug='pet-service-manager' and seat.item_type='industry_v1:class_enrollment'
-        and seat.deleted_at is null and seat.status in ('reserved','attended') and seat.data->>'petId'=${petId}
-        and session.item_type='industry_v1:group_class' and session.deleted_at is null and session.status<>'cancelled'
-        and session.data->>'date'=${String(data.date)} and session.id::text<>${omittedClass??''}`);
-    const overlaps=(other:Record<string,unknown>)=>{
-      const scheduled=slot(other);
-      return scheduled===null||(candidate.start<scheduled.end&&scheduled.start<candidate.end);
-    };
-    if(signed.rows.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping group class.');
-    return overlaps;
-  };
   if(kind==='service_booking'&&next.status==='booked'){
-    await classConflict(String(next.data.petId),next.data);
+    await classConflict(tx,tenantId,String(next.data.petId),next.data,undefined,badState);
     await guardVisitAgainstPetDropIn(tx,tenantId,next.data,badState);
     return;
   }
@@ -103,18 +117,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
     .where(and(scope('group_class'),eq(items.id,classId))).limit(1);
   if(!session)throw notFound();
   if(session.status!=='open')throw badState('This class is not open for attendance or enrollment.');
-  const verifyMember=async()=>{
-  const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
-  if(!pet)throw notFound();
-  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState,'training');
-  if(!await petHasClassPrerequisite(tx,tenantId,session.data.prerequisiteId,petId))
-    throw badState('This pet has no attended record for the required prerequisite class.');
-  const overlaps=await classConflict(petId,session.data,classId);
-  const visits=await tx.select({data:items.data}).from(items).where(and(scope('service_booking'),
-    sql`${items.data}->>'petId'=${petId}`,sql`${items.data}->>'date'=${String(session.data.date)}`,
-    sql`${items.status} in ('booked','arrived','completed')`));
-  if(visits.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping individual visit.');
-  };
+  const verifyMember=()=>verifyPetClassMember(tx,tenantId,classId,petId,session.data,badState,notFound);
   if(kind==='class_drop_in'){
     // Reuse the exact prerequisite, eligibility and existing pet conflict checks.
     await verifyMember();
