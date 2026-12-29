@@ -241,7 +241,11 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     expect(submitted.status()).toBe(200);
     await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
     await preview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
-    await expect(preview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();
+    // Verify the actual native option property and attribute. The ARIA
+    // enabled-state matcher can report a disabled option as enabled.
+    const approveOption=preview.getByRole('option',{name:'Approve exact report'});
+    await expect(approveOption).toHaveJSProperty('disabled',true);
+    await expect(approveOption).toHaveAttribute('disabled','');
     await preview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
     await preview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
     const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),preview.getByRole('button',{name:'Record exact report review decision'}).click()]);
