@@ -158,8 +158,13 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
 
     await page.goto(target('/reports'));
     const reports=await showWorkspace(page,'reports');
+    const namedDraft='Synthetic technical evidence summary';
+    await reports.getByLabel('Draft report title',{exact:true}).fill(namedDraft);
+    await reports.getByLabel('Report type',{exact:true}).selectOption('technical_summary');
+    await reports.getByLabel('Report tone',{exact:true}).selectOption('technical');
     const result=await posted(page,'/reports/generate',()=>reports.getByRole('button',{name:'Generate draft report',exact:true}).click());
-    expect(result.report).toMatchObject({caseId:created.job.id,status:'draft'});
+    expect(result.report).toMatchObject({caseId:created.job.id,status:'draft',title:namedDraft,reportType:'technical_summary',tone:'technical'});
+    await expect(reports.getByRole('status').filter({hasText:'Saved exact private draft:'})).toBeVisible();
     expect(result.report.contentHash).toMatch(/^[a-f0-9]{64}$/);
     const reportPath=target('/reports/'+result.report.id);
     await page.goto(reportPath);

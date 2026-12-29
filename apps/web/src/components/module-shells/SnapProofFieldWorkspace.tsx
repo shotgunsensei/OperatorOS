@@ -494,7 +494,7 @@ export default function SnapProofFieldWorkspace({
           detail={detail}
           exports={exports}
           saving={saving}
-          mutate={mutate}
+          mutate={(task)=>void mutate(task,{keepWorkspace:true})}
           setLastShare={setLastShare}
           canWrite={canWrite}
           selectedReportId={selectedReportId}
@@ -1895,16 +1895,27 @@ function Reports({
     /^[0-9a-f-]{36}$/i.test(sourceContext.jobId)
       ? sourceContext.jobId
       : null;
-  const create = () => {
-    if (!canWrite || !job) return;
-    void mutate(() =>
-      moduleShellApi.snapproofos.generateReport({
-        jobId: job.id,
-        title: `${job.reference} Client Field Report`,
-        reportType: 'full_report',
-        tone: 'client_friendly',
-      }),
-    );
+  const [draftTitle,setDraftTitle]=useState(()=>job?`${job.reference} Client Field Report`:'');
+  const [draftType,setDraftType]=useState('full_report'),[draftTone,setDraftTone]=useState('client_friendly');
+  const [draftReceipt,setDraftReceipt]=useState<{id:string;title:string;hash:string}>(),[draftUnknown,setDraftUnknown]=useState(false);
+  const draftLock=useRef(false);
+  const reportTypes=[['full_report','Full field report'],['client_summary','Client summary'],['technical_summary','Technical summary'],['estimate','Estimate record'],['change_order','Change order record'],['executive_summary','Executive summary']];
+  const tones=[['client_friendly','Client friendly'],['technical','Technical'],['executive','Executive'],['concise','Concise'],['detailed','Detailed']];
+  const create = (event:FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canWrite || !job || saving || draftLock.current || draftUnknown || draftReceipt || !draftTitle.trim() || draftTitle.trim().length>200) return;
+    const owns=bindDownload(job.id,true);if(!owns())return;
+    const title=draftTitle.trim(),reportType=draftType,tone=draftTone;
+    draftLock.current=true;
+    void mutate(async()=>{
+      try{
+        const result=await moduleShellApi.snapproofos.generateReport({jobId:job.id,title,reportType,tone}),report=result?.report;
+        if(!owns())return;
+        if(!report?.id||report.caseId!==job.id||report.status!=='draft'||report.title!==title||report.reportType!==reportType||report.tone!==tone||!Number.isSafeInteger(report.version)||report.version<1||!(/^[a-f0-9]{64}$/.test(report.contentHash)))throw Error('The exact stored draft could not be confirmed. Review existing reports before creating another.');
+        setDraftReceipt({id:report.id,title,hash:report.contentHash});
+      }catch(reason){if(owns())setDraftUnknown(true);throw reason;}
+      finally{draftLock.current=false;}
+    });
   };
   const downloadLock=useRef(false);
   const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState(''),[recoveryRequired,setRecoveryRequired]=useState<Record<string,ExportFormat[]>>({});
@@ -1949,9 +1960,18 @@ function Reports({
         title="Reports, exports, and secure shares"
         description="Move each customer report from draft to approval, download a checked PDF or DOCX file, and create a share link that expires and can be revoked."
       >
-        <button style={button} onClick={create} disabled={!canWrite || saving || !job}>
-          Generate draft report
-        </button>
+        {job&&canWrite&&<form aria-label="Compose a private field report" onSubmit={create} style={{...card,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
+          <strong>Compose your field report</strong><p style={{margin:0,color:colors.muted}}>Job {job.reference}: {job.title}. Choose the report identity and tone. The saved draft captures current server records; the type and tone labels do not remove records or verify evidence. Approval remains separate.</p>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,130px),1fr))',gap:8}}>
+            {[['Findings',detail?.findings],['Evidence records',detail?.files],['Customer-visible notes',Array.isArray(detail?.notes)?detail.notes.filter((n:Row)=>n.customerVisible||n.noteType==='customer_facing'):undefined],['Parts',detail?.parts],['Labor',detail?.labor]].map(([name,rows])=><div key={String(name)} style={{background:colors.panel,padding:10,borderRadius:6}}><strong>{Array.isArray(rows)?rows.length:'Unknown'}</strong><div style={{color:colors.muted,fontSize:12}}>{String(name)}</div></div>)}
+          </div>
+          <label>Draft report title<input style={input} required maxLength={200} value={draftTitle} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftTitle(e.target.value)}/></label>
+          <label>Report type<select style={input} value={draftType} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftType(e.target.value)}>{reportTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+          <label>Report tone<select style={input} value={draftTone} disabled={saving||draftUnknown||!!draftReceipt} onChange={e=>setDraftTone(e.target.value)}>{tones.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+          <button style={button} disabled={saving||draftUnknown||!!draftReceipt||!draftTitle.trim()}>Generate draft report</button>
+          {draftReceipt&&<><p role="status">Saved exact private draft: {draftReceipt.title}. Fingerprint {draftReceipt.hash}. No report was approved or sent.</p><button type="button" style={quiet} onClick={()=>document.getElementById('snapproof-field-report-'+draftReceipt.id)?.scrollIntoView({block:'center'})}>Go to saved draft</button><button type="button" style={quiet} disabled={saving} onClick={()=>setDraftReceipt(undefined)}>Compose another separate draft</button></>}
+          {draftUnknown&&<><p role="alert">Draft creation is unconfirmed. Check the saved reports below or reload the job; do not create another copy until you have checked.</p><button type="button" style={quiet} disabled={saving} onClick={()=>{void mutate(async()=>{});}}>Check saved report list</button><button type="button" style={quiet} disabled={saving} onClick={()=>setDraftUnknown(false)}>I checked the current list; prepare a separate draft</button></>}
+        </form>}
         <div style={{ ...grid, marginTop: 12 }}>
           {reports.map((item: Row) => {
             const highlighted = item.id === selectedReportId;
@@ -1966,6 +1986,7 @@ function Reports({
             >
               <Status value={item.status} />
               <h3>{item.title}</h3>
+              <p style={{color:colors.muted,fontSize:13}}>{reportTypes.find(([value])=>value===item.reportType)?.[1]??'Recorded report'} / {tones.find(([value])=>value===item.tone)?.[1]??'Recorded tone'}</p>
               {verifiedExports.length ? (
                 <div style={{ color: colors.green, fontSize: 12 }}>
                   File verified · {verifiedExports.length} checked export{verifiedExports.length === 1 ? '' : 's'} available
@@ -1983,6 +2004,7 @@ function Reports({
                 {canWrite && ['draft', 'rejected'].includes(item.status) && (
                   <button
                     style={quiet}
+                    disabled={saving}
                     onClick={() =>
                       void mutate(() => moduleShellApi.snapproofos.submitReport(item.id))
                     }
@@ -2000,7 +2022,7 @@ function Reports({
                       <Download size={14} />
                       DOCX
                     </button>
-                    <button style={quiet} onClick={() => share(item.id)}>
+                    <button style={quiet} disabled={saving} onClick={() => share(item.id)}>
                       <Link2 size={14} />
                       Share
                     </button>
