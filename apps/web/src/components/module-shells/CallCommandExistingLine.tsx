@@ -62,6 +62,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       </div>
       {!canAdmin&&<p>An organization administrator must change these assignments and review exact line evidence.</p>}
       {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId} style={{display:'grid',gap:8}}>
+        <p style={{margin:0}}>Changing the assigned workflow can require reviewing its existing Security Confirmation policy again before callers can reach the receptionist. After saving, review caller identity codes for this exact number; a prior enabled policy is never silently skipped.</p>
         <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin} busy={disabled} onSave={onSave}/>
         {(!line.profileId||!line.activeFlowId)&&<StarterDefaults key={tenant+':'+line.id+':'+line.version+':starter'} tenant={tenant} line={line} disabled={disabled} onRefresh={onRefresh}/>}
 
