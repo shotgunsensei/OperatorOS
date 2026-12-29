@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {assertVendorRoutingOpen,heldVendorIds,readVendorRoutingHold,saveVendorRoutingHold,vendorRoutingHoldInput} from './property-vendor-routing-hold.js';
 
 type Query=Pick<PoolClient,'query'>;
 type State='dispatched'|'proof_submitted'|'accepted';
@@ -260,6 +261,9 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     },
     returnProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,false));},
     recoverReturnedProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,true));},
+    saveRoutingHold(actor:PropertyActor,vendorId:string,input:z.infer<typeof vendorRoutingHoldInput>){
+      return inTenant(actor,async db=>{await manager(db,actor);await vendor(db,actor.tenantId,vendorId);return saveVendorRoutingHold(db,actor,vendorId,input);});
+    },
     directory(actor:PropertyActor,vendorId:string){
       return inTenant(actor,async db=>{
         await manager(db,actor);await vendor(db,actor.tenantId,vendorId);
@@ -271,7 +275,7 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
           FROM hoa_vendor_work w JOIN module_workflow_items u ON u.id=w.unit_id AND u.tenant_id=w.tenant_id
           WHERE w.tenant_id=$1 AND w.vendor_id=$2 AND w.revoked_at IS NULL AND u.deleted_at IS NULL
           AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'`,[actor.tenantId,vendorId])).rows[0];
-        return {vendorId,version:card?.version??0,profile:card?.profile??null,counts};
+        return {vendorId,version:card?.version??0,profile:card?.profile??null,counts,availability:await readVendorRoutingHold(db,actor.tenantId,vendorId)};
       });
     },
     saveDirectory(actor:PropertyActor,vendorId:string,expectedVersion:number,input:VendorProfile){
@@ -302,6 +306,9 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         await manager(db,actor);
         await liveUnit(db,actor.tenantId,unitId);
         await vendor(db,actor.tenantId,vendorId);
+        const existing=(await db.query<Row>('SELECT * FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR UPDATE',[actor.tenantId,id])).rows[0];
+        if(existing){if(existing.unit_id!==unitId||existing.vendor_id!==vendorId||existing.instructions!==instructions)throw conflict();return {created:false,work:routingView(existing)};}
+        await assertVendorRoutingOpen(db,actor.tenantId,vendorId);
         const added=await db.query<Row>(`
           INSERT INTO hoa_vendor_work(tenant_id,job_id,unit_id,vendor_id,dispatched_by,instructions)
           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,job_id) DO NOTHING RETURNING *
@@ -348,7 +355,8 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
             AND NOT EXISTS (SELECT 1 FROM hoa_case_residents r WHERE r.tenant_id=p.tenant_id AND r.user_id=p.user_id AND r.active)
           ORDER BY u.name,u.id LIMIT 200
         `,[actor.tenantId]);
-        return {units:units.rows,vendors:vendors.rows};
+        const pausedVendorIds=await heldVendorIds(db,actor.tenantId,vendors.rows.map(v=>v.id));
+        return {units:units.rows,vendors:vendors.rows,...(pausedVendorIds.length?{pausedVendorIds}:{})};
       });
     },
     queue(actor:PropertyActor){

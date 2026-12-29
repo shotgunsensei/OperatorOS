@@ -239,7 +239,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       <h3 style={{margin:0,overflowWrap:'anywhere'}}>{plan.assetLabel}</h3>
       <p style={{margin:0,...wrap}}>{plan.unitId&&unitNames.get(plan.unitId)||'Unit unavailable in this queue'}</p>
       <p style={wrap}>{plan.checkScope}</p>
-      <p><strong>{plan.retired?'Historical retired schedule':plan.superseded?'Historical replaced schedule':timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
+      <p><strong>{plan.retired?'Historical retired schedule':plan.superseded?'Historical superseded schedule':timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
       <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)} onClick={()=>showHistory(plan.id)}>View completed inspections</button>
       {history?.planId===plan.id&&<section aria-label="Completed inspection archive">
         {!history.checks.length?<p>No completed inspections.</p>:<ul>{history.checks.map(check=><li key={check.dueOn} style={wrap}>

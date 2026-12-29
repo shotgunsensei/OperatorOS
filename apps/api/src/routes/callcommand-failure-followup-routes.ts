@@ -46,12 +46,12 @@ async function recorded(tx:Tx,a:Actor,callId:string){
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
 }
 async function priorTask(tx:Tx,a:Actor,callId:string){
- const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
+ const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
    JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
    WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
    AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' LIMIT 2`);
  if(r.rows.length>1)throw stale();const row=r.rows[0];return row?{id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-  title:String(row.title),updatedAt:iso(row.updated_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
+  title:String(row.title),updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
 }
 export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:512};
@@ -78,7 +78,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req);
   return await transaction(a,'workday',async tx=>{
    const limit=100;
-   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,
+   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,
      run.safe_result->>'failureKind' AS failure_kind,ch.name AS line_name
      FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
      JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
@@ -87,9 +87,10 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed'
      AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
      AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
-     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
+     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,(task.due_at IS NOT NULL AND task.due_at<=NOW() AT TIME ZONE 'UTC') DESC,
+        CASE task.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,task.due_at ASC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-      updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),lineName:String(row.line_name??'Business number'),failureKind:command.shape.failureKind.safeParse(row.failure_kind).success?String(row.failure_kind):null}))};
+      updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),lineName:String(row.line_name??'Business number'),failureKind:command.shape.failureKind.safeParse(row.failure_kind).success?String(row.failure_kind):null}))};
   });
  }catch(e){return fail(reply,e);}});
  // A recovery desk is not a technical investigation or generic action list.
@@ -408,6 +409,71 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.taken_over',
      entityType:'task',entityId:input.taskId,metadata:{moduleSlug:slug,reason:input.reason,previousAssignee:row.assigned_user_id??null,status:input.expectedStatus}});
    return {...current,task:await priorTask(tx,a,callId)};
+  });
+ }catch(e){return fail(reply,e);}});
+ // A manager can delegate the original technical investigation directly to
+ // an eligible technician without taking personal ownership or resetting it.
+ const investigationDispatchInput=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),assigneeId:id,reason:z.enum(['operator-unavailable','responsibility-changed']),confirmed:z.literal(true)}).strict();
+ async function investigationDispatch(tx:Tx,a:Actor,callId:string,taskId:string,assigneeId?:string){
+  if(!a.tenantManager)throw missing();
+  const current=await recorded(tx,a,callId);
+  const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at
+   FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+   WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)} AND task.id=${taskId}
+   AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' FOR UPDATE OF task,run`);
+  const row=rows.rows[0];if(rows.rows.length!==1||!['open','in_progress'].includes(String(row.status))||!row.assigned_user_id)throw stale();
+  const limit=100;
+  const members=(await tx.execute<{id:string;name:string;role:string}>(sql`SELECT u.id,u.name,m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+    WHERE m.tenant_id=${a.tenantId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL
+    ORDER BY u.id LIMIT ${limit+1} ${assigneeId?sql`FOR SHARE OF m,u`:sql``}`)).rows;
+  if(members.length>limit)throw new Refusal(409,'Too many existing operators for one bounded investigation review.');
+  if(assigneeId){
+   await tx.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules mod ON mod.id=tm.module_id WHERE tm.tenant_id=${a.tenantId} AND mod.slug=${slug} FOR SHARE OF tm`);
+   await tx.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules mod ON mod.id=g.module_id WHERE g.tenant_id=${a.tenantId} AND g.user_id=${assigneeId} AND mod.slug=${slug} FOR SHARE OF g`);
+  }
+  const candidates=(await Promise.all(members.map(async member=>({member,access:await resolveTenantModuleAccess(member.id,a.tenantId,slug,{requireTenantGrants:true})}))))
+   .filter(x=>x.access.hasAccess&&!x.access.viaPlatformRole&&['user','manager'].includes(x.access.accessLevel))
+   .map(({member})=>({id:member.id,name:member.name}));
+  const basis={callId,taskId,sourceVersion:current.sourceVersion,taskVersion:iso(row.updated_at),status:String(row.status),currentAssigneeId:String(row.assigned_user_id),candidates};
+  return {basis,reviewDigest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,basis])).digest('hex')};
+ }
+ app.get(base+'/:id/investigation/:taskId/assignment',dispatchGuard,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params);
+  return await transaction(a,p.id,async tx=>{const v=await investigationDispatch(tx,a,p.id,p.taskId);return {...v.basis,reviewDigest:v.reviewDigest};});
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/:id/investigation/:taskId/assignment',dispatchGuard,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params),input=investigationDispatchInput.parse(req.body);
+  return await transaction(a,p.id,async tx=>{
+   const v=await investigationDispatch(tx,a,p.id,p.taskId,input.assigneeId),previous=v.basis.currentAssigneeId;
+   if(v.reviewDigest!==input.reviewDigest||previous===input.assigneeId||!v.basis.candidates.some(m=>m.id===input.assigneeId))throw stale();
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET assigned_user_id=${input.assigneeId},updated_at=NOW()
+    WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${v.basis.status} AND assigned_user_id=${previous} RETURNING id,status,assigned_user_id,updated_at`);
+   const saved=result.rows[0];if(result.rows.length!==1||saved.status!==v.basis.status||saved.assigned_user_id!==input.assigneeId)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.dispatched',entityType:'task',entityId:p.taskId,
+    metadata:{moduleSlug:slug,callId:p.id,priorAssignee:previous,assignedUserId:input.assigneeId,status:v.basis.status,reason:input.reason}});
+   return {callId:p.id,taskId:p.taskId,assignedUserId:input.assigneeId,status:v.basis.status,updatedAt:iso(saved.updated_at)};
+  });
+ }catch(e){return fail(reply,e);}});
+ // Internal investigation deadlines are operational commitments, not a
+ // promise of restored service or a scheduled customer/provider callback.
+ app.patch(base+'/:id/investigation/:taskId/schedule',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params),input=callerSchedule.parse(req.body);
+  return await transaction(a,p.id,async tx=>{
+   await recorded(tx,a,p.id);
+   const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at
+      FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+      WHERE run.tenant_id=${a.tenantId} AND run.call_id=${p.id} AND run.idempotency_key=${key(p.id)} AND task.id=${p.taskId}
+      AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' FOR UPDATE OF task,run`);
+   const row=rows.rows[0];if(rows.rows.length!==1||!a.tenantManager&&row.assigned_user_id!==a.userId)throw missing();
+   const previousPriority=taskPriority(row.priority),previousDueAt=taskDue(row.due_at);
+   if(!['open','in_progress'].includes(String(row.status))||iso(row.updated_at)!==input.expectedUpdatedAt||previousPriority===input.priority&&previousDueAt===input.dueAt)throw stale();
+   if(input.dueAt!==previousDueAt&&input.dueAt&&(Date.parse(input.dueAt)<=Date.now()||Date.parse(input.dueAt)>Date.now()+366*86400000))throw new Refusal(400,'Choose a future internal investigation deadline within one year, or leave it unset.');
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET priority=${input.priority},due_at=CASE WHEN ${input.dueAt}::text IS NULL THEN NULL ELSE ${input.dueAt}::timestamptz AT TIME ZONE 'UTC' END,updated_at=NOW()
+    WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${String(row.status)} RETURNING id,status,assigned_user_id,priority,due_at AT TIME ZONE 'UTC' AS due_at,updated_at`);
+   const saved=result.rows[0];if(result.rows.length!==1||saved.status!==row.status||saved.assigned_user_id!==row.assigned_user_id||taskPriority(saved.priority)!==input.priority||taskDue(saved.due_at)!==input.dueAt)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.schedule_reviewed',entityType:'task',entityId:p.taskId,
+    metadata:{moduleSlug:slug,callId:p.id,previousPriority,previousDueAt,priority:input.priority,dueAt:input.dueAt}});
+   return {callId:p.id,taskId:p.taskId,priority:taskPriority(saved.priority),dueAt:taskDue(saved.due_at),updatedAt:iso(saved.updated_at)};
   });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/progress',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{

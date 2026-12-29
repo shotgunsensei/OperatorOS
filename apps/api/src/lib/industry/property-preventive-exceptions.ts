@@ -77,7 +77,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
   }
 
  async function unavailable(db:Query,tenant:string,id:string){
-  return (await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND ((item_type='private_hoa_preventive_plan_retirement_v1' AND data->>'planId'=$2) OR (item_type='private_hoa_preventive_replacement_plan_v1' AND data->>'oldPlanId'=$2)) LIMIT 1`,[tenant,id])).rows.length>0;
+  return (await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND ((item_type='private_hoa_preventive_plan_retirement_v1' AND data->>'planId'=$2) OR (item_type IN ('private_hoa_preventive_replacement_plan_v1','private_hoa_preventive_cadence_successor_v1') AND data->>'oldPlanId'=$2)) LIMIT 1`,[tenant,id])).rows.length>0;
  }
  const select='original_due::text,review_due::text,reason,recorded_at';
  async function inspect(db:PoolClient,tenant:string,id:string){
@@ -210,7 +210,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
         AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
       LEFT JOIN hoa_preventive_exceptions e ON e.tenant_id=p.tenant_id AND e.plan_id=p.plan_id AND e.original_due=p.next_due
       WHERE p.tenant_id=$1 AND p.next_due<$2::date AND (e.review_due IS NULL OR e.review_due<=$2::date)
-        AND NOT EXISTS(SELECT 1 FROM module_workflow_items m WHERE m.tenant_id=p.tenant_id AND m.module_slug='hoa-property-management' AND ((m.item_type='private_hoa_preventive_plan_retirement_v1' AND m.data->>'planId'=p.plan_id::text) OR (m.item_type='private_hoa_preventive_replacement_plan_v1' AND m.data->>'oldPlanId'=p.plan_id::text)))
+        AND NOT EXISTS(SELECT 1 FROM module_workflow_items m WHERE m.tenant_id=p.tenant_id AND m.module_slug='hoa-property-management' AND ((m.item_type='private_hoa_preventive_plan_retirement_v1' AND m.data->>'planId'=p.plan_id::text) OR (m.item_type IN ('private_hoa_preventive_replacement_plan_v1','private_hoa_preventive_cadence_successor_v1') AND m.data->>'oldPlanId'=p.plan_id::text)))
         AND NOT EXISTS(SELECT 1 FROM hoa_preventive_completions c
           WHERE c.tenant_id=p.tenant_id AND c.plan_id=p.plan_id AND c.due_on=p.next_due)
       ORDER BY COALESCE(e.review_due,p.next_due),p.next_due,p.plan_id LIMIT $3

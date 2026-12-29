@@ -11,7 +11,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 type Binding={id:string;name:string;title:string;assigneeId:string;crew:string;workArea:string;endsAt:string};
-export type Issue={requestId:string;dispatchId:string;title:string;trade:string;workRole:string;scope:string;due:string};
+export type Issue={requestId:string;dispatchId:string;title:string;trade:string;workRole:string;scope:string;due:string;templateId?:string;templateSha256?:string};
 export type ClarificationReply={requestId:string;expectedVersion:number;expectedReceiptId:string;expectedEditionSha256:string;answer:string};
 type Replace={id:string;expectedVersion:number;reason:string;clarification?:Omit<ClarificationReply,'requestId'|'expectedVersion'>};
 export type Decision={requestId:string;expectedVersion:number;decision:'acknowledged'|'clarification_requested'|'unable_to_accept';note:string};
@@ -22,9 +22,11 @@ const missing=()=>new WorkOrderError(404,'Work order or current job assignment n
 const blocked=(msg:string)=>new WorkOrderError(409,msg);
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value),'utf8').digest('hex');
 const editionKeys=['projectId','dispatchId','assigneeId','assigneeName','trade','workRole','scope','due','crew','workArea','edition','previousId','chainId'];
+const templateType='construction_work_order_template_v1';
+const templateKeys=['templateId','templateSha256'];
 const replyKeys=['clarificationReceiptId','clarificationPriorEditionSha256','clarificationAnswer','clarificationAnsweredBy'];
 const editionBinding=(title:string,data:Row['data'])=>digest({title,...Object.fromEntries(
-  [...editionKeys,...(data.clarificationReceiptId?replyKeys:[])].map(key=>[key,data[key]]))});
+  [...editionKeys,...(data.clarificationReceiptId?replyKeys:[]),...(data.templateId?templateKeys:[])].map(key=>[key,data[key]]))});
 const active=(status:string)=>['issued','acknowledged','clarification_requested','unable_to_accept'].includes(status);
 const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const orders=(s:Scope)=>and(scoped(s),eq(items.itemType,workOrder),sql`${items.data}->>'projectId'=${s.projectId}`);
@@ -112,6 +114,25 @@ async function checkClarification(tx:Tx,s:Scope,prior:Row,assigned:Binding,answe
   return {clarificationReceiptId:receipt.id,clarificationPriorEditionSha256:answer.expectedEditionSha256,
     clarificationAnswer:answer.answer,clarificationAnsweredBy:s.actorId};
 }
+
+type TemplateCommand={requestId:string;title:string;trade:string;workRole:string;scope:string;confirmedReusable:true};
+function templateFacts(r:Row){const data={title:r.title,trade:r.data.trade,workRole:r.data.workRole,scope:r.data.scope};if(r.version!==1||r.status!=='active'||r.data.sha256!==digest(data)||r.data.actorId!==r.createdByUserId)throw blocked('The exact reusable direction template could not be verified.');return {id:r.id,...data,sha256:r.data.sha256,ownRequestId:r.data.requestId,actorId:r.createdByUserId};}
+export function listWorkOrderTemplates(s:Scope){return db.transaction(async tx=>{await lock(tx,s);await templateManager(tx,s);await job(tx,s);const rows=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,templateType),eq(items.status,'active'))).orderBy(items.title,items.id).limit(101);if(rows.length>100)throw blocked('The reusable template library limit was reached.');return {templates:rows.map(r=>{const {ownRequestId,actorId,...result}=templateFacts(r);return {...result,ownRequestId:actorId===s.actorId?ownRequestId:null};})};});}
+async function templateManager(tx:Tx,s:Scope){
+ if(!s.manager)throw missing();const q=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${s.actorId} AND roster.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF roster,u`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(q.rows.length!==1||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(q.rows[0].role)))throw missing();
+}
+export function saveWorkOrderTemplate(s:Scope,c:TemplateCommand){return db.transaction(async tx=>{await lock(tx,s);await templateManager(tx,s);await job(tx,s);const rows=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,templateType),eq(items.status,'active'))).limit(101);if(rows.length>100)throw blocked('The reusable template library limit was reached.');
+ const prior=rows.find(r=>r.data.requestId===c.requestId);const {requestId,confirmedReusable:_,...data}=c,sha256=digest(data);if(prior){if(prior.createdByUserId!==s.actorId||prior.data.sha256!==sha256)throw blocked('The original reusable direction request differs.');return {template:templateFacts(prior),replayed:true};}
+ if(rows.length>=100||rows.some(r=>r.title.trim().toLowerCase()===c.title.trim().toLowerCase()))throw blocked('Choose a distinct reusable template name, with at most 100 active templates.');
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:templateType,status:'active',title:c.title,createdByUserId:s.actorId,data:{trade:c.trade,workRole:c.workRole,scope:c.scope,actorId:s.actorId,requestId,sha256}}).returning();await audit(tx,s,saved,'template_saved');return {template:templateFacts(saved),replayed:false};
+});}
+async function checkIssueTemplate(tx:Tx,s:Scope,c:Issue,replacing?:Replace){
+ if(!c.templateId&&!c.templateSha256)return;
+ if(!c.templateId||!c.templateSha256||replacing)throw blocked('Template directions can issue a new independent order only.');
+ await templateManager(tx,s);const [r]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,templateType),eq(items.id,c.templateId),eq(items.status,'active'))).limit(1);if(!r)throw missing();const exact=templateFacts(r);
+ if(exact.sha256!==c.templateSha256||exact.title!==c.title||exact.trade!==c.trade||exact.workRole!==c.workRole||exact.scope!==c.scope)throw blocked('The exact reusable template changed. Review the current directions before issuing.');
+}
 export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace){
   if(!s.manager)throw new WorkOrderError(403,'A manager issues private internal work orders.');
   const inputDigest=digest({input:c,replacing:replacing??null});
@@ -128,6 +149,7 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
       if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest)throw blocked('That work-order request was already used.');
       return {workOrder:view(retry,s,new Set([found.id])),replayed:true};
     }
+    await checkIssueTemplate(tx,s,c,replacing);
     const [assigned]=await eligible(tx,s,c.dispatchId,found.assigneeId);
     if(!assigned)throw missing();
     const previous=replacing?await rowFor(tx,s,replacing.id):undefined;
@@ -137,7 +159,7 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
     if((count.rows[0]?.n??0)>=100)throw blocked('This job has reached one hundred issued work-order editions.');
     const edition=previous?Number(previous.data.edition)+1:1;
     if(!Number.isSafeInteger(edition)||edition<1||edition>25)throw blocked('This work-order chain has reached its edition limit.');
-    const {title,requestId,...directions}=c;
+    const {title,requestId,templateId,templateSha256,...directions}=c;
     if(previous&&previous.data.editionSha256!==editionBinding(previous.title,previous.data))throw blocked('The previous work-order edition could not be verified.');
     if(previous?.status==='unable_to_accept'){
       // Only a different manager may hand returned directions to a distinct
@@ -158,7 +180,7 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
         throw blocked('The exact returned response could not be verified.');
     }
     const clarified=previous&&replacing?.clarification?await checkClarification(tx,s,previous,assigned,replacing.clarification):null;
-    const editionData={projectId:s.projectId,...directions,...(clarified??{}),assigneeId:assigned.assigneeId,assigneeName:assigned.name,
+    const editionData={projectId:s.projectId,...directions,...(templateId&&templateSha256?{templateId,templateSha256}:{}),...(clarified??{}),assigneeId:assigned.assigneeId,assigneeName:assigned.name,
       crew:assigned.crew,workArea:assigned.workArea,edition,previousId:previous?.id??null,chainId:previous?.data.chainId??c.requestId,
       issuedBy:s.actorId,issuedAt:new Date().toISOString(),requestId,inputDigest};
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:workOrder,title,status:'issued',

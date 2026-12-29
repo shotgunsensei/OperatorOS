@@ -9,7 +9,7 @@ type FailureKind=keyof typeof labels;
 const outcomes={'configuration-reviewed':'Saved configuration reviewed; no connection repair verified',
  'provider-review-needed':'Provider review still needed','operator-review-needed':'Further operator review still needed'} as const;
 type Outcome=keyof typeof outcomes;
-type Evidence={callId:string;sourceVersion:string;failureKind:FailureKind|null;task:{id:string;status:string;title:string;assignedToMe:boolean;updatedAt:string;outcome?:Outcome|null}|null};
+type Evidence={callId:string;sourceVersion:string;failureKind:FailureKind|null;task:{id:string;status:string;title:string;assignedToMe:boolean;updatedAt:string;priority?:CallerPriority;dueAt?:string|null;outcome?:Outcome|null}|null};
 const takeoverReasons={'operator-unavailable':'Prior operator unavailable','manager-escalation':'Manager escalation','responsibility-changed':'Responsibility changed'} as const;
 export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRecorded,canAdmin=false}:{callId:string;disabled:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void;canAdmin?:boolean}){
  const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null);
@@ -38,7 +38,7 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!response.ok||!response.headers.get('cache-control')?.includes('no-store'))throw Error(result.error??'Unable to verify the original follow-up.');
    if(result.callId!==callId||!Number.isFinite(Date.parse(result.sourceVersion))||result.failureKind!==null&&!Object.hasOwn(labels,result.failureKind)||
-     result.task&&(!/^[0-9a-f-]{36}$/i.test(result.task.id)||!['open','in_progress','completed','canceled'].includes(result.task.status))||
+     result.task&&(!/^[0-9a-f-]{36}$/i.test(result.task.id)||!['open','in_progress','completed','canceled'].includes(result.task.status)||!validSchedule(result.task))||
      mode==='create'&&!result.task||mode==='take-over'&&(result.task?.id!==task!.id||result.task?.assignedToMe!==true||result.task?.status!==task!.status)||progress&&(result.task?.id!==task!.id||result.task?.status!==(mode==='start'?'in_progress':'completed')||
        mode==='complete'&&result.task?.outcome!==outcome))throw Error('The exact original follow-up could not be confirmed.');
    setEvidence(result);setPending(false);setOutcome('');setReason('');if(result.task)onRecorded?.();
@@ -63,6 +63,9 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
        <label><input type="checkbox" checked={confirmed} disabled={disabled||busy||pending||!reason} onChange={e=>setConfirmed(e.target.checked)}/> I am taking responsibility for this exact existing unfinished task. Current progress and history remain unchanged.</label>
        <button type="button" style={button} disabled={disabled||busy||pending||!reason||!confirmed} onClick={()=>void act('take-over')}>Take over this investigation</button>
       </section>}
+      <p>Investigation priority: {evidence.task.priority??'not recorded'}{evidence.task.dueAt?' - internal deadline '+new Date(evidence.task.dueAt).toLocaleString(): ' - No internal deadline set'}</p>
+      {(canAdmin||evidence.task.assignedToMe)&&['open','in_progress'].includes(evidence.task.status)&&<CallerSchedule key={'investigation-schedule:'+evidence.task.id+':'+evidence.task.updatedAt} callId={callId} task={evidence.task} investigation disabled={disabled||busy||pending} onSaved={()=>{void act('load');onRecorded?.();}}/>}
+      {canAdmin&&['open','in_progress'].includes(evidence.task.status)&&<CallerDispatch key={'investigation:'+evidence.task.id+':'+evidence.task.updatedAt} callId={callId} task={{id:evidence.task.id,updatedAt:evidence.task.updatedAt,status:evidence.task.status,unassigned:false}} investigation disabled={disabled||busy||pending} onSaved={()=>{void act('load');onRecorded?.();}}/>}
       {evidence.task.assignedToMe&&evidence.task.status==='open'&&<button type="button" style={button} disabled={disabled||busy||pending}
         onClick={()=>void act('start')}>Start internal investigation</button>}
       {evidence.task.assignedToMe&&evidence.task.status==='in_progress'&&<section aria-label="Record investigation outcome" style={{display:'grid',gap:8}}>
@@ -88,17 +91,18 @@ export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRec
  async function load(){if(active.current||disabled||getActiveTenantId()!==tenant)return;const c=new AbortController();active.current=c;setBusy(true);setNote('');
    try{const r=await fetch(root+'workday',{credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal,headers:{'X-Tenant-Id':tenant}});const v=await r.json();
     if(c.signal.aborted||getActiveTenantId()!==tenant)return;
-    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||v.work.some((x:WorkdayItem)=>!x||!(/^[0-9a-f-]{36}$/i.test(x.taskId))||!(/^[0-9a-f-]{36}$/i.test(x.callId))||!['open','in_progress'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.lineName!=='string'||!Number.isFinite(Date.parse(x.createdAt))||x.failureKind!==null&&!Object.hasOwn(labels,x.failureKind)))throw Error('Could not verify current investigation work.');
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||v.work.some((x:WorkdayItem)=>!x||!(/^[0-9a-f-]{36}$/i.test(x.taskId))||!(/^[0-9a-f-]{36}$/i.test(x.callId))||!['open','in_progress'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.lineName!=='string'||!Number.isFinite(Date.parse(x.createdAt))||!validSchedule(x)||x.failureKind!==null&&!Object.hasOwn(labels,x.failureKind)))throw Error('Could not verify current investigation work.');
     if(new Set(v.work.map((x:WorkdayItem)=>x.callId)).size!==v.work.length)throw Error('Ambiguous investigation work requires review.');
     setList(v.work);setTruncated(v.truncated);setSelected(previous=>v.work.some((x:WorkdayItem)=>x.callId===previous)?previous:'');
    }catch(e){if(!c.signal.aborted){setList(null);setSelected('');setNote(e instanceof Error?e.message:'Current investigations unavailable.');}}
    finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
  return <section aria-label="Current inbound investigations" style={{...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
-  <h3 style={{margin:0}}>Inbound troubleshooting workday</h3><p style={{margin:0}}>Open and continue actual unfinished investigations, including calls whose AI analysis never completed. Your tasks appear first. No calls, messages or repairs occur from this desk.</p>
+  <h3 style={{margin:0}}>Inbound troubleshooting workday</h3><p style={{margin:0}}>Open and continue actual unfinished investigations, including calls whose AI analysis never completed. Your tasks appear first, with overdue and higher priority work ahead of other items. No calls, messages or repairs occur from this desk.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>Load current inbound investigations</button>
   {list&&<><p>{list.filter(x=>x.assignedToMe).length} assigned to you / {list.length} displayed. {truncated?'More exist; complete or review these before refreshing.':''}</p>
    {list.map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}><strong>{item.lineName} - {item.assignedToMe?'Your task':'Other operator'}</strong><p>{item.failureKind?labels[item.failureKind]:'Recorded investigation'} - {item.status.replaceAll('_',' ')} - {new Date(item.createdAt).toLocaleString()}</p>
+    <p>{item.priority?'Priority: '+item.priority:'Priority not recorded'}{item.dueAt?' - Due '+new Date(item.dueAt).toLocaleString():' - No internal deadline'}{item.dueAt&&Date.parse(item.dueAt)<=Date.now()&&' - Overdue'}</p>
     <button type="button" style={button} disabled={busy||disabled} onClick={()=>setSelected(item.callId)} aria-pressed={selected===item.callId}>Work on this investigation</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a>
    </article>)}
    {selected&&<CallCommandFailureFollowup key={tenant+':'+selected} callId={selected} disabled={disabled} canAdmin={canAdmin} hrefFor={hrefFor} onRecorded={()=>{void load();onRecorded?.();}}/>}
@@ -188,18 +192,18 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
 function localDateInput(iso:string|null|undefined){
  if(!iso)return '';const d=new Date(iso);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
-function CallerSchedule({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
+function CallerSchedule({callId,task,disabled,onSaved,investigation=false}:{callId:string;task:Pick<CallerReviewTask,'id'|'updatedAt'|'priority'|'dueAt'>;disabled:boolean;onSaved:()=>void;investigation?:boolean}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[priority,setPriority]=useState<CallerPriority>(task.priority??'medium'),[date,setDate]=useState(localDateInput(task.dueAt)),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setBusy(false);setPriority(task.priority??'medium');setDate(localDateInput(task.dueAt));setConfirmed(false);setNote('');};const hidden=()=>{if(document.visibilityState!=='visible')clear();};
   window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
   return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,task.id,task.updatedAt,task.priority,task.dueAt]);
  const dueAt=date&&Number.isFinite(Date.parse(date))?new Date(date).toISOString():null;
  const exactDue=date===localDateInput(task.dueAt)?task.dueAt??null:dueAt;
- const valid=confirmed&&(!date||!!dueAt&&Date.parse(dueAt)>Date.now()&&Date.parse(dueAt)<=Date.now()+366*86400000)&&(priority!==(task.priority??'medium')||exactDue!==(task.dueAt??null));
+ const valid=confirmed&&(!date||investigation&&exactDue===task.dueAt||!!dueAt&&Date.parse(dueAt)>Date.now()&&Date.parse(dueAt)<=Date.now()+366*86400000)&&(priority!==(task.priority??'medium')||exactDue!==(task.dueAt??null));
  async function save(){
   if(!valid||active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
   const c=new AbortController();active.current=c;setBusy(true);setNote('');
-  try{const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests/'+encodeURIComponent(task.id)+'/schedule',{method:'PATCH',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+  try{const r=await fetch(root+encodeURIComponent(callId)+(investigation?'/investigation/':'/caller-requests/')+encodeURIComponent(task.id)+'/schedule',{method:'PATCH',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
     headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({expectedUpdatedAt:task.updatedAt,priority,dueAt:exactDue,confirmed:true})}),v=await r.json();
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||v.taskId!==task.id||v.priority!==priority||v.dueAt!==exactDue||!Number.isFinite(Date.parse(v.updatedAt)))throw Error('Exact review deadline not confirmed. Reload current task before editing.');
@@ -207,50 +211,50 @@ function CallerSchedule({callId,task,disabled,onSaved}:{callId:string;task:Calle
   catch(e){if(!c.signal.aborted){setConfirmed(false);setNote(e instanceof Error?e.message:'Review deadline unconfirmed.');}}
   finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
- return <details><summary>Set internal review priority and deadline</summary><div style={{display:'grid',gap:8,padding:8}}>
-  <p>Set when the assigned team should review this original caller request. This does not schedule or promise a callback, and does not contact the caller. Priority is carried to newly created native work using the destination's existing priority levels.</p>
+ return <details><summary>{investigation?'Set investigation priority and deadline':'Set internal review priority and deadline'}</summary><div style={{display:'grid',gap:8,padding:8}}>
+  <p>{investigation?'Set when the assigned team should investigate this exact recorded failure. This does not promise a service repair or schedule any contact.':'Set when the assigned team should review this original caller request. This does not schedule or promise a callback, and does not contact the caller. Priority is carried to newly created native work using the destination’s existing priority levels.'}</p>
   <label>Review priority <select value={priority} disabled={disabled||busy} onChange={e=>{setPriority(e.target.value as CallerPriority);setConfirmed(false);}}>{callerPriorities.map(p=><option key={p} value={p}>{p}</option>)}</select></label>
   <label>Internal review deadline (your local time) <input type="datetime-local" value={date} disabled={disabled||busy} onChange={e=>{setDate(e.target.value);setConfirmed(false);}}/></label>
   <button type="button" style={button} disabled={disabled||busy||!date} onClick={()=>{setDate('');setConfirmed(false);}}>Clear review deadline</button>
-  <label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the internal priority and deadline for this exact request.</label>
-  <button type="button" style={button} disabled={!valid||disabled||busy} onClick={()=>void save()}>Save internal caller review deadline</button>
+  <label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> {investigation?'I reviewed the internal priority and deadline for this exact investigation.':'I reviewed the internal priority and deadline for this exact request.'}</label>
+  <button type="button" style={button} disabled={!valid||disabled||busy} onClick={()=>void save()}>{investigation?'Save investigation deadline':'Save internal caller review deadline'}</button>
   {note&&<p role="status">{note}</p>}
  </div></details>;
 }
 
 type CallerDispatchView={callId:string;taskId:string;taskVersion:string;currentAssigneeId:string|null;status:string;nativeDestination?:CallerDestination|null;candidates:{id:string;name:string;canRouteCurrentDestination?:boolean|null}[];reviewDigest:string};
-function CallerDispatch({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
+function CallerDispatch({callId,task,disabled,onSaved,investigation=false}:{callId:string;task:Pick<CallerReviewTask,'id'|'updatedAt'|'unassigned'> & {status:string};disabled:boolean;onSaved:()=>void;investigation?:boolean}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[view,setView]=useState<CallerDispatchView|null>(null),[assignee,setAssignee]=useState(''),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setBusy(false);setView(null);setAssignee('');setReason('');setConfirmed(false);setNote('');};
   const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
   return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,callId,task.id,task.updatedAt]);
- const returnToQueue=assignee==='__queue__';
+ const returnToQueue=!investigation&&assignee==='__queue__';
  const valid=!!view&&confirmed&&assignee!==view.currentAssigneeId&&(returnToQueue?!!view.currentAssigneeId:view.candidates.some(m=>m.id===assignee))&&(view.currentAssigneeId===null?reason==='initial-dispatch':['operator-unavailable','responsibility-changed'].includes(reason));
  async function act(save=false){
   if(active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&!valid)return;
   const c=new AbortController();active.current=c;setBusy(true);setNote('');
-  try{const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests/'+encodeURIComponent(task.id)+'/assignment',{method:save?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
+  try{const r=await fetch(root+encodeURIComponent(callId)+(investigation?'/investigation/':'/caller-requests/')+encodeURIComponent(task.id)+'/assignment',{method:save?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
     ...(save?{body:JSON.stringify({reviewDigest:view!.reviewDigest,assigneeId:returnToQueue?null:assignee,reason,confirmed:true})}:{})}),data=await r.json();
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||data.callId!==callId||data.taskId!==task.id)throw Error('Exact caller assignment unavailable. Reload before acting.');
-   if(save){if(data.assignedUserId!==(returnToQueue?null:assignee)||data.status!==(returnToQueue?'open':'in_progress')||!Number.isFinite(Date.parse(data.updatedAt)))throw Error('Exact assignment unconfirmed. Reload current task.');
-    setView(null);setAssignee('');setConfirmed(false);setNote(returnToQueue?'Returned the original caller request to the shared queue without changing its deadline or priority.':'Assigned the original caller request. No contact was sent.');onSaved();}
+   if(save){if(data.assignedUserId!==(returnToQueue?null:assignee)||data.status!==(investigation?task.status:returnToQueue?'open':'in_progress')||!Number.isFinite(Date.parse(data.updatedAt)))throw Error('Exact assignment unconfirmed. Reload current task.');
+    setView(null);setAssignee('');setConfirmed(false);setNote(returnToQueue?'Returned the original caller request to the shared queue without changing its deadline or priority.':investigation?'Assigned the original technical investigation without changing progress. No contact was sent.':'Assigned the original caller request. No contact was sent.');onSaved();}
    else{const v=data as CallerDispatchView;if(v.taskVersion!==task.updatedAt||v.status!==task.status||!Array.isArray(v.candidates)||v.candidates.length>100||v.candidates.some(m=>!m||!/^[a-f0-9-]{36}$/i.test(m.id)||typeof m.name!=='string'||m.canRouteCurrentDestination!=null&&typeof m.canRouteCurrentDestination!=='boolean')||v.nativeDestination!=null&&!Object.hasOwn(destinationLabels,v.nativeDestination)||
       !/^[a-f0-9]{64}$/.test(v.reviewDigest)||(v.currentAssigneeId===null)!==task.unassigned)throw Error('Current caller task changed. Reload before assigning.');
     setView(v);setAssignee('');setReason(v.currentAssigneeId===null?'initial-dispatch':'');setConfirmed(false);}
   }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Caller dispatch unconfirmed. Reload.');}}
   finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
- return <details style={{marginBlock:7}}><summary>Assign caller request to a team member</summary>
-  <p>Dispatch the existing caller request to an active organization member who already has CallCommand write access, or return an unavailable reviewer's unfinished request to the shared queue. No access, call, text or email is created.</p>
-  <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act()}>Review current caller assignment</button>
-  {view&&<section aria-label="Review caller request dispatch" style={{display:'grid',gap:8}}>
+ return <details style={{marginBlock:7}}><summary>{investigation?'Delegate technical investigation':'Assign caller request to a team member'}</summary>
+  <p>{investigation?'Delegate this exact technical investigation to an active existing CallCommand operator without restarting it.':'Dispatch the existing caller request to an active organization member who already has CallCommand write access, or return an unavailable reviewer’s unfinished request to the shared queue.'} No access, call, text or email is created.</p>
+  <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act()}>{investigation?'Review technical investigation assignment':'Review current caller assignment'}</button>
+  {view&&<section aria-label={investigation?"Review technical investigation dispatch":"Review caller request dispatch"} style={{display:'grid',gap:8}}>
    <strong>{view.currentAssigneeId?'Current reviewer: '+(view.candidates.find(m=>m.id===view.currentAssigneeId)?.name??'No longer eligible'):'Currently unassigned'}</strong>
-   <label>Assign existing caller request to <select style={{maxWidth:'100%'}} value={assignee} disabled={disabled||busy} onChange={e=>{setAssignee(e.target.value);setConfirmed(false);}}><option value="">Choose eligible team member</option>{view.currentAssigneeId&&<option value="__queue__">Return to shared queue (unassigned)</option>}{view.candidates.filter(m=>m.id!==view.currentAssigneeId).map(m=><option key={m.id} value={m.id}>{m.name}{m.canRouteCurrentDestination===true?" — can route native ticket":m.canRouteCurrentDestination===false?" — caller review only":""}</option>)}</select></label>
+   <label>{investigation?"Assign investigation to":"Assign existing caller request to"} <select style={{maxWidth:'100%'}} value={assignee} disabled={disabled||busy} onChange={e=>{setAssignee(e.target.value);setConfirmed(false);}}><option value="">Choose eligible team member</option>{!investigation&&view.currentAssigneeId&&<option value="__queue__">Return to shared queue (unassigned)</option>}{view.candidates.filter(m=>m.id!==view.currentAssigneeId).map(m=><option key={m.id} value={m.id}>{m.name}{m.canRouteCurrentDestination===true?" — can route native ticket":m.canRouteCurrentDestination===false?" — caller review only":""}</option>)}</select></label>
    {view.nativeDestination&&<p>Current preferred native destination: {destinationLabels[view.nativeDestination]}. A reviewer marked caller review only cannot create this native outcome with current access. Assignment does not grant access and the destination is rechecked when creating work.</p>}
    {view.currentAssigneeId&&<label>Reason for reassignment <select value={reason} disabled={busy||disabled} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}><option value="">Choose reason</option><option value="operator-unavailable">Current operator unavailable</option><option value="responsibility-changed">Responsibility changed</option></select></label>}
-   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request and selected its responsible team member or confirmed returning it to the shared queue.</label>
-   <button type="button" style={button} disabled={busy||disabled||!valid} onClick={()=>void act(true)}>Save reviewed caller assignment</button>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> {investigation?'I reviewed this exact technical investigation and selected its responsible operator. Current progress remains unchanged.':'I reviewed this exact caller request and selected its responsible team member or confirmed returning it to the shared queue.'}</label>
+   <button type="button" style={button} disabled={busy||disabled||!valid} onClick={()=>void act(true)}>{investigation?'Save investigation assignment':'Save reviewed caller assignment'}</button>
   </section>}{note&&<p role="status">{note}</p>}
  </details>;
 }

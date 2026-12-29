@@ -9,6 +9,7 @@ import type {FoodKitchenLane} from '@/lib/auth';
 import FoodTruckKitchen from './FoodTruckKitchen';
 import FoodTruckCatering from './FoodTruckCatering';
 import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
+import FoodTruckStopPrepBatch from './FoodTruckStopPrepBatch';
 import FoodTruckUpcomingStopMenus from './FoodTruckUpcomingStopMenus';
 import FoodTruckStopComparison from './FoodTruckStopComparison';
 import FoodTruckStopRegisterLedger from './FoodTruckStopRegisterLedger';
@@ -332,6 +333,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           {template&&<label><input type="checkbox" name="reviewed" required/> I reviewed the current task quantity and crew assignment.</label>}
           <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Save prep item</button></div>
         </form>}
+        {canWrite&&store.canManage&&<FoodTruckStopPrepBatch key={tenantId+':prep-batch:'+selected.id} stop={selected} disabled={!ready||store.refreshRequired} onSaved={reload}/>}
         {prep.length === 0 && <p style={css.small}>No prep lines yet. Add at least one before opening service.</p>}
         {prep.map(row => <article key={row.id} style={css.row}>
           <strong>{row.title} · {str(row, 'quantity')} {str(row, 'unit')}</strong>

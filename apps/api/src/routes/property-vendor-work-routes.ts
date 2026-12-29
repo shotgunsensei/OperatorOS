@@ -5,6 +5,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
 import {propertyVendorWorkService,vendorDirectoryInput,vendorScopeCorrectionInput} from '../lib/industry/property-vendor-work.js';
+import {vendorRoutingHoldInput} from '../lib/industry/property-vendor-routing-hold.js';
 
 const base='/v1/modules/'+slug+'/vendor-work';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -57,6 +58,10 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
   app.get(base+'/directory/:vendorId',read,async(request,reply)=>{
     try{empty.parse(request.query);const {vendorId}=z.object({vendorId:uuid}).strict().parse(request.params);
       return await service.directory(actor(request),vendorId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/directory/:vendorId/routing-hold',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {vendorId}=z.object({vendorId:uuid}).strict().parse(request.params);return await service.saveRoutingHold(actor(request),vendorId,vendorRoutingHoldInput.parse(request.body));}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/directory/:vendorId',write,async(request,reply)=>{

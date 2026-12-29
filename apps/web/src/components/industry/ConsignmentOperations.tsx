@@ -68,7 +68,7 @@ import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentRecei
 import {ConsignmentManualReceivingLabels} from './ConsignmentIntakeCustodyLabels';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog,ConsignmentReceivedCatalogBatch} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
-import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
+import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag, stockTagCode128, consignmentWideCode128LabelDocument } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
 const panel:CSSProperties = {...cardStyle, padding:space.md, display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -300,7 +300,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const selectedItem=scanPending?undefined:stock.find(r=>r.id===selected);
   const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
-  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard',markdownApplication?:typeof stock[number]) {
+  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'|'wide128'='standard',markdownApplication?:typeof stock[number]) {
     if(!canWrite||tagPrintBusy||ops.refreshRequired||getActiveTenantId()!==tenantId||record.tenantId!==tenantId||
       !['received','on_floor'].includes(record.status))return;
     if(markdownApplication&&(!ops.canManage||markdownApplication.tenantId!==tenantId||markdownApplication.kind!=='markdown_application'||
@@ -325,10 +325,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         (markdownApplication&&value.askingCents!==markdownApplication.data.newCents)||
         typeof value.title!=='string'||!Number.isSafeInteger(value.askingCents)||value.askingCents<1||value.askingCents>99_999_999)
         throw new Error('The returned tag did not match the selected inventory item.');
-      const html=consignmentLabelDocument(value.title,value.sku,money(value.askingCents),format);
+      const html=format==='wide128'?consignmentWideCode128LabelDocument(value.title,value.sku,money(value.askingCents)):consignmentLabelDocument(value.title,value.sku,money(value.askingCents),format);
       if(!html)throw new Error('This exact tag does not fit the selected label format.');
       const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
-      const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
+      const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':format==='wide128'?'consignment-stock-tag-wide-code128.html':'consignment-stock-tag.html';
       document.body.append(link);
       try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
       return true;
@@ -722,6 +722,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
               {['received','on_floor'].includes(record.status)&&<>
                 <button type="button" style={buttonStyles.secondary} disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record)}>Download printable tag</button>
+                {typeof record.data.sku==='string'&&!canPrintThermalStockTag(record.data.sku)&&stockTagCode128(record.data.sku)&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record,'wide128')}>Download wide Code 128 barcode tag</button>}
                 {typeof record.data.sku==='string'&&canPrintThermalStockTag(record.data.sku)&&<button type="button" style={buttonStyles.secondary}
                   disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record,'thermal')}>Download 4 × 2-inch tag</button>}
               </>}

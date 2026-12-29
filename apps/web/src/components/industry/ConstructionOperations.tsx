@@ -621,7 +621,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               setReadinessJump({tenantId,projectId:selected.id,inspectionId,correction});
             }}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
-            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id}/>}
+            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id} inspections={inspections.flatMap(i=>{const permit=permits.find(p=>p.id===i.data.permitId);return permit?[{id:i.id,title:i.title,version:i.version,permitVersion:permit.version}]:[];})}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>

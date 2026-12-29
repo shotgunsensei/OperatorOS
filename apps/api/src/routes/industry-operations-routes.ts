@@ -1,3 +1,4 @@
+import {registerPetPracticeProposal} from './pet-practice-proposal-routes.js';
 import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
 import {registerPetFindVisitSlot} from './pet-find-visit-slot-routes.js';
 import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
@@ -87,6 +88,7 @@ import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
+import {registerFoodPrepItemBatchRoutes} from './food-prep-item-batch-routes.js';
 import {registerChurchBlockerBatchRoutes} from './church-readiness-create-batch-routes.js';
 import {registerChurchCueBatchRoutes} from './church-cue-batch-routes.js';
 import {registerChurchAdultAttendanceBatch,ChurchAttendanceBatchRefusal} from './church-adult-attendance-batch-routes.js';
@@ -482,6 +484,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     }catch(e){if(e instanceof IndustryError)throw new ChurchAttendanceBatchRefusal(e.status,e.message);throw e;}
   });
   registerChurchBlockerBatchRoutes(app,hasManagerAccess);
+  registerFoodPrepItemBatchRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -489,6 +492,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);registerPropertyAssetIntake(app,path+'/asset-intake',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetPracticeProposal(app,path+'/practice-proposal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetGoalSuccessor(app,path+'/training-goal-successor',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetFreezeReplacement(app,path+'/freeze-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

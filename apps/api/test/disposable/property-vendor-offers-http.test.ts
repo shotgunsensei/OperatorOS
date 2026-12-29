@@ -128,6 +128,12 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     assert.equal((await reassign(randomUUID(),manager,{...move,nextVendorId:resident.id})).statusCode,409);
     assert.equal((await reassign(randomUUID(),manager,{...move,declineHash:'0'.repeat(64)})).statusCode,409);
     assert.equal((await reassign(randomUUID(),manager,{...move,nextVendorId:readOnly.id})).statusCode,409);
+    const replacementHoldPath='/directory/'+replacement.id+'/routing-hold';
+    const replacementPause={expectedVersion:0,paused:true,reason:'Verified replacement vendor temporarily unavailable for new routing.',requestId:randomUUID(),confirmed:true};
+    assert.equal((await task('PUT',replacementHoldPath,manager,replacementPause)).statusCode,200);
+    assert.equal((await reassign(randomUUID(),manager,move)).statusCode,409);
+    assert.ok(!(await call('GET','/management',manager)).json().vendors.some((v:{id:string})=>v.id===replacement.id));
+    assert.equal((await task('PUT',replacementHoldPath,manager,{expectedVersion:1,paused:false,reason:'Verified replacement vendor ready for new work.',requestId:randomUUID(),confirmed:true})).statusCode,200);
     const ownRetry=await response(id,declineKey,vendor,decline);
     assert.equal(ownRetry.statusCode,200,ownRetry.body);
     assert.deepEqual(ownRetry.json(),declined.json());
