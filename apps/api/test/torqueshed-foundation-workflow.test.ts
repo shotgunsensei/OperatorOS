@@ -316,14 +316,21 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   );
   assert.equal(taskResponse.statusCode, 201, taskResponse.body);
   const task = taskResponse.json();
+  const nextStageResponse=await inject('POST',`/v1/modules/torqueshed/builds/${build.id}/stages`,ownerA,{title:'Road verification',position:2});assert.equal(nextStageResponse.statusCode,201,nextStageResponse.body);const nextStage=nextStageResponse.json();
+  const taskPath=`/v1/modules/torqueshed/build-tasks/${task.id}`,revision={expectedVersion:task.version,title:'Verify fuel pressure under road load',notes:'Revised test plan',dueAt:'2026-04-01T12:00:00.000Z',stageId:nextStage.id,costMinor:15000};
+  assert.equal((await inject('PATCH',taskPath,member,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,ownerB,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,viewer,revision)).statusCode,403);
+  assert.equal((await inject('PATCH',taskPath,ownerA,{...revision,stageId:randomUUID()})).statusCode,409);
+  const revised=await inject('PATCH',taskPath,ownerA,revision);assert.equal(revised.statusCode,200,revised.body);assert.equal(revised.json().stageId,nextStage.id);assert.equal(revised.json().costMinor,15000);assert.equal(revised.json().status,'open');assert.equal(revised.json().currency,'USD');assert.equal((await inject('PATCH',taskPath,ownerA,revision)).statusCode,409);
+  const reread=await inject('GET',`/v1/modules/torqueshed/builds/${build.id}`,ownerA);assert.equal(reread.statusCode,200,reread.body);assert.equal(reread.json().tasks.find((r:any)=>r.id===task.id).stageId,nextStage.id);
   const taskUpdate = await inject(
     'PATCH',
     `/v1/modules/torqueshed/build-tasks/${task.id}`,
     ownerA,
-    { expectedVersion: task.version, status: 'completed' },
+    { expectedVersion: revised.json().version, status: 'completed' },
   );
   assert.equal(taskUpdate.statusCode, 200, taskUpdate.body);
   assert.ok(taskUpdate.json().completedAt);
+  assert.equal((await inject('PATCH',taskPath,ownerA,{...revision,expectedVersion:taskUpdate.json().version,costMinor:999})).statusCode,409);
 
   const diagnosticResponse = await inject('POST', '/v1/modules/torqueshed/diagnostics', ownerA, {
     vehicleId: vehicle.id,
