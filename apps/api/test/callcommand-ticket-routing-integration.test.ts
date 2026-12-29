@@ -841,7 +841,14 @@ test('signed preferred published workflow route and reviewed external ticket que
   // No synthetic AI fabric edge, current preference or provider call is needed.
   await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);
   const manualResolutionPath=route+'/calls/'+manualCall+'/native-resolution';
+  // A tenant owner with inherited user-level access may create the reviewed
+  // intake but must hold an explicit destination-manager grant to review its
+  // terminal outcome. Preserve both sides of that deliberate boundary.
+  assert.ok(!(await call('GET',manualResolutionPath,200)).results.some((x:any)=>x.recordId===manualSaved.receipt.recordId));
+  assert.ok(!(await call('GET',route+'/native-resolution-workday',200)).items.some((x:any)=>x.callId===manualCall));
+  await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:owner.id,moduleId:td.id,accessLevel:'manager'});
   const resolution=(await call('GET',manualResolutionPath,200)).results.find((x:any)=>x.recordId===manualSaved.receipt.recordId);
+  assert.ok(resolution,'exact reviewed ticket is visible to its destination manager');
   assert.equal(resolution.operatorReviewedOnly,true);assert.equal(resolution.currentStatus,'resolved');assert.match(resolution.reviewDigest,/^[a-f0-9]{64}$/);
   const manualWorkday=(await call('GET',route+'/native-resolution-workday',200)).items.find((x:any)=>x.callId===manualCall);
   assert.equal(manualWorkday.recordId,manualSaved.receipt.recordId);assert.equal(manualWorkday.operatorReviewedOnly,true);
