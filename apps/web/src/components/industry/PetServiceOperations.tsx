@@ -33,7 +33,7 @@ import {confirmsPetCompletion} from './pet-completion-exact';
 import {exactBookedVisit,confirmsPetVisitTransition} from './pet-visit-transition-exact';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
-import {PetStaffRequestIntake} from './PetStaffRequestIntake';
+import {PetStaffRequestIntake,type PetStaffRequestIntakeHandle} from './PetStaffRequestIntake';
 import {PetOwnerTimingDesk} from './PetOwnerTiming';
 import {PetNewVisitDesk,saveReviewedNewVisit,type NewVisitDraft} from './PetNewVisitRequest';
 import {PetWorkerDispatch} from './PetWorkerDispatch';
@@ -311,6 +311,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [day, setDay] = useState(localDate);
   const dispatchDesk=useRef<PetDispatchHandle>(null);
   const intakeDesk=useRef<PetIntakeHandle>(null);
+  const staffRequestDesk=useRef<PetStaffRequestIntakeHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
   const [exceptionRevision,setExceptionRevision]=useState(0);
   const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
@@ -955,6 +956,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
                   onClick={()=>inspectEligibility({id:row.id,version:row.version,date:s(row,'date')})}>Review this visit’s eligibility</button>}
+                {store.canManage&&profile?.status==='active'&&parent?.status==='active'&&profile.tenantId===tenantId&&parent.tenantId===tenantId&&row.tenantId===tenantId&&<button type="button" disabled={!ready||editingVisible||!!adding||!!guide||!!editingProfile||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={()=>{
+                  if(!ready||editingVisible||adding||guide||editingProfile||!store.canManage||getActiveTenantId()!==tenantId)return;
+                  staffRequestDesk.current?.openVisitRequest({tenantId,visitId:row.id,visitVersion:row.version,petId:profile.id,petVersion:profile.version,householdId:parent.id,householdVersion:parent.version});
+                }}>Record verified request for this visit</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move',tenantId,version:row.version })}>Reschedule</button>
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
@@ -1160,7 +1165,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {store.canManage&&canWrite&&<PetNewVisitDesk key={'new-visit-request:'+tenantId} tenantId={tenantId} records={store.records} ready={exportReady}
         canPrefill={bookingShortcutsReady&&adding===null&&!guide&&!editingProfile&&!requestCheckBusy} onPrefill={openNewVisitDraft}/>}
       {store.canManage&&canWrite&&<PetOwnerTimingDesk key={'owner-timing:'+tenantId} tenantId={tenantId} records={store.records} ready={Boolean(user&&ready&&!store.refreshRequired&&!store.error)} reload={store.reload}/>}
-      <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
+      <PetStaffRequestIntake ref={staffRequestDesk} key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
       <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite} visitNavigationReady={!editingVisible&&!adding&&!guide&&!editingProfile} onOpenVisit={incident=>{
