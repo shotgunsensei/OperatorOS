@@ -85,6 +85,40 @@ test('signed Pet corrects an unused standalone class atomically and refuses any 
   assert.deepEqual(check(await req('GET',path+'/receipt?commandId='+cancel.commandId),200).receipt,withdrawal);
   const closed=check(await req('GET',base),200).records.find((r:any)=>r.id===unused.id);
   assert.equal(closed.status,'cancelled');assert.equal(closed.version,unused.version+1);assert.deepEqual(closed.data,unused.data);
+  const linked=await post('group_class','Linked standalone',{...terms,classLabel:'Linked standalone',timeZone:'UTC'});
+  const petTwo=await post('pet_profile','Second pet',{householdId:household.id,species:'Dog',handling:''});
+  const reserved=await post('class_enrollment','Reservation',{classId:linked.id,petId:pet.id});
+  const queue=await post('class_waitlist','Waitlist',{classId:linked.id,petId:petTwo.id});
+  const lp={classId:linked.id,classVersion:linked.version},lookup=path+'?'+new URLSearchParams({classId:linked.id,classVersion:String(linked.version),mode:'cancel'});
+  const preview=check(await req('GET',lookup),200).linked;assert.equal(preview.canCancel,true);
+  const choices=preview.rows.filter((r:any)=>r.action!=='retain').map((r:any)=>({id:r.id,version:r.version,action:r.action}));
+  assert.deepEqual(choices.map((x:any)=>x.action).sort(),['cancel_seat','withdraw_queue']);
+  const linkedCommand={...lp,commandId:randomUUID(),action:'cancel',terms,linkedDigest:preview.linkedDigest,choices,confirmed:true};
+  check(await req('POST',path,manager,{...linkedCommand,choices:choices.slice(1)}),409);
+  check(await req('POST',path,manager,{...linkedCommand,linkedDigest:'a'.repeat(64)}),409);
+  check(await req('PATCH',base+'/'+linked.id,manager,{expectedVersion:linked.version,status:'cancelled'}),409);
+  const disposition=check(await req('POST',path,manager,linkedCommand),201).receipt;assert.deepEqual(disposition.choices,choices);
+  assert.deepEqual(check(await req('POST',path,manager,linkedCommand),200).receipt,disposition);
+  const final=check(await req('GET',base),200).records;
+  for(const [before,status] of [[linked,'cancelled'],[reserved,'cancelled'],[queue,'withdrawn']] as const){const row=final.find((x:any)=>x.id===before.id);assert.equal(row.status,status);assert.equal(row.version,before.version+1);assert.deepEqual(row.data,before.data);}
+  const retainedQuery=path+'?'+new URLSearchParams({classId:cls.id,classVersion:String(saved.version),mode:'cancel'});
+  const retained=check(await req('GET',retainedQuery),200).linked;assert.equal(retained.canCancel,true);assert.deepEqual(retained.rows.map((r:any)=>r.action),['retain']);
+  const retainCmd={...updatedPin,commandId:randomUUID(),action:'cancel',terms:command.terms,linkedDigest:retained.linkedDigest,choices:[],confirmed:true};
+  check(await req('POST',path,manager,retainCmd),201);assert.equal(check(await req('GET',base),200).records.find((x:any)=>x.id===seat.id).version,seat.version+1);
+  const trainer=await post('worker_qualification','Class cancellation trainer',{workerId:worker.id,effectiveFrom:tomorrow,validThrough:tomorrow});
+  const staffedTerms={...terms,startTime:'11:00'};
+  const staffed=await post('group_class','Staffed standalone cancellation',{...staffedTerms,classLabel:'Staffed standalone cancellation',timeZone:'UTC'});
+  const staffPin={classId:staffed.id,classVersion:staffed.version},staffUrl=base+'/class-staffing';
+  const claim=check(await req('POST',staffUrl,manager,{...staffPin,action:'confirm',qualificationId:trainer.id,qualificationVersion:trainer.version}),201);
+  const staffPreviewUrl=path+'?'+new URLSearchParams({classId:staffed.id,classVersion:String(staffed.version),mode:'cancel'});
+  const blocked=check(await req('GET',staffPreviewUrl),200).linked;assert.equal(blocked.canCancel,false);
+  check(await req('POST',path,manager,{...staffPin,commandId:randomUUID(),action:'cancel',terms:staffedTerms,linkedDigest:blocked.linkedDigest,choices:[],confirmed:true}),409);
+  check(await req('POST',staffUrl+'/mine',worker,{...staffPin,staffingId:claim.staffingId,decision:'acknowledged',confirmed:true}),200);
+  check(await req('POST',staffUrl,manager,{...staffPin,action:'release',staffingId:claim.staffingId}),201);
+  const released=check(await req('GET',staffPreviewUrl),200).linked;assert.equal(released.canCancel,true);assert.equal(released.rows.length,3);assert.ok(released.rows.every((r:any)=>r.action==='retain'));
+  check(await req('POST',path,manager,{...staffPin,commandId:randomUUID(),action:'cancel',terms:staffedTerms,linkedDigest:released.linkedDigest,choices:[],confirmed:true}),201);
+
+
 
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });
