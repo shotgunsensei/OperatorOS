@@ -69,7 +69,7 @@ test('signed native same-unit blocker can only clear under an independent exact-
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -116,6 +116,29 @@ test('signed native same-unit blocker can only clear under an independent exact-
     assert.equal(later.json().current,null);
     assert.equal(later.json().history[0].clearanceHash,reviewed.json().clearanceHash);
     assert.equal(later.json().canRecord,true);
+    const second=await api.inject({method:'POST',url:native,headers:signed(manager),payload:{kind:'maintenance',title:'Second synthetic inspection',
+      data:{unitId:other.id,category:'other',priority:'planned',description:'Synthetic only',dueDate:'2025-08-03',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}}});
+    assert.equal(second.statusCode,201,second.body);const secondWork=second.json(),secondScope='/'+other.id+'/orders/'+secondWork.id;
+    const secondDesk=(await call('GET',secondScope,manager)).json(),firstId=randomUUID(),secondId=randomUUID();
+    const firstWrite=await call('PUT',scope+'/events/'+firstId,manager,{expectedVersion:later.json().workVersion,sourceDigest:later.json().sourceDigest,kind:'schedule-confirmation',exactWorkBlockerConfirmed:true});
+    const secondWrite=await call('PUT',secondScope+'/events/'+secondId,manager,{expectedVersion:secondDesk.workVersion,sourceDigest:secondDesk.sourceDigest,kind:'work-evidence',exactWorkBlockerConfirmed:true});
+    assert.equal(firstWrite.statusCode,201,firstWrite.body);assert.equal(secondWrite.statusCode,201,secondWrite.body);
+    const selected=[{unitId:unit.id,workId:work.id,workVersion:later.json().workVersion},{unitId:other.id,workId:secondWork.id,workVersion:secondDesk.workVersion}];
+    assert.equal((await call('POST','/clearance-cohort/preview',manager,{items:selected})).statusCode,403);
+    assert.equal((await call('POST','/clearance-cohort/preview',vendor,{items:selected})).statusCode,403);
+    const cohort=await call('POST','/clearance-cohort/preview',reviewer,{items:selected});assert.equal(cohort.statusCode,200,cohort.body);assert.equal(cohort.json().items.length,2);
+    const pins=cohort.json().items.map((x:any)=>({unitId:x.unitId,workId:x.workId,workVersion:x.workVersion,eventId:x.blocker.id,receiptHash:x.blocker.receiptHash,independentEvidenceConfirmed:true}));
+    const invalid={items:[pins[0],{...pins[1],receiptHash:'0'.repeat(64)}]};
+    assert.equal((await call('PUT','/clearance-cohort',reviewer,invalid)).statusCode,409);
+    assert.equal((await call('GET',scope,reviewer)).json().current.clearanceHash,null);
+    assert.equal((await call('GET',secondScope,reviewer)).json().current.clearanceHash,null);
+    const pair=await Promise.all([call('PUT','/clearance-cohort',reviewer,{items:pins}),call('PUT','/clearance-cohort',reviewer,{items:pins})]);
+    assert.ok(pair.every(r=>r.statusCode===200));assert.deepEqual(pair.map(r=>r.json().written).sort(),[false,true]);assert.deepEqual(pair[0].json().items,pair[1].json().items);
+    assert.equal((await call('POST','/clearance-cohort/recover',reviewer,{items:pins})).json().written,false);
+    assert.equal((await call('POST','/clearance-cohort/recover',manager,{items:pins})).statusCode,403);
+    const unchangedNative=await databasePool.query<{id:string;status:string;version:number}>(`SELECT id,status,version FROM module_workflow_items WHERE id=ANY($1) ORDER BY id`,[[work.id,secondWork.id]]);
+    assert.deepEqual(unchangedNative.rows,[{id:work.id,status:'reported',version:later.json().workVersion},{id:secondWork.id,status:'reported',version:secondDesk.workVersion}].sort((a,b)=>a.id.localeCompare(b.id)));
+
   } finally {
     await app?.close();
     if(tenants.length){

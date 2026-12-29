@@ -1,12 +1,13 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {PropertyBlockerClearanceCohort,type BlockerWorkOption} from './PropertyBlockerClearanceCohort';
 import {getActiveTenantId} from '@/lib/auth';
 type Receipt={id:string;workVersion:number;sourceDigest:string;kind:string;receiptHash:string;clearanceHash:string|null;
  operationalEvidenceOnly?:boolean;recordedAt?:string;reviewedAt?:string|null};
 type Desk={workVersion:number;sourceDigest:string|null;canRecord:boolean;current:Receipt|null;canClear:boolean;history:Receipt[];more:boolean};
 const kinds:Record<string,string>={'scope-confirmation':'Scope needs confirmation','site-readiness':'Site readiness not verified',
  'schedule-confirmation':'Schedule not confirmed','work-evidence':'Work evidence incomplete'};
-type Props={tenantId:string;unitId:string;workId:string};
+type Props={tenantId:string;unitId:string;workId:string;workOptions?:BlockerWorkOption[]};
 type Witness=Pick<Receipt,'id'|'workVersion'|'sourceDigest'|'kind'>&{receiptHash?:string;clearing:boolean};
 const sha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const matches=(row:Receipt|undefined,basis:Witness):row is Receipt=>Boolean(row&&row.id===basis.id&&
@@ -26,7 +27,7 @@ class UnverifiedBlockerReceipt extends Error {}
 export default function PropertyOperationsBlockerDesk(props:Props){
  return <ScopedBlockerDesk key={JSON.stringify([props.tenantId,props.unitId,props.workId])} {...props}/>;
 }
-function ScopedBlockerDesk({tenantId,unitId,workId}:Props){
+function ScopedBlockerDesk({tenantId,unitId,workId,workOptions=[]}:Props){
  const root='/api/modules/hoa-property-management/operations-blockers/'+encodeURIComponent(unitId)+'/orders/'+encodeURIComponent(workId);
  const [desk,setDesk]=useState<Desk|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const active=useRef<AbortController|null>(null),pending=useRef<{id:string;key:string}|null>(null);
@@ -127,6 +128,7 @@ function ScopedBlockerDesk({tenantId,unitId,workId}:Props){
    <label><input type="checkbox" required name="verified"/> I independently verified this exact blocker is no longer present.</label>
    <div><button type="submit" disabled={busy}>Record independent blocker clearance</button></div>
   </form>}
+  {desk.canClear&&workOptions.length>=2&&<PropertyBlockerClearanceCohort tenantId={tenantId} options={workOptions} onChanged={()=>void run()}/>}
   {!!desk.history.length&&<details><summary>Blocker history</summary><ul>
    {desk.history.map(row=><li key={row.id}>Work version {row.workVersion}: {kinds[row.kind]}. {row.clearanceHash?'Independent clearance retained':'No clearance recorded'}.</li>)}
   </ul>{desk.more&&<p>Showing the most recent 100 records.</p>}</details>}

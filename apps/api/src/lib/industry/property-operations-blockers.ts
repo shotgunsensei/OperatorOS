@@ -81,7 +81,38 @@ export function propertyOperationsBlockerService(pool:Pick<Pool,'connect'>){
   return (await db.query<Row>(`SELECT ${fields} FROM hoa_operations_blockers
     WHERE tenant_id=$1 AND work_key=$2 AND event_id=$3`,[actor.tenantId,workId,id])).rows[0];
  }
+ type CohortPin={unitId:string;workId:string;workVersion:number};
+ type ClearancePin=CohortPin&{eventId:string;receiptHash:string};
+ function ordered<T extends CohortPin>(pins:T[]){if(pins.length<2||pins.length>8||new Set(pins.map(p=>p.workId)).size!==pins.length)throw conflict();return [...pins].sort((a,b)=>a.workId.localeCompare(b.workId));}
+ async function inspectClearance<T extends CohortPin>(db:Query,actor:PropertyActor,p:T,expected?:ClearancePin){
+  const source=await native(db,actor,p.unitId,p.workId,true),d=digest(actor.tenantId,p.workId,source);
+  if(!allowed(source)||source.version!==p.workVersion)throw conflict();
+  const matches=(await db.query<Row>(`SELECT ${fields} FROM hoa_operations_blockers WHERE tenant_id=$1 AND work_key=$2 AND unit_key=$3 AND order_version=$4 LIMIT 2`,[actor.tenantId,p.workId,p.unitId,p.workVersion])).rows;
+  const r=matches[0];if(matches.length!==1||!r||r.source_digest!==d||r.receipt_hash!==hash(['hoa-work-blocker-v1',actor.tenantId,p.unitId,p.workId,r.event_id,d,r.kind,r.filed_by]))throw conflict();
+  if(r.filed_by===actor.userId)throw noManager();
+  if(expected&&(r.event_id!==expected.eventId||r.receipt_hash!==expected.receiptHash))throw conflict();
+  if(r.clearance_hash&&(r.reviewer_key!==actor.userId||!r.reviewed_at||r.clearance_hash!==hash(['hoa-work-blocker-review-v1',actor.tenantId,p.unitId,p.workId,r.event_id,r.receipt_hash,actor.userId])))throw conflict();
+  return {p,r,status:source.status};
+ }
+ async function writeClearance(db:Query,actor:PropertyActor,unitId:string,workId:string,r:Row){
+  const reviewed=(await db.query<Row>(`UPDATE hoa_operations_blockers SET reviewer_key=$4,reviewed_at=now(),clearance_hash=$5
+    WHERE tenant_id=$1 AND work_key=$2 AND event_id=$3 AND reviewed_at IS NULL RETURNING ${fields}`,
+    [actor.tenantId,workId,r.event_id,actor.userId,hash(['hoa-work-blocker-review-v1',actor.tenantId,unitId,workId,r.event_id,r.receipt_hash,actor.userId])])).rows[0];
+  if(!reviewed)throw conflict();return reviewed;
+ }
  return {
+  reviewClearanceCohort(actor:PropertyActor,pins:CohortPin[]){
+   return managed(actor,async db=>{const rows=[];for(const p of ordered(pins)){const x=await inspectClearance(db,actor,p);if(x.r.clearance_hash)throw conflict();rows.push({...p,status:x.status,blocker:view(x.r)});}return {items:rows};});
+  },
+  clearCohort(actor:PropertyActor,pins:ClearancePin[],readOnly=false){
+   return managed(actor,async db=>{const checked=[];for(const p of ordered(pins))checked.push(await inspectClearance(db,actor,p,p));
+    if(readOnly||checked.some(x=>x.r.clearance_hash)){
+     if(!checked.every(x=>x.r.clearance_hash&&x.r.reviewer_key===actor.userId))throw conflict();
+     return {items:checked.map(x=>({...x.p,blocker:view(x.r)})),written:false};
+    }
+    const items=[];for(const x of checked){const r=await writeClearance(db,actor,x.p.unitId,x.p.workId,x.r);items.push({...x.p,blocker:view(r)});}
+    return {items,written:true};});
+  },
   access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
   read(actor:PropertyActor,unitId:string,workId:string){
    return managed(actor,async db=>{
@@ -130,11 +161,7 @@ export function propertyOperationsBlockerService(pool:Pick<Pool,'connect'>){
       if(row.reviewer_key!==actor.userId)throw conflict();
       return view(row);
     }
-    const reviewed=(await db.query<Row>(`UPDATE hoa_operations_blockers SET reviewer_key=$4,reviewed_at=now(),clearance_hash=$5
-      WHERE tenant_id=$1 AND work_key=$2 AND event_id=$3 AND reviewed_at IS NULL RETURNING ${fields}`,
-      [actor.tenantId,workId,id,actor.userId,hash(['hoa-work-blocker-review-v1',actor.tenantId,unitId,workId,id,receiptHash,actor.userId])])).rows[0];
-    if(!reviewed)throw conflict();
-    return view(reviewed);
+    return view(await writeClearance(db,actor,unitId,workId,row));
    });
   },
  };
