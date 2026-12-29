@@ -561,6 +561,8 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/internal-notes',key='pulsedesk:handoff:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
  const input={body:'Internal operational handoff\n\nWork actually performed:\nChecked configuration.\n\nCurrent observed state:\nAwaiting local operator.\n\nRemaining next action:\nInspect office equipment.',expectedVersion:ticket.version,phiAcknowledged:true};
  check(await inject('GET',read,member),404);
+ check(await inject('POST',path,member,{body:input.body,phiAcknowledged:true},{'idempotency-key':'pulsedesk:handoff:'+randomUUID()}),422);
+
  check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);
  const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);
  assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().message.id,attempts[1].json().message.id);assert.equal(attempts[0].json().notification,null);
@@ -570,6 +572,27 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const actual=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,member),200);assert.equal(actual.messages.length,1);assert.equal(actual.messages[0].visibility,'internal');assert.equal(actual.events.length,1);assert.equal(actual.events[0].visibility,'internal');
  const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
  const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+ const ackPath='/v1/modules/pulsedesk/tickets/'+ticket.id+'/handoff-acknowledgement';
+ const self=check(await inject('GET',ackPath,member),200);assert.equal(self.canAcknowledge,false);assert.equal(self.handoff.body,input.body);
+ const own={commandId:randomUUID(),messageId:self.handoff.messageId,expectedVersion:ticket.version,sourceDigest:self.handoff.sourceDigest,confirmedRead:true};
+ check(await inject('POST',ackPath,member,own),409);check(await inject('POST',ackPath,ownerA,own),409);check(await inject('GET',ackPath,viewer),403);check(await inject('GET',ackPath,ownerB),404);
+ const routed=check(await inject('POST','/v1/modules/pulsedesk/tickets/'+ticket.id+'/assignments',ownerA,{expectedVersion:ticket.version,assignedToUserId:ownerA.id}),200).ticket;
+ const preview=check(await inject('GET',ackPath,ownerA),200);assert.equal(preview.canAcknowledge,true);assert.equal(preview.handoff.messageId,exact.message.id);assert.equal(preview.currentVersion,routed.version);
+ check(await inject('POST',ackPath,ownerA,own),409);
+ const cmd={...own,commandId:randomUUID(),expectedVersion:routed.version};
+ check(await inject('POST',ackPath,ownerA,{...cmd,sourceDigest:'a'.repeat(64)}),409);
+ const receipts=await Promise.all([inject('POST',ackPath,ownerA,cmd),inject('POST',ackPath,ownerA,cmd)]);
+ const recorded=check(receipts[0],200).receipt;assert.deepEqual(check(receipts[1],200).receipt,recorded);assert.equal(recorded.acknowledgedBy,ownerA.id);assert.equal(recorded.sourceVersion,ticket.version);assert.equal(recorded.expectedVersion,routed.version);
+ check(await inject('POST',ackPath,ownerA,{...cmd,commandId:randomUUID()}),409);
+ assert.deepEqual(check(await inject('GET',ackPath+'?commandId='+cmd.commandId,ownerA),200).receipt,recorded);
+ check(await inject('GET',ackPath+'?commandId='+cmd.commandId,member),404);
+ const [afterAck]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(afterAck.version,routed.version);assert.equal(afterAck.status,routed.status);assert.equal(afterAck.assignedToUserId,ownerA.id);
+ const newerKey='pulsedesk:handoff:'+randomUUID(),newer=check(await inject('POST',path,member,{...input,body:input.body+' Next shift check.',expectedVersion:routed.version},{'idempotency-key':newerKey}),201);
+ const newView=check(await inject('GET',ackPath,ownerA),200);assert.equal(newView.handoff.messageId,newer.message.id);assert.equal(newView.canAcknowledge,true);
+ check(await inject('POST',ackPath,ownerA,{...cmd,commandId:randomUUID()}),409);
+ assert.deepEqual(check(await inject('GET',ackPath+'?commandId='+cmd.commandId,ownerA),200).receipt,recorded);
+ const afterRequester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(afterRequester.messages.length,0);assert.ok(afterRequester.events.every((e:any)=>e.visibility==='requester'));assert.doesNotMatch(JSON.stringify(afterRequester.events),/exact_handoff_acknowledgement|Source|Next shift check/);
+
 });
 test('PulseDesk exact equipment issue creation locks recorded asset identity and routing',async()=>{
  const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
