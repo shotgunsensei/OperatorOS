@@ -349,6 +349,7 @@ try {
       'e2e/consignment-owned-missing.spec.ts',
       'e2e/church-readiness-create-batch.spec.ts',
       'e2e/property-arc-desk.spec.ts',
+      'e2e/property-arc-routing-round.spec.ts',
       'e2e/food-register-postgres-browser.spec.ts',
       'e2e/consignment-unpaid-hold-batch.spec.ts',
       'e2e/consignment-resume-holds.spec.ts',
@@ -706,6 +707,8 @@ try {
         'mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',
         'mobile manager repeats exact completed service without copying private notes, resources or old package',
         'mobile manager starts intake from exact selected pet and adds household sibling without copying contact',
+        'Pet manager checks exact room capacity while moving a visit without reserving on a phone',
+        'Pet front desk shifts exact same-day appointment and saves only reviewed native time on a phone',
         'phone register removes a held item only after the exact release receipt (wrong item)',
         'phone register removes a held item only after the exact release receipt (matching)',
       ];
