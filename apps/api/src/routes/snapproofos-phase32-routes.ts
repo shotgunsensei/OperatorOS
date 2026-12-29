@@ -623,6 +623,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
   app.get(`${base}/jobs/:id`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const jobId = identifier(request);
       const jobRow = await job(tenant(request), jobId);
