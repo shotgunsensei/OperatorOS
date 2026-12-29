@@ -1028,7 +1028,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
                 <PetBookedHandoff key={tenantId+':booked-handoff:'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
                   version={row.version} ready={ready&&!store.refreshRequired}/>}
-              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&<PetArrivalException key={tenantId+':arrival-exception:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired} onChange={()=>setExceptionRevision(v=>v+1)}/>}
+              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&<PetArrivalException key={tenantId+':arrival-exception:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired} onChange={()=>setExceptionRevision(v=>v+1)} mayCancel={store.canManage&&(row.data.packageId??null)===null&&row.data.visitSeriesId===undefined&&row.data.applyRequestReviewId===undefined} reload={store.reload}/>}
               {canWrite&&row.status==='booked'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
                 <PetTrainingFollowup key={tenantId+':training:'+row.id+':'+row.version} tenantId={tenantId} visit={row} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
