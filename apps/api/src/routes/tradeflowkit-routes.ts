@@ -1,3 +1,4 @@
+import {registerTradeFlowKitExecutionHandoff} from './tradeflowkit-execution-handoff.js';
 import {registerTradeFlowKitJobRevenueDesk} from './tradeflowkit-job-revenue-desk.js';
 import {registerTradeFlowKitMyWork} from './tradeflowkit-my-work-routes.js';
 import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
@@ -491,6 +492,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
   registerTradeFlowKitFollowupOutcomeRoutes(app);
   registerTradeFlowKitMyWork(app);
   registerTradeFlowKitJobRevenueDesk(app);
+  registerTradeFlowKitExecutionHandoff(app);
   app.get('/v1/modules/tradeflowkit/operations', { preHandler: [...readGuards] }, async (request, reply) => {
     let query;
     try { query = pageQuery(request.query); } catch (error) { if (inputFailure(reply, error)) return; throw error; }
