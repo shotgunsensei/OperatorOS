@@ -2775,13 +2775,18 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   });
 
   app.put(`${base}/commercial/channels/:channelId/alert-rule`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const value = body(request);
       const channelId = id(request, 'channelId');
+      const reviewed=value.expectedChannelVersion!==undefined||value.expectedRuleVersion!==undefined;
+      if(reviewed&&(!Number.isSafeInteger(value.expectedChannelVersion)||Number(value.expectedChannelVersion)<1||!Number.isSafeInteger(value.expectedRuleVersion)||Number(value.expectedRuleVersion)<0||value.confirmed!==true)){
+        throw new CallCommandCommercialError('Review the exact phone line and current alert rule.','CALLCOMMAND_ALERT_REVIEW_INVALID',400);
+      }
       const channel = await db.execute(sql`
         SELECT id,name FROM callcommand_channels
         WHERE tenant_id=${tenant(request)} AND id=${channelId} AND product_mode='general'
-          AND routing_mode<>'msp' AND deleted_at IS NULL LIMIT 1
+          AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') LIMIT 1
       `);
       if (!channel.rows[0]) {
         throw new CallCommandCommercialError('Phone number was not found', 'CALLCOMMAND_NUMBER_NOT_FOUND', 404);
@@ -2799,11 +2804,19 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       const enabled = actions.some(action => action.enabled !== false);
       const rule = await db.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-alerts:${tenant(request)}:${channelId}`},0))`);
+        const currentLine=(await tx.execute(sql`SELECT id,name,version FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${channelId}
+          AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived'
+          AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') LIMIT 1 FOR SHARE`)).rows[0];
+        if(!currentLine||reviewed&&Number(currentLine.version)!==Number(value.expectedChannelVersion))throw new CallCommandCommercialError('The selected number changed. Refresh its saved alert settings.','CALLCOMMAND_ALERT_LINE_CONFLICT',409);
+        if(reviewed){
+          const existing=await tx.execute(sql`SELECT id,version FROM callcommand_automation_rules WHERE tenant_id=${tenant(request)} AND managed_key=${managedKey} AND deleted_at IS NULL LIMIT 2 FOR UPDATE`);
+          if(existing.rows.length>1||Number(existing.rows[0]?.version??0)!==Number(value.expectedRuleVersion))throw new CallCommandCommercialError('The saved alert rule changed. Review the current rule before saving.','CALLCOMMAND_ALERT_RULE_CONFLICT',409);
+        }
         const saved = await tx.execute(sql`
           INSERT INTO callcommand_automation_rules(
             tenant_id,created_by_user_id,name,priority,enabled,conditions_json,actions_json,managed_key
           ) VALUES (
-            ${tenant(request)},${actor(request)},${`Commercial alerts for ${String((channel.rows[0] as Row).name).slice(0, 120)}`},
+            ${tenant(request)},${actor(request)},${`Commercial alerts for ${String(currentLine.name).slice(0, 120)}`},
             50,${enabled},${JSON.stringify({ channelId })}::jsonb,${JSON.stringify(actions)}::jsonb,${managedKey}
           )
           ON CONFLICT (tenant_id,managed_key)
