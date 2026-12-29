@@ -16,6 +16,7 @@ import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
 import { ConstructionWarrantyClock } from './ConstructionWarrantyClock';
 import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
+import {ConstructionWarrantyContactWork} from './ConstructionWarrantyContactWork';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
@@ -762,6 +763,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {claims.map(item => <article key={item.id}>
             {canManage&&<ConstructionCallbackTriage key={'triage:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId}
               projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
+            {canManage&&<ConstructionWarrantyContactWork key={'contact-work:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId} projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             {canManage&&<ConstructionWarrantyEvidenceReview key={'evidence:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
               claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>

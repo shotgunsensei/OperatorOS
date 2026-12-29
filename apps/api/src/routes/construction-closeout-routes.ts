@@ -7,6 +7,7 @@ import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetu
 import {registerConstructionProjectSelections} from './construction-project-selections-routes.js';
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
+import {registerConstructionWarrantyContactWork} from './construction-warranty-contact-work-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
@@ -70,6 +71,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionDeadlineCollisions(app,hasManagerAccess);
   registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
   registerConstructionCallbackTriage(app,hasManagerAccess);
+  registerConstructionWarrantyContactWork(app,hasManagerAccess);
   registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const setup='/v1/modules/permit-warranty/projects/:projectId/turnover-setup';
