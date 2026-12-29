@@ -468,6 +468,27 @@ test('guided mobile capture binds real private file to exact attached step and p
   assert.equal(current.json().files.length,1);assert.deepEqual(current.json().files[0].privacyMetadata.captureGuide,guideStep);
   assert.equal(current.json().job.templateId,'builtin-sp-warranty-1');
 });
+test('explicit held guided capture recovery preserves same bytes and original step, disallows changed instructions and duplicates',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId),templateId='8d711e9d-1101-405d-8b0b-098c174a0002',step={key:'before',label:'Before',guidance:'Observe exact condition'};
+ const created=await app.inject({method:'POST',url:base+'/templates',headers:h,payload:{templateId,name:'Recovery guide',sections:[step],defaultJobType:'field_service'}});assert.equal(created.statusCode,201,created.body);
+ const job=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic held guide recovery'}});assert.equal(job.statusCode,201,job.body);
+ const id=job.json().job.id,apply=(expectedVersion:number,expectedTemplateVersion:number)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/apply-template',headers:h,payload:{templateId,expectedVersion,expectedTemplateVersion}});
+ const first=await apply(job.json().job.version,1);assert.equal(first.statusCode,200,first.body);
+ const {sha256Json}=await import('../src/lib/snapproofos.js'),old={templateId,templateVersion:1,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])},current={...old,templateVersion:2};
+ const payload={title:'Original private held file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'held-guide-recovery-1',guideStep:old};
+ const upload=(p:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/files',headers:h,payload:p});
+ const earlier=await upload({...payload,clientMutationId:'held-guide-original-saved'});assert.equal(earlier.statusCode,201,earlier.body);
+ const revision=await app.inject({method:'PATCH',url:base+'/templates/'+templateId,headers:h,payload:{expectedVersion:1,name:'Recovery guide revised',defaultJobType:'field_service',sections:[step]}});assert.equal(revision.statusCode,200,revision.body);
+ const moved=await apply(first.json().job.version,2);assert.equal(moved.statusCode,200,moved.body);
+ assert.equal((await upload(payload)).statusCode,409);
+ const recovery={...payload,guideStep:current,guideRecovery:{originalGuide:old,confirmed:true}};
+ assert.equal((await upload({...recovery,guideRecovery:{originalGuide:{...old,stepDigest:'0'.repeat(64)},confirmed:true}})).statusCode,409);
+ const originalReplay=await upload({...recovery,clientMutationId:'held-guide-original-saved'});assert.equal(originalReplay.statusCode,200,originalReplay.body);assert.equal(originalReplay.json().file.id,earlier.json().file.id);assert.deepEqual(originalReplay.json().file.privacyMetadata.captureGuide,old);
+ const saved=await upload(recovery);assert.equal(saved.statusCode,201,saved.body);assert.deepEqual(saved.json().file.privacyMetadata.captureGuide,current);assert.deepEqual(saved.json().file.privacyMetadata.captureGuideRecovery,old);
+ assert.equal(saved.json().file.attachmentSha256,earlier.json().file.attachmentSha256);
+ const replay=await upload(recovery);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().file.id,saved.json().file.id);
+ const result=await app.inject({method:'GET',url:base+'/jobs/'+id,headers:h});assert.equal(result.statusCode,200,result.body);assert.equal(result.json().files.length,2);
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',
