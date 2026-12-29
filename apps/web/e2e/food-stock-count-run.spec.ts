@@ -75,7 +75,8 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   expect(requests).toEqual([]);
   let measured=desk.getByLabel('Measured quantity (g)',{exact:true});
   await expect(measured).toHaveValue('');
-  await measured.fill('0');
+  await desk.getByRole('button',{name:'Observed zero Salt',exact:true}).click();
+  await expect(measured).toHaveValue('0');
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Cups',exact:true})).toBeFocused();
   const skip=desk.getByRole('button',{name:'Skip ingredient without recording',exact:true});
@@ -94,7 +95,9 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await desk.getByRole('button',{name:'Refresh ingredient basis',exact:true}).click();
   await desk.getByRole('button',{name:'Use refreshed basis',exact:true}).click();
   await expect(measured).toHaveValue('');
-  await measured.fill('9');
+  await desk.getByRole('button',{name:'Add 10 each for Water bottles',exact:true}).click();
+  await desk.getByRole('button',{name:'Subtract 1 each for Water bottles',exact:true}).click();
+  await expect(measured).toHaveValue('9');
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeVisible();
   await expect(measured).toBeDisabled();
@@ -136,8 +139,10 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await page.getByText('Atomic physical count sheet',{exact:true}).click();
   const sheet=page.getByRole('region',{name:'Atomic physical count sheet'});
   await sheet.getByLabel('Private physical count reason').fill('Closing shelf review');
-  await sheet.getByLabel(/Cups physical count/).fill('0');
-  await sheet.getByLabel(/Water bottles physical count/).fill('6');
+  await sheet.getByRole('button',{name:'Observed zero Cups',exact:true}).click();
+  await sheet.getByRole('button',{name:'Add 5 each for Water bottles',exact:true}).click();
+  await sheet.getByRole('button',{name:'Add 1 each for Water bottles',exact:true}).click();
+  await expect(sheet.getByLabel(/Water bottles physical count/)).toHaveValue('6');
   await sheet.getByRole('button',{name:'Review physical count sheet'}).click();
   await expect(sheet.getByText(/24 to 0 each; -24 each variance/)).toBeVisible();
   await expect(sheet.getByText(/9 to 6 each; -3 each variance/)).toBeVisible();
