@@ -237,8 +237,8 @@ const workerResponseBatch='construction_work_order_worker_response_batch_v1';
 type WorkResponseBatch={requestId:string;items:{projectId:string;id:string;editionSha256:string;command:Decision}[]};
 export async function respondToWorkOrderBatch(tenantId:string,actorId:string,input:WorkResponseBatch){
  const root={tenantId,actorId,projectId:'',manager:false};
- if(input.items.length<2||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
-  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose two to ten distinct current issued directions.');
+ if(input.items.length<1||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||
+  new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length)throw blocked('Choose one to ten distinct current issued directions.');
  const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
  if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
  return db.transaction(async tx=>{

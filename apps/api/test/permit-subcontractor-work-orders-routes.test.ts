@@ -324,6 +324,14 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     const saved=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),201),batchReplay=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),200);
     assert.deepEqual(saved.receipt,batchReplay.receipt);assert.deepEqual(saved.receipt.items.map((r:any)=>r.status),['acknowledged','clarification_requested']);
     assert.equal(expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===batchB.id).responseNote,'Clarify exact fastener requirement.');
+    const singleJob=expectStatus(await makeJob('Worker single direction'),201),singleOrder=await batchWork(singleJob.id,'Single current work direction',12);
+    const single={requestId:randomUUID(),items:[{id:singleOrder.id,projectId:singleJob.id,editionSha256:singleOrder.data.editionSha256,command:{requestId:randomUUID(),expectedVersion:singleOrder.version,decision:'acknowledged',note:'Reviewed my exact single direction.'}}]};
+    expectStatus(await call(unassigned,'POST',ownWork+'/batch',single),404);expectStatus(await call(other,'POST',ownWork+'/batch',single),404);
+    expectStatus(await call(staff,'POST',ownWork+'/batch',{...single,items:[{...single.items[0],command:{...single.items[0].command,expectedVersion:singleOrder.version+1}}]}),409);
+    const singleSaved=expectStatus(await call(staff,'POST',ownWork+'/batch',single),201);assert.equal(singleSaved.receipt.items.length,1);assert.equal(singleSaved.receipt.items[0].id,singleOrder.id);assert.equal(singleSaved.receipt.items[0].version,singleOrder.version+1);
+    assert.deepEqual(expectStatus(await call(staff,'POST',ownWork+'/batch',single),200).receipt,singleSaved.receipt);
+    const currentSingle=expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===singleOrder.id);assert.equal(currentSingle.status,'acknowledged');assert.equal(currentSingle.responseNote,single.items[0].command.note);assert.equal(currentSingle.canRespond,false);
+
   }finally{
     await app.close();
     for(const membership of memberships){
