@@ -185,6 +185,12 @@ test('native reviewed closeout records exact completed work checklist and actor-
  const recovered=await get(ownerA,tenant,path+'?commandId='+commandId);assert.equal(recovered.statusCode,200,recovered.body);assert.deepEqual(recovered.json(),saved);
  assert.equal((await get(ownerB,tenant,path+'?commandId='+commandId)).statusCode,404);assert.equal((await post(command,ownerB,tenant)).statusCode,409);
  const native=await app.inject({method:'GET',url:base+'/'+id,headers:headers(ownerA,tenant)});assert.equal(native.json().job.status,'done');assert.match(native.json().job.internalNotes,/^Original dispatch note\n\nField work handoff/);assert.ok(native.json().job.internalNotes.endsWith(command.workSummary));
+ const officePath=base+'/'+id+'/revenue-desk';const office=await get(ownerB,tenant,officePath);assert.equal(office.statusCode,200,office.body);assert.deepEqual(office.json().fieldCompletion,{receiptId:saved.receiptId,jobId:id,customerId:customer.id,jobVersion:saved.newVersion,completedAt:saved.completedAt,summary:command.workSummary,taskCount:1});assert.deepEqual(office.json().invoices,[]);assert.equal((await get(ownerB,ownerB.currentTenantId,officePath)).statusCode,404);
+ // Same-revision corruption cannot turn ordinary job notes or changed work
+ // into a verified completion. Readback never creates billing records.
+ await db.execute(sql`update tradeflowkit_jobs set internal_notes='Tampered field handoff' where tenant_id=${tenant} and id=${id}`);assert.equal((await get(ownerA,tenant,officePath)).json().fieldCompletion,null);
+ await db.execute(sql`update tradeflowkit_jobs set internal_notes=${native.json().job.internalNotes} where tenant_id=${tenant} and id=${id}`);assert.deepEqual((await get(ownerB,tenant,officePath)).json().fieldCompletion,office.json().fieldCompletion);
+ await db.execute(sql`update tradeflowkit_tasks set version=version+1 where tenant_id=${tenant} and id=${task.json().id}`);assert.equal((await get(ownerA,tenant,officePath)).json().fieldCompletion,null);
  const count=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${id} and action='reviewed_closeout'`);assert.equal(count.rows[0].count,1);
 });
 
