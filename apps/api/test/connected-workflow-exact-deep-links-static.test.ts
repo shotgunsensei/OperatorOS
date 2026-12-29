@@ -104,7 +104,7 @@ test('connected lead and TechDeck links fetch exact tenant-scoped records beyond
   assert.match(techShell, /TechDeckTicketQueue[^>]*recordId=\{route\.recordId\}/);
   assert.match(techShell, /TechDeckOperations[\s\S]{0,400}recordId=\{route\.recordId\}/);
   assert.match(tickets, /moduleShellApi\.techdeck\.get\(requestedTicketId\)/);
-  assert.match(tickets, /\[requested\.ticket, \.\.\.listed\]/);
+  assert.match(tickets, /\[requested\.ticket, \.\.\.listed\.filter\(ticket\s*=>\s*ticket\.id\s*!==\s*requested\.ticket\?\.id\)\]/);
   for (const exactMethod of ['getConfigurationItem', 'getDocument', 'getEvidence', 'getReport']) {
     assert.match(operations, new RegExp(`techdeck\\.${exactMethod}\\(record\\.id\\)`));
     assert.match(client, new RegExp(`${exactMethod}: \\(id: string\\)`));

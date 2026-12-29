@@ -174,6 +174,9 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     check(await req('POST',cohortPath,manager,{...cohort,preferredTime:'16:00'}),409);
     for(const e of recordedCohort.entries){const current=check(await req('GET',newPath+'?requestId='+e.requestId,manager),200).requests[0];assert.equal(current.status,'pending');assert.equal(current.petId,e.petId);assert.equal(current.booking,null);}
     const secondWorker=await create();await db.insert(tenantUsers).values({tenantId,userId:secondWorker.id,role:'member'});
+    // Distinct qualified worker identities must support concurrent bookings
+    // even when their display names are identical.
+    assert.notEqual(secondWorker.id,manager.id);assert.equal(secondWorker.name,manager.name);
     const secondQual=await post('worker_qualification',secondWorker.name,{workerId:secondWorker.id,effectiveFrom:today,validThrough:through});
     const secondHours=await post('worker_availability','Second synthetic hours',{...hoursData,workerId:secondWorker.id,qualificationId:secondQual.id,qualificationVersion:secondQual.version});
     const multiBookPath=newPath+'/household/book',multiBookReview={householdId:household.id,householdVersion:household.version,timeZone:'UTC',duration:20,title:'Synthetic household visit',location:'Synthetic location',instruction:'',selection:recordedCohort.entries.map((entry:any,i:number)=>({requestId:entry.requestId,requestVersion:1,commandId:randomUUID(),qualificationId:i===0?qualification.id:secondQual.id,qualificationVersion:i===0?qualification.version:secondQual.version}))};

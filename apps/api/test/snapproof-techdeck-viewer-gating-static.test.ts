@@ -69,7 +69,8 @@ test('TechDeck keeps viewers read-only while contributors work and organization 
 
   assert.match(tickets, /data-testid="techdeck-ticket-read-only"/);
   assert.ok((tickets.match(/if \(!canWriteTickets \|\|/g) ?? []).length >= 4);
-  assert.match(tickets, /\{canWriteTickets && <details className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form"/);
+  assert.match(tickets, /\{canWriteTickets && <details ref=\{composeRef\} className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form" onSubmit=\{createTicket\}/);
+  assert.match(tickets, /async function createTicket[\s\S]{0,240}if \(!canWriteTickets \|\| submitting \|\| !form\.title\.trim\(\)\) return;/);
   assert.ok((tickets.match(/disabled=\{!canWriteTickets \|\| Boolean\(updatingId\)/g) ?? []).length >= 3);
   assert.match(tickets, /\{canManageTickets && \([\s\S]{0,250}techdeck-ticket-archive/);
 

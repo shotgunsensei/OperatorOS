@@ -17,6 +17,7 @@ const root = process.env.TRADEFLOWKIT_TRANSITION_SOURCE_ROOT
   ?? fileURLToPath(new URL('../../../', import.meta.url));
 const routeSource = readFileSync(resolve(root, 'apps/api/src/routes/module-shell-routes.ts'), 'utf8');
 const parserSource = readFileSync(resolve(root, 'apps/api/src/lib/tradeflowkit-revenue.ts'), 'utf8');
+const fieldDeskSource = readFileSync(resolve(root, 'apps/api/src/routes/tradeflowkit-job-revenue-desk.ts'), 'utf8');
 const ast = ts.createSourceFile('routes', routeSource, ts.ScriptTarget.Latest, true);
 const registration = ast.statements.find((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && node.name?.text === 'registerModuleShellRoutes');
@@ -39,6 +40,14 @@ assert.ok(validation);
 const validationSource = validation.getText(ast);
 const parserAst = ts.createSourceFile('revenue', parserSource, ts.ScriptTarget.Latest, true);
 const parsers = parserAst.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(parserAst)).join('\n');
+// Exercise the actual discriminator rather than assuming all documents are
+// normal invoices. The signed field-closeout integration covers the separate
+// database-backed handoff verifier; this atomicity harness has no such rows.
+const fieldAst = ts.createSourceFile('field-desk', fieldDeskSource, ts.ScriptTarget.Latest, true);
+const fieldVariables = fieldAst.statements.filter(node => ts.isVariableStatement(node)
+  && node.declarationList.declarations.some(decl => ['fieldPrefix', 'isFieldOfficeDraft'].includes(decl.name.getText(fieldAst))));
+assert.equal(fieldVariables.length, 2);
+const fieldDiscriminator = fieldVariables.map(node => node.getText(fieldAst).replace(/^export\s+/, '')).join('\n');
 const transpile = (source: string) => ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
 } }).outputText;
@@ -121,9 +130,10 @@ function fixture(kind: Kind, initial: Row = {}) {
     and: (...predicates: Predicate[]) => (item: Row) => predicates.every(predicate => predicate(item)),
     isNull: (column: Column) => (item: Row) => item[column.field] == null,
     sql: (strings: TemplateStringsArray, column: Column) => { assert.equal(strings.join(''), ' + 1'); return { increment: column }; },
+    verifyFieldOfficeDraftForHandoff: () => { throw new Error('Field-reviewed invoice verification requires its signed integration fixture'); },
     fetch: denyNetwork,
   });
-  vm.runInContext(transpile(parsers), context, { timeout: 2000 });
+  vm.runInContext(transpile(parsers + '\n' + fieldDiscriminator), context, { timeout: 2000 });
   vm.runInContext(transpile(validationSource + '\n' + actualRoute(kind)), context, { timeout: 2000 });
   return { trace, snapshot: () => structuredClone(committed), failNextActivity: () => { failures++; },
     beforeCompareAndSwap: (callback: (data: State) => void) => { beforeUpdate = callback; },

@@ -183,7 +183,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
         <div className="operatoros-auth-form">
           <div style={{ marginBottom: 24 }}>
             <div className="operatoros-auth-step" role="group" aria-label="Sign-in progress">
-              <span className={!mfaRequired ? 'operatoros-auth-step-current' : undefined} aria-current={!mfaRequired ? 'step' : undefined}>{mfaRequired ? '✓ Credentials' : '1 · Credentials'}</span>
+              <span className={!mfaRequired ? 'operatoros-auth-step-current' : undefined} aria-current={!mfaRequired ? 'step' : undefined}>{mfaRequired ? <><CheckCircle2 size={14} aria-hidden="true" /> Credentials</> : '1 · Credentials'}</span>
               {mfaRequired && <span className="operatoros-auth-step-current" aria-current="step">2 · Identity verification</span>}
             </div>
             <div style={{ color: brand.accentCyan, fontSize: 12, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.08em' }}>

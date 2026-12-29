@@ -63,7 +63,12 @@ async function proofFixture(status: string) {
   const attachmentsBoundary = { createAttachment: async (input: Row) => { attachments++; return { id: 'attachment', scan_status: 'pending', sha256: createHash('sha256').update(input.content).digest('hex') }; } };
   const common = { '../db.js': { db: database }, '../lib/tenant-auth.js': guards, '../lib/snapproof-capture-identity.js': captureIdentity, '../lib/shared-customers.js': {}, '../lib/shared-attachments.js': attachmentsBoundary, '../lib/shared-usage-activity.js': { appendActivityEvent: empty, listActivityEvents: empty }, '../lib/snapproofos-exports.js': {}, '../lib/product-entitlements.js': {}, '../lib/snapproofos-import.js': {} };
   const canonical = loadSource('routes/snapproofos-routes.ts', common, ['appendCustody']);
-  const route = loadSource('routes/snapproofos-phase32-routes.ts', { ...common, './snapproofos-routes.js': canonical });
+  // Field export packaging is a separate route. The upload fixture deliberately
+  // permits no export or archive effect and still runs the actual capture handlers.
+  const route = loadSource('routes/snapproofos-phase32-routes.ts', {
+    ...common, './snapproofos-routes.js': canonical,
+    '../lib/techdeck-compliance-export.js': { createDeterministicZip() { throw new Error('Report packaging is outside the proof capture fixture'); } },
+  });
   const collector = routeCollector(); await route.registerSnapProofOsPhase32Routes(collector.app);
   return { async upload(tenantId = 'tenant-a', overrides: Row = {}, requestedCaseId = caseId, userId = 'owner-a', access = 'user') { return collector.invoke('post', '/v1/modules/snapproofos/jobs/:id/files', { params: { id: requestedCaseId }, user: { id: userId }, tenantContext: { tenantId }, tenantModuleAccessLevel: access, body: { title: 'Fixture proof', evidenceType: 'document', originalName: 'proof.txt', declaredMimeType: 'text/plain', contentBase64: Buffer.from('Harmless local proof').toString('base64'), expectedCaptureIdentity: { userId, tenantId }, ...overrides } }); }, effects: () => ({ attachments, evidence: evidence.length }), custody, statements, otherCaseId, evidence };
 }

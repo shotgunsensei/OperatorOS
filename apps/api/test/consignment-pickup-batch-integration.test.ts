@@ -63,7 +63,9 @@ test('signed manager confirms exact same-consignor same-bin pickups atomically a
   const moved=await call('POST',rebinPath,rebin);assert.equal(moved.statusCode,201,moved.body);const relocated=moved.json();assert.equal(relocated.lines.length,2);
   for(const r of await wdRows()){const old=rebinBefore.find(p=>p.id===r.id)!,line=relocated.lines.find((p:any)=>p.id===r.id);assert.equal(r.status,'withdrawn');assert.equal(r.version,old.version+1);assert.deepEqual(r.data,{...old.data,binCode:rebin.destination,binTransferId:line.newMovementId});}
   assert.deepEqual((await call('GET',rebinPath+'?requestId='+rebin.requestId)).json(),relocated);assert.deepEqual((await call('POST',rebinPath,rebin)).json(),relocated);assert.equal((await call('POST',rebinPath,{...rebin,destination:'BACK/A11'})).statusCode,409);
-  assert.equal((await call('POST',path+'/preview',{...command,requestId:randomUUID(),bin:rebin.destination,selection:relocated.lines.map((l:any)=>({id:l.id,version:l.newVersion,sku:l.sku}))})).statusCode,200);
+  const rebinPickup={...command,requestId:randomUUID(),bin:rebin.destination,selection:relocated.lines.map((l:any)=>({id:l.id,version:l.newVersion,sku:l.sku}))};
+  const duplicateHandoff=await call('POST',path+'/preview',rebinPickup);assert.equal(duplicateHandoff.statusCode,409,duplicateHandoff.body);
+  const relocatedPreview=await call('POST',path+'/preview',{...rebinPickup,handoffReference:'SYN-HANDBACK-REBIN'});assert.equal(relocatedPreview.statusCode,200,relocatedPreview.body);
   const donor=await create('consignor',{reference:'SYN-DONOR'});
   await create('custody_terms',{consignorId:donor.id,effectiveOn:today,saleWindowDays:3,minimumNoticeDays:7,donationAllowed:true,sourceReference:'SYN-DONATION-TERMS',reviewed:true});
   const due=new Date(Date.now()+8*86400000).toISOString().slice(0,10);

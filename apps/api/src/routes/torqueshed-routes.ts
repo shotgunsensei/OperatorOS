@@ -17,6 +17,7 @@ import {
   maskVin,
   normalizeVin,
   torqueDate,
+  torqueStoredTimestamp,
   torqueEnum,
   torqueId,
   torqueInteger,
@@ -89,7 +90,12 @@ function camelKey(value: string): string {
 function camelRow(row: unknown): Record<string, any> {
   if (!row || typeof row !== 'object') return {};
   return Object.fromEntries(
-    Object.entries(row as Record<string, unknown>).map(([key, value]) => [camelKey(key), value]),
+    Object.entries(row as Record<string, unknown>).map(([key, value]) => [
+      camelKey(key),
+      key === 'occurred_at' && (typeof value === 'string' || value instanceof Date)
+        ? torqueStoredTimestamp(value)
+        : value,
+    ]),
   );
 }
 function rows(result: Awaited<ReturnType<typeof db.execute>>): Array<Record<string, any>> {

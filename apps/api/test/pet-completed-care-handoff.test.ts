@@ -259,7 +259,7 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const unresolved=check(await req('POST',returnTask,workerAccount,{...attemptReturn,...secondPin,taskId:secondTask.task.id,commandId:randomUUID()}),200);
     const takeover={...fallback,previousId:unresolved.results[0].id};
     check(await req('POST',returnTask,workerAccount,takeover),409);
-    check(await req('POST',returnTask,viewer,takeover),404);
+    assert.equal(check(await req('POST',returnTask,viewer,takeover),403).code,'TENANT_WRITE_ACCESS_REQUIRED');
     const managerResult=check(await req('POST',returnTask,manager,takeover),200);
     assert.equal(managerResult.results[1].source,'manager_review');
     assert.equal(managerResult.canClose,false);

@@ -783,8 +783,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
           try{
             const kind=current.itemType==='industry_v1:class_enrollment'?'class_enrollment':current.itemType==='industry_v1:group_class'?'group_class':null;
-            if(!kind||!(kind==='class_enrollment'?['attended','no_show']:['completed']).includes(status))
-              throw badState('Only explicit native attendance and completion are supported.');
+            // The private closeout route permits cancellation only after verifying
+            // an exact interrupted-class/early-departure evidence pin. Retain
+            // ordinary native cancellation guards below (including makeup custody).
+            if(!kind||!(kind==='class_enrollment'?['attended','no_show','cancelled']:['completed']).includes(status))
+              throw badState('Only explicit native attendance, interruption cancellation and completion are supported.');
             const contract=kinds[kind];
             if(!contract.transitions[current.status]?.includes(status))throw badState('The native class stage changed.');
             const data=parseRecordData(contract,current.data);

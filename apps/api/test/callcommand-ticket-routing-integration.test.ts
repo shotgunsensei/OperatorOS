@@ -11,6 +11,7 @@ import {signToken} from '../src/lib/auth.js';
 import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
 import {registerCallCommandTicketRoutingRoutes} from '../src/routes/callcommand-ticket-routing-routes.js';
 import {registerCallCommandPhase35Routes} from '../src/routes/callcommand-phase35-routes.js';
+import {registerCallCommandCommercialRoutes} from '../src/routes/callcommand-commercial-routes.js';
 import {createOutboundWebhookEndpoint,processOutboundWebhook} from '../src/lib/shared-outbound-webhooks.js';
 
 test('signed preferred published workflow route and reviewed external ticket queue retain tenant/source/destination and never send',async()=>{
@@ -20,7 +21,7 @@ test('signed preferred published workflow route and reviewed external ticket que
  try{
   await db.insert(tenantModules).values([{tenantId:tenant,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:tenant,moduleId:td.id,status:'enabled',source:'admin',allowAllMembers:true}]);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:cc.id,accessLevel:'user'});
-  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);registerCallCommandFailureFollowupRoutes(app);await app.ready();
+  await app.register(cookie);await registerCallCommandPhase35Routes(app);await registerCallCommandCommercialRoutes(app);registerCallCommandTicketRoutingRoutes(app);registerCallCommandFailureFollowupRoutes(app);await app.ready();
   const base='/v1/modules/callcommand-ai/product',route='/ticket-routing';
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;

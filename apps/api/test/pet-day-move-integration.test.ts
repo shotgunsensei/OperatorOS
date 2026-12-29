@@ -153,17 +153,21 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     check(await req('POST',endpoint,manager,roomCommand),409); // combined destination turnaround conflict
     const originalRooms=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
     assert.ok(originalRooms.every(r=>r.version===1&&r.data.roomId===room.id));
-    const changedRoom=await patch(destination,{data:{...destination.data,turnaroundMinutes:5}});
+    // Room labels/capacity/turnaround are immutable. Reject the unsupported edit,
+    // retire the unused destination, then select a distinct replacement room.
+    check(await req('PATCH',ops+'/'+destination.id,manager,{expectedVersion:destination.version,data:{...destination.data,turnaroundMinutes:5}}),409);
+    await patch(destination,{status:'retired'});
     check(await req('POST',endpoint,manager,{...roomCommand,commandId:randomUUID()}),409);
-    relocation={...relocation,replacementRoomVersion:changedRoom.version};
+    const changedRoom=await post('pet_room','New replacement room',{roomLabel:'New replacement room',capacity:1,turnaroundMinutes:5});
+    relocation={...relocation,replacementRoomId:changedRoom.id,replacementRoomVersion:changedRoom.version};
     const freshRooms=check(await req('GET',endpoint+roomQuery()),200);assert.equal(freshRooms.entries.length,2);
     const roomMove={...relocation,commandId:randomUUID(),selected:choose(freshRooms),confirmed:true};
     const roomReceipt=check(await req('POST',endpoint,manager,roomMove),200).receipt;
-    assert.equal(roomReceipt.replacementRoomId,destination.id);assert.equal(roomReceipt.replacementRoomVersion,changedRoom.version);
+    assert.equal(roomReceipt.replacementRoomId,changedRoom.id);assert.equal(roomReceipt.replacementRoomVersion,changedRoom.version);
     assert.deepEqual(check(await req('POST',endpoint,manager,roomMove),200).receipt,roomReceipt);
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+roomMove.commandId),200).receipt,roomReceipt);
     const relocated=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
-    for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:destination.id,location:'Replacement room'});}
+    for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:changedRoom.id,location:'New replacement room'});}
     // A room closure with any untouched linked/credited visit cannot proceed.
     const blockedClosure={...relocation,closureReason:'maintenance'};
     check(await req('GET',endpoint+'?'+new URLSearchParams(Object.entries(blockedClosure).map(([k,v])=>[k,String(v)]))),409);
@@ -182,7 +186,7 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     const [newClosure]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,closureReceipt.closureId));
     assert.equal(newClosure.data.roomId,room.id);assert.equal(newClosure.data.fromDate,day(18));assert.equal(newClosure.data.throughDate,day(18));
     const relocatedClosure=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[closeA.id,closeB.id]));
-    assert.ok(relocatedClosure.every(r=>r.version===2&&r.data.roomId===destination.id));
+    assert.ok(relocatedClosure.every(r=>r.version===2&&r.data.roomId===changedRoom.id));
     check(await req('POST',ops,manager,{kind:'service_booking',title:'Blocked room appointment',data:{...closeA.data,startTime:'13:00'}}),409);
     await patch(newClosure,{status:'released'});
     const historicalClosure=check(await req('GET',endpoint+'/receipt?commandId='+closeCmd.commandId),200).receipt;

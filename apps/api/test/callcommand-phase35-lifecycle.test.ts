@@ -852,10 +852,24 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const saved=await req('POST',base+'/associations',association);assert.equal(saved.statusCode,201,saved.body);assert.doesNotMatch(saved.body,/061392|codeDigest/);
   assert.equal((await req('POST',base+'/associations',{...association,email:'other@example.invalid'})).statusCode,409);
   const foreign=await req('GET',base,undefined,ownerB);assert.equal(foreign.statusCode,200,foreign.body);assert.equal(foreign.json().associations.length,0);
-  const enabled=await req('PUT',base+'/lines/'+channelId,{enabled:true,expectedRevision:0,flowId:f,flowVersion:1});assert.equal(enabled.statusCode,200,enabled.body);
+  // Ending an operator session releases an assistant lane, but does not prove the
+  // carrier has ended the phone call. Preserve the unfinished-call config fence
+  // until the exact signed parent terminal event arrives.
+  const enablePolicy={enabled:true,expectedRevision:0,flowId:f,flowVersion:1};
+  assert.equal((await req('PUT',base+'/lines/'+channelId,enablePolicy)).statusCode,409);
+  const manualCall=(await db.execute(sql`SELECT id,started_at FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${MANUAL_END_SID}`)).rows[0];
+  const terminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${manualCall.id}`,{CallSid:MANUAL_END_SID,CallStatus:'completed',SequenceNumber:'10',CallDuration:'2',Price:'-0.03',PriceUnit:'USD',Timestamp:new Date(Math.max(Date.now()+2000,new Date(String(manualCall.started_at)).getTime()+2000)).toUTCString()});
+  assert.equal(terminal.statusCode,200,terminal.body);assert.equal(terminal.json().reconciled,true);
+  const enabled=await req('PUT',base+'/lines/'+channelId,enablePolicy);assert.equal(enabled.statusCode,200,enabled.body);
   const {securityIdentityForCall}=await import('../src/lib/callcommand-security-confirmation-service.js');
   async function start(marker:string,phone:string){const payload={CallSid:callSid(marker),From:phone,To:GENERAL_PHONE};const incoming=await injectSigned(INCOMING_PATH,payload);assert.equal(incoming.statusCode,200,incoming.body);assert.match(incoming.body,/Security confirmation/i);assert.doesNotMatch(incoming.body,/Lifecycle Works|Synthetic Caller|061392/);const id=String((await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${payload.CallSid}`)).rows[0].id);return {id,payload,path:(attempt:number)=>`/v1/modules/callcommand-ai/twilio/voice/security-confirmation?call_id=${id}&attempt=${attempt}`};}
-  async function end(callId:string){const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);}
+  async function end(callId:string){
+    const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];
+    const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);
+    const parent=(await db.execute(sql`SELECT provider_call_sid,started_at FROM callcommand_calls WHERE tenant_id=${t} AND id=${callId}`)).rows[0];
+    const terminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${callId}`,{CallSid:String(parent.provider_call_sid),CallStatus:'completed',SequenceNumber:'10',CallDuration:'2',Price:'-0.03',PriceUnit:'USD',Timestamp:new Date(Math.max(Date.now()+2000,new Date(String(parent.started_at)).getTime()+2000)).toUTCString()});
+    assert.equal(terminal.statusCode,200,terminal.body);assert.equal(terminal.json().reconciled,true);
+  }
   const matched=await start('i','+15550107120');
   const duringMatching=(await req('GET',base)).json().lines.find((l:Row)=>l.id===channelId);assert.equal(duringMatching.policyChangeBlocked,true);
   const disableWhileMatching={enabled:false,expectedRevision:enabled.json().revision,flowId:f,flowVersion:1};

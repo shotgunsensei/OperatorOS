@@ -3,6 +3,7 @@ import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed} from '../schema.js';
+import {torqueStoredTimestamp} from '../lib/torqueshed-foundation.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 const id=z.string().uuid(),kind='private_torqueshed_workshop_schedule_v1';
 const base={expectedVersion:z.number().int().min(1).max(2147483646),reason:z.string().trim().min(3).max(1000),reviewed:z.literal(true)};
@@ -25,7 +26,7 @@ export function registerTorqueShedServiceSchedule(app:FastifyInstance){
  const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='torqueshed' AND item_type=${kind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
  if(prior){const r=receipt.safeParse(prior.data);if(!r.success||prior.actorId!==actor||prior.status!=='recorded'||prior.version!==1||r.data.actorId!==actor||r.data.vehicleId!==vehicleId||r.data.serviceId!==serviceId||r.data.commandId!==commandId||JSON.stringify(r.data.input)!==JSON.stringify(c))return {state:'conflict' as const};return {state:'ok' as const,created:false,value:r.data};}
  if(row.version!==c.expectedVersion||row.status!=='planned'||!row.empty||(await tx.execute(sql`SELECT 1 FROM torqueshed_service_parts WHERE tenant_id=${tenant} AND service_record_id=${serviceId} AND archived_at IS NULL LIMIT 1`)).rows.length)return {state:'conflict' as const};
- const originalTargetAt=new Date(row.targetAt).toISOString(),targetAt=c.action==='reschedule'?c.targetAt:originalTargetAt,status=c.action==='cancel'?'canceled':'planned';
+ const originalTargetAt=torqueStoredTimestamp(row.targetAt),targetAt=c.action==='reschedule'?c.targetAt:originalTargetAt,status=c.action==='cancel'?'canceled':'planned';
  if(c.action==='reschedule'&&(Date.parse(targetAt)<Date.now()-86400000||Date.parse(targetAt)===Date.parse(originalTargetAt)))return {state:'conflict' as const};
  const saved=(await tx.execute<{version:number}>(sql`UPDATE torqueshed_service_records SET occurred_at=${new Date(targetAt)},status=${status},version=version+1,updated_by_user_id=${actor},updated_at=NOW() WHERE tenant_id=${tenant} AND vehicle_id=${vehicleId} AND id=${serviceId} AND version=${c.expectedVersion} AND archived_at IS NULL RETURNING version`)).rows[0];if(saved?.version!==c.expectedVersion+1)throw Error('Schedule update missing');
  const value=receipt.parse({commandId,actorId:actor,vehicleId,serviceId,input:c,originalTargetAt,targetAt,status,version:saved.version,recordedAt:new Date().toISOString()});

@@ -47,13 +47,19 @@ export async function enforcePetVisitSchedule({tx,tenantId,next,current,badState
   const sameDay=await tx.select({id:items.id,data:items.data}).from(items).where(and(
     eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),eq(items.itemType,'industry_v1:service_booking'),
     sql`${items.data}->>'date'=${next.data.date}`,sql`${items.status} in ('booked','arrived')`,
-    sql`(${items.data}->>'petId'=${next.data.petId} or lower(${items.data}->>'staff')=lower(${next.data.staff}) or exists(
-      select 1 from module_workflow_items mine join module_workflow_items theirs
+    // Exact tenant-scoped worker identities outrank display labels: two people
+    // with the same name can cover different pets concurrently. Retain the
+    // conservative name comparison when either qualification cannot be resolved.
+    sql`(${items.data}->>'petId'=${next.data.petId} or coalesce((
+      select lower(mine.data->>'workerId')=lower(theirs.data->>'workerId')
+      from module_workflow_items mine join module_workflow_items theirs
         on theirs.tenant_id=mine.tenant_id and theirs.module_slug=mine.module_slug and theirs.item_type=mine.item_type
-        and theirs.data->>'workerId'=mine.data->>'workerId'
       where mine.tenant_id=${tenantId} and mine.module_slug=${slug} and mine.item_type='industry_v1:worker_qualification'
         and mine.deleted_at is null and theirs.deleted_at is null and mine.id::text=${next.data.workerQualificationId??null}
-        and theirs.id::text=${items.data}->>'workerQualificationId'))`));
+        and theirs.id::text=${items.data}->>'workerQualificationId'
+        and mine.data->>'workerId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        and theirs.data->>'workerId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      ), lower(${items.data}->>'staff')=lower(${next.data.staff})))`));
   const minutes=(time:unknown)=>{
     const [h,m]=String(time).split(':').map(Number);
     return h*60+m;

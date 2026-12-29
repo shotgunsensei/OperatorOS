@@ -167,8 +167,8 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const cohort={date,selection,confirmed:true},respond=mine+'/respond-day';
     check(await req('POST',respond,otherWorker,cohort),409);
     check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...selection[1],classVersion:laterB.version+1}]}),409);
-    assert.equal(check(await req('GET',url(laterA)),200).response,null);
-    assert.equal(check(await req('GET',url(laterB)),200).response,null);
+    assert.equal(check(await req('GET',url(laterA)),200).response,undefined);
+    assert.equal(check(await req('GET',url(laterB)),200).response,undefined);
     const batch=check(await req('POST',respond,workerAccount,cohort),200);
     assert.deepEqual(batch.assignments.map((a:any)=>a.response.decision),['acknowledged','clarification_needed']);
     assert.deepEqual(check(await req('POST',respond,workerAccount,cohort),200),batch);
@@ -176,7 +176,7 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(check(await req('GET',url(laterB)),200).response.decision,'clarification_needed');
     const laterC=await classSeries('Synthetic unchanged class','13:00'),claimC=check(await confirm(laterC),201);
     check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...exact(laterC),staffingId:claimC.staffingId,decision:'acknowledged'}]}),409);
-    assert.equal(check(await req('GET',url(laterC)),200).response,null);
+    assert.equal(check(await req('GET',url(laterC)),200).response,undefined);
 
     // One manager can replace a trainer on the exact selected workday classes
     // without partially changing the day if the backup schedule changes.
