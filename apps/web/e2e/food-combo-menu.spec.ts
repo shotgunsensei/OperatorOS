@@ -96,7 +96,7 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
     await cashier.getByRole('button',{name:'Set quantity to 2'}).click();
     await cashier.getByRole('button',{name:'Update draft choices'}).click();
-    await expect(draft.getByText('2 x Lunch special',{exact:true})).toBeVisible();
+    await expect(draft.getByText('2 × Lunch special',{exact:true})).toBeVisible();
     await draft.getByRole('button',{name:'Customize one Lunch special from line 1'}).click();
     await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
     await cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/).check();

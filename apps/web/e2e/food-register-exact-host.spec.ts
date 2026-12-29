@@ -1238,6 +1238,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(draft.getByRole('button',{name:'Remove Iced tea 1'})).toBeEnabled();
   await page.reload();
   await page.getByRole('button',{name:'Open register'}).click();
+  const unsent=page.getByRole('region',{name:'Saved unsent cart'});
+  await expect(unsent.getByText(/1 original item lines/)).toBeVisible();
+  await unsent.getByRole('button',{name:'Restore exact unsent cart'}).click();
+  await expect(page.getByText('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.')).toBeVisible();
+  await unsent.getByRole('button',{name:'Discard unsent cart'}).click();
   await expect(tiles.getByRole('button',{name:/Iced tea.*Sold out/})).toBeDisabled();
   await page.getByText('Manager discounts',{exact:true}).click();
   const discountDesk=page.getByRole('region',{name:'Manager discounts',exact:true});
