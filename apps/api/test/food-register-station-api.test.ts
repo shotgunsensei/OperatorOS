@@ -362,6 +362,21 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         const partial=check(await call('PUT',handoff+'/2/'+randomUUID(),coworker,{...input,reviewRevision:4,readyUnits:1,shortfall:1,
           reference:'SYN-PREP-022'}),201);
         assert.equal(partial.shortfall,1);assert.equal(partial.readyUnits,1);
+        const dispatch=catPath+'/quotes/'+approval.requestId+'/internal-dispatch',closeout=catPath+'/quotes/'+approval.requestId+'/internal-closeout';
+        const beforeCloseout=check(await call('GET',closeout,manager),200);assert.equal(beforeCloseout.eligible,false);assert.deepEqual(beforeCloseout.blocked,[1,2]);
+        const d=check(await call('GET',dispatch,manager),200),dispatchInput={stationId:s,reference:'SYN-DISPATCH-62',physicallyChecked:true,lines:d.lines.map((l:any)=>({lineNo:l.lineNo,basis:l.basis,dispatchedUnits:l.lineNo===1?2:1,reason:l.lineNo===1?'One portion retained internally':''}))};
+        check(await call('PUT',dispatch+'/'+randomUUID(),coworker,dispatchInput),403);check(await call('PUT',dispatch+'/'+randomUUID(),manager,dispatchInput),201);
+        const review=check(await call('GET',closeout,manager),200);assert.equal(review.eligible,true);assert.deepEqual(review.blocked,[]);
+        assert.deepEqual(review.lines.map((l:any)=>[l.plannedUnits,l.preparedUnits,l.shortfall,l.dispatchedUnits,l.retainedUnits]),[[3,3,0,2,1],[2,1,1,1,0]]);
+        const closeCmd=closeout+'/'+randomUUID(),closeInput={basis:review.basis,confirmedInternalOnly:true};
+        check(await call('PUT',closeCmd,cashier,closeInput),403);check(await call('PUT',closeCmd,outsider,closeInput,outsider.currentTenantId),404);
+        check(await call('PUT',closeCmd,manager,{...closeInput,basis:'0'.repeat(64)}),409);
+        const closed=check(await call('PUT',closeCmd,manager,closeInput),201);assert.deepEqual(closed.lines,review.lines);
+        assert.deepEqual(check(await call('PUT',closeCmd,manager,closeInput),200),closed);
+        check(await call('PUT',closeout+'/'+randomUUID(),manager,closeInput),409);
+        assert.equal(check(await call('GET',readinessPath,manager),200).internalCloseout,true);
+        check(await call('PUT',readinessPath+'/1/'+randomUUID(),manager,{state:'needs_review',revision:1}),409);
+        assert.deepEqual(check(await call('GET',closeout,manager),200).recorded,closed);
         assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
       }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
     })();

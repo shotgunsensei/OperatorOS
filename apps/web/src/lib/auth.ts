@@ -3651,6 +3651,9 @@ type FoodCateringDispatchEvidence={lineNo:number;item:string;lane:'hot'|'cold'|'
   handoffCommandId:string;handoffActorId:string;handoffReference:string;handoffRecordedAt:string;basis:string};
 export type FoodCateringDispatchReceipt={id:string;inquiryId:string;quoteId:string;stationId:string;actorId:string;reference:string;recordedAt:string;
   lines:(FoodCateringDispatchEvidence&{dispatchedUnits:number;undispatchedUnits:number;reason:string})[]};
+export type FoodCateringCloseoutLine={lineNo:number;item:string;plannedUnits:number;preparedUnits:number;shortfall:number;dispatchedUnits:number;retainedUnits:number;reviewRevision:number;dispatchId:string|null};
+export type FoodCateringCloseoutReceipt={id:string;inquiryId:string;quoteId:string;actorId:string;basis:string;recordedAt:string;lines:FoodCateringCloseoutLine[]};
+export type FoodCateringCloseoutDesk={inquiryId:string;quoteId:string;eligible:boolean;basis:string;lines:FoodCateringCloseoutLine[];blocked:number[];recorded:FoodCateringCloseoutReceipt|null};
 export type FoodCateringDispatchDesk={inquiryId:string;quoteId:string;matchCode:string;history:FoodCateringDispatchReceipt[];
   lines:(FoodCateringDispatchEvidence&{stationId:string;stationLabel:string;canDispatch:boolean;status:'recorded'|'readiness-changed'|'different-manager-required'|'eligible'})[]};
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
@@ -3665,7 +3668,7 @@ export type FoodCateringPrepBatchReceipt={inquiryId:string;quoteId:string;batchI
   {state:'ready'|'shortage';shortfall:number|null;reviewedAt:string})[]};
 export type FoodCateringPrepAction={state:'ready'|'needs_review';revision:number}|{state:'shortage';revision:number;shortfall:number};
 export type FoodCateringPrepReview={state:FoodCateringPrepState;revision:number;shortfall:number|null;reviewedAt:string};
-export type FoodCateringReadiness={matchCode?:string;serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;
+export type FoodCateringReadiness={matchCode?:string;serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;internalCloseout?:true;
   lines:(Omit<FoodCateringLine,'unitCents'>&{lineNo:number;review:FoodCateringPrepReview|null})[]};
 export type FoodCateringLaneSheet={lane:FoodCateringLine['lane'];matchCode:string;dueAt:string;serviceAt:string;
   lines:{lineNo:number;quantity:number;state:FoodCateringPrepState;shortfall:number|null}[]};
@@ -3782,6 +3785,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodReceiptCostBatchReceipt>(tenant,stockCost(station,drawer,receipt)+'-batches/'+encodeURIComponent(id),'PUT',input),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
+  cateringCloseout:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringCloseoutDesk>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-closeout')),
+  recordCateringCloseout:(tenant:string,id:string,quote:string,command:string,input:{basis:string;confirmedInternalOnly:true})=>foodRegisterFetch<FoodCateringCloseoutReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-closeout')+'/'+encodeURIComponent(command),'PUT',input),
   cateringDispatch:(tenant:string,id:string,quote:string)=>
     foodRegisterFetch<FoodCateringDispatchDesk>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'internal-dispatch')),
   recordCateringDispatch:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDispatchInput)=>
