@@ -38,6 +38,22 @@ test('signed preferred published workflow route and reviewed external ticket que
   const savedBehavior=await call('PATCH',behaviorPath,200,behavior);assert.equal(savedBehavior.profileVersion,beforeBehavior.profileVersion+1);assert.equal(savedBehavior.greeting,behavior.greeting);assert.equal(savedBehavior.fallbackBehavior,'callback');assert.equal(savedBehavior.voiceId,'sage');
   await call('PATCH',behaviorPath,409,behavior);assert.deepEqual(await call('GET',behaviorPath,200),savedBehavior);
   const behaviorRecord=(await db.execute(sql`SELECT greeting,voice_id,fallback_behavior,after_hours_instructions,voicemail_greeting FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0];assert.deepEqual(behaviorRecord,{greeting:behavior.greeting,voice_id:'sage',fallback_behavior:'callback',after_hours_instructions:behavior.afterHoursInstructions,voicemail_greeting:behavior.voicemailGreeting});
+  const faqPath=route+'/lines/'+channel+'/public-faq';
+  await call('GET',faqPath,403,undefined,staff);await call('GET',faqPath,404,undefined,foreign,foreign.currentTenantId);
+  const emptyFaq=await call('GET',faqPath,200);assert.deepEqual(emptyFaq.faqs,[]);
+  const newFaq={digest:emptyFaq.digest,action:'create',question:'Where is customer parking?',answer:'Use the public visitor lot.',confirmed:true};
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',faqPath,409,newFaq);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const createdFaq=await call('POST',faqPath,200,newFaq);
+  assert.equal(createdFaq.view.profileVersion,emptyFaq.profileVersion+1);assert.equal(createdFaq.view.faqs[0].question,newFaq.question);assert.equal(createdFaq.view.faqs[0].answer,newFaq.answer);
+  await call('POST',faqPath,409,newFaq);await call('POST',faqPath,409,{...newFaq,digest:createdFaq.view.digest});
+  const nativeFaq=(await db.execute(sql`SELECT knowledge_type,title,content,enabled FROM callcommand_agent_knowledge WHERE tenant_id=${tenant} AND profile_id=${profile} AND id=${createdFaq.faqId}`)).rows[0];
+  assert.deepEqual(nativeFaq,{knowledge_type:'faq',title:newFaq.question,content:newFaq.answer,enabled:true});
+  const retireFaq={digest:createdFaq.view.digest,action:'disable',faqId:createdFaq.faqId,faqVersion:createdFaq.view.faqs[0].version,confirmed:true};
+  await call('POST',faqPath,403,retireFaq,staff);
+  const retiredFaq=await call('POST',faqPath,200,retireFaq);assert.equal(retiredFaq.view.faqs[0].enabled,false);assert.equal(retiredFaq.view.faqs[0].version,2);
+  assert.equal((await call('GET',faqPath,200)).faqs[0].answer,newFaq.answer);
   const config=(expectedRevision:number,destination:string,email:string|null=null,endpointId:string|null=null,endpointVersion:number|null=null)=>({expectedRevision,destination,email,endpointId,endpointVersion});
   await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
   assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
@@ -236,5 +252,5 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',c,200)).destination,'webhook');
   assert.deepEqual(await call('GET',c+'/receipt',200),saved);
 
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
