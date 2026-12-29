@@ -475,6 +475,33 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
     assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Prior officer cannot acknowledge.'})).statusCode,404);
     assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'New officer acknowledges exact follow-through.'})).statusCode,200);
+    const acknowledgedRecovery=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,observer.id]);
+    const acknowledgedTransferReview=await call('GET',transferPath,manager);
+    assert.equal(acknowledgedTransferReview.statusCode,200,acknowledgedTransferReview.body);
+    assert.equal(acknowledgedTransferReview.json().previousAcknowledgment.notes,'New officer acknowledges exact follow-through.');
+    const acknowledgedTransferCommand={sourceDigest:recoverySource.sourceDigest,basis:acknowledgedTransferReview.json().basis,
+      previousOfficerId:observer.id,officerId:reviewer.id,requestId:randomUUID(),reason:'Acknowledged tracking officer became unavailable before recorded work.',
+      acknowledgmentDigest:acknowledgedTransferReview.json().acknowledgmentDigest,confirmed:true};
+    assert.equal((await call('PUT',transferPath,manager,{...acknowledgedTransferCommand,acknowledgmentDigest:'f'.repeat(64)})).statusCode,409);
+    const ackTransfer=await call('PUT',transferPath,manager,acknowledgedTransferCommand);
+    assert.equal(ackTransfer.statusCode,200,ackTransfer.body);assert.equal(ackTransfer.json().acknowledgedTransfer,true);
+    assert.deepEqual((await call('PUT',transferPath,manager,acknowledgedTransferCommand)).json(),ackTransfer.json());
+    const ackTransferQueue=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal(ackTransferQueue.followthrough.officerId,reviewer.id);assert.equal(ackTransferQueue.followthrough.acknowledgedAt,null);
+    assert.equal(ackTransferQueue.followthrough.directive,acknowledgedRecovery.followthrough.directive);
+    assert.equal(ackTransferQueue.followthrough.dueOn,acknowledgedRecovery.followthrough.dueOn);
+    assert.equal(ackTransferQueue.previousAcknowledgments[0].notes,acknowledgedRecovery.followthrough.acknowledgment);
+    assert.equal(ackTransferQueue.previousAcknowledgments[0].acknowledgedAt,acknowledgedRecovery.followthrough.acknowledgedAt);
+    assert.equal((await call('GET','',reviewer)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting).previousAcknowledgments,undefined);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,observer.id]);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'Old officer no longer assigned.'})).statusCode,404);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Fresh acknowledgment by current officer.'})).statusCode,200);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/progress',reviewer,{...progress,sourceDigest:recoverySource.sourceDigest,requestId:randomUUID()})).statusCode,201);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
     const correctionDraft=await api.inject({method:'PUT',url:handoffBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,expectedRevision:1,
       correctionReason:'Correct the signed action due date.',items:[{...handoffItems[0],action:{...handoffItems[0].action,dueOn:'2027-01-12'}},...handoffItems.slice(1)]}});
     assert.equal(correctionDraft.statusCode,201,correctionDraft.body);
