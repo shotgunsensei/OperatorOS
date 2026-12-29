@@ -37,6 +37,7 @@ import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacemen
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentDayDesk from './ConsignmentDayDesk';
+import ConsignmentUnpaidHoldBatch from './ConsignmentUnpaidHoldBatch';
 import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
 import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
@@ -173,6 +174,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const intakePriceRef=useRef<HTMLInputElement>(null);
   const [basketIds,setBasketIds]=useState<string[]>([]);
   const [basketCancelling,setBasketCancelling]=useState(false);
+  const [batchHolding,setBatchHolding]=useState(false);
   const [savedUnpaid,setSavedUnpaid]=useState<UnpaidBasketMarker|null>(null);
   const restoreBasket=savedUnpaid?.tenantId===tenantId?savedUnpaid:null;
   const [,setBasketExpiryTick]=useState(0);
@@ -189,7 +191,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
   const checkoutBlocked=!!pendingCheckout||recoveryReadyTenant!==tenantId||recoveryUnreadable||checkoutInFlight;
   useEffect(()=>{
-    setBasketCancelling(false);setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);setPricingDraft(null);setCheckoutDraft(null);
+    setBasketCancelling(false);setBatchHolding(false);setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);setPricingDraft(null);setCheckoutDraft(null);
     try{
       const marker=readCheckoutMarker(sessionStorage.getItem(checkoutMarkerKey(tenantId)),tenantId);
       if(marker){setRecovery(marker);setTab('Checkout');}
@@ -357,7 +359,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   }
   const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
   const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
-  const canEdit=canWrite && !checkoutBlocked && !basketCancelling && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const canEditBase=canWrite && !checkoutBlocked && !basketCancelling && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const canEdit=canEditBase&&!batchHolding;
   const basket=stock.filter(r=>basketIds.includes(r.id));
   const basketExpiry=cashReviewExpiry(basket.map(r=>r.data.holdUntil));
   const basketCurrent=()=>basketExpiry!==null&&basketExpiry>Date.now()&&basket.length===basketIds.length&&
@@ -467,11 +470,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const primaryTabs=['Inventory','Checkout','Day desk'] as const;
   const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements'||name==='Day desk');
   const workTab=(name:typeof tabs[number],ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
-    style={tab===name?buttonStyles.primary:buttonStyles.secondary} disabled={basketCancelling}
+    style={tab===name?buttonStyles.primary:buttonStyles.secondary} disabled={basketCancelling||batchHolding}
     onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
-  const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working||basketCancelling} style={buttonStyles.secondary}>Refresh records</button>;
+  const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working||basketCancelling||batchHolding} style={buttonStyles.secondary}>Refresh records</button>;
   function goCounter(target:'scan'|'receive'){
-    if(basketCancelling||ops.loading||ops.error||(target==='receive'&&!canWrite))return;
+    if(basketCancelling||batchHolding||ops.loading||ops.error||(target==='receive'&&!canWrite))return;
     if(tab==='Inventory'){(target==='scan'?scanInput.current:receiveInput.current)?.focus();return;}
     setFormError('');setSelected(null);setTab('Inventory');setCounterFocus(target);
   }
@@ -755,6 +758,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={discardUnpaid}>Discard saved basket</button></div>
           <small>Discarding a draft does not release or sell any held stock.</small>
         </section>}
+        {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentUnpaidHoldBatch key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEditBase} empty={basketIds.length===0} onBusy={setBatchHolding} onRefresh={ops.reload} onStaged={ids=>{if(getActiveTenantId()!==tenantId||basketIds.length!==0)return;setBasketIds(ids);ops.reload();}}/>}
         {canWrite&&!checkoutBlocked&&!restoreBasket&&<ConsignmentCheckoutTagScanner key={tenantId} tenantId={tenantId} stock={stock}
           basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
         <button type="button" style={buttonStyles.secondary} disabled={basketCancelling} onClick={()=>goCounter('scan')}>Open inventory scanner</button>

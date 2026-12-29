@@ -1,3 +1,4 @@
+import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-unpaid-hold-batch.js';
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
 import {registerConsignmentManualFloorRelease} from '../lib/industry/consignment-manual-floor-release.js';
@@ -407,6 +408,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentIntakeResolutionCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentLineReturnBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'),async(tx,tenantId,consignorId)=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;});
   registerConsignmentUnpaidHoldRelease(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentUnpaidHoldBatch(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupFollowupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
