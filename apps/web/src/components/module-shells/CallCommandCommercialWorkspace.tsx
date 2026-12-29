@@ -107,6 +107,8 @@ function Heading({ icon, title, subtitle, action }: { icon: React.ReactNode; tit
 
 function disabledStyle(enabled: boolean): React.CSSProperties { return enabled ? {} : { opacity: .5, cursor: 'not-allowed' }; }
 
+const newReceptionistDraft=()=>({ name: 'Business receptionist', businessName: '', department: 'Front desk', voice: 'alloy', greeting: 'Thank you for calling. How can I help you today?', tone: 'professional and friendly', purpose: 'Answer common questions, collect the reason for the call, and route callers to the right person.', businessDescription: '', languages: 'English', businessHours: 'Monday through Friday, 9:00 AM to 5:00 PM', fallbackBehavior: 'callback' });
+const fallbackGuidance:Record<string,string>={callback:'Offer an internal follow-up when the caller requests it. Do not promise a callback.',transfer:'Offer only verified configured human destinations. If unavailable, explain the limitation.',voicemail:'Offer voicemail only when recording permission and consent requirements allow it.',end_call:'Politely end the call without inventing a resolution.'};
 export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor, allowWrite, actorId }: { view: CallCommandRouteArea; actorId?: string; recordId?: string; hrefFor: (path: string) => string; allowWrite: boolean }) {
   const router = useRouter();
   const [product, setProduct] = useState<ProductWorkspace | null>(null);
@@ -130,9 +132,11 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const numberActionLock = useRef(false);
   const [releaseNumberId, setReleaseNumberId] = useState('');
   const [releasePhrase, setReleasePhrase] = useState('');
-  const [agent, setAgent] = useState({ name: 'Business receptionist', businessName: '', department: 'Front desk', voice: 'alloy', greeting: 'Thank you for calling. How can I help you today?', tone: 'professional and friendly', purpose: 'Answer common questions, collect the reason for the call, and route callers to the right person.', businessDescription: '', languages: 'English', businessHours: 'Monday through Friday, 9:00 AM to 5:00 PM', fallbackBehavior: 'Take a message and create a follow-up task.' });
+  const [agent, setAgent] = useState(newReceptionistDraft);
   const [agentBaseline, setAgentBaseline] = useState<Row | null>(null);
   const [editingAgentId, setEditingAgentId] = useState('');
+  const [editingAgentVersion,setEditingAgentVersion]=useState<number|null>(null);
+  const resetAgent=()=>{setEditingAgentId('');setEditingAgentVersion(null);setAgentBaseline(null);setAgent(newReceptionistDraft());};
   const [templateKey, setTemplateKey] = useState<keyof typeof TEMPLATES>('receptionist');
   const [flow, setFlow] = useState<{ name: string; description: string; channelId: string }>({ name: 'AI receptionist workflow', description: TEMPLATES.receptionist.description, channelId: '' });
   const [alerts, setAlerts] = useState({ emailEnabled: false, email: '', slackEnabled: false, slackEndpointId: '', webhookEnabled: false, webhookEndpointId: '' });
@@ -493,21 +497,22 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       if(saved.id!==item.id||saved.archived!==true) throw new Error('The archive was not confirmed. Refresh before retrying.');
       return saved;
     },'Unused configuration archived. Existing calls and ticket history are preserved.');
-    if(result&&kind==='profile'&&editingAgentId===item.id){setEditingAgentId('');setAgentBaseline(null);}
+    if(result&&kind==='profile'&&editingAgentId===item.id)resetAgent();
     return result;
   }
 
   async function saveAgent() {
+    if(!canWrite||busy||commercialUnavailable||!Object.hasOwn(fallbackGuidance,agent.fallbackBehavior)||editingAgentId&&(!editingAgentVersion||!agentBaseline))return;
     const createPayload = {
       name: agent.name, mode: 'receptionist', productMode: 'general', greeting: agent.greeting, tone: agent.tone, voice: agent.voice,
       businessName: agent.businessName, department: agent.department, primaryPurpose: agent.purpose, businessDescription: agent.businessDescription,
       languages: agent.languages.split(',').map(value => value.trim()).filter(Boolean), businessHoursDescription: agent.businessHours,
       fallbackBehavior: agent.fallbackBehavior,
-      script: `You are the ${agent.department} receptionist for ${agent.businessName || 'this business'}. ${agent.purpose} ${agent.businessDescription} If uncertain, ${agent.fallbackBehavior}`,
+      script: `You are the ${agent.department} receptionist for ${agent.businessName || 'this business'}. ${agent.purpose} ${agent.businessDescription} If uncertain, ${fallbackGuidance[agent.fallbackBehavior]}`,
       intakeSchema: [{ key: 'caller_name', label: 'your name', required: true }, { key: 'request', label: 'how we can help', required: true }, { key: 'urgency', label: 'how urgent this is', type: 'choice', options: ['low', 'normal', 'high', 'urgent'], required: true }],
     };
     const changed = (key: keyof typeof agent) => !agentBaseline || agent[key] !== agentBaseline[key];
-    const updatePayload: Row = {};
+    const updatePayload: Row = editingAgentId?{expectedVersion:editingAgentVersion}:{};
     if (changed('name')) updatePayload.name = agent.name;
     if (changed('greeting')) updatePayload.greeting = agent.greeting;
     if (changed('tone')) updatePayload.tone = agent.tone;
@@ -522,36 +527,37 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     if (['department', 'businessName', 'purpose', 'businessDescription', 'fallbackBehavior'].some(key => changed(key as keyof typeof agent))) {
       updatePayload.script = createPayload.script;
     }
+    if(editingAgentId&&Object.keys(updatePayload).length===1)return;
     const operation = editingAgentId
       ? () => moduleShellApi.callcommand.productUpdateProfile(editingAgentId, updatePayload)
       : async () => {
           const created = await moduleShellApi.callcommand.productCreateProfile(createPayload) as Row;
           const profileId = created.profile?.id ?? created.id;
-          if (profileId && canAdmin && activeChannel && !activeChannel.profileId) {
-            await moduleShellApi.callcommand.productUpdateChannel(activeChannel.id, { profileId });
-          }
+          if (!profileId) throw new Error('The saved receptionist was not confirmed. Refresh before creating another.');
           return created;
         };
-    const result = await run('agent', operation, editingAgentId ? 'Receptionist settings updated.' : 'Receptionist created.');
-    if (result) { setEditingAgentId(''); setAgentBaseline(null); }
+    const result = await run('agent', operation, editingAgentId ? 'Receptionist settings updated.' : 'Receptionist created. Assign it to the intended number under incoming line setup.');
+    if (result) resetAgent();
   }
 
   function editAgent(item: Row) {
-    if (!isGeneralProduct(item)) return;
+    if (!isGeneralProduct(item)||!Number.isSafeInteger(item.version)||item.version<1||item.status==='archived') return;
+    const defaults=newReceptionistDraft();
     const hydrated = {
-      name: item.name ?? agent.name,
-      greeting: item.greeting ?? agent.greeting,
-      tone: item.personality ?? item.tone ?? agent.tone,
-      businessName: item.businessName ?? agent.businessName,
-      department: item.departmentName ?? agent.department,
-      purpose: item.agentPurpose ?? agent.purpose,
-      businessDescription: item.businessDescription ?? agent.businessDescription,
-      voice: item.voiceId ?? agent.voice,
-      languages: languageText(item, agent.languages),
-      businessHours: businessHoursText(item, agent.businessHours),
-      fallbackBehavior: item.fallbackBehavior ?? agent.fallbackBehavior,
+      name: item.name ?? defaults.name,
+      greeting: item.greeting ?? defaults.greeting,
+      tone: item.personality ?? item.tone ?? defaults.tone,
+      businessName: item.businessName ?? defaults.businessName,
+      department: item.departmentName ?? defaults.department,
+      purpose: item.agentPurpose ?? defaults.purpose,
+      businessDescription: item.businessDescription ?? defaults.businessDescription,
+      voice: item.voiceId ?? defaults.voice,
+      languages: languageText(item, defaults.languages),
+      businessHours: businessHoursText(item, ''),
+      fallbackBehavior: Object.hasOwn(fallbackGuidance,item.fallbackBehavior??'')?item.fallbackBehavior:'voicemail',
     };
     setEditingAgentId(item.id);
+    setEditingAgentVersion(item.version);
     setAgent(hydrated);
     setAgentBaseline(hydrated);
   }
@@ -729,7 +735,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
         {availableNumbers.some(item=>commercialOfferCurrent(item,numberSearch,getActiveTenantId())) && <div role="status" aria-live="polite" style={{ display: 'grid', gap: 8, marginTop: 14 }}><label style={{ padding: 11, border: '1px solid rgba(251,191,36,.35)', borderRadius: 9, color: '#fde68a', display: 'flex', gap: 9, alignItems: 'flex-start' }}><input type="checkbox" checked={numberChargeConfirmed} disabled={!canAdmin || !!busy} onChange={event => setNumberChargeConfirmed(event.target.checked)}/><span>I authorize this Twilio purchase and understand that the first local number is included in CallCommand billing, while additional local numbers and every toll-free number require a paid OperatorOS number add-on. Twilio usage charges remain separate.</span></label>{availableNumbers.filter(item=>commercialOfferCurrent(item,numberSearch,getActiveTenantId())).map(item => { const phone = item.phoneE164 ?? item.phone ?? item.number; const location = [item.locality, item.region, item.postalCode].filter(Boolean).join(', '); return <div key={item.id ?? phone} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, flexWrap: 'wrap' }}><div style={{ flex: 1, minWidth: 210 }}><strong>{phone}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>{item.numberType === 'toll_free' ? 'Toll-free' : location || 'Local'} · {item.capabilities?.voice ? 'Voice ready' : 'Voice capability unavailable'}</div><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>{providerPriceText(item)}</div></div><button aria-label={`Choose and provision ${phone}`} style={{ ...primary, ...disabledStyle(canAdmin && !busy && numberChargeConfirmed && item.capabilities?.voice === true) }} disabled={!canAdmin || !!busy || !numberChargeConfirmed || item.capabilities?.voice !== true} onClick={() => void provisionNumber(item)}><Plus size={14}/>{busy === `provision:${item.id ?? phone}` ? 'Provisioning…' : 'Choose and provision'}</button></div>; })}</div>}
       </section>
 
-      <AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite} busy={busy} editing={Boolean(editingAgentId)} onSave={() => void saveAgent()}/>
+      <AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite&&!commercialUnavailable} busy={busy} editing={Boolean(editingAgentId)} affectedLines={editingAgentId?assignedLines(generalChannels,editingAgentId,'profile').map(lineLabel):[]} onReset={resetAgent} onSave={() => void saveAgent()}/>
       <WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={setAlerts} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/>
       <TransferAndTest transfer={transfer} setTransfer={setTransfer} product={commercialProduct} verificationCode={verificationCode} setVerificationCode={setVerificationCode} canWrite={canWrite} canAdmin={canAdmin} onRefresh={refresh} busy={busy} onCreateTarget={() => void createTransferTarget()} onStartVerification={item => void verifyTransfer(item,'start')} onCheckVerification={item => void verifyTransfer(item,'check')}/>
       <ReadinessPanel readiness={readiness} goLiveReady={goLiveReady} canAdmin={canAdmin} busy={busy} onGoLive={() => void goLive()}/>
@@ -766,7 +772,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
           <ArchiveRouteButton kind="receptionist" item={item} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} bound={attached.length>0} onArchive={()=>archiveRoute('profile',item)}/>
         </article>;}):<span>No general-purpose receptionist is available.</span>}</div>
         {allGeneralProfiles.some(x=>x.status==='archived')&&<details><summary>Archived receptionists ({allGeneralProfiles.filter(x=>x.status==='archived').length})</summary><ul>{allGeneralProfiles.filter(x=>x.status==='archived').map(x=><li key={x.id}>{x.name} — history retained</li>)}</ul></details>}
-      </section><AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite} busy={busy} editing={Boolean(editingAgentId)} onSave={()=>void saveAgent()}/>
+      </section><AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite&&!commercialUnavailable} busy={busy} editing={Boolean(editingAgentId)} affectedLines={editingAgentId?assignedLines(generalChannels,editingAgentId,'profile').map(lineLabel):[]} onReset={resetAgent} onSave={()=>void saveAgent()}/>
     </div>}
 
     {view === 'workflows' && <div style={{display:'grid',gap:space.lg}}>
@@ -971,8 +977,8 @@ function NumberManagement({
   </section>;
 }
 
-function AgentEditor({ agent, setAgent, canWrite, busy, editing, onSave }: { agent: Row; setAgent: (value: any) => void; canWrite: boolean; busy: string; editing: boolean; onSave: () => void }) {
-  return <section style={panel}><Heading icon={<Bot/>} title="2. Create your AI receptionist" subtitle="Describe the business in normal language. CallCommand builds the controlled agent instructions; you do not need to write a system prompt."/><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10 }}><Field label="Receptionist name"><input style={field} value={agent.name} onChange={event => setAgent({ ...agent, name: event.target.value })}/></Field><Field label="Business or department"><input style={field} value={agent.businessName} placeholder="Acme Services" onChange={event => setAgent({ ...agent, businessName: event.target.value })}/></Field><Field label="Department"><input style={field} value={agent.department} onChange={event => setAgent({ ...agent, department: event.target.value })}/></Field><Field label="Voice"><select style={field} value={agent.voice} onChange={event => setAgent({ ...agent, voice: event.target.value })}><option value="alloy">Warm and balanced</option><option value="verse">Clear and conversational</option><option value="sage">Calm and professional</option></select></Field><Field label="Greeting"><textarea style={{ ...field, minHeight: 82 }} value={agent.greeting} onChange={event => setAgent({ ...agent, greeting: event.target.value })}/></Field><Field label="Personality and tone"><textarea style={{ ...field, minHeight: 82 }} value={agent.tone} onChange={event => setAgent({ ...agent, tone: event.target.value })}/></Field><Field label="What should this receptionist accomplish?"><textarea style={{ ...field, minHeight: 92 }} value={agent.purpose} onChange={event => setAgent({ ...agent, purpose: event.target.value })}/></Field><Field label="What should callers know about the business?"><textarea style={{ ...field, minHeight: 92 }} value={agent.businessDescription} onChange={event => setAgent({ ...agent, businessDescription: event.target.value })}/></Field><Field label="Business hours"><input style={field} value={agent.businessHours} onChange={event => setAgent({ ...agent, businessHours: event.target.value })}/></Field><Field label="Languages" hint="Separate multiple languages with commas."><input style={field} value={agent.languages} onChange={event => setAgent({ ...agent, languages: event.target.value })}/></Field><Field label="If the receptionist is unsure"><textarea style={{ ...field, minHeight: 76 }} value={agent.fallbackBehavior} onChange={event => setAgent({ ...agent, fallbackBehavior: event.target.value })}/></Field></div><button data-testid="button-callcommand-create-profile" style={{ ...primary, marginTop: 13, ...disabledStyle(canWrite && !busy && Boolean(agent.name.trim() && agent.greeting.trim())) }} disabled={!canWrite || !!busy || !agent.name.trim() || !agent.greeting.trim()} onClick={onSave}><Bot size={15}/>{editing ? 'Save receptionist changes' : 'Create receptionist'}</button></section>;
+function AgentEditor({agent,setAgent,canWrite,busy,editing,affectedLines,onReset,onSave}:{agent:Row;setAgent:(value:any)=>void;canWrite:boolean;busy:string;editing:boolean;affectedLines:string[];onReset:()=>void;onSave:()=>void}) {
+  return <section style={panel}><Heading icon={<Bot/>} title={editing?"Edit saved receptionist":"2. Create your AI receptionist"} subtitle="Describe the business in normal language. CallCommand builds the controlled agent instructions; you do not need to write a system prompt."/>{editing?<p role="status">Editing the existing receptionist. {affectedLines.length?'Changes affect: '+affectedLines.join(', ')+'. Save only when calls are idle.':'No number currently uses this receptionist.'}</p>:<p>New receptionists are saved without changing the default for any phone number. Assign the intended incoming line in setup.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10 }}><Field label="Receptionist name"><input style={field} value={agent.name} onChange={event => setAgent({ ...agent, name: event.target.value })}/></Field><Field label="Business or department"><input style={field} value={agent.businessName} placeholder="Acme Services" onChange={event => setAgent({ ...agent, businessName: event.target.value })}/></Field><Field label="Department"><input style={field} value={agent.department} onChange={event => setAgent({ ...agent, department: event.target.value })}/></Field><Field label="Voice"><select style={field} value={agent.voice} onChange={event => setAgent({ ...agent, voice: event.target.value })}><option value="alloy">Warm and balanced</option><option value="verse">Clear and conversational</option><option value="sage">Calm and professional</option></select></Field><Field label="Greeting"><textarea style={{ ...field, minHeight: 82 }} value={agent.greeting} onChange={event => setAgent({ ...agent, greeting: event.target.value })}/></Field><Field label="Personality and tone"><textarea style={{ ...field, minHeight: 82 }} value={agent.tone} onChange={event => setAgent({ ...agent, tone: event.target.value })}/></Field><Field label="What should this receptionist accomplish?"><textarea style={{ ...field, minHeight: 92 }} value={agent.purpose} onChange={event => setAgent({ ...agent, purpose: event.target.value })}/></Field><Field label="What should callers know about the business?"><textarea style={{ ...field, minHeight: 92 }} value={agent.businessDescription} onChange={event => setAgent({ ...agent, businessDescription: event.target.value })}/></Field><Field label="Business hours"><input style={field} value={agent.businessHours} onChange={event => setAgent({ ...agent, businessHours: event.target.value })}/></Field><Field label="Languages" hint="Separate multiple languages with commas."><input style={field} value={agent.languages} onChange={event => setAgent({ ...agent, languages: event.target.value })}/></Field><Field label="If the receptionist is unsure" hint={fallbackGuidance[agent.fallbackBehavior]}><select aria-label="If the receptionist is unsure" style={field} value={agent.fallbackBehavior} onChange={event=>setAgent({...agent,fallbackBehavior:event.target.value})}><option value="callback">Offer an internal follow-up</option><option value="transfer">Offer verified human help</option><option value="voicemail">Offer voicemail when permitted</option><option value="end_call">Politely end the call</option></select></Field></div><button data-testid="button-callcommand-create-profile" style={{ ...primary, marginTop: 13, ...disabledStyle(canWrite && !busy && Boolean(agent.name.trim() && agent.greeting.trim())) }} disabled={!canWrite || !!busy || !agent.name.trim() || !agent.greeting.trim()} onClick={onSave}><Bot size={15}/>{editing ? 'Save receptionist changes' : 'Create receptionist'}</button> <button type="button" style={quiet} disabled={!!busy} onClick={onReset}>{editing?'Cancel edit and start a new receptionist':'Reset new receptionist draft'}</button></section>;
 }
 
 function WorkflowEditor({ product, flow, setFlow, templateKey, setTemplateKey, alerts, setAlerts, endpoints, canAdmin, busy, onSaveAlerts, onActivate }: { product: ProductWorkspace | null; flow: Row; setFlow: (value: any) => void; templateKey: keyof typeof TEMPLATES; setTemplateKey: (key: keyof typeof TEMPLATES) => void; alerts: Row; setAlerts: (value: any) => void; endpoints: Row[]; canAdmin: boolean; busy: string; onSaveAlerts: () => void; onActivate: () => void }) {

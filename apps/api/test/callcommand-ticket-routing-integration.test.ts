@@ -25,6 +25,20 @@ test('signed preferred published workflow route and reviewed external ticket que
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
   const channel=(await call('POST','/channels',201,{name:'Synthetic ticket line',phone:'+15550007731',profileId:profile,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
+  // The ordinary saved receptionist editor stores exact supported modes and
+  // cannot overwrite a newer saved revision or edit while a real call is open.
+  const setupAgent=(await call('POST','/profiles',201,{name:'Synthetic fallback setup',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',fallbackBehavior:'callback',intakeSchema:[]})).profile;
+  assert.equal(setupAgent.fallbackBehavior,'callback');
+  const savedAgent=(await call('PATCH','/profiles/'+setupAgent.id,200,{expectedVersion:setupAgent.version,fallbackBehavior:'end_call'})).profile;
+  assert.equal(savedAgent.fallbackBehavior,'end_call');
+  await call('PATCH','/profiles/'+setupAgent.id,409,{expectedVersion:setupAgent.version,fallbackBehavior:'voicemail'});
+  const currentVersion=Number((await db.execute(sql`SELECT version FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].version);
+  const setupBusy=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key)
+    VALUES(${tenant},${channel},${profile},${'e'.repeat(64)},'***0772','+15550000772','inbound','support','twilio',${'CA'+'e'.repeat(32)},'in_progress','receptionist-edit-guard') RETURNING id`)).rows[0].id);
+  await call('PATCH','/profiles/'+profile,409,{expectedVersion:currentVersion,greeting:'Do not overwrite active call'});
+  assert.equal((await db.execute(sql`SELECT greeting FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].greeting,'Synthetic greeting');
+  await db.execute(sql`DELETE FROM callcommand_calls WHERE tenant_id=${tenant} AND id=${setupBusy}`);
+
   const flowId=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES (${tenant},${owner.id},'Synthetic published flow','general','active',1) RETURNING id`)).rows[0].id);
   await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${flowId},1,'{}'::jsonb)`);
   const makeCall=async(key:string,provider='twilio')=>String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,analyzed_at,flow_id,flow_version,summary,transcript,priority) VALUES (${tenant},${channel},${profile},${'a'.repeat(64)},'***1234','+15550001234','inbound','support',${provider},${'CA'+key.repeat(32)},'completed',${'ticket-fixture-'+key},NOW(),${flowId},1,'Synthetic original private summary','Never export original transcript','high') RETURNING id`)).rows[0].id);
