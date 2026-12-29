@@ -687,6 +687,41 @@ export async function applyPunchWalkthrough(s:Scope,input:WalkInput,requestId:st
   });
 }
 
+const discoveryType='construction_punch_discovery_v1';
+type Discovery=Omit<Create,'beforeEvidenceId'>&{inspectionId:string;inspectionVersion:number;permitVersion:number;observed:string;category:'photo_reference'|'report_reference'|'correction';reference:string;observation:string;confirmedActualReference:true};
+function discoveryReceipt(row:Row,s:Scope,requestId:string,binding?:string){
+ const raw=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||row.data.projectId!==s.projectId||typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==row.data.sha256||(binding!==undefined&&binding!==row.data.inputSha256))throw blocked('Original discovery could not be verified.');
+ const facts=JSON.parse(raw);if(facts.projectId!==s.projectId||facts.requestId!==requestId||facts.actorId!==s.actorId||facts.status!=='open'||facts.version!==1)throw blocked('Original discovery could not be verified.');return {id:row.id,...facts};
+}
+function discoveryScope(s:Scope,requestId:string){return and(privateRows(s),eq(items.itemType,discoveryType),sql`${items.data}->>'requestId'=${requestId}`);}
+async function discoveryManager(tx:Tx,s:Scope){
+ if(!s.manager)throw missing();await assertCaptureWorker(tx,s);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+}
+export function readPunchDiscovery(s:Scope,requestId:string){return db.transaction(async tx=>{await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const rows=await tx.select().from(items).where(discoveryScope(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:discoveryReceipt(rows[0],s,requestId)};});}
+export function discoverPunch(s:Scope,c:Discovery){return db.transaction(async tx=>{
+ await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const binding=hash(c),prior=await tx.select().from(items).where(discoveryScope(s,c.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw blocked('Original discovery could not be verified.');return {receipt:discoveryReceipt(prior[0],s,c.requestId,binding),replayed:true};}
+ await assertCaptureWorker(tx,{...s,actorId:c.assigneeId});
+ const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a current native worker.');
+ const [inspection]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,'industry_v1:inspection'),eq(items.id,c.inspectionId))).limit(1);
+ if(!inspection||inspection.version!==c.inspectionVersion||typeof inspection.data.permitId!=='string')throw missing();
+ const [permit]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,'industry_v1:permit'),eq(items.id,inspection.data.permitId),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!permit||permit.version!==c.permitVersion)throw blocked('The exact current inspection and permit changed.');
+ const actual=new Date(c.observed+'T00:00:00Z');if(!Number.isFinite(+actual)||actual.toISOString().slice(0,10)!==c.observed||c.observed>new Date().toISOString().slice(0,10))throw blocked('Enter an actual observation date, not a future visit.');
+ const existing=await tx.select({id:items.id}).from(items).where(privatePunch(s)).limit(201);if(existing.length>=200)throw blocked('This job exceeds the punch review limit.');
+ const duplicates=await tx.select({id:items.id}).from(items).where(and(privateRows(s),eq(items.itemType,'industry_v1:inspection_evidence'),sql`${items.data}->>'inspectionId'=${inspection.id}`,sql`lower(btrim(${items.data}->>'reference'))=${c.reference.trim().toLowerCase()}`)).limit(1);
+ if(duplicates.length)throw blocked('That actual reference is already recorded for this inspection; select its existing proof in the normal punch workflow.');
+ const contract=constructionContract.inspection_evidence;let data:ReturnType<typeof contract.parse>;
+ try{data=contract.parse({inspectionId:inspection.id,observed:c.observed,category:c.category,reference:c.reference,observation:c.observation});contract.validateState({status:contract.initial,data},undefined);}catch{throw blocked('Check the actual discovery observation and reference.');}
+ const [proof]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:inspection_evidence',status:contract.initial,title:c.title,createdByUserId:s.actorId,data}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:proof.itemType,entityId:proof.id,action:slug+'_industry_created',metadata:{moduleSlug:slug,status:proof.status}});
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,title:c.title,status:'open',createdByUserId:s.actorId,data:{projectId:s.projectId,location:c.location,trade:c.trade,assigneeId:c.assigneeId,instructions:c.instructions,beforeEvidenceId:proof.id,beforeReference:c.reference,beforeObserved:c.observed,assignedBy:s.actorId}}).returning();await audit(tx,s,saved,'assigned');
+ const facts={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,punchId:saved.id,evidenceId:proof.id,inspectionId:inspection.id,inspectionVersion:inspection.version,permitVersion:permit.version,title:c.title,location:c.location,trade:c.trade,assigneeId:c.assigneeId,reference:c.reference,observed:c.observed,category:c.category,observation:c.observation,instructions:c.instructions,status:'open',version:saved.version},payload=JSON.stringify(facts);
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:discoveryType,status:'recorded',title:'Actual field discovery and assignment',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,inputSha256:binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ return {receipt:discoveryReceipt(receipt,s,c.requestId,binding),replayed:false};
+});}
+
 // Cross-job daily desk: same native punch rows, with no unassigned worker visibility.
 type AgendaScope=Omit<Scope,'projectId'>;
 type AgendaRow={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;submittedBy:string|null;openBlockerId:string|null;blockerReason:string|null;blockerReportedBy:string|null;workDueOn:string|null;workPriority:string|null;workPlanResponse:string|null};
