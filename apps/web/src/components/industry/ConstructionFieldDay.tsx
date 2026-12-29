@@ -5,10 +5,11 @@ import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
 import {ConstructionMyCorrectionWork} from './ConstructionMyCorrectionWork';
 import {ConstructionFieldPunch} from './ConstructionFieldPunch';
+import {ConstructionPersonalCrewWork} from './ConstructionPersonalCrewWork';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
-export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean};
+export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean;inlineCrewVisit?:boolean};
 type WorkSource={kind:Kind;label:string;path:string;key:string;limit:number};
 const sources:WorkSource[]=[
  {kind:'crew',label:'Crew appointments',path:'/my-crew-work',key:'assignments',limit:200},
@@ -36,6 +37,7 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   else if(r.canReportBlocker===true){row.action='Open visit or report a blocker';row.rank=0;}
   else if(r.dependencyBlocked===true){row.action='Check prerequisite before starting';row.rank=1;}
   else {row.action='Check current visit';}
+  if(!row.inlineCompletion&&(status==='field_blocked'||r.canAcknowledge===true||r.canReportBlocker===true||r.dependencyBlocked===true)&&Number.isSafeInteger(r.milestoneVersion)&&Number(r.milestoneVersion)>0){row.inlineCrewVisit=true;row.inlineCompletion=true;row.version=Number(r.version);row.milestoneVersion=Number(r.milestoneVersion);}
  }else if(source.kind==='punch'){
   // Existing manager-visible punch agenda can contain other workers. Never import them into the personal day.
   if(r.ownAssignment!==true&&r.canSubmit!==true)return null;
@@ -118,7 +120,8 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending
       <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original warranty callback: {r.title}</button>
     </>:r.inlineCompletion&&r.version!==undefined?<>
       <button type="button" style={buttonStyles.primary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id} aria-expanded={activeNative===r.kind+':'+r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveNative(old=>old===r.kind+':'+r.id?undefined:r.kind+':'+r.id);}}>{activeNative===r.kind+':'+r.id?'Close exact completion work':r.action+': '+r.title}</button>
-      {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&!r.inlineCrewVisit&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.inlineCrewVisit&&r.milestoneVersion!==undefined&&<ConstructionPersonalCrewWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,milestoneId:r.targetId,version:r.version,milestoneVersion:r.milestoneVersion}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='correction'&&<ConstructionMyCorrectionWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='punch'&&<ConstructionFieldPunch key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openOriginal={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
