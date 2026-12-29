@@ -60,7 +60,7 @@ export async function readPetClassReadiness(tx:Tx,tenantId:string,classId:string
     const reasons:Reason[]=[];
     if(!petName||!reservation.petId)reasons.push('pet_record_unverified');
     else{
-      if(!await petEligibleOnDate(tx,tenantId,reservation.petId,time.date))reasons.push('eligibility_not_clear');
+      if(!await petEligibleOnDate(tx,tenantId,reservation.petId,time.date,'training'))reasons.push('eligibility_not_clear');
       if(!priorVerified)reasons.push('prior_class_unverified');
       else if(!await petHasClassPrerequisite(tx,tenantId,required,reservation.petId))reasons.push('prior_attendance_missing');
     }

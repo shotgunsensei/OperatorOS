@@ -440,7 +440,7 @@ export default function TechDeckTicketQueue({
       )}
 
       {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={dispatchRequest} onBlocked={setDispatchBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} handoffDisabled={workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onResumeWork={t=>setWorkLogRequest({ticketId:t.id,version:t.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} requested={runbookRequest} onBlocked={setRunbookBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">

@@ -158,7 +158,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
-        <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+        <div id={'pickup-close-desk-'+station.id}><FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
       {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} focusHistory={focusHistory&&station.id===initialStationId}/>}
       {station.assignedToYou&&canWrite
         ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
@@ -1218,7 +1218,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     await run(async()=>{
       const review=await api.reviewBlindClose(tenant,drawer.id);
       if(getActiveTenantId()!==tenant||review.drawerId!==drawer.id||!/^[a-f0-9]{64}$/.test(review.basis)||
-        !Number.isSafeInteger(review.heldTickets)||review.heldTickets<0||review.ready!==(review.heldTickets===0&&!review.offlinePending))
+        !Number.isSafeInteger(review.heldTickets)||review.heldTickets<0||(review.pendingPickupCodes!==undefined&&(!Array.isArray(review.pendingPickupCodes)||review.pendingPickupCodes.some(c=>!/^[2-9A-HJKMNP-Z]{6}$/.test(c))))||review.ready!==(review.heldTickets===0&&!review.offlinePending&&!(review.pendingPickupCodes?.length)))
         throw Error('The exact drawer close review could not be verified.');
       setBlindReview(review);
     });
@@ -1252,7 +1252,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setClosePending(count);onCloseChange();
       try{showExactDrawerClose(await api.close(tenant,drawer.id,count,basis.reviewBasis),count);}
       catch(error){
-        if(code(error)==='REGISTER_DRAWER_CLOSE_REVIEW_CHANGED'){
+        if(['REGISTER_DRAWER_CLOSE_REVIEW_CHANGED','REGISTER_DRAWER_PICKUPS_PENDING'].includes(code(error))){
           sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));setClosePending(null);setBlindReview(null);setBlindRequested(true);setCountedCash('');setBlindCountEpoch(n=>n+1);onCloseChange();throw error;
         }
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
@@ -1697,7 +1697,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
         <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||cart.length>0}
           onClick={()=>void prepareBlindClose()}>{blindReview?'Refresh blind close review':'Prepare blind close'}</button>
-        {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
+        {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+(blindReview.pendingPickupCodes?.length?' and '+blindReview.pendingPickupCodes.length+' active paid pickups':'')+'. Finish these before counting.')}</p>}
+        {!!blindReview?.pendingPickupCodes?.length&&<div style={section}><strong>Complete paid customer handoff before drawer closure</strong><p>These anonymous pickup codes would otherwise lose their current staff pickup availability: {blindReview.pendingPickupCodes.join(', ')}. Complete actual collection when ready or record the reviewed noncollection reason; do not record fictitious collection or refund.</p>{pickupDisplayAvailable&&<a href={'#pickup-close-desk-'+stationId} style={{...button,display:'inline-block'}}>Open exact station pickup desk</a>}<small>Refresh this blind review after disposition and physically count again.</small></div>}
         {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
       </section>}
       {closePending===null&&<CashDenominationCounter touchCount key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}

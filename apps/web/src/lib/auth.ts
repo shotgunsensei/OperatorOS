@@ -2017,6 +2017,8 @@ export const moduleShellApi = {
     createVehicle: (input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch('/modules/torqueshed/vehicles', { method: 'POST', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     updateVehicle: (id: string, input: Record<string, unknown>): Promise<TorqueShedVehicle> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<TorqueShedVehicle>,
     addMileage: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/mileage-events`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
+    serviceCostCorrections:(vehicle:string,service:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/cost-corrections') as Promise<{vehicleId:string;serviceId:string;corrections:import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionReceipt[]}>,
+    correctServiceCost:(vehicle:string,service:string,command:string,input:import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionInput)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/cost-corrections/'+encodeURIComponent(command),{method:'PUT',body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedServiceCostCorrection').CorrectionReceipt>,
     serviceParts:(vehicle:string,service:string)=>apiFetch('/modules/torqueshed/vehicles/'+encodeURIComponent(vehicle)+'/service-records/'+encodeURIComponent(service)+'/parts') as Promise<{vehicleId:string;serviceId:string;parts:import('../components/module-shells/TorqueShedServiceHistory').NativePart[]}>,
     addServiceRecord: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/service-records`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
     listBuilds: (): Promise<{ builds: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/builds?limit=100') as Promise<any>,
@@ -2025,6 +2027,7 @@ export const moduleShellApi = {
     createBuild: (input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch('/modules/torqueshed/builds', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     addBuildStage: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/stages`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     updateBuildTask:(id:string,input:{expectedVersion:number;status?:string;title?:string;notes?:string;dueAt?:string|null;costMinor?:number|null;stageId?:string|null})=>apiFetch('/modules/torqueshed/build-tasks/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
+    updateBuildStageSequence:(id:string,input:{expectedBuildVersion:number;stages:{id:string;version:number}[]})=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(id)+'/stage-sequence',{method:'PUT',body:JSON.stringify(input)}) as Promise<{buildId:string;buildVersion:number;stages:Record<string,any>[]}>,
     updateBuildStage:(id:string,input:{expectedVersion:number;status:string})=>apiFetch('/modules/torqueshed/build-stages/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
     addBuildTask: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/tasks`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     listReminders: (): Promise<{ reminders: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/reminders') as Promise<any>,
@@ -3491,6 +3494,7 @@ export type FoodPrepRunMeasurementInput={planBasis:string;outputs:{lineNo:number
 export type FoodPrepRunMeasurement={id:string;recordedAt:string;actorId:string;note:string;outputs:{lineNo:number;quantity:number;planned:number;variance:number}[];
   ingredients:{ingredientId:string;unit:FoodStockUnit;expected:number;measured:number;variance:number}[]};
 export type FoodPrepRunCancelInput={planBasis:string;reason:string;notStarted:true};
+export type FoodPrepCostSources={stationId:string;menuId:string;basis:string;observedAt:string;status:'available'|'missing_sources'|'unavailable';ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;sources:{id:string;sourceRef:string;purchaseDate:string;netCents:number;netQuantity:number;unit:FoodStockUnit;estimatedCents:string}[]}[]};
 export type FoodPrepRunCancellation={id:string;stationId:string;planId:string;actorId:string;input:FoodPrepRunCancelInput;recordedAt:string};
 export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null;cancellation?:FoodPrepRunCancellation};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;basis?:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
@@ -3939,8 +3943,10 @@ export const foodRegisterApi = {
   cancelPrepRun:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunCancelInput)=>foodRegisterFetch<FoodPrepRunCancellation>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/cancellation/'+encodeURIComponent(id),'PUT',input),
   recordPrepRunMeasurement:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunMeasurementInput)=>
     foodRegisterFetch<FoodPrepRunMeasurement>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/measurement/'+encodeURIComponent(id),'PUT',input),
+  prepCostSources:(tenant:string,station:string,menu:string,input:{lines:FoodPrepPlanLine[];basis:string})=>foodRegisterFetch<FoodPrepCostSources>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-cost-sources','POST',input),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
     foodRegisterFetch<FoodPrepIngredientPlan>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-plan','POST',{lines},signal),
+  modifierRecipeCarryForward:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{stationId:string;menuId:string;itemId:string;variantId:string;modifierIds:string[];candidates:(FoodModifierRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string;sourceOptionNames:string[]})[]}>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes/carry-forward?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),
   modifierRecipe:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{recipe:FoodModifierRecipe|null}>(tenant,
     stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),
   publishModifierRecipe:(tenant:string,station:string,menu:string,id:string,input:FoodModifierRecipeInput)=>foodRegisterFetch<FoodModifierRecipe>(tenant,
@@ -4123,7 +4129,7 @@ export const foodRegisterApi = {
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
-  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean}>(tenant,registerDrawer(drawer)+'/close/review'),
+  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[]}>(tenant,registerDrawer(drawer)+'/close/review'),
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),

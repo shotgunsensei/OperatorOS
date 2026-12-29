@@ -440,10 +440,13 @@ export default function SnapProofFieldWorkspace({
           canWrite={canWrite}
           canManage={canManage}
           bindCapture={bindCapture}
+          bindReviewJob={(jobId)=>{const b=bindCapture();return ()=>Boolean(b?.current()&&reportView.current.tab==='work'&&reportView.current.selectedJobId===jobId);}}
         />
       )}{' '}
       {tab === 'costs' && (
         <Costs
+          key={JSON.stringify([captureScope,selectedJobId])}
+          bindCapture={bindCapture}
           jobs={jobs}
           detail={detail}
           selectedJobId={selectedJobId}
@@ -544,18 +547,21 @@ function Text({
   set,
   required,
   type = 'text',
+  inputMode,
 }: {
   name: string;
   value: string;
   set: (value: string) => void;
   required?: boolean;
   type?: string;
+  inputMode?: 'decimal'|'numeric';
 }) {
   return (
     <Label name={name}>
       <input
         aria-label={name}
         type={type}
+        inputMode={inputMode}
         required={required}
         value={value}
         onChange={(event) => set(event.target.value)}
@@ -1261,7 +1267,7 @@ function Work({
   onSelect,
   saving,
   mutate,
-  canWrite,canManage,bindCapture,
+  canWrite,canManage,bindCapture,bindReviewJob,
 }: {
   jobs: Row[];
   detail: Row | null;
@@ -1269,7 +1275,7 @@ function Work({
   onSelect: (id: string) => void;
   saving: boolean;
   mutate: (task: () => Promise<unknown>,options?:{keepWorkspace?:boolean}) => void;
-  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;
+  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;bindReviewJob:(jobId:string)=>()=>boolean;
 }) {
   const [evidenceId,setEvidenceId]=useState(''),[findingIntent,setFindingIntent]=useState<Record<string,unknown>|null>(null);
   const exactJob=detail?.job?.id===selectedJobId?detail?.job:null;
@@ -1423,7 +1429,7 @@ function Work({
             {item.recommendation&&<p><strong>Recommendation:</strong> {item.recommendation}</p>}
             {item.status==='resolved'&&item.resolutionEvidence?.evidenceId&&<p>Corrective evidence recorded: {detail?.files?.find((x:Row)=>x.id===item.resolutionEvidence.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'} · revision {item.resolutionEvidence.evidenceVersion}</p>}
             {item.evidenceId&&<p>Original linked evidence: {detail?.files?.find((x:Row)=>x.id===item.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'}</p>}
-            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} saving={saving} mutate={mutate}/>}
+            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} bindReviewJob={bindReviewJob} saving={saving} mutate={mutate}/>}
           </article>
         ))}
         {exactJob&&detail?.notes?.map((item: Row) => (
@@ -1450,21 +1456,43 @@ function Work({
   );
 }
 
-function FindingResolutionReview({jobId,finding,files,bindCapture,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+function FindingResolutionReview({jobId,finding,files,bindCapture,bindReviewJob,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;bindReviewJob:(jobId:string)=>()=>boolean;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
  const [evidenceId,setEvidenceId]=useState(''),[resolution,setResolution]=useState(''),[confirmed,setConfirmed]=useState(false),[intent,setIntent]=useState<Record<string,unknown>|null>(null);
- const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId);
+ const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId),original=files.find(f=>f.id===finding.evidenceId);
+ const [comparison,setComparison]=useState(false),[comparisonError,setComparisonError]=useState('');
+ function bindPhoto(){return bindReviewJob(jobId);}
+ async function refreshPhoto(id:string,signal:AbortSignal){
+  const b=bindCapture(),owns=bindPhoto();if(!b||!owns())throw Error('Current private finding changed.');
+  const response=await fetch('/api/modules/snapproofos/jobs/'+encodeURIComponent(jobId),{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':b.scope.tenantId}});
+  const value=await response.json();if(signal.aborted||!owns()||!response.ok||!response.headers.get('cache-control')?.includes('no-store')||value.job?.id!==jobId||!Array.isArray(value.files)||value.files.length>200||!Array.isArray(value.findings)||value.findings.length>200)throw Error('Current private finding or evidence could not be verified.');
+  const matches=value.findings.filter((f:Row)=>f.id===finding.id&&f.caseId===jobId);const current=matches[0];
+  if(matches.length!==1||current.version!==finding.version||current.evidenceId!==finding.evidenceId||current.status!==finding.status||!['draft','collecting','rejected'].includes(value.job.proofStatus))throw Error('Current finding changed. Reload before comparing evidence.');
+    for(const expected of [original,e].filter((item):item is Row=>!!item)){
+   const match=value.files.filter((f:Row)=>f.id===expected.id&&f.caseId===jobId);
+   if(match.length!==1||['version','attachmentId','attachmentSha256','sizeBytes','detectedMimeType','originalName','scanStatus','status','deletedAt'].some(k=>match[0][k]!==expected[k]))throw Error('Current original or corrective evidence changed. Reload before comparing.');
+  }
+  const exact=value.files.filter((f:Row)=>f.id===id&&f.caseId===jobId&&['captured','in_review','verified'].includes(f.status));if(exact.length!==1)throw Error('Current file unavailable.');return exact[0];
+ }
  function save(){
   const binding=bindCapture();if(!binding?.current()||saving||!e||!resolution.trim()||!confirmed&&!intent)return;
-  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setIntent(p);
+  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setComparison(false);setIntent(p);
   mutate(async()=>{if(!binding.current())throw Error('Current account changed');const v=await moduleShellApi.snapproofos.reviewFindingResolution(finding.id,p);
    if(!binding.current())return;if(v.commandId!==p.commandId||!v.receiptId||v.finding?.id!==finding.id||v.finding?.caseId!==jobId||v.finding?.status!=='resolved'||v.finding?.version!==finding.version+1||v.finding?.resolution!==p.resolution)throw Error('Resolution not confirmed. Recover original reviewed action.');
    setIntent(null);setConfirmed(false);
   });
  }
- return <details aria-label="Review actual finding resolution" style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
+ return <details aria-label="Review actual finding resolution" onToggle={ev=>{if(!ev.currentTarget.open)setComparison(false);}} style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
   <p>Choose separate clean-scanned corrective evidence and describe the actual reviewed correction. Resolution text may appear in a client report; do not include private notes. This does not approve the job or report.</p>
   {!choices.length?<p>No separate clean-scanned corrective file available.</p>:<fieldset disabled={saving||!!intent} style={{border:0,padding:0,display:'grid',gap:8,minWidth:0}}>
-   <Select name="Corrective evidence" value={evidenceId} set={value=>{setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   <Select name="Corrective evidence" value={evidenceId} set={value=>{setComparison(false);setComparisonError('');setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   {e&&<section aria-label="Compare original and corrective evidence" style={{display:'grid',gap:8,minWidth:0}}>
+    <button type="button" aria-expanded={comparison} style={quiet} onClick={()=>{setComparisonError('');setComparison(old=>!old);}}>{comparison?'Close private evidence comparison':'Compare exact original and corrective evidence'}</button>
+    {comparisonError&&<p role="alert">{comparisonError}</p>}{comparison&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))',gap:10,minWidth:0}}>
+     <article style={{...card,minWidth:0}}><h4>Before / Original linked evidence</h4>{original?<><p>{original.title} / revision {original.version}</p><SnapProofEvidenceDownload key={original.id+':'+original.version} file={original} jobId={jobId} previewOnly onPreviewFailure={message=>{setComparison(false);setComparisonError(message);}} bindOwner={bindPhoto} refreshFile={refreshPhoto} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/></>:<p>No current clean original file is available for this finding. Do not infer previous conditions.</p>}</article>
+     <article style={{...card,minWidth:0}}><h4>After / Selected corrective evidence</h4><p>{e.title} / revision {e.version}</p><SnapProofEvidenceDownload key={e.id+':'+e.version} file={e} jobId={jobId} previewOnly onPreviewFailure={message=>{setComparison(false);setComparisonError(message);}} bindOwner={bindPhoto} refreshFile={refreshPhoto} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/></article>
+     <small>Compare actual captured conditions. Verified stored bytes do not establish a successful repair. No file is exported, and this comparison does not record a finding decision.</small>
+    </div>}
+   </section>}
    <label>Actual reviewed correction<textarea style={{...input,width:'100%'}} value={resolution} maxLength={10000} onChange={ev=>{setResolution(ev.target.value);setConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={confirmed} onChange={ev=>setConfirmed(ev.target.checked)}/> I reviewed the actual correction and selected evidence.</label>
   </fieldset>}
@@ -1473,115 +1501,75 @@ function FindingResolutionReview({jobId,finding,files,bindCapture,saving,mutate}
  </details>;
 }
 
-function Costs({
-  jobs,
-  detail,
-  selectedJobId,
-  onSelect,
-  saving,
-  mutate,
-  canWrite,
-}: {
-  jobs: Row[];
-  detail: Row | null;
-  selectedJobId: string | null;
-  onSelect: (id: string) => void;
-  saving: boolean;
-  mutate: (task: () => Promise<unknown>) => void;
-  canWrite: boolean;
-}) {
-  const [part, setPart] = useState('');
-  const [quantity, setQuantity] = useState('1');
-  const [price, setPrice] = useState('0');
-  const [description, setDescription] = useState('');
-  const [hours, setHours] = useState('1');
-  const [rate, setRate] = useState('0');
-  const addPart = (event: FormEvent) => {
-    event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
-    void mutate(async () => {
-      await moduleShellApi.snapproofos.createPart(selectedJobId, {
-        name: part,
-        quantity: Number(quantity),
-        unitPriceCents: Math.round(Number(price) * 100),
-      });
-      setPart('');
-    });
-  };
-  const addLabor = (event: FormEvent) => {
-    event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
-    void mutate(async () => {
-      await moduleShellApi.snapproofos.createLabor(selectedJobId, {
-        description,
-        hours: Number(hours),
-        rateCents: Math.round(Number(rate) * 100),
-      });
-      setDescription('');
-    });
-  };
-  const partTotal = useMemo(
-    () =>
-      detail?.parts?.reduce((sum: number, row: Row) => sum + Number(row.totalPriceCents || 0), 0) ||
-      0,
-    [detail],
-  );
-  const laborTotal = useMemo(
-    () =>
-      detail?.labor?.reduce((sum: number, row: Row) => sum + Number(row.totalCents || 0), 0) || 0,
-    [detail],
-  );
-  return (
-    <Section
-      title="Parts and labor"
-      description="Track customer prices, internal costs, quantities, hours, and rates while keeping completed report totals consistent."
-    >
-      <Select
-        name="Job"
-        value={selectedJobId || ''}
-        set={onSelect}
-        required
-        rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
-      />
-      <div style={{ height: 12 }} />
-      {canWrite && <><Form onSubmit={addPart}>
-        <Text name="Part" value={part} set={setPart} required />
-        <Text name="Quantity" value={quantity} set={setQuantity} type="number" />
-        <Text name="Unit price" value={price} set={setPrice} type="number" />
-        <Submit saving={saving} label="Add part" />
-      </Form>
-      <Form onSubmit={addLabor}>
-        <Text name="Labor description" value={description} set={setDescription} required />
-        <Text name="Hours" value={hours} set={setHours} type="number" />
-        <Text name="Hourly rate" value={rate} set={setRate} type="number" />
-        <Submit saving={saving} label="Add labor" />
-      </Form></>}
-      <div style={grid}>
-        <article style={card}>
-          <small>Parts total</small>
-          <h3>{money(partTotal)}</h3>
-          {detail?.parts?.map((row: Row) => (
-            <p key={row.id}>
-              {row.name} × {row.quantity} — {money(row.totalPriceCents)}
-            </p>
-          ))}
-        </article>
-        <article style={card}>
-          <small>Labor total</small>
-          <h3>{money(laborTotal)}</h3>
-          {detail?.labor?.map((row: Row) => (
-            <p key={row.id}>
-              {row.description} — {row.hours}h — {money(row.totalCents)}
-            </p>
-          ))}
-        </article>
-        <article style={{ ...card, borderColor: colors.red }}>
-          <small>Job total</small>
-          <h3>{money(partTotal + laborTotal)}</h3>
-        </article>
-      </div>
-    </Section>
-  );
+// Exact decimal input; preview and recorded amounts use the server's
+// positive half-up cents rounding, not floating point multiplication.
+function fixedUnits(value:string,decimals:number,max:number){const m=/^(\d{1,8})(?:\.(\d{1,3}))?$/.exec(value.trim());if(!m||((m[2]?.length??0)>decimals))return null;
+ const n=Number(m[1])*10**decimals+Number((m[2]??'').padEnd(decimals,'0'));return Number.isSafeInteger(n)&&n<=max?n:null;}
+const lineCents=(units:number,cents:number,scale:number)=>Number((BigInt(units)*BigInt(cents)+BigInt(scale/2))/BigInt(scale));
+function Costs({jobs,detail,selectedJobId,onSelect,saving,mutate,canWrite,bindCapture}:{
+ jobs:Row[];detail:Row|null;selectedJobId:string|null;onSelect:(id:string)=>void;saving:boolean;
+ mutate:(task:()=>Promise<unknown>,options?:{keepWorkspace?:boolean})=>void;canWrite:boolean;bindCapture:()=>CaptureBinding|null;
+}){
+ const [part,setPart]=useState(''),[partNo,setPartNo]=useState(''),[quantity,setQuantity]=useState('1'),[price,setPrice]=useState('0'),[cost,setCost]=useState('0'),[partNote,setPartNote]=useState('');
+ const [description,setDescription]=useState(''),[hours,setHours]=useState('1'),[rate,setRate]=useState('0'),[workDate,setWorkDate]=useState(''),[ownLabor,setOwnLabor]=useState(false);
+ const [unknown,setUnknown]=useState<'part'|'labor'>(),[receipt,setReceipt]=useState(''),lock=useRef(false);
+ const job=detail?.job?.id===selectedJobId?detail?.job:null,editable=!!job&&['draft','collecting','rejected'].includes(String(job.proofStatus??job.status));
+ const qty=fixedUnits(quantity,3,100000000),p=fixedUnits(price,2,100000000),c=fixedUnits(cost,2,100000000),h=fixedUnits(hours,2,1000000),r=fixedUnits(rate,2,100000000);
+ const partReady=qty!==null&&qty>0&&p!==null&&c!==null&&part.trim().length>0&&part.trim().length<=200&&partNo.trim().length<=120&&partNote.trim().length<=5000;
+ const laborReady=h!==null&&h>0&&r!==null&&description.trim().length>0&&description.trim().length<=500&&(!workDate||/^\d{4}-\d{2}-\d{2}$/.test(workDate));
+ function clearPart(){setPart('');setPartNo('');setQuantity('1');setPrice('0');setCost('0');setPartNote('');}
+ function clearLabor(){setDescription('');setHours('1');setRate('0');setWorkDate('');setOwnLabor(false);}
+ function addPart(event:FormEvent){event.preventDefault();const binding=bindCapture();
+  if(!canWrite||!editable||!selectedJobId||!binding?.current()||saving||lock.current||unknown||!partReady||qty===null||p===null||c===null)return;
+  const id=selectedJobId,cmd={name:part.trim(),partNumber:partNo.trim()||null,quantity:qty/1000,unitPriceCents:p,unitCostCents:c,notes:partNote.trim()||null};
+  lock.current=true;setReceipt('');
+  void mutate(async()=>{try{if(!binding.current())return;setUnknown('part');
+   const result=await moduleShellApi.snapproofos.createPart(id,cmd);if(!binding.current())return;const x=result.part;
+   if(!x?.id||x.caseId!==id||x.tenantId!==binding.scope.tenantId||x.createdByUserId!==binding.scope.userId||x.name!==cmd.name||x.partNumber!==cmd.partNumber||Number(x.quantity)!==cmd.quantity||Number(x.unitPriceCents)!==p||Number(x.unitCostCents)!==c||x.notes!==cmd.notes||Number(x.totalPriceCents)!==lineCents(qty,p,1000))throw Error('Exact part save not confirmed. Review current job lines before creating another.');
+   setReceipt('Exact part recorded: '+x.name+' / '+money(x.totalPriceCents)+'. No invoice or payment created.');setUnknown(undefined);clearPart();
+  }finally{lock.current=false;}},{keepWorkspace:true});
+ }
+ function addLabor(event:FormEvent){event.preventDefault();const binding=bindCapture();
+  if(!canWrite||!editable||!selectedJobId||!binding?.current()||saving||lock.current||unknown||!laborReady||h===null||r===null)return;
+  const id=selectedJobId,cmd={description:description.trim(),hours:h/100,rateCents:r,workDate:workDate||null,technicianId:ownLabor?binding.scope.userId:null};
+  lock.current=true;setReceipt('');
+  void mutate(async()=>{try{if(!binding.current())return;setUnknown('labor');
+   const result=await moduleShellApi.snapproofos.createLabor(id,cmd);if(!binding.current())return;const x=result.labor;
+   if(!x?.id||x.caseId!==id||x.tenantId!==binding.scope.tenantId||x.createdByUserId!==binding.scope.userId||x.description!==cmd.description||Number(x.hours)!==cmd.hours||Number(x.rateCents)!==r||(x.workDate?String(x.workDate).slice(0,10):null)!==cmd.workDate||x.technicianUserId!==cmd.technicianId||Number(x.totalCents)!==lineCents(h,r,100))throw Error('Exact labor save not confirmed. Review current job lines before creating another.');
+   setReceipt('Exact labor recorded: '+x.description+' / '+money(x.totalCents)+'. No invoice or payment created.');setUnknown(undefined);clearLabor();
+  }finally{lock.current=false;}},{keepWorkspace:true});
+ }
+ const parts=job&&Array.isArray(detail?.parts)?detail.parts.filter((x:Row)=>x.caseId===selectedJobId):[],labor=job&&Array.isArray(detail?.labor)?detail.labor.filter((x:Row)=>x.caseId===selectedJobId):[];
+ const partTotal=parts.reduce((sum:number,x:Row)=>sum+Number(x.totalPriceCents||0),0),laborTotal=labor.reduce((sum:number,x:Row)=>sum+Number(x.totalCents||0),0);
+ return <Section title="Parts and labor" description="Record actual material and labor lines for your job report. Internal cost and customer price are separate; no payment or invoice is created.">
+  <Select name="Job" value={selectedJobId||''} set={id=>{if(!saving&&!unknown&&!part.trim()&&!description.trim())onSelect(id);}} required rows={jobs.map(x=>[x.id,x.reference+' / '+x.title])}/>
+  {job&&canWrite&&!editable&&<State>This proof state is not editable. Review the saved job and reports.</State>}
+  {receipt&&<p role="status">{receipt}</p>}
+  {unknown&&<div role="alert" style={card}><p>The original {unknown} save is unconfirmed. Check the current job lines before creating any separate entry. No retry is automatic.</p><button type="button" style={quiet} disabled={saving} onClick={()=>void mutate(async()=>{},{keepWorkspace:true})}>Refresh saved cost lines</button><button type="button" style={quiet} disabled={saving} onClick={()=>{unknown==='part'?clearPart():clearLabor();setUnknown(undefined);}}>I checked the saved lines; discard uncertain draft</button></div>}
+  {canWrite&&editable&&<>
+   <Form onSubmit={addPart}><fieldset disabled={saving||!!unknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+    <strong>Material or part</strong><Text name="Part" value={part} set={setPart} required/><Text name="Part number (optional)" value={partNo} set={setPartNo}/>
+    <Text name="Quantity" inputMode="decimal" value={quantity} set={setQuantity} required/><div style={{display:'flex',flexWrap:'wrap',gap:6}}>{['1','2','5','10'].map(n=><button type="button" style={quiet} key={n} onClick={()=>setQuantity(n)}>{n} units</button>)}</div>
+    <Text name="Internal unit cost (USD)" inputMode="decimal" value={cost} set={setCost} required/><Text name="Unit price" inputMode="decimal" value={price} set={setPrice} required/>
+    <Label name="Report-visible part note (optional)"><textarea style={input} maxLength={5000} value={partNote} onChange={e=>setPartNote(e.target.value)}/></Label>
+    {(qty===null||qty<=0||p===null||c===null)&&<small>Enter a positive quantity with up to three decimal places and prices with up to two decimal places.</small>}
+    {qty!==null&&qty>0&&p!==null&&c!==null&&<div style={card}><strong>Line preview: {money(lineCents(qty,p,1000))}</strong><p>Recorded internal material cost: {money(lineCents(qty,c,1000))}. No amount is charged.</p></div>}
+    </fieldset><Submit saving={saving} disabled={!partReady||!!unknown} label="Add part"/><button type="button" style={quiet} disabled={saving||!!unknown} onClick={clearPart}>Discard unsaved part</button>
+   </Form>
+   <Form onSubmit={addLabor}><fieldset disabled={saving||!!unknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+    <strong>Actual labor</strong><Text name="Labor description" value={description} set={setDescription} required/><Text name="Actual work date (optional)" type="date" value={workDate} set={setWorkDate}/>
+    <label><input type="checkbox" checked={ownLabor} onChange={e=>setOwnLabor(e.target.checked)}/> Record this as my own labor</label>
+    <Text name="Hours" inputMode="decimal" value={hours} set={setHours} required/><div style={{display:'flex',flexWrap:'wrap',gap:6}}>{['0.25','0.5','1','2'].map(n=><button type="button" style={quiet} key={n} onClick={()=>setHours(n)}>{n} hours</button>)}</div>
+    <Text name="Hourly rate" inputMode="decimal" value={rate} set={setRate} required/>
+    {(h===null||h<=0||r===null)&&<small>Enter positive hours and a rate with up to two decimal places.</small>}
+    {h!==null&&h>0&&r!==null&&<div style={card}><strong>Labor line preview: {money(lineCents(h,r,100))}</strong><p>No amount is charged.</p></div>}
+    </fieldset><Submit saving={saving} disabled={!laborReady||!!unknown} label="Add labor"/><button type="button" style={quiet} disabled={saving||!!unknown} onClick={clearLabor}>Discard unsaved labor</button>
+   </Form>
+  </>}
+  <div style={grid}><article style={card}><small>Recorded parts customer total</small><h3>{money(partTotal)}</h3>{parts.map((row:Row)=><p key={row.id}>{row.name}{row.partNumber?' / '+row.partNumber:''} x {row.quantity} - {money(row.totalPriceCents)}</p>)}</article>
+   <article style={card}><small>Recorded labor total</small><h3>{money(laborTotal)}</h3>{labor.map((row:Row)=><p key={row.id}>{row.description} - {row.hours}h{row.workDate?' / '+String(row.workDate).slice(0,10):''} - {money(row.totalCents)}</p>)}</article>
+   <article style={{...card,borderColor:colors.red}}><small>Recorded job report total</small><h3>{money(partTotal+laborTotal)}</h3><p>Not an invoice or payment.</p></article></div>
+ </Section>;
 }
 
 function Templates({

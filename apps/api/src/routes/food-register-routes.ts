@@ -1,3 +1,4 @@
+import {foodPickupPilotTenant} from '../lib/industry/food-register-pickup-pilot.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { registerFoodCateringRoutes } from './food-catering-routes.js';
@@ -107,6 +108,7 @@ const closeRefusals = {
   REGISTER_DRAWER_CLOSE_REVIEW_CHANGED:[409,'Drawer evidence changed after the blind count review. Review again and physically recount before closing.'],
   REGISTER_DRAWER_CLOSE_CONFLICT: [409,'This drawer already has a closing count.'],
   REGISTER_DRAWER_ORDERS_PENDING: [409,'Resolve the unfinished tickets before closing the drawer.'],
+  REGISTER_DRAWER_PICKUPS_PENDING:[409,'Complete or record reviewed noncollection for active paid pickup codes before closing this drawer.'],
 } as const satisfies Record<RegisterCloseError['code'],readonly [number,string]>;
 
 function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
@@ -142,6 +144,7 @@ function offlineFailure(request:FastifyRequest,reply:FastifyReply,error:unknown)
 }
 
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
+  const pickupPilotTenantId=foodPickupPilotTenant();
   await registerFoodRegisterStopLedgerRoutes(app);
   await registerFoodShiftDiscrepancyRoutes(app);
   await registerFoodPickupCapacityRoutes(app);
@@ -417,13 +420,13 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   app.get(closePath+'/review',write,async(request,reply)=>{
     const path=drawerSchema.safeParse(request.params);
     if(!path.success||!querySchema.safeParse(request.query).success)return invalidCount(reply);
-    try{return await reviewBlindDrawerClose(scope(request,path.data.drawerId));}catch(error){return closeFailure(request,reply,error);}
+    try{return await reviewBlindDrawerClose({...scope(request,path.data.drawerId),pickupPilotTenantId});}catch(error){return closeFailure(request,reply,error);}
   });
   app.put(closePath, { ...write, bodyLimit: 2048 }, async (request, reply) => {
     const path = drawerSchema.safeParse(request.params), count = closeBody.safeParse(request.body);
     if (!path.success || !count.success || !querySchema.safeParse(request.query).success) return invalidCount(reply);
     try {
-      const result = await closeRegisterDrawer(scope(request,path.data.drawerId),count.data.countedCents,count.data.reviewBasis);
+      const result = await closeRegisterDrawer({...scope(request,path.data.drawerId),pickupPilotTenantId},count.data.countedCents,count.data.reviewBasis);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return closeFailure(request,reply,error); }
   });

@@ -177,6 +177,25 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await expect(work.getByRole('status').filter({hasText:'Exact note saved:'})).toContainText(noteResult.note.id);
 
 
+    await page.goto(target('/costs'));
+    const costs=await showWorkspace(page,'costs');
+    await costs.getByLabel('Job',{exact:true}).selectOption(created.job.id);
+    await costs.getByLabel('Part',{exact:true}).fill('Synthetic material');
+    await costs.getByLabel('Part number (optional)').fill('FIXTURE-1');
+    await costs.getByLabel('Quantity',{exact:true}).fill('1.25');
+    await costs.getByLabel('Internal unit cost (USD)').fill('4.10');
+    await costs.getByLabel('Unit price',{exact:true}).fill('12.35');
+    const part=await posted(page,'/jobs/'+created.job.id+'/parts',()=>costs.getByRole('button',{name:'Add part',exact:true}).click());
+    expect(part.part).toMatchObject({caseId:created.job.id,name:'Synthetic material',partNumber:'FIXTURE-1'});
+    expect(Number(part.part.totalPriceCents)).toBe(1544);await expect(costs.getByRole('status').filter({hasText:'Exact part recorded:'})).toBeVisible();
+    await costs.getByLabel('Labor description',{exact:true}).fill('Synthetic field time');
+    await costs.getByLabel('Actual work date (optional)').fill('2026-12-28');
+    await costs.getByLabel('Record this as my own labor').check();
+    await costs.getByRole('button',{name:'0.25 hours',exact:true}).click();
+    await costs.getByLabel('Hourly rate',{exact:true}).fill('80.00');
+    const labor=await posted(page,'/jobs/'+created.job.id+'/labor',()=>costs.getByRole('button',{name:'Add labor',exact:true}).click());
+    expect(labor.labor).toMatchObject({caseId:created.job.id,description:'Synthetic field time'});expect(Number(labor.labor.totalCents)).toBe(2000);
+    expect(labor.labor.technicianUserId).toBe(labor.labor.createdByUserId);await expect(costs.getByRole('status').filter({hasText:'Exact labor recorded:'})).toBeVisible();
     await page.goto(target('/reports'));
     const reports=await showWorkspace(page,'reports');
     const namedDraft='Synthetic technical evidence summary';
@@ -199,6 +218,9 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
     await expect(preview).toContainText(issue);
     await expect(preview).toContainText(recommendation);
+    await expect(preview).toContainText('Synthetic material');
+    await expect(preview).toContainText('Synthetic field time');
+    await expect(preview).toContainText('$35.44');
     await expect(preview).toContainText('Electrical');
     await expect(preview).not.toContainText('Synthetic access blocked');
     await expect(preview.getByText(result.report.contentHash,{exact:true})).toBeVisible();

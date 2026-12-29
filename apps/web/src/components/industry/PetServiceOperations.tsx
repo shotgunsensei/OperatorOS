@@ -1,4 +1,5 @@
 'use client';
+import {PetServiceEligibilityHold} from './PetServiceEligibilityHold';
 
 import {PetOwnerReportRelease,PetReportFollowupQueue} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
@@ -6,6 +7,7 @@ import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
 import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
+import {PetActiveCareSupport} from './PetActiveCareSupport';
 import {PetActiveCareTimeline} from './PetActiveCareTimeline';
 import {PetArrivalException} from './PetArrivalException';
 import {PetBookedHandoff} from './PetBookedHandoff';
@@ -989,6 +991,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                       onClick={()=>void confirmCancellation(row)}>Confirm cancellation</button>
                   </div>
                 </section>}
+              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareSupport key={tenantId+':care-support:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error}/>}
               {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error} allowCompletion={canOpenCareCompletion(row)} onOpenCompletion={()=>openCareCompletion(row)}/>}
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
@@ -1098,6 +1101,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             {canWrite&&store.canManage&&pet.status==='active'&&household.status==='active'&&pet.tenantId===tenantId&&household.tenantId===tenantId&&store.records.some(record=>record.tenantId===tenantId&&record.kind==='group_class'&&record.status==='open')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!bookingShortcutsReady||!!adding||!!editingProfile||!!guide||editingVisible} onClick={()=>classDesk.current?.openProfileRegistration({tenantId,petId:pet.id,petVersion:pet.version,householdId:household.id,householdVersion:household.version})}>Register class for {pet.title}</button>}
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
+            <PetServiceEligibilityHold key={pet.id+':service-hold:'+pet.version} pet={pet} store={store} ready={ready&&!store.refreshRequired} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
             {exporting&&<p role="status">Checking current access and the exact completed visit before downloading…</p>}
             {exportError&&<p role="alert">{exportError}</p>}

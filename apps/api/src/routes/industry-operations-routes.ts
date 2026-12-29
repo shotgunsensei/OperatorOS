@@ -52,6 +52,7 @@ import {registerPetClassScheduleCorrection} from './pet-class-schedule-correctio
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
+import {registerPetActiveCareSupport} from './pet-active-care-support-routes.js';
 import {registerPetActiveCareTimeline} from './pet-active-care-timeline-routes.js';
 import {registerPetWorkerDispatch} from './pet-worker-dispatch-routes.js';
 import {registerPetArrivalException} from './pet-arrival-exception-routes.js';
@@ -533,6 +534,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetWorkerDispatch(app,path+'/worker-dispatch',writeGuards,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetArrivalException(app,path+'/arrival-exception',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetActiveCareTimeline(app,path+'/active-care-timeline',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetActiveCareSupport(app,path+'/active-care-support',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetBookedHandoff(app,path+'/booked-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCareFollowupVisit(app,path+'/care-followup-visit',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));

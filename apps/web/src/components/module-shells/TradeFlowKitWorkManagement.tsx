@@ -3,7 +3,7 @@ import TradeFlowKitMyWork from './TradeFlowKitMyWork';
 
 import { useAuth } from '@/components/AuthProvider';
 import TradeFlowKitRecordPicker from './TradeFlowKitRecordPicker';
-import TradeFlowKitFollowupOutcome from './TradeFlowKitFollowupOutcome';
+import TradeFlowKitFollowupOutcome,{type FollowupOutcomeReceipt} from './TradeFlowKitFollowupOutcome';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -32,6 +32,7 @@ import {
   type TradeFlowKitWorkflow,
 } from '@/lib/auth';
 
+const sourceFollowup=(t:TradeFlowKitTask)=>String((t as TradeFlowKitTask&{sourceId?:unknown}).sourceId??'').startsWith('tfk_quote_followup_v1:');
 const taskStatuses: TradeFlowKitTask['status'][] = ['todo', 'in_progress', 'blocked', 'completed', 'canceled'];
 
 function errorMessage(error: unknown): string {
@@ -97,6 +98,7 @@ function WorkManagementWorkspace({
 }: WorkManagementProps & { current: () => boolean }) {
   const [workflows, setWorkflows] = useState<TradeFlowKitWorkflow[]>([]);
   const [tasks, setTasks] = useState<TradeFlowKitTask[]>([]);
+  const [followupReceipt,setFollowupReceipt]=useState<FollowupOutcomeReceipt|null>(null);
   const [jobs, setJobs] = useState<TradeFlowKitJob[]>([]);
   const [recurringSchedules, setRecurringSchedules] = useState<TradeFlowKitRecurringSchedule[]>([]);
   const [activity, setActivity] = useState<TradeFlowKitActivity[]>([]);
@@ -418,7 +420,7 @@ function WorkManagementWorkspace({
                 <select aria-label="Filter team tasks by status" value={taskStatus} onChange={event => setTaskStatus(event.target.value)}><option value="">All statuses</option>{taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}</select>
               </div>}
             </div>
-            {tasks.length === 0 ? <div className="tfk-work-state">No job tasks match this view. Create a task from the operations board.</div> : (
+            {followupReceipt&&current()&&<section aria-label="Verified original quote follow-up handoff" style={{display:"grid",gap:8,border:"1px solid var(--tfk-border,#8795a8)",padding:12,borderRadius:8}}><strong>Native outcome receipt {followupReceipt.receiptId}</strong><span>Original task revision {followupReceipt.newVersion} · {followupReceipt.status}</span><a href={routePrefix+"/quotes/"+encodeURIComponent(followupReceipt.quoteId)}>{followupReceipt.quoteStatus==="accepted"?"Open exact accepted quote to review field handoff":"Open current original quote"}</a></section>}{tasks.length === 0 ? <div className="tfk-work-state">No job tasks match this view. Create a task from the operations board.</div> : (
               <div className="tfk-team-tasks">
                 {tasks.map(task => (
                   <article key={task.id} className={recordId === task.id ? 'selected' : undefined} aria-current={recordId === task.id ? 'true' : undefined} data-testid={`tradeflowkit-team-task-${task.id}`}>
@@ -426,7 +428,7 @@ function WorkManagementWorkspace({
                     <select
                       aria-label={`Status for ${task.title}`}
                       value={task.status}
-                      disabled={!canWrite || pending}
+                      disabled={!canWrite || pending || sourceFollowup(task)}
                       onChange={event => void run(() => moduleShellApi.tradeflowkit.updateTask(task.id, {
                         expectedVersion: task.version,
                         status: event.target.value,
@@ -434,9 +436,9 @@ function WorkManagementWorkspace({
                     >
                       {taskStatuses.map(status => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
                     </select>
-                    {recordId!==task.id&&<a href={routePrefix+'/tasks/'+encodeURIComponent(task.id)}>Open exact task</a>}
-                    {recordId===task.id&&<div style={{gridColumn:'1 / -1',minWidth:0,display:'grid',gap:8}}><a href={routePrefix+'/jobs/'+encodeURIComponent(task.jobId)}>Open original job</a>{task.dueAt&&<small>Task due {new Date(task.dueAt).toLocaleDateString()}</small>}{typeof (task as TradeFlowKitTask&{sourceId?:unknown}).sourceId==='string'&&String((task as TradeFlowKitTask&{sourceId?:unknown}).sourceId).startsWith('tfk_quote_followup_v1:')&&<TradeFlowKitFollowupOutcome key={task.id+':'+task.version} tenantKey={tenantKey} task={task} current={current} canWrite={canWrite} pending={pending} routePrefix={routePrefix} onSaved={()=>void load()}/>}</div>}
-                    {canWrite && <button type="button" className="icon danger" title="Archive task" disabled={pending} onClick={() => void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version))}><Archive size={14} /><span className="sr-only">Archive {task.title}</span></button>}
+                    {sourceFollowup(task)&&<small>Native quote follow-up: complete or reschedule using reviewed quote outcome.</small>}{recordId!==task.id&&<a href={routePrefix+'/tasks/'+encodeURIComponent(task.id)}>{sourceFollowup(task)?"Review original quote follow-up":"Open exact task"}</a>}
+                    {recordId===task.id&&<div style={{gridColumn:'1 / -1',minWidth:0,display:'grid',gap:8}}><a href={routePrefix+'/jobs/'+encodeURIComponent(task.jobId)}>Open original job</a>{task.dueAt&&<small>Task due {new Date(task.dueAt).toLocaleDateString()}</small>}{typeof (task as TradeFlowKitTask&{sourceId?:unknown}).sourceId==='string'&&String((task as TradeFlowKitTask&{sourceId?:unknown}).sourceId).startsWith('tfk_quote_followup_v1:')&&<TradeFlowKitFollowupOutcome key={task.id+':'+task.version} tenantKey={tenantKey} task={task} current={current} canWrite={canWrite} pending={pending} routePrefix={routePrefix} onSaved={receipt=>{setFollowupReceipt(receipt);void load();}}/>}</div>}
+                    {canWrite && !sourceFollowup(task) && <button type="button" className="icon danger" title="Archive task" disabled={pending} onClick={() => void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version))}><Archive size={14} /><span className="sr-only">Archive {task.title}</span></button>}
                   </article>
                 ))}
               </div>

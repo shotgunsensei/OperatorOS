@@ -11,12 +11,13 @@ import {activeBlockerTaskStatuses,blockerTaskKind,enforceChurchReadiness} from '
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/blocker-work',eventKind='church_blocker_work_receipt';
 const id=z.string().uuid(),ver=z.number().int().positive().max(2_147_483_646),wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const source=z.object({serviceId:id,serviceVersion:ver,blockerVersion:ver}).strict();
-const action=z.enum(['assign','acknowledge','submit','return','withdraw','resolve','escalate','handoff','clear-escalation']);
+const action=z.enum(['assign','acknowledge','submit','return','withdraw','resolve','escalate','handoff','clear-escalation','reschedule']);
 const escalationReason=z.enum(['deadline-risk','cross-team-dependency','owner-unavailable']);
 const escalationResolution=z.enum(['dependency-resolved','deadline-plan-confirmed','staff-available-again']);
 const resolutionFor:Record<z.infer<typeof escalationReason>,z.infer<typeof escalationResolution>>={'cross-team-dependency':'dependency-resolved','deadline-risk':'deadline-plan-confirmed','owner-unavailable':'staff-available-again'};
 const handoffReason=z.enum(['deadline-risk','cross-team-dependency','owner-unavailable','coordinator-rebalance']);
 const unfinished=z.enum(['assigned','acknowledged']);
+const dueDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const at=new Date(v+'T00:00:00Z');return Number.isFinite(at.getTime())&&at.toISOString().slice(0,10)===v;});
 const common=source.extend({requestId:id,confirmed:z.literal(true)}).strict();
 const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('assign'),ownerUserId:id,ownerMembershipId:id}).strict(),
@@ -27,13 +28,14 @@ const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('resolve'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('escalate'),taskId:id,taskVersion:ver,expectedStatus:unfinished,reason:escalationReason}).strict(),
  common.extend({action:z.literal('clear-escalation'),taskId:id,taskVersion:ver,expectedStatus:unfinished,reason:escalationReason,escalatedAt:z.string().datetime(),resolution:escalationResolution}).strict(),
+ common.extend({action:z.literal('reschedule'),taskId:id,taskVersion:ver,expectedStatus:unfinished,previousDue:dueDay,due:dueDay,revisionReason:z.enum(['service-preparation-plan-changed','staff-availability-changed','dependency-timing-changed'])}).strict(),
  common.extend({action:z.literal('handoff'),taskId:id,taskVersion:ver,expectedStatus:unfinished,ownerUserId:id,ownerMembershipId:id,reason:handoffReason}).strict(),
 ]);
 const taskData=source.extend({blockerId:id,ownerUserId:id,ownerMembershipId:id,escalationReason:escalationReason.optional(),escalatedAt:z.string().datetime().optional(),lastEscalationReason:escalationReason.optional(),lastEscalationResolution:escalationResolution.optional(),lastEscalationResolvedAt:z.string().datetime().optional(),handoffFromTaskId:id.optional(),handoffReason:handoffReason.optional(),handoffAt:z.string().datetime().optional()}).strict();
 const receiptData=z.object({blockerId:id,serviceId:id,serviceVersion:ver,blockerVersion:ver,requestId:id,taskId:id,taskVersion:ver,
  actorMembershipId:id,action,taskStatus:z.enum(['assigned','acknowledged','submitted','withdrawn','resolved']),nativeBlockerVersion:ver,
  commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),
- reason:handoffReason.optional(),escalatedAt:z.string().datetime().optional(),resolution:escalationResolution.optional(),priorTaskId:id.optional(),priorTaskVersion:ver.optional(),replacementOwnerUserId:id.optional(),due:z.string().optional()}).strict();
+ reason:handoffReason.optional(),escalatedAt:z.string().datetime().optional(),resolution:escalationResolution.optional(),priorTaskId:id.optional(),priorTaskVersion:ver.optional(),replacementOwnerUserId:id.optional(),due:z.string().optional(),previousDue:dueDay.optional(),revisionReason:z.enum(['service-preparation-plan-changed','staff-availability-changed','dependency-timing-changed']).optional()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string;manager:boolean};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -270,7 +272,7 @@ export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r
   try{const {blockerId}=z.object({blockerId:id}).parse(request.params),p=command.parse(request.body);
    const result=await db.transaction(async tx=>{
     const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
-    const coordinator=['assign','return','withdraw','resolve','handoff','clear-escalation'].includes(p.action);if(coordinator&&!a.manager)throw missing();
+    const coordinator=['assign','return','withdraw','resolve','handoff','clear-escalation','reschedule'].includes(p.action);if(coordinator&&!a.manager)throw missing();
     const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),
       sql`(${items.data}->>'requestId')=${p.requestId}`)).limit(1);
     if(prior){
@@ -295,7 +297,21 @@ export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r
       if(p.action==='acknowledge'&&current.status!=='assigned'||p.action==='submit'&&current.status!=='acknowledged'||
        (p.action==='return'||p.action==='resolve')&&(!view.canReview||current.status!=='submitted'))throw stale();
       if(p.action==='submit'&&d.escalationReason==='cross-team-dependency')throw new Refusal(409,'A coordinator must independently resolve the exact cross-team dependency before work can be submitted.');
-      if(p.action==='clear-escalation'){
+      if(p.action==='reschedule'){
+        if(current.status!==p.expectedStatus||d.ownerUserId===a.userId||blocker.data.due!==p.previousDue||p.due===p.previousDue||
+          typeof service.data.date!=='string'||!dueDay.safeParse(service.data.date).success||p.due>service.data.date)throw stale();
+        const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
+        const data=churchContract.service_blocker.parse({...blocker.data,due:p.due});
+        const next={status:'open',data},old={id:blocker.id,status:blocker.status,data:churchContract.service_blocker.parse(blocker.data)};
+        churchContract.service_blocker.validateState(next,old);
+        await enforceChurchReadiness({tx,tenantId:a.tenantId,slug,kind:'service_blocker',next,current:old,canManage:true,scopedResolution:true,badState:()=>stale(),notFound:missing,managerRequired:missing});
+        const [native]=await tx.update(items).set({data,version:blocker.version+1,updatedAt:new Date()}).where(and(...scope(a.tenantId,'service_blocker'),eq(items.id,blocker.id),eq(items.status,'open'),eq(items.version,blocker.version))).returning();if(!native)throw stale();
+        nativeBlockerVersion=native.version;
+        // Owner and escalation remain pinned. The changed due date needs a new acknowledgment.
+        const task=taskData.parse({...d,blockerVersion:native.version});
+        [saved]=await tx.update(items).set({data:task,status:'assigned',version:current.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,blockerId),eq(items.id,current.id),eq(items.version,current.version),eq(items.status,p.expectedStatus))).returning();if(!saved)throw stale();
+        extra={previousDue:p.previousDue,due:p.due,revisionReason:p.revisionReason};
+      }else if(p.action==='clear-escalation'){
         if(d.ownerUserId===a.userId||current.status!==p.expectedStatus||d.escalationReason!==p.reason||d.escalatedAt!==p.escalatedAt||resolutionFor[p.reason]!==p.resolution)throw stale();
         const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
         const at=new Date().toISOString(),due=String(blocker.data.due??'');

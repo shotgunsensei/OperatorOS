@@ -9,7 +9,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
-  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,pulsedeskTimeEntries,
+  pulsedeskRequests,pulsedeskTicketAssignments,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,pulsedeskFacilityRequests,activityFeed,pulsedeskTimeEntries,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -583,4 +583,32 @@ test('PulseDesk published knowledge outcome pins exact internal procedure and ti
  const record=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,member),200);assert.equal(record.messages.length,1);assert.equal(record.events.length,1);assert.deepEqual(record.events[0].metadata.knowledgeSource,input.knowledgeSource);
  const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
  const [same]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(same.version,ticket.version);assert.equal(same.status,ticket.status);
+});
+
+test('PulseDesk exact manager bulk routing commits all assignments once with native history and exact actor receipt',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const tickets=await db.insert(pulsedeskRequests).values([900010,900011].map(number=>({tenantId:t,number,createdByUserId:viewer.id,assignedToUserId:ownerA.id,summary:'Synthetic batch route '+number,description:'Operational context',status:'in_progress' as const,category:'it_infrastructure' as const,priority:'normal' as const}))).returning();
+ await db.insert(pulsedeskTicketAssignments).values(tickets.map(r=>({tenantId:t,ticketId:r.id,assignedToUserId:ownerA.id,assignedByUserId:ownerA.id})));
+ const queue=check(await inject('POST','/v1/modules/pulsedesk/queues',ownerA,{name:'Synthetic batch infrastructure'}),201),team=check(await inject('POST','/v1/modules/pulsedesk/teams',ownerA,{name:'Synthetic batch systems',queueId:queue.id}),201);
+ const path='/v1/modules/pulsedesk/tickets/bulk-assignment',key=randomUUID(),input={commandId:key,confirmed:true,assignedToUserId:member.id,queueId:queue.id,teamId:team.id,tickets:tickets.map(r=>({id:r.id,expectedVersion:r.version}))};const read=path+'?commandId='+key;
+ check(await inject('GET',read,ownerA),404);check(await inject('POST',path,member,input),403);check(await inject('POST',path,viewer,input),403);check(await inject('POST',path,ownerB,input),409);
+ check(await inject('POST',path,ownerA,{...input,queueId:null}),409);check(await inject('POST',path,ownerA,{...input,assignedToUserId:viewer.id}),409);check(await inject('POST',path,ownerA,{...input,tickets:[input.tickets[0],{...input.tickets[1],expectedVersion:input.tickets[1].expectedVersion+1}]}),409);
+ const noWrite=await db.select().from(pulsedeskTicketAssignments).where(inArray(pulsedeskTicketAssignments.ticketId,tickets.map(r=>r.id)));assert.equal(noWrite.length,2);assert.ok(noWrite.every(r=>!r.endedAt));
+ const race=await Promise.all([inject('POST',path,ownerA,input),inject('POST',path,ownerA,input)]);assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);const receipt=race[0].json().receipt;assert.deepEqual(receipt,race[1].json().receipt);assert.equal(receipt.tickets.length,2);assert.equal(receipt.assignedToUserId,member.id);assert.deepEqual(check(await inject('GET',read,ownerA),200).receipt,receipt);check(await inject('GET',read,member),403);check(await inject('GET',read,ownerB),404);check(await inject('POST',path,ownerA,{...input,assignedToUserId:ownerA.id}),409);
+ const history=await db.select().from(pulsedeskTicketAssignments).where(inArray(pulsedeskTicketAssignments.ticketId,tickets.map(r=>r.id)));assert.equal(history.length,4);for(const ticket of tickets){const rows=history.filter(r=>r.ticketId===ticket.id),active=rows.find(r=>!r.endedAt)!;assert.equal(rows.length,2);assert.equal(active.assignedToUserId,member.id);assert.equal(active.queueId,queue.id);assert.equal(active.teamId,team.id);assert.equal(active.id,receipt.tickets.find((r:any)=>r.id===ticket.id).assignmentId);const [saved]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(saved.version,ticket.version+1);assert.equal(saved.status,ticket.status);assert.equal(saved.assignedToUserId,member.id);}
+});
+
+test('PulseDesk exact related ticket link mirrors internal evidence and independent release without merging',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [source,peer]=await db.insert(pulsedeskRequests).values([900012,900013].map(number=>({tenantId:t,number,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic related '+number,description:'Operational context',status:'in_progress' as const,category:'it_infrastructure' as const,priority:'normal' as const}))).returning();
+ const route=(id:string)=>'/v1/modules/pulsedesk/tickets/'+id+'/relationships',path=route(source.id),read=path+'?version='+source.version;
+ const cmd={sourceVersion:source.version,peerId:peer.id,peerVersion:peer.version,commandId:randomUUID(),confirmed:true,action:'link',relationship:'same_incident'};
+ check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);assert.deepEqual(check(await inject('GET',read,member),200).links,[]);
+ check(await inject('POST',path,member,{...cmd,peerId:source.id}),409);check(await inject('POST',path,member,{...cmd,peerVersion:peer.version+1}),409);
+ const race=await Promise.all([inject('POST',path,member,cmd),inject('POST',path,member,cmd)]);const first=check(race[0],200);assert.deepEqual(check(race[1],200),first);assert.equal(first.links.length,1);assert.equal(first.links[0].linkCommandId,cmd.commandId);assert.equal(first.links[0].peerId,peer.id);assert.equal(first.links[0].canRelease,true);
+ check(await inject('POST',path,member,{...cmd,commandId:randomUUID()}),409);check(await inject('POST',path,ownerA,cmd),409);
+ const mirrored=check(await inject('GET',route(peer.id)+'?version='+peer.version,ownerA),200);assert.equal(mirrored.links[0].peerId,source.id);assert.equal(mirrored.links[0].linkId,cmd.commandId);assert.equal(mirrored.links[0].linkCommandId,null);assert.equal(mirrored.links[0].canRelease,true);
+ const release={sourceVersion:peer.version,peerId:source.id,peerVersion:source.version,commandId:randomUUID(),confirmed:true,action:'release',linkId:cmd.commandId};const released=check(await inject('POST',route(peer.id),ownerA,release),200);assert.ok(released.links[0].releasedAt);assert.equal(released.links[0].releaseCommandId,release.commandId);assert.deepEqual(check(await inject('POST',route(peer.id),ownerA,release),200),released);
+ const final=check(await inject('GET',read,member),200);assert.equal(final.links[0].releasedAt,released.links[0].releasedAt);assert.equal(final.links[0].canRelease,false);
+ for(const row of [source,peer]){const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,row.id));assert.equal(actual.status,row.status);assert.equal(actual.version,row.version);const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,row.id));assert.equal(events.length,2);assert.ok(events.every(e=>e.visibility==='internal'));const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+row.id,viewer),200);assert.equal(requester.events.length,0);assert.equal(requester.messages.length,0);}
 });

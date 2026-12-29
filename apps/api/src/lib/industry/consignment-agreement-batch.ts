@@ -35,7 +35,7 @@ async function receipt(tx:Tx,tenant:string,actor:string,commandId:string,expecte
  const choices=selections(JSON.parse(r.data.selection),true),children=JSON.parse(r.data.children) as Array<{consignorId:string;agreementId:string}>;
  if(!choices||!Array.isArray(children)||children.length!==choices.length||new Set(children.map(c=>c.agreementId)).size!==children.length||r.data.commandDigest!==hash([tenant,actor,commandId,r.data.effectiveOn,r.data.newBps,r.data.reviewDigest,choices]))throw Error('BATCH_CONFLICT');
  for(const [i,child] of children.entries()){if(!exact(child,['consignorId','agreementId'])||!uuid(child.agreementId)||child.consignorId!==choices[i].consignorId)throw Error('BATCH_CONFLICT');const [a]=await tx.select().from(items).where(and(...scope(tenant),eq(items.itemType,agreementKind),eq(items.id,child.agreementId))).limit(1);if(!a||a.version!==1||a.status!=='recorded'||a.createdByUserId!==actor||a.data.consignorId!==child.consignorId||a.data.effectiveOn!==r.data.effectiveOn||a.data.consignorShareBps!==r.data.newBps)throw Error('BATCH_CONFLICT');}
- return {receiptId:r.id,commandId,effectiveOn:r.data.effectiveOn,newBps:r.data.newBps,reviewDigest:r.data.reviewDigest,children};
+ return {receiptId:r.id,commandId,effectiveOn:r.data.effectiveOn,newBps:r.data.newBps,reviewDigest:r.data.reviewDigest,children,writtenEvidence:choices};
 }
 export function registerConsignmentAgreementBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],actor=(r:unknown)=>{const c=r as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:c.tenantContext.tenantId,user:c.user.id};};

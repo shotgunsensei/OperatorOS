@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodPrepPlanLine,type FoodRegisterMenu} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckPrepCostSources from './FoodTruckPrepCostSources';
 import FoodTruckPrepRun from './FoodTruckPrepRun';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -102,6 +103,7 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{t
         </article>)}
       </>}
     </section>}
+    {result?.basis&&result.status!=='coverage_unknown'&&<FoodTruckPrepCostSources key={tenant+':'+station+':'+result.basis+':'+result.observedAt} tenant={tenant} station={station} plan={result} lines={lines} disabled={disabled||busy}/>}
     <FoodTruckPrepRun key={tenant+':'+station} tenant={tenant} station={station} result={result} disabled={disabled||busy}/>
   </section>;
 }

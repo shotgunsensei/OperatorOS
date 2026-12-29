@@ -9,6 +9,10 @@ type Source={job_id:string;unit_id:string;vendor_id:string;offerHash:string;hold
 type Plan={id:string;revision:number;offer_hash:string;hold_hash:string;zone_hash:string;zone:string;local_start:string;local_end:string;
   start_at:Date;end_at:Date;prior_hash:string|null;proposal_hash:string;recorded_at:Date;actor_key:string};
 type Ack={id:string;proposal_hash:string;ack_hash:string;recorded_at:Date;vendor_key:string};
+const cancelKind='private_hoa_vendor_visit_cancel_v1';
+type Cancel={jobId:string;proposalHash:string;revision:number;reason:string;requestId:string;actorId:string;vendorDeclined?:true};
+const cancelDigest=(value:Cancel)=>createHash('sha256').update(JSON.stringify([value.jobId,value.proposalHash,value.revision,value.reason,value.requestId,value.actorId,...(value.vendorDeclined?['vendor-declined']:[])])).digest('hex');
+const cancelId=(tenant:string,job:string,proposalHash:string)=>{const h=createHash('sha256').update(JSON.stringify([cancelKind,tenant,job,proposalHash])).digest('hex');return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);};
 const ackFields='id,proposal_hash,ack_hash,recorded_at,vendor_key';
 const ackView=(row:Ack)=>({id:row.id,proposalHash:row.proposal_hash,receiptHash:row.ack_hash,recordedAt:row.recorded_at});
 type Input={offerHash:string;holdHash:string;zoneHash:string;priorHash:string|null;localStart:string;localEnd:string};
@@ -181,10 +185,22 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    FROM (${sourceSQL} AND w.job_id<>$2 AND w.vendor_id=$3) s
    JOIN hoa_vendor_visit_holds h ON h.tenant_id=$1 AND h.job_id=s.job_id AND h.offer_hash=s.receipt_hash
    JOIN LATERAL(SELECT zone,event_hash FROM hoa_unit_time_zone_events WHERE tenant_id=$1 AND unit_key=s.unit_id ORDER BY version DESC LIMIT 1) z ON true
-   JOIN LATERAL(SELECT start_at,end_at,local_start,local_end,zone,offer_hash,hold_hash,zone_hash FROM hoa_vendor_visit_proposals
+   JOIN LATERAL(SELECT start_at,end_at,local_start,local_end,zone,offer_hash,hold_hash,zone_hash,proposal_hash FROM hoa_vendor_visit_proposals
     WHERE tenant_id=$1 AND job_id=s.job_id ORDER BY revision DESC LIMIT 1)p ON p.offer_hash=s.receipt_hash AND p.hold_hash=h.hold_hash AND p.zone_hash=z.event_hash AND p.zone=z.zone
-   WHERE p.end_at>now()`;
+   WHERE p.end_at>now() AND NOT EXISTS(SELECT 1 FROM module_workflow_items cancellation
+     WHERE cancellation.tenant_id=$1 AND cancellation.module_slug='hoa-property-management' AND cancellation.item_type='private_hoa_vendor_visit_cancel_v1'
+       AND cancellation.status='recorded' AND cancellation.deleted_at IS NULL AND cancellation.data->>'jobId'=s.job_id::text AND cancellation.data->>'proposalHash'=p.proposal_hash)`;
  const matches=(pin:Source,p:Plan)=>pin.offerHash===p.offer_hash&&pin.holdHash===p.hold_hash&&pin.zoneHash===p.zone_hash;
+ async function cancellation(db:Query,tenant:string,jobId:string,plan:Plan){
+  const id=cancelId(tenant,jobId,plan.proposal_hash);
+  const row=(await db.query<{data:any;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT data,status,deleted_at,created_by_user_id FROM module_workflow_items
+    WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4`,[tenant,propertyModuleSlug,cancelKind,id])).rows[0];
+  if(!row)return null;
+  const d=row.data as Cancel&{digest:string};
+  if(row.status!=='recorded'||row.deleted_at||d.jobId!==jobId||d.proposalHash!==plan.proposal_hash||d.revision!==plan.revision||
+    d.actorId!==row.created_by_user_id||(d.vendorDeclined!==undefined&&d.vendorDeclined!==true)||typeof d.reason!=='string'||d.reason.length<8||typeof d.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(d.requestId)||d.digest!==cancelDigest(d))throw conflict();
+  return {jobId:d.jobId,proposalHash:d.proposalHash,revision:d.revision,reason:d.reason,requestId:d.requestId,actorId:d.actorId,...(d.vendorDeclined?{vendorDeclined:true as const}:{})};
+ }
  async function acknowledgment(db:Query,tenantId:string,jobId:string,proposalHash:string){
   return (await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
    WHERE tenant_id=$1 AND job_id=$2 AND proposal_hash=$3`,[tenantId,jobId,proposalHash])).rows[0]??null;
@@ -198,7 +214,7 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    if(!pin||pin.vendor_id!==actor.userId)throw missing();
    const newest=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
     WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
-   const result=await op(db,pin,newest&&matches(pin,newest)&&newest.start_at.getTime()>Date.now()?newest:null);
+   const result=await op(db,pin,newest&&matches(pin,newest)&&newest.start_at.getTime()>Date.now()&&!await cancellation(db,actor.tenantId,jobId,newest)?newest:null);
    await db.query('COMMIT');return result;
   }catch(error){await db.query('ROLLBACK');if((error as {code?:string})?.code==='23505')throw conflict();throw error;}
   finally{db.release();}
@@ -243,7 +259,7 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    try{await workLock(db,actor,jobId);}catch(e){if(e instanceof PropertyCaseError&&e.code==='HOA_CASE_NOT_FOUND')return null;throw e;}
    const pin=await source(db,actor,jobId);if(!pin)return null;
    const plan=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
-   if(!plan||!matches(pin,plan)||plan.start_at.getTime()<=Date.now())return null;
+   if(!plan||!matches(pin,plan)||plan.start_at.getTime()<=Date.now()||await cancellation(db,actor.tenantId,jobId,plan))return null;
    const ack=await acknowledgment(db,actor.tenantId,jobId,plan.proposal_hash);
    if(!ack||ack.vendor_key!==pin.vendor_id)return null;
    const input={offerHash:plan.offer_hash,holdHash:plan.hold_hash,zoneHash:plan.zone_hash,priorHash:plan.prior_hash,localStart:plan.local_start,localEnd:plan.local_end};
@@ -261,7 +277,7 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    await workLock(db,actor,jobId);
    const pin=await source(db,actor,jobId);
    const prior=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
-   if(!pin||!prior||prior.proposal_hash!==priorHash||!matches(pin,prior))throw conflict();
+   if(!pin||!prior||prior.proposal_hash!==priorHash||!matches(pin,prior)||await cancellation(db,actor.tenantId,jobId,prior))throw conflict();
    const ack=await acknowledgment(db,actor.tenantId,jobId,priorHash);
    if(!ack||ack.vendor_key!==pin.vendor_id||ack.ack_hash!==ackHash)throw conflict();
    return writeProposal(db,actor,jobId,id,{offerHash:pin.offerHash,holdHash:pin.holdHash,zoneHash:pin.zoneHash,priorHash,localStart,localEnd});
@@ -309,13 +325,49 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
     const prior=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 100`,[actor.tenantId,jobId])).rows;
     const latest=prior[0];
+    const cancelled=latest?await cancellation(db,actor.tenantId,jobId,latest):null;
+    const cancellationHistory=[];for(const plan of prior){const c=plan===latest?cancelled:await cancellation(db,actor.tenantId,jobId,plan);if(c)cancellationHistory.push({proposalHash:c.proposalHash,revision:c.revision,reason:c.reason,...(c.vendorDeclined?{vendorDeclined:true}:{})});}
     const receipts=ackEnabled?(await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY recorded_at DESC,id LIMIT 100`,[actor.tenantId,jobId])).rows:[];
-    const ack=pin&&latest&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
+    const ack=pin&&latest&&!cancelled&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
     const busyWindows=pin?(await db.query<{startAt:Date;endAt:Date;localStart:string;localEnd:string;zone:string}>(busySQL+' ORDER BY p.start_at LIMIT 101',[actor.tenantId,jobId,pin.vendor_id])).rows:[];
     return {busyWindows:busyWindows.slice(0,100),busyWindowsTruncated:busyWindows.length>100,...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
-      current:pin&&latest&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
+      current:pin&&latest&&!cancelled&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
+      ...(cancellationHistory.length?{cancellationHistory}:{}),
       priorHash:latest?.proposal_hash??null,history:prior.map(view)};
+   });
+  },
+  vendorDecline(actor:PropertyActor,jobId:string,input:{proposalHash:string;revision:number;reason:string;requestId:string},recover=false){
+   return ownVisit(actor,jobId,async(db,pin,current)=>{
+    const plan=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND proposal_hash=$3`,[actor.tenantId,jobId,input.proposalHash])).rows[0];
+    if(!plan||plan.revision!==input.revision||!matches(pin,plan))throw conflict();
+    const command:Cancel={jobId,proposalHash:input.proposalHash,revision:input.revision,reason:input.reason,requestId:input.requestId,actorId:actor.userId,vendorDeclined:true};
+    const previous=await cancellation(db,actor.tenantId,jobId,plan);
+    if(previous){if(cancelDigest(previous)!==cancelDigest(command))throw conflict();return {created:false,receipt:previous};}
+    if(recover||!current||current.proposal_hash!==plan.proposal_hash)throw conflict();
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['hoa-visit-window/'+actor.tenantId+'/'+pin.vendor_id]);
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Private internal vendor window decline','recorded',$6::jsonb)`,
+     [cancelId(actor.tenantId,jobId,plan.proposal_hash),actor.tenantId,actor.userId,propertyModuleSlug,cancelKind,JSON.stringify({...command,digest:cancelDigest(command)})]);
+    return {created:true,receipt:command};
+   });
+  },
+  cancel(actor:PropertyActor,jobId:string,input:{proposalHash:string;revision:number;reason:string;requestId:string},recover=false){
+   return managed(actor,async db=>{
+    await workLock(db,actor,jobId);
+    const plan=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND proposal_hash=$3`,[actor.tenantId,jobId,input.proposalHash])).rows[0];
+    if(!plan||plan.revision!==input.revision)throw conflict();
+    const command={jobId,proposalHash:input.proposalHash,revision:input.revision,reason:input.reason,requestId:input.requestId,actorId:actor.userId};
+    const previous=await cancellation(db,actor.tenantId,jobId,plan);
+    if(previous){if(cancelDigest(previous)!==cancelDigest(command))throw conflict();return {created:false,receipt:previous};}
+    if(recover)throw conflict();
+    const pin=await source(db,actor,jobId),latest=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+    if(!pin||!latest||latest.proposal_hash!==plan.proposal_hash||!matches(pin,plan)||plan.start_at.getTime()<=Date.now())throw conflict();
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['hoa-visit-window/'+actor.tenantId+'/'+pin.vendor_id]);
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Private internal vendor window cancellation','recorded',$6::jsonb)`,
+    [cancelId(actor.tenantId,jobId,plan.proposal_hash),actor.tenantId,actor.userId,propertyModuleSlug,cancelKind,JSON.stringify({...command,digest:cancelDigest(command)})]);
+    return {created:true,receipt:command};
    });
   },
   propose(actor:PropertyActor,jobId:string,id:string,input:Input){

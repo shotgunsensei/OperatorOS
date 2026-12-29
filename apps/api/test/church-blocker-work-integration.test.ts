@@ -148,6 +148,24 @@ test('Signed staff execution stays separate from independent manager native bloc
   check(await call(reviewer,'POST',work+'/'+x.id,{...xp,action:'resolve',taskId:xr.taskId,taskVersion:3,requestId:randomUUID(),confirmed:true}),201);
   const recovered=check(await call(manager,'GET',work+'/batch/receipt/'+exact.requestId),200).receipt;
   assert.equal(recovered.entries.find((e:any)=>e.blockerId===x.id).currentTaskStatus,'resolved');assert.equal(recovered.entries.find((e:any)=>e.blockerId===x.id).sourceCurrent,false);
+  const service3=await create('service','Due-date test service',{date:'2027-12-19',time:'09:00',location:'Main',handoff:''});
+  const blocker3=await create('service_blocker','Fictional revised preparation',{...evidence,serviceId:service3.id,due:'2027-12-16'}),u3=work+'/'+blocker3.id;
+  const p3={serviceId:service3.id,serviceVersion:service3.version,blockerVersion:blocker3.version};
+  const assigned3=check(await call(manager,'POST',u3,{...p3,action:'assign',ownerUserId:owner.id,ownerMembershipId:owner.membershipId,requestId:randomUUID(),confirmed:true}),201).receipt;
+  const ack3=check(await call(staff,'POST',u3,{...p3,action:'acknowledge',taskId:assigned3.taskId,taskVersion:1,requestId:randomUUID(),confirmed:true}),201).receipt;
+  const escalation3=check(await call(staff,'POST',u3,{...p3,action:'escalate',taskId:assigned3.taskId,taskVersion:ack3.taskVersion,expectedStatus:'acknowledged',reason:'cross-team-dependency',requestId:randomUUID(),confirmed:true}),201).receipt;
+  const revisedDue={...p3,action:'reschedule',taskId:assigned3.taskId,taskVersion:escalation3.taskVersion,expectedStatus:'acknowledged',previousDue:'2027-12-16',due:'2027-12-18',revisionReason:'dependency-timing-changed',requestId:randomUUID(),confirmed:true};
+  check(await call(staff,'POST',u3,revisedDue),404);
+  check(await call(manager,'POST',u3,{...revisedDue,due:'2027-12-20'}),409);
+  const dateReceipt=check(await call(manager,'POST',u3,revisedDue),201).receipt;
+  assert.equal(dateReceipt.taskStatus,'assigned');assert.equal(dateReceipt.nativeBlockerVersion,blocker3.version+1);assert.equal(dateReceipt.previousDue,revisedDue.previousDue);assert.equal(dateReceipt.due,revisedDue.due);
+  assert.deepEqual(check(await call(manager,'POST',u3,revisedDue),200).receipt,dateReceipt);
+  const refreshed={...p3,blockerVersion:blocker3.version+1};
+  const current3=check(await call(staff,'GET',u3+query(refreshed)),200);
+  assert.equal(current3.task.ownerUserId,owner.id);assert.equal(current3.task.status,'assigned');assert.equal(current3.task.escalation.reason,'cross-team-dependency');
+  check(await call(staff,'POST',u3,{...refreshed,action:'submit',taskId:assigned3.taskId,taskVersion:dateReceipt.taskVersion,requestId:randomUUID(),confirmed:true}),409);
+  check(await call(manager,'PATCH',base+'/'+service3.id,{status:'completed',expectedVersion:service3.version}),409);
+
  }finally{
   await app.close();const ids=actors.map(a=>a.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));

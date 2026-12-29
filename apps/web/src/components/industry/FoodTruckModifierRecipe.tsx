@@ -4,17 +4,19 @@ import {foodRegisterApi as api,getActiveTenantId,type FoodRegisterMenu,type Food
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} as const;
 const field={display:'block',width:'100%',minHeight:44,boxSizing:'border-box'} as const;
+type Template=FoodModifierRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string;sourceOptionNames:string[]};
 type Pending={id:string;input:FoodModifierRecipeInput};
 export default function FoodTruckModifierRecipe({tenant,station,menu,ingredients,disabled}:{tenant:string;station:string;menu:FoodRegisterMenu;ingredients:FoodStockIngredient[];disabled:boolean}){
   const [pair,setPair]=useState(''),[modifiers,setModifiers]=useState<string[]>([]),[loaded,setLoaded]=useState(false),[recipe,setRecipe]=useState<FoodModifierRecipe|null>(null),
     [draft,setDraft]=useState<Record<string,string>>({}),[confirm,setConfirm]=useState(false),[pending,setPending]=useState<Pending|null>(null),
     [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [templates,setTemplates]=useState<Template[]|null>(null);
   const lock=useRef(false),[itemId,variantId]=pair.split(':'),item=menu.definition.items.find(i=>i.id===itemId);
   const complete=!!item&&modifiers.length>0&&item.modifierGroups.every(group=>{
     const count=group.options.filter(o=>modifiers.includes(o.id)).length;return count>=group.minimum&&count<=group.maximum;
   });
   const blocked=disabled||busy||!!pending;
-  const reset=()=>{setLoaded(false);setRecipe(null);setDraft({});setConfirm(false);setError('');setNotice('');};
+  const reset=()=>{setLoaded(false);setRecipe(null);setTemplates(null);setDraft({});setConfirm(false);setError('');setNotice('');};
   const desired=ingredients.filter(i=>draft[i.id]!==undefined&&draft[i.id]!=='');
   const valid=desired.length>0&&desired.length<=25&&desired.every(i=>/^\d{1,9}$/.test(draft[i.id])&&Number(draft[i.id])>0);
   const sorted=()=>[...modifiers].sort();
@@ -31,6 +33,15 @@ export default function FoodTruckModifierRecipe({tenant,station,menu,ingredients
     }catch(e){setError(e instanceof Error?e.message:'Could not load the exact modifier recipe.');}
     finally{lock.current=false;setBusy(false);}
   };
+  async function loadTemplates(){
+    if(blocked||!loaded||!complete||lock.current||getActiveTenantId()!==tenant)return;
+    lock.current=true;setBusy(true);setError('');setTemplates(null);
+    try{const result=await api.modifierRecipeCarryForward(tenant,station,menu.id,itemId,variantId,sorted());if(getActiveTenantId()!==tenant)return;
+      const exact=JSON.stringify(sorted());
+      if(result.stationId!==station||result.menuId!==menu.id||result.itemId!==itemId||result.variantId!==variantId||JSON.stringify(result.modifierIds)!==exact)throw Error('Prior recipe scope did not match.');
+      setTemplates(result.candidates.filter(c=>c.stationId===station&&c.menuId!==menu.id&&c.itemId===itemId&&c.variantId===variantId&&JSON.stringify(c.modifierIds)===exact&&c.ingredients.every(i=>ingredients.some(row=>row.id===i.ingredientId&&row.unit===i.unit))));
+    }catch(e){setError(e instanceof Error?e.message:'Could not load prior modified recipes.');}finally{lock.current=false;setBusy(false);}
+  }
   async function save(command:Pending){
     if(lock.current||disabled||getActiveTenantId()!==tenant)return;
     lock.current=true;setBusy(true);setError('');setNotice('');setPending(command);
@@ -41,11 +52,11 @@ export default function FoodTruckModifierRecipe({tenant,station,menu,ingredients
         r.variantId!==command.input.variantId||JSON.stringify(r.modifierIds)!==JSON.stringify(command.input.modifierIds)||
         r.baseRecipeId!==command.input.baseRecipeId||JSON.stringify(r.ingredients.map(({ingredientId,quantity})=>({ingredientId,quantity})))!==JSON.stringify(command.input.ingredients))
         throw Error('Exact recipe publication not confirmed; retry the saved reference.');
-      setRecipe(r);setPending(null);setDraft({});setConfirm(false);setNotice('Exact modified recipe revision '+r.revision+' published. No stock moved.');
+      setRecipe(r);setPending(null);setTemplates(null);setDraft({});setConfirm(false);setNotice('Exact modified recipe revision '+r.revision+' published. No stock moved.');
     }catch(e){
       const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
       if(code==='REGISTER_RECIPE_CHANGED'||code==='REGISTER_RECIPE_MENU_CHANGED'||code==='REGISTER_STOCK_NOT_FOUND'){
-        setPending(null);setLoaded(false);setRecipe(null);
+        setPending(null);setLoaded(false);setRecipe(null);setTemplates(null);
       }
       setError(e instanceof Error?e.message:'Publication not confirmed; retry the original reference.');
     }finally{lock.current=false;setBusy(false);}
@@ -70,7 +81,9 @@ export default function FoodTruckModifierRecipe({tenant,station,menu,ingredients
     {pending?<button type="button" style={button} disabled={busy||disabled} onClick={()=>void save(pending)}>Retry original modified recipe</button>:loaded&&<>
       <p>{recipe?'Current revision '+recipe.revision:'No exact configuration published.'}</p>
       {recipe&&<><ul>{recipe.ingredients.map(i=><li key={i.ingredientId}>{ingredients.find(c=>c.id===i.ingredientId)?.name??i.ingredientId}: {i.quantity} {i.unit}</li>)}</ul>
-        <button style={button} type="button" disabled={blocked} onClick={()=>setDraft(Object.fromEntries(recipe.ingredients.map(i=>[i.ingredientId,String(i.quantity)])))}>Copy exact recipe to draft</button></>}
+        <button style={button} type="button" disabled={blocked} onClick={()=>{setDraft(Object.fromEntries(recipe.ingredients.map(i=>[i.ingredientId,String(i.quantity)])));setConfirm(false);}}>Copy exact recipe to draft</button></>}
+      <button type="button" style={button} disabled={blocked} onClick={()=>void loadTemplates()}>Load prior exact modified recipes</button>
+      {templates&&<section aria-label="Prior exact modifier recipe templates" style={{display:'grid',gap:8}}><p>Prior editions are historical evidence only. Review the old option names against today's configuration and verify the complete ingredients before publishing. No recipe is inherited automatically.</p>{templates.length===0?<p>No matching prior complete configuration was found.</p>:templates.map(t=><article key={t.id} style={{...cardStyle,padding:10}}><strong>{t.sourceMenuLabel} | {t.sourceItemName} | {t.sourceVariantName}</strong><p>Prior options: {t.sourceOptionNames.join(', ')} | revision {t.revision}</p><ul>{t.ingredients.map(i=><li key={i.ingredientId}>{ingredients.find(c=>c.id===i.ingredientId)?.name}: {i.quantity} {i.unit} per sold item</li>)}</ul><button type="button" style={button} disabled={blocked} onClick={()=>{setDraft(Object.fromEntries(t.ingredients.map(i=>[i.ingredientId,String(i.quantity)])));setConfirm(false);setNotice('Prior configuration copied to the unsaved draft. No stock moved.');}}>Copy reviewed prior modified recipe to draft</button></article>)}</section>}
       <form aria-label="Publish exact modified recipe" onSubmit={publish} style={{display:'grid',gap:8}}>
         {ingredients.map(i=><label key={i.id}>{i.name} ({i.unit}) per sold item<input style={field} aria-label={'Modified recipe '+i.name} inputMode="numeric" maxLength={9} disabled={blocked}
           value={draft[i.id]??''} onChange={e=>{setDraft(v=>({...v,[i.id]:e.target.value}));setConfirm(false);}}/></label>)}

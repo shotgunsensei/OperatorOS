@@ -824,6 +824,17 @@ export const petContract = {
       return {visitId:id(r.visitId),visitVersion:r.visitVersion,proof:r.proof,disposition:r.disposition};
     },
   },
+  service_eligibility_hold: {
+    managerOnly:true,initial:'active',transitions:{active:['released'],released:[]},parent:{kind:'pet_profile',field:'petId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['petId','serviceType','from','through','reason']);const from=date(r.from),through=date(r.through);
+      if(through<from||!['documents_pending','service_requirements','operational_review'].includes(String(r.reason)))throw new Error('PET_SERVICE_HOLD_INVALID');
+      return {petId:id(r.petId),serviceType:visitService(r.serviceType),from,through,reason:String(r.reason)};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='active'||next.status!=='released'||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))throw new Error('Recorded service holds cannot be edited. Release the exact hold and record a separate reviewed hold if needed.');
+    },
+  },
   eligibility_review: {
     managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
     parent: { kind: 'pet_profile', field: 'petId' },

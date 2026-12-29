@@ -20,12 +20,32 @@ const dates:Record<string,string>={within_recorded_dates:'Reported date is betwe
   invalid_reported_date:'Reported date could not be verified. Eligibility is withheld.'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
 function choose(form:FormData,key:string){return String(form.get(key)??'').trim();}
+function WrittenCoverageWorksheet({comparison,disabled,hasReason,onCompose}:{comparison:Compared;disabled:boolean;hasReason:boolean;onCompose:(reason:string)=>void}){
+ const [term,setTerm]=useState(''),[observation,setObservation]=useState(''),[gap,setGap]=useState('');
+ const composed=['Written term / exclusion: '+term.trim(),'Actual callback observation: '+observation.trim(),...(gap.trim()?['Follow-up / evidence gap: '+gap.trim()]:[])].join('\n');
+ const field={width:'100%',minHeight:58,boxSizing:'border-box' as const};
+ return <details style={{...cardStyle,padding:space.sm,minWidth:0}}>
+  <summary>Document a human warranty evidence assessment</summary>
+  <div role="region" aria-label="Written warranty evidence assessment" style={{display:'grid',gap:space.sm,minWidth:0}}>
+   <p>Record the actual written provision or missing terms, what was observed about the defect, and the remaining decision or evidence needed. A date comparison is not a legal coverage decision.</p>
+   <small>Current written reference: {comparison.asset.writtenReference} / installation: {comparison.installation.reference} / exact asset edition {comparison.asset.edition}.</small>
+   <label>Actual written term or exclusion reference<textarea value={term} disabled={disabled} maxLength={185} style={field} onChange={e=>setTerm(e.target.value)} placeholder="Document identifier or relevant condition actually reviewed."/></label>
+   {!term.trim()&&<button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={()=>setTerm('Written provision not available for review')}>Written provision unavailable</button>}
+   <label>Actual defect or condition observed<textarea value={observation} disabled={disabled} maxLength={240} style={field} onChange={e=>setObservation(e.target.value)} placeholder="Observed facts only; do not infer eligibility."/></label>
+   <label>Remaining evidence or human follow-up<textarea value={gap} disabled={disabled} maxLength={220} style={field} onChange={e=>setGap(e.target.value)} placeholder="Actual missing document, question or next reviewer."/></label>
+   <button type="button" style={buttonStyles.primary} disabled={disabled||hasReason||!term.trim()||!observation.trim()||composed.length>750} onClick={()=>onCompose(composed)}>Build editable assessment reason</button>
+   {hasReason&&<small>The current reason is already populated. Edit or clear it below before composing another assessment.</small>}
+  </div>
+ </details>;
+}
+
 export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,claimVersion,canWrite}:{
   tenantId:string;projectId:string;claimId:string;claimVersion:number;canWrite:boolean;
 }){
   const [opened,setOpened]=useState(false),[report,setReport]=useState<Report>(),[assetId,setAssetId]=useState(''),[entryId,setEntryId]=useState('');
   const [seq,setSeq]=useState(0),[working,setWorking]=useState(false),[problem,setProblem]=useState(''),[message,setMessage]=useState('');
   const busy=useRef(false),pending=useRef<{key:string;id:string}>();
+  const [reasonDraft,setReasonDraft]=useState<{scope:string;text:string}>();
   const root='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/warranty/'+encodeURIComponent(claimId)+'/evidence-review';
   async function request<T>(suffix:string,init:RequestInit={}):Promise<T>{
     const current=()=>{if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the callback.');};
@@ -67,7 +87,7 @@ export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,c
         basis.installation?.entryId!==entryId){
         throw new Error('The exact warranty review receipt could not be verified. Retry the same review without changing its details.');
       }
-      pending.current=undefined;setMessage('Internal evidence review saved. Coverage, dispatch and payments are unchanged.');setSeq(n=>n+1);
+      pending.current=undefined;setReasonDraft(undefined);setMessage('Internal evidence review saved. Coverage, dispatch and payments are unchanged.');setSeq(n=>n+1);
     }catch(e){setProblem(e instanceof Error?e.message:'Reload the exact records or retry the same review.');}
     finally{busy.current=false;setWorking(false);}
   }
@@ -100,7 +120,8 @@ export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,c
             {report.comparison.dateFinding==='within_recorded_dates'&&<option value="ready_for_manual_review">Prepare evidence for separate manual review</option>}
             <option value="needs_follow_up">Record evidence follow-up needed</option>
           </select></label>
-          <label>Internal review reason <textarea name="reason" required minLength={6} maxLength={750}/></label>
+          <WrittenCoverageWorksheet key={report.comparison.sha256} comparison={report.comparison} disabled={working} hasReason={reasonDraft?.scope===report.comparison.sha256&&!!reasonDraft?.text.trim()} onCompose={text=>setReasonDraft({scope:report.comparison!.sha256,text})}/>
+          <label>Internal review reason <textarea name="reason" required minLength={6} maxLength={750} disabled={working} value={reasonDraft?.scope===report.comparison.sha256?reasonDraft?.text??'':''} onChange={e=>setReasonDraft({scope:report.comparison!.sha256,text:e.target.value})}/></label>
           <label><input name="confirmed" type="checkbox" required/> I checked that the selected turnover entry applies to this equipment and callback.</label>
           <button style={buttonStyles.primary} disabled={working}>Save exact evidence review</button>
         </form>}

@@ -77,7 +77,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     destinationState=access.hasAccess&&['user','manager'].includes(String(access.accessLevel))?'review-required':'native-write-access-unavailable';}
   else if(flowReady&&!destination)destinationState='configuration-incomplete';
   const callResult=await db.execute(sql`SELECT c.id,c.profile_id,c.flow_id,c.flow_version,c.status,c.created_at,c.completed_at,c.ended_at,
-    c.realtime_status,c.realtime_connected_at,c.realtime_error_code,c.terminal_reconciled_at,c.provider_outcome,
+    c.realtime_status,c.realtime_connected_at,c.realtime_error_code,c.error_code,c.terminal_reconciled_at,c.provider_outcome,
     EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
     FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
     AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
@@ -105,7 +105,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     checkedAt:new Date().toISOString(),lastInbound:c&&uuid(c.id)?{callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
       status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
       realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
-      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),terminalReconciledAt:ts(c.terminal_reconciled_at),
+      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),setupBlockReason:c.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED'?'security-confirmation-review-required':null,terminalReconciledAt:ts(c.terminal_reconciled_at),
       providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
       profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
       workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'

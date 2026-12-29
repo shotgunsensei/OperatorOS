@@ -439,6 +439,22 @@ test('archive/restore and soft-delete cascade remove active generated outcomes w
   assert.equal((await app.inject({method:'PUT',url:organize,headers:own,payload:command})).statusCode,409);
   const verified=await app.inject({method:'POST',url:organize+'/verify',headers:own,payload:command});
   assert.equal(verified.statusCode,200,verified.body);assert.equal(verified.json().verifiedCurrentPlacement,true);assert.deepEqual(verified.json().sets,moved.json().sets);
+  const folderPath=folderRoot+'/'+folder.json().id;
+  const updateFolder={name:'Revised private exam project',color:'#12ab34',expectedVersion:folder.json().version};
+  const revise=(payload:any,auth=own)=>app.inject({method:'PATCH',url:folderPath,headers:auth,payload});
+  assert.equal((await revise(updateFolder,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+  assert.equal((await revise(updateFolder,headers(ownerB,ownerB.currentTenantId))).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:folderPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await revise({...updateFolder,color:'url(XX)'})).statusCode,400);
+  assert.equal((await revise({...updateFolder,folderId:setId})).statusCode,400);
+  assert.equal((await revise({...updateFolder,expectedVersion:updateFolder.expectedVersion+1})).statusCode,409);
+  const revised=await revise(updateFolder);assert.equal(revised.statusCode,200,revised.body);assert.equal(revised.headers['cache-control'],'no-store');
+  assert.equal(revised.json().name,updateFolder.name);assert.equal(revised.json().color,updateFolder.color);assert.equal(revised.json().version,updateFolder.expectedVersion+1);
+  const savedFolder=await app.inject({method:'GET',url:folderPath,headers:own});assert.equal(savedFolder.headers['cache-control'],'no-store');assert.deepEqual(savedFolder.json(),revised.json());
+  assert.equal((await revise(updateFolder)).statusCode,409);
+  assert.equal((await revise({...updateFolder,expectedVersion:updateFolder.expectedVersion+1})).statusCode,409);
+  const afterFolder=(await app.inject({method:'GET',url:'/v1/modules/studyforge-ai/study-sets?status=all',headers:own})).json().sets;
+  for(const entry of moved.json().sets){const row=afterFolder.find((r:any)=>r.id===entry.setId);assert.equal(row.folderId,entry.folderId);assert.equal(row.version,entry.version);}
   const afterMove=(await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${setId}`,headers:own})).json();
   for(const key of ['cards','questions','shortAnswers','studyPlan','progress','attempts','generationProvenance'])assert.deepEqual(afterMove[key],original.json()[key]);
   assert.equal(Number((await db.execute(sql`SELECT count(*)::int AS n FROM shared_usage_events WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`)).rows[0].n),Number(noUsageBefore.rows[0].n));

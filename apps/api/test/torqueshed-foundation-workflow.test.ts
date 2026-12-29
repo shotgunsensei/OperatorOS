@@ -283,6 +283,11 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   const partsRead=await inject('GET',partRoute,ownerA);assert.equal(partsRead.statusCode,200,partsRead.body);assert.deepEqual(partsRead.json().parts.map((p:any)=>[p.name,p.manufacturer,p.partNumber,p.quantity,p.unitCostMinor]),[['Oil filter','Motorcraft','FL-1A',1,899]]);assert.equal(partsRead.json().serviceId,service.id);assert.equal(partsRead.json().vehicleId,vehicle.id);
   assert.equal((await inject('GET',partRoute,member)).statusCode,404);assert.equal((await inject('GET',partRoute,ownerB)).statusCode,404);assert.equal((await inject('GET',partRoute.replace(service.id,randomUUID()),ownerA)).statusCode,404);
   assert.equal(partCount.rows[0]!.count, 1);
+  const correctionPath=partRoute.replace('/parts','/cost-corrections'),correctionCommand=correctionPath+'/'+randomUUID(),correction={expectedVersion:service.version,laborMinutes:40,laborCostMinor:4000,partsCostMinor:4899,otherCostMinor:null,reference:'INVOICE-REV-1',reason:'Verified corrected technician time',reviewed:true};
+  assert.equal((await inject('PUT',correctionCommand,member,correction)).statusCode,404);assert.equal((await inject('PUT',correctionCommand,ownerB,correction)).statusCode,404);assert.equal((await inject('PUT',correctionCommand,viewer,correction)).statusCode,403);
+  const corrected=await inject('PUT',correctionCommand,ownerA,correction);assert.equal(corrected.statusCode,201,corrected.body);assert.equal(corrected.json().previous.laborMinutes,35);assert.equal(corrected.json().previous.laborCostMinor,3500);assert.deepEqual((await inject('PUT',correctionCommand,ownerA,correction)).json(),corrected.json());assert.equal((await inject('PUT',correctionCommand,ownerA,{...correction,laborCostMinor:999})).statusCode,409);
+  const history=await inject('GET',correctionPath,ownerA);assert.equal(history.statusCode,200,history.body);assert.deepEqual(history.json().corrections,[corrected.json()]);assert.equal((await inject('GET',correctionPath,member)).statusCode,404);const correctedVehicle=await inject('GET',`/v1/modules/torqueshed/vehicles/${vehicle.id}`,ownerA);const currentService=correctedVehicle.json().serviceRecords.find((r:any)=>r.id===service.id);assert.equal(currentService.laborCostMinor,4000);assert.equal(currentService.mileage,service.mileage);assert.equal(currentService.status,'completed');assert.deepEqual((await inject('GET',partRoute,ownerA)).json(),partsRead.json());
+
 
   const reminderResponse = await inject(
     'POST',
@@ -317,6 +322,11 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   assert.equal(taskResponse.statusCode, 201, taskResponse.body);
   const task = taskResponse.json();
   const nextStageResponse=await inject('POST',`/v1/modules/torqueshed/builds/${build.id}/stages`,ownerA,{title:'Road verification',position:2});assert.equal(nextStageResponse.statusCode,201,nextStageResponse.body);const nextStage=nextStageResponse.json();
+  const sequencePath=`/v1/modules/torqueshed/builds/${build.id}/stage-sequence`,sequence={expectedBuildVersion:build.version,stages:[{id:nextStage.id,version:nextStage.version},{id:stage.id,version:stage.version}]};
+  assert.equal((await inject('PUT',sequencePath,member,sequence)).statusCode,409);assert.equal((await inject('PUT',sequencePath,ownerB,sequence)).statusCode,409);assert.equal((await inject('PUT',sequencePath,viewer,sequence)).statusCode,403);
+  assert.equal((await inject('PUT',sequencePath,ownerA,{...sequence,stages:[sequence.stages[0],sequence.stages[0]]})).statusCode,400);
+  const reordered=await inject('PUT',sequencePath,ownerA,sequence);assert.equal(reordered.statusCode,200,reordered.body);assert.deepEqual(reordered.json().stages.map((r:any)=>[r.id,r.position,r.status]),[[nextStage.id,0,'open'],[stage.id,1,'open']]);assert.equal((await inject('PUT',sequencePath,ownerA,sequence)).statusCode,409);
+  const orderedRead=await inject('GET',`/v1/modules/torqueshed/builds/${build.id}`,ownerA);assert.equal(orderedRead.statusCode,200,orderedRead.body);assert.deepEqual(orderedRead.json().stages.map((r:any)=>r.id),[nextStage.id,stage.id]);assert.equal(orderedRead.json().tasks.find((r:any)=>r.id===task.id).stageId,stage.id);
   const taskPath=`/v1/modules/torqueshed/build-tasks/${task.id}`,revision={expectedVersion:task.version,title:'Verify fuel pressure under road load',notes:'Revised test plan',dueAt:'2026-04-01T12:00:00.000Z',stageId:nextStage.id,costMinor:15000};
   assert.equal((await inject('PATCH',taskPath,member,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,ownerB,revision)).statusCode,409);assert.equal((await inject('PATCH',taskPath,viewer,revision)).statusCode,403);
   assert.equal((await inject('PATCH',taskPath,ownerA,{...revision,stageId:randomUUID()})).statusCode,409);
@@ -495,7 +505,7 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
     builds: 1,
     diagnostics: 1,
     reminders: 1,
-    serviceCostMinor: '8399',
+    serviceCostMinor: '8899',
   });
 
   await app.close();

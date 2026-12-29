@@ -85,7 +85,7 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
     workerQualificationId:next.data.replacementQualificationId,staff:backup.name.trim()});
   await enforcePetWorker({tx,tenantId,kind:'service_booking',next:{status:'booked',data:candidate},current:booking,
     actorId,manager:true,badState,notFound});
-  await assertPetEligibleOnDate(tx,tenantId,String(booking.data.petId),String(booking.data.date),badState);
+  await assertPetEligibleOnDate(tx,tenantId,String(booking.data.petId),String(booking.data.date),badState,booking.data.serviceType);
   const time=petRoomInterval(String(booking.data.startTime),Number(booking.data.duration),0);
   if(!time)throw badState('The visit time is not valid.');
   const conflicts=await tx.execute<{data:Record<string,unknown>}>(sql`
