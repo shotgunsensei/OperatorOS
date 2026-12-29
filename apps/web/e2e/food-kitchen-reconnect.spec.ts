@@ -253,7 +253,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await expect(waits.getByText('Oldest loaded ticket: 20 min waiting')).toBeVisible();
   await waits.getByRole('button',{name:'15+ min (1)',exact:true}).click();
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
-  await expect(queue.getByText(/Sesame note/)).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText(/Sesame note/)).toBeVisible();
   await expect(queue.getByText('2 × Side rice',{exact:true})).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByLabel('Find ticket on this page').fill('333333');
@@ -265,7 +265,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   const item=queue.getByRole('textbox',{name:'Prep item or variant',exact:true});
   await item.fill('  MODIFIED ');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
-  await expect(queue.getByText(/Sesame note/)).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText(/Sesame note/)).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await item.fill('regular taco');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
@@ -290,7 +290,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await filter.click({timeout:3500});
   await expect(filter).toHaveAttribute('aria-pressed','true');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
-  await expect(queue.getByText('Sesame note. Check the ticket.',{exact:false})).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText('Sesame note. Check the ticket.',{exact:false})).toBeVisible();
   await expect(queue.getByText('2 of 3 tickets on this page')).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByRole('button',{name:'Next tickets'}).click();
@@ -357,7 +357,7 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   await query.fill('abcdef');
   await expect(queue.getByRole('heading',{name:'Ticket ABCDEF'})).toBeVisible();
   await expect(ready).toHaveCount(1);
-  await expect(queue.getByText('Check sesame note',{exact:false})).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket ABCDEF'})}).getByText('Check sesame note',{exact:false})).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
   await query.fill('987654');
@@ -502,7 +502,9 @@ test('390px prep tally groups only plain lines and focuses the exact special tic
   await expect(headings).toHaveCount(2);
   await queue.getByRole('button',{name:/Ticket 111111 · position 2/}).click();
   await expect(headings.nth(1)).toBeFocused();
-  await expect(queue.getByText('Sesame note',{exact:false})).toBeVisible();
+  await expect(headings.nth(0).locator('..').getByText('Sesame note',{exact:false})).toBeVisible();
+  await expect(headings.nth(1).locator('..').getByText('No onions',{exact:true})).toBeVisible();
+  await expect(headings.nth(1).locator('..').getByText('Sesame note',{exact:false})).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
   await expect(queue.getByText('Prep tally for this page')).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();

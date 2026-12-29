@@ -1688,7 +1688,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const stationId=station.split('/').at(-1)!;
   await lobby.getByLabel('Prep lane').selectOption(stationId+':cold');
   const kitchen=lobby.getByRole('region',{name:'Cold prep queue'});
-  await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+  await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
   await kitchen.getByRole('button',{name:'Manage lane staff'}).click();
   const editorForm=kitchen.getByRole('form',{name:'Lane staff assignment'});
   await editorForm.getByLabel('Assigned prep staff').selectOption({label:staffName});
@@ -1710,7 +1710,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const selector=staffPage.getByLabel('Prep lane');
     await selector.selectOption(stationId+':cold');
     await expect(selector.getByRole('option')).toHaveCount(2);
-    await expect(staffPage.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+    await expect(staffPage.getByRole('region',{name:'Cold prep queue'}).getByRole('article').filter({has:staffPage.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
     await expect(staffPage.getByRole('button',{name:'Manage lane staff'})).toHaveCount(0);
     const activeQueue=staffPage.getByRole('region',{name:'Cold prep queue'});
     const ticket=activeQueue.getByRole('article').filter({hasText:'Iced tea'});
@@ -1961,7 +1961,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(kitchen.getByText('Recorded as already fulfilled. Not sent to prep.')).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       await kitchen.getByRole('button',{name:'Active tickets'}).click();
-      await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+      await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       const audit=await pg.query(`SELECT offline_recovery_state AS state,offline_receipt_id AS receipt,
         offline_recovery_actor_id AS actor FROM food_register_kitchen_tickets
