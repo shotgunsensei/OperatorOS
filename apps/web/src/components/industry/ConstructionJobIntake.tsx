@@ -10,7 +10,10 @@ type FormFields={title:string;site:string;contact:string;targetDate:string;scope
 type DispositionCommand={requestId:string;expectedVersion:number;confirmed:true;reason:string}&
  ({action:'not_proceeding'}|{action:'correct';correction:FormFields});
 type Closure={id:string;action:'not_proceeding'|'correct';requestId:string;reviewedBy:string;recordedAt:string;reason:string;previousVersion:number;successorId:string|null};
-type Lead=FormFields&{id:string;status:string;version:number;closure?:Closure|null;
+type Followup={eventId:string;state:'planned'|'completed';ownerId:string;due:string;note:string;recordedAt:string};
+type FollowupCommand={requestId:string;expectedVersion:number;expectedEventId:string|null;note:string}&({action:'plan';due:string}|{action:'complete'});
+type FollowupAttempt={id:string;actor:string;command:FollowupCommand};
+type Lead=FormFields&{id:string;status:string;version:number;closure?:Closure|null;followup?:Followup|null;
   receipt:{id:string;jobId:string;disposition:string;recordedAt:string;reason:string}|null};
 type Match={id:string;title:string;site:string;contact:string;kind:'lead'|'job';sameSite:boolean;sameContact:boolean};
 type Review={lead:Lead;reviewToken:string|null;matches:Match[];matchLimitExceeded?:boolean};
@@ -58,6 +61,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   const [dispositionPending,setDispositionPending]=useState<{original:Lead;command:DispositionCommand;actor:string}|null>(null);
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [queue,setQueue]=useState<Queue>();
+  const [followupPending,setFollowupPending]=useState<FollowupAttempt|null>(null);
   const [review,setReview]=useState<Review>();
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
@@ -70,7 +74,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   useEffect(()=>{
     const ctrl=new AbortController();
     req.current=ctrl;busy.current=false;pending.current.clear();
-    setQueue(undefined);setReview(undefined);setError('');setNote('');setWorking(false);setDispositionPending(null);setRetryAllowed(false);
+    setQueue(undefined);setReview(undefined);setError('');setNote('');setWorking(false);setDispositionPending(null);setRetryAllowed(false);setFollowupPending(null);
     void getIntake(tenantId)<Queue>('',{signal:ctrl.signal}).then(q=>{
       if(!ctrl.signal.aborted)setQueue(q);
     },e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Unable to load intake.');});
@@ -116,7 +120,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   }
   function convert(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!review?.reviewToken||dispositionPending)return;
+    if(!review?.reviewToken||dispositionPending||followupPending)return;
     const f=new FormData(e.currentTarget), id=review.lead.id;
     const data={reviewToken:review.reviewToken,disposition:mode,
       ...(mode==='link_existing'?{existingJobId:input(f,'existingJobId')}:{}),reason:input(f,'reason')};
@@ -131,7 +135,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   }
   function reviewDisposition(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!review||review.lead.status!=='pending'||dispositionPending||!user||!canWrite)return;
+    if(!review||review.lead.status!=='pending'||dispositionPending||followupPending||!user||!canWrite)return;
     const f=new FormData(e.currentTarget);
     if(!f.get('confirmed'))return;
     const common={requestId:crypto.randomUUID(),expectedVersion:review.lead.version,reason:input(f,'dispositionReason'),confirmed:true as const};
@@ -154,10 +158,37 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
     setNote(c.action==='correct'?'Original lead superseded; one corrected pending lead recorded. No job was created.':'Lead marked not proceeding. No job was created or changed.');
     await refresh(signal);
   }
+  function recordFollowup(e:FormEvent<HTMLFormElement>,action:'plan'|'complete'){
+    e.preventDefault();if(!review||review.lead.status!=='pending'||!user||!canWrite||busy.current||followupPending||dispositionPending)return;
+    const f=new FormData(e.currentTarget),lead=review.lead;
+    const base={requestId:crypto.randomUUID(),expectedVersion:lead.version,expectedEventId:lead.followup?.eventId??null,note:input(f,'followupNote')};
+    const command:FollowupCommand=action==='plan'?{...base,action,due:input(f,'followupDue')}:{...base,action};
+    const attempt={id:lead.id,actor:user.id,command};setFollowupPending(attempt);
+    void run(signal=>saveFollowup(attempt,signal,false));
+  }
+  async function saveFollowup(attempt:FollowupAttempt,signal:AbortSignal,retry:boolean){
+    if(!user||user.id!==attempt.actor||!canWrite)return;
+    const still=captureIdentity(user),c=attempt.command;
+    type Response={receipt:{id:string;leadId:string;requestId:string;action:string;actorId:string;previousVersion:number;nextVersion:number;
+      state:string;due:string;note:string;recordedAt:string};lead:Lead;replayed:boolean};
+    let response:Response;
+    try{response=await api<Response>('/'+encodeURIComponent(attempt.id)+'/followup',{signal,method:'POST',body:JSON.stringify(c)});}
+    catch(e){if(!retry&&e instanceof IntakeReplyError&&[400,403,404,409].includes(e.status)){setFollowupPending(null);await refresh(signal);await inspect(attempt.id,signal);}throw e;}
+    if(signal.aborted||!still())return;
+    const r=response.receipt;
+    if(!r?.id||r.leadId!==attempt.id||r.requestId!==c.requestId||r.action!==c.action||r.actorId!==attempt.actor||
+      r.previousVersion!==c.expectedVersion||r.nextVersion!==c.expectedVersion+1||r.state!==(c.action==='plan'?'planned':'completed')||
+      r.note!==c.note||(c.action==='plan'&&r.due!==c.due)||!Number.isFinite(Date.parse(r.recordedAt))||response.lead.id!==attempt.id)
+      throw Error('Exact internal follow-up result unconfirmed. Recover the same request before another action.');
+    if(!response.replayed&&(response.lead.status!=='pending'||response.lead.version!==r.nextVersion||response.lead.followup?.eventId!==r.id))
+      throw Error('Exact saved lead follow-up not confirmed.');
+    setFollowupPending(null);await refresh(signal);await inspect(attempt.id,signal);
+    setNote(c.action==='plan'?'Internal follow-up plan recorded. No contact or job was created.':'Internal follow-up marked completed. The lead still requires its own review.');
+  }
   const linkable=review?.matches.filter(m=>m.kind==='job'&&m.sameSite)??[];
   return <section aria-label="Lead intake and duplicate review" style={desk}>
     <h3>Lead intake &amp; duplicate review</h3>
-    {canWrite&&<ConstructionIntakeBatch tenantId={tenantId} openJob={openJob}/>}
+    {canWrite&&!followupPending&&<ConstructionIntakeBatch tenantId={tenantId} openJob={openJob}/>}
     <small>Private to managers. This records a potential job without sending any messages, booking work, or filing permits.</small>
     {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {canWrite&&!!queue&&<details><summary>Record a lead</summary>
@@ -167,13 +198,13 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         <label>Contact name <input name="contact" required maxLength={120}/></label>
         <label>Requested target date <input name="targetDate" type="date" required/></label>
         <label>Internal scope note <textarea name="scopeNote" maxLength={750}/></label>
-        <button type="submit" disabled={working||!!dispositionPending} style={buttonStyles.secondary}>Record lead for review</button>
+        <button type="submit" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Record lead for review</button>
       </form></details>}
     {queue&&<div>
       <h4>Recent leads</h4>
       {!queue.leads.length&&<p>No leads recorded yet.</p>}
-      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working||!!dispositionPending} style={buttonStyles.secondary}
-        aria-pressed={review?.lead.id===lead.id} onClick={()=>void run(signal=>inspect(lead.id,signal))}>{lead.title} · {lead.status}</button></li>)}</ul>
+      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}
+        aria-pressed={review?.lead.id===lead.id} onClick={()=>void run(signal=>inspect(lead.id,signal))}>{lead.title} · {lead.status}{lead.status==='pending'&&lead.followup?.state==='planned'?' / Follow-up due '+lead.followup.due:''}</button></li>)}</ul>
       {queue.hasMore&&<p>Showing the first 100 recent leads.</p>}
     </div>}
     {review&&<article style={formStyle} aria-label="Selected lead review">
@@ -191,13 +222,34 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         {review.lead.receipt.reason&&<p>{review.lead.receipt.reason}</p>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>openJob(review.lead.receipt!.jobId)}>Open the job</button>
       </div>:<>
+        <section aria-label="Internal lead follow-up" style={{...desk,overflowWrap:'anywhere'}}>
+          <h5 style={{margin:0}}>Internal lead follow-up</h5>
+          {review.lead.followup&&<p>{review.lead.followup.state==='planned'?'Planned for '+review.lead.followup.due:'Internal work completed'} / {review.lead.followup.ownerId===user?.id?'My follow-up':'Another manager'}: {review.lead.followup.note}</p>}
+          <small>Plan the actual next internal step and record its outcome. No call, email, booking, job conversion or official approval is performed here.</small>
+          {followupPending?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working} onClick={()=>void run(signal=>saveFollowup(followupPending,signal,true))}>Recover exact follow-up action</button>:
+            canWrite&&review.lead.status==='pending'&&!dispositionPending&&(!review.lead.followup||review.lead.followup.state==='completed'||review.lead.followup.ownerId===user?.id)&&<>
+              <details key={'plan:'+review.lead.id+':'+review.lead.version}><summary>{review.lead.followup?.state==='planned'?'Revise my internal follow-up':'Plan my internal follow-up'}</summary>
+               <form style={formStyle} onSubmit={e=>recordFollowup(e,'plan')}>
+                <label>Internal follow-up due date<input name="followupDue" type="date" required defaultValue={review.lead.followup?.state==='planned'?review.lead.followup.due:undefined}/></label>
+                <label>Next internal step<textarea name="followupNote" required minLength={4} maxLength={750} defaultValue={review.lead.followup?.state==='planned'?review.lead.followup.note:undefined}/></label>
+                <button type="submit" style={{...buttonStyles.primary,minHeight:44}} disabled={working}>Save actual follow-up plan</button>
+               </form>
+              </details>
+              {review.lead.followup?.state==='planned'&&<details key={'complete:'+review.lead.id+':'+review.lead.version}><summary>Record completed internal follow-up</summary>
+               <form style={formStyle} onSubmit={e=>recordFollowup(e,'complete')}>
+                <label>Actual internal follow-up outcome<textarea name="followupNote" required minLength={4} maxLength={750}/></label>
+                <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}>Record actual follow-up completion</button>
+               </form>
+              </details>}
+            </>}
+        </section>
         <h5>Potential matches</h5>
         {review.matchLimitExceeded?<p>Too many matching pending leads to convert safely. You can explicitly correct or close this original intake without creating a job.</p>:!review.matches.length?<p>No exact site or contact-name matches after normalizing case and spaces. Similar addresses are not compared.</p>:
           <ul>{review.matches.map(m=><li key={m.id}>
             <strong>{m.title}</strong> · {m.kind} · {[m.sameSite&&'same site',m.sameContact&&'same contact name'].filter(Boolean).join(' and ')}
             <br/>{m.site} · {m.contact}
           </li>)}</ul>}
-        {canWrite&&review.reviewToken&&!dispositionPending&&<form style={formStyle} onSubmit={convert}>
+        {canWrite&&review.reviewToken&&!dispositionPending&&!followupPending&&<form style={formStyle} onSubmit={convert}>
           <label>Disposition <select value={mode} onChange={e=>setMode(e.target.value)}>
             <option value="new_job">Create one new job</option>
             {linkable.length>0&&<option value="link_existing">Link to a matching existing job</option>}</select></label>
@@ -205,9 +257,9 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
             <option value="" disabled>Choose the reviewed match</option>{linkable.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}
           </select></label>}
           <label>Review reason <textarea name="reason" maxLength={750} required={review.matches.length>0}/></label>
-          <button type="submit" disabled={working||!!dispositionPending} style={buttonStyles.secondary}>Confirm lead disposition</button>
+          <button type="submit" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Confirm lead disposition</button>
         </form>}
-        {canWrite&&review.lead.status==='pending'&&!dispositionPending&&<details key={review.lead.id+':'+review.lead.version}>
+        {canWrite&&review.lead.status==='pending'&&!dispositionPending&&!followupPending&&<details key={review.lead.id+':'+review.lead.version}>
           <summary>Correct or close this lead without creating a job</summary>
           <form style={formStyle} onSubmit={reviewDisposition}>
             <label>Intake action <select aria-label="Intake action" value={dispositionMode} onChange={e=>setDispositionMode(e.target.value as typeof dispositionMode)}>
