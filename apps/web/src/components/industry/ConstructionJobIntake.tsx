@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionIntakeKickoff} from './ConstructionIntakeKickoff';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ConstructionIntakeCaptureGroup} from './ConstructionIntakeCaptureGroup';
@@ -67,6 +68,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
   const [working,setWorking]=useState(false);
+  const [kickoffPending,setKickoffPending]=useState(false);
   const [mode,setMode]=useState('new_job');
   const req=useRef<AbortController>();
   const pending=useRef(new Map<string,{fingerprint:string;requestId:string}>());
@@ -75,14 +77,14 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   useEffect(()=>{
     const ctrl=new AbortController();
     req.current=ctrl;busy.current=false;pending.current.clear();
-    setQueue(undefined);setReview(undefined);setError('');setNote('');setWorking(false);setDispositionPending(null);setRetryAllowed(false);setFollowupPending(null);
+    setQueue(undefined);setReview(undefined);setKickoffPending(false);setError('');setNote('');setWorking(false);setDispositionPending(null);setRetryAllowed(false);setFollowupPending(null);
     void getIntake(tenantId)<Queue>('',{signal:ctrl.signal}).then(q=>{
       if(!ctrl.signal.aborted)setQueue(q);
     },e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Unable to load intake.');});
     return ()=>ctrl.abort();
   },[tenantId,user?.id]);
   async function run(fn:(signal:AbortSignal)=>Promise<void>){
-    if(busy.current||!req.current)return;
+    if(busy.current||kickoffPending||!req.current)return;
     const {signal}=req.current;
     busy.current=true;setWorking(true);setError('');setNote('');
     try{await fn(signal);}
@@ -199,12 +201,12 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         <label>Contact name <input name="contact" required maxLength={120}/></label>
         <label>Requested target date <input name="targetDate" type="date" required/></label>
         <label>Internal scope note <textarea name="scopeNote" maxLength={750}/></label>
-        <button type="submit" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Record lead for review</button>
+        <button type="submit" disabled={working||kickoffPending||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Record lead for review</button>
       </form></details>}
     {queue&&<div>
       <h4>Recent leads</h4>
       {!queue.leads.length&&<p>No leads recorded yet.</p>}
-      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}
+      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working||kickoffPending||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}
         aria-pressed={review?.lead.id===lead.id} onClick={()=>void run(signal=>inspect(lead.id,signal))}>{lead.title} · {lead.status}{lead.status==='pending'&&lead.followup?.state==='planned'?' / Follow-up due '+lead.followup.due:''}</button></li>)}</ul>
       {queue.hasMore&&<p>Showing the first 100 recent leads.</p>}
     </div>}
@@ -216,7 +218,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         <p>{review.lead.closure.action==='correct'?'Superseded by a corrected pending intake':'Not proceeding'} · {new Date(review.lead.closure.recordedAt).toLocaleDateString()}</p>
         <p>{review.lead.closure.reason}</p>
         <small>Original intake retained. This is not a job cancellation or approval.</small>
-        {review.lead.closure.successorId&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+        {review.lead.closure.successorId&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending}
           onClick={()=>void run(signal=>inspect(review.lead.closure!.successorId!,signal))}>Review corrected lead</button>}
       </div>:review.lead.receipt?<div>
         <p>{review.lead.receipt.disposition==='link_existing'?'Linked to an existing job':'Converted into a new job'} · {new Date(review.lead.receipt.recordedAt).toLocaleDateString()}</p>
@@ -227,19 +229,19 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
           <h5 style={{margin:0}}>Internal lead follow-up</h5>
           {review.lead.followup&&<p>{review.lead.followup.state==='planned'?'Planned for '+review.lead.followup.due:'Internal work completed'} / {review.lead.followup.ownerId===user?.id?'My follow-up':'Another manager'}: {review.lead.followup.note}</p>}
           <small>Plan the actual next internal step and record its outcome. No call, email, booking, job conversion or official approval is performed here.</small>
-          {followupPending?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working} onClick={()=>void run(signal=>saveFollowup(followupPending,signal,true))}>Recover exact follow-up action</button>:
+          {followupPending?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending} onClick={()=>void run(signal=>saveFollowup(followupPending,signal,true))}>Recover exact follow-up action</button>:
             canWrite&&review.lead.status==='pending'&&!dispositionPending&&(!review.lead.followup||review.lead.followup.state==='completed'||review.lead.followup.ownerId===user?.id)&&<>
               <details key={'plan:'+review.lead.id+':'+review.lead.version}><summary>{review.lead.followup?.state==='planned'?'Revise my internal follow-up':'Plan my internal follow-up'}</summary>
                <form style={formStyle} onSubmit={e=>recordFollowup(e,'plan')}>
                 <label>Internal follow-up due date<input name="followupDue" type="date" required defaultValue={review.lead.followup?.state==='planned'?review.lead.followup.due:undefined}/></label>
                 <label>Next internal step<textarea name="followupNote" required minLength={4} maxLength={750} defaultValue={review.lead.followup?.state==='planned'?review.lead.followup.note:undefined}/></label>
-                <button type="submit" style={{...buttonStyles.primary,minHeight:44}} disabled={working}>Save actual follow-up plan</button>
+                <button type="submit" style={{...buttonStyles.primary,minHeight:44}} disabled={working||kickoffPending}>Save actual follow-up plan</button>
                </form>
               </details>
               {review.lead.followup?.state==='planned'&&<details key={'complete:'+review.lead.id+':'+review.lead.version}><summary>Record completed internal follow-up</summary>
                <form style={formStyle} onSubmit={e=>recordFollowup(e,'complete')}>
                 <label>Actual internal follow-up outcome<textarea name="followupNote" required minLength={4} maxLength={750}/></label>
-                <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}>Record actual follow-up completion</button>
+                <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending}>Record actual follow-up completion</button>
                </form>
               </details>}
             </>}
@@ -250,6 +252,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
             <strong>{m.title}</strong> · {m.kind} · {[m.sameSite&&'same site',m.sameContact&&'same contact name'].filter(Boolean).join(' and ')}
             <br/>{m.site} · {m.contact}
           </li>)}</ul>}
+        {canWrite&&review.reviewToken&&!dispositionPending&&!followupPending&&<ConstructionIntakeKickoff tenantId={tenantId} leadId={review.lead.id} leadTitle={review.lead.title} leadVersion={review.lead.version} targetDate={review.lead.targetDate} reviewToken={review.reviewToken} hasMatches={review.matches.length>0} disabled={working} onPending={setKickoffPending} onSaved={async jobId=>{if(!req.current)return;const signal=req.current.signal;setNote('Exact new job and initial work and turnover plan recorded.');try{await refresh(signal);await inspect(review.lead.id,signal);}catch{if(!signal.aborted)setError('Kickoff recorded. Refresh the intake queue to open the new job '+jobId+'.');}}}/>}
         {canWrite&&review.reviewToken&&!dispositionPending&&!followupPending&&<form style={formStyle} onSubmit={convert}>
           <label>Disposition <select value={mode} onChange={e=>setMode(e.target.value)}>
             <option value="new_job">Create one new job</option>
@@ -258,7 +261,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
             <option value="" disabled>Choose the reviewed match</option>{linkable.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}
           </select></label>}
           <label>Review reason <textarea name="reason" maxLength={750} required={review.matches.length>0}/></label>
-          <button type="submit" disabled={working||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Confirm lead disposition</button>
+          <button type="submit" disabled={working||kickoffPending||!!dispositionPending||!!followupPending} style={buttonStyles.secondary}>Confirm lead disposition</button>
         </form>}
         {canWrite&&review.lead.status==='pending'&&!dispositionPending&&!followupPending&&<details key={review.lead.id+':'+review.lead.version}>
           <summary>Correct or close this lead without creating a job</summary>
@@ -274,14 +277,14 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
             </>}
             <label>Internal disposition reason <textarea name="dispositionReason" minLength={6} maxLength={750} required/></label>
             <label><input name="confirmed" type="checkbox" required/> I confirm this exact intake action. No job will be created or changed.</label>
-            <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}>Record intake disposition</button>
+            <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending}>Record intake disposition</button>
           </form>
         </details>}
         {dispositionPending&&<section aria-label="Exact intake disposition recovery" style={formStyle}>
           <p>Check the original result before making another change.</p>
-          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending}
             onClick={()=>void run(signal=>recoverDisposition(dispositionPending,signal,false))}>Check exact disposition receipt</button>
-          {retryAllowed&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+          {retryAllowed&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||kickoffPending}
             onClick={()=>void run(signal=>recoverDisposition(dispositionPending,signal,true))}>Retry the same unchanged disposition</button>}
         </section>}
       </>}

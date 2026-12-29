@@ -6,7 +6,7 @@ import FoodTruckCashInputPresets from './FoodTruckCashInputPresets';
 import {quickCashTenders,cashTenderEstimate,validCashPresets} from './food-quick-cash-tender';
 import FoodTruckCashSplitPlan from './FoodTruckCashSplitPlan';
 import {advanceCashSplitPlan,cashSplitMatches,type CashSplitPlan} from './food-cash-split-plan';
-import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
+import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,compactSimpleFoodDraft,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
 import {readHeldAttemptMarker,readLocalCartDraft,type LocalCartDraft} from './food-draft-continuity';
@@ -1455,6 +1455,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const nextQuickQuantity=quickQuantity?.menuId===menu?.id?quickQuantity?.value??1:1;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
+  const simpleDraftItems=new Set((menu?.definition.items??[]).filter(item=>item.variants.length===1&&
+    item.modifierGroups.length===0&&!item.allergyNotes&&!soldOut.has(item.id)&&cart.filter(entry=>entry.line.itemId===item.id).every(entry=>entry.line.variantId===item.variants[0].id)).map(item=>item.id));
+  const compactDraft=compactSimpleFoodDraft(cart,simpleDraftItems);
   function removeLastDraftLine(){
     if(!composing||busy||operation.current||choice||saveAttempt||!lastDraftLine)return;
     if(cart.length===1){setCashTip('');setDraftMenuId(null);}
@@ -1742,6 +1745,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           onClick={()=>searchBox.current?.focus()}>Back to menu search</button></div>
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
         {unavailableInCart&&!saveAttempt&&<p role="status">Remove sold-out items before holding this ticket.</p>}
+        {compactDraft!==cart&&!outdatedDraft&&!stopMenuMismatch&&<section aria-label="Combine identical simple items" style={section}>
+          <strong>Combine {cart.length-compactDraft.length} duplicate simple {cart.length-compactDraft.length===1?'row':'rows'}</strong>
+          <p style={{margin:0}}>Keep the same {draftUnits} items and prices in fewer draft rows. Customized or allergen-note items stay separate.</p>
+          <button type="button" style={counterKey} disabled={busy||!!choice||!!saveAttempt||unavailableInCart}
+            onClick={()=>{if(operation.current||busy||choice||saveAttempt||outdatedDraft||stopMenuMismatch||unavailableInCart)return;
+              setCart(current=>current===cart?compactDraft:current);setQuickPickStatus('Identical simple items combined in the unsent draft. Review before holding.');}}>Combine identical simple items</button>
+        </section>}
         {cart.map((entry,i)=>{
           const {itemId,variantId,quantity,modifierIds}=entry.line;
           const item=menu.definition.items.find(candidate=>candidate.id===itemId);

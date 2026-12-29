@@ -743,6 +743,84 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   try{const result=reviewed?await withCallCommandRoutingLock(tenant,save):await db.transaction(save);
     return result?{flowId:params.id,flowVersion:v,...result}:reply.code(409).send({error:'Workflow, assigned numbers, destination or configuration changed. Refresh and review again.'});
   }catch{return reply.code(409).send({error:'Destination update unconfirmed. Refresh exact workflow and assigned numbers.'});}});
+ // Actual completed analyzed inbound calls with no original work or reviewed
+ // no-ticket decision. A new analysis or route revision is a new review.
+ const noTicketKind='call_no_ticket_review_v1';
+ const noTicketReasons=['information-only','handled-without-ticket','no-action-needed'] as const;
+ async function ticketReviewRows(ex:Executor,tenant:string,actor:string,callId?:string,includeRecorded=false){
+  const bound=100;
+  const rows=await ex.execute(sql`SELECT c.id,c.updated_at::text AS source_stamp,c.created_at,c.priority,ch.name AS line_name,
+    ch.deleted_at IS NOT NULL OR ch.status='archived' OR ch.lifecycle_state='RELEASED' AS retired,
+    route.id AS route_id,COALESCE(route.version,0) AS route_revision,COALESCE(route.data->>'destination','none') AS destination,
+    reviewed.id AS review_id,reviewed.data->>'reason' AS review_reason,reviewed.created_at AS reviewed_at
+   FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+   LEFT JOIN module_workflow_items route ON route.tenant_id=c.tenant_id AND route.module_slug=${lane} AND route.item_type=${configKind}
+    AND route.deleted_at IS NULL AND route.status='recorded' AND route.data->>'flowId'=c.flow_id::text AND route.data->>'flowVersion'=c.flow_version::text
+   LEFT JOIN module_workflow_items reviewed ON reviewed.tenant_id=c.tenant_id AND reviewed.module_slug=${lane} AND reviewed.item_type=${noTicketKind}
+    AND reviewed.deleted_at IS NULL AND reviewed.status='recorded' AND reviewed.data->>'callId'=c.id::text AND reviewed.data->>'sourceStamp'=c.updated_at::text
+    AND reviewed.data->>'routeRevision'=COALESCE(route.version,0)::text AND COALESCE(reviewed.data->>'routeId','')=COALESCE(route.id::text,'')
+   WHERE c.tenant_id=${tenant} AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+    AND c.status='completed' AND c.analyzed_at IS NOT NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+    AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+    AND NOT EXISTS(SELECT 1 FROM callcommand_action_runs ar WHERE ar.tenant_id=c.tenant_id AND ar.call_id=c.id AND ar.safe_result->>'callerRequestedFollowup'='true')
+    AND NOT EXISTS(SELECT 1 FROM module_workflow_items receipt WHERE receipt.tenant_id=c.tenant_id AND receipt.module_slug=${lane}
+      AND receipt.item_type=${receiptKind} AND receipt.deleted_at IS NULL AND receipt.data->>'callId'=c.id::text)
+    AND NOT EXISTS(SELECT 1 FROM shared_resource_references src JOIN modules sm ON sm.id=src.module_id AND sm.slug=${slug}
+      JOIN shared_workflow_runs run ON run.tenant_id=src.tenant_id AND run.source_reference_id=src.id
+      WHERE src.tenant_id=c.tenant_id AND src.resource_type='callcommand_call' AND src.resource_id=c.id
+      AND run.workflow_key IN ('callcommand.analysis_to_techdeck','callcommand.analysis_to_tradeflowkit','callcommand.analysis_to_pulsedesk'))
+    AND NOT EXISTS(SELECT 1 FROM module_workflow_items other WHERE other.tenant_id=c.tenant_id AND other.module_slug=${lane}
+      AND other.item_type=${configKind} AND other.deleted_at IS NULL AND other.status='recorded' AND other.data->>'flowId'=c.flow_id::text
+      AND other.data->>'flowVersion'=c.flow_version::text AND other.id<>route.id)
+    ${callId?sql`AND c.id=${callId}`:sql``} ${includeRecorded?sql``:sql`AND reviewed.id IS NULL`}
+    ORDER BY CASE c.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,c.created_at,c.id LIMIT ${callId?2:bound+1}`);
+  const observed=new Set<string>(),views=[];
+  for(const row of rows.rows.slice(0,callId?2:bound)){
+    if(!uuid(row.id)||observed.has(row.id)||!destinations.includes(row.destination as Destination)||!Number.isSafeInteger(Number(row.route_revision))||(row.route_id!=null&&!uuid(row.route_id)))return null;
+    observed.add(row.id);
+    if(['techdeck','tradeflowkit','pulsedesk'].includes(String(row.destination))){
+      const access=await resolveTenantModuleAccess(actor,tenant,String(row.destination),{requireTenantGrants:true});
+      if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))continue;
+    }
+    const facts={callId:row.id,sourceStamp:String(row.source_stamp),routeId:uuid(row.route_id)?row.route_id:null,routeRevision:Number(row.route_revision),destination:String(row.destination)};
+    const reviewDigest=digest([tenant,actor,facts]);
+    views.push({...facts,reviewDigest,createdAt:new Date(String(row.created_at)).toISOString(),priority:String(row.priority),lineName:String(row.line_name??'Business number'),lineRetired:row.retired===true,
+      recorded:uuid(row.review_id)&&noTicketReasons.includes(row.review_reason as typeof noTicketReasons[number])?{receiptId:row.review_id,reason:String(row.review_reason),reviewedAt:new Date(String(row.reviewed_at)).toISOString()}:null});
+  }
+  return {items:views,truncated:!callId&&rows.rows.length>bound};
+ }
+ app.get(root+'/review-workday',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req);
+   const result=await ticketReviewRows(db,tenant,actor);return result??reply.code(409).send({error:'Current exact ticket review queue unavailable.'});
+ });
+ app.get(root+'/calls/:id/no-ticket-review',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+   if(!uuid(params.id))return reply.code(404).send({error:'Recorded call unavailable.'});
+   const result=await ticketReviewRows(db,tenant,actor,params.id,true);return result?.items.length===1?result.items[0]:reply.code(409).send({error:'This call already has work, is not ready, or is unavailable to this review.'});
+ });
+ app.post(root+'/calls/:id/no-ticket-review',{preHandler:admin,bodyLimit:1000},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['reviewDigest','reason','confirmed'])||raw.confirmed!==true||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||
+      !noTicketReasons.includes(raw.reason as typeof noTicketReasons[number]))return reply.code(400).send({error:'Review the exact completed call and choose why no new ticket is needed.'});
+   try{const result=await db.transaction(async tx=>{
+     if(!await call(tx,tenant,params.id,true))return null;
+     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-reviewed-request:'+tenant+':'+params.id},0))`);
+     await lock(tx,tenant);
+     const fresh=await ticketReviewRows(tx,tenant,actor,params.id,true);
+     if(fresh?.items.length!==1)return null;
+     const v=fresh.items[0];if(v.reviewDigest!==raw.reviewDigest)return null;
+     if(v.recorded)return v.recorded.reason===raw.reason?v:null;
+     const reason=String(raw.reason);
+     const [saved]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:noTicketKind,status:'recorded',title:'Reviewed call - no new ticket needed',
+       data:{callId:v.callId,sourceStamp:v.sourceStamp,routeId:v.routeId,routeRevision:v.routeRevision,destination:v.destination,reason}}).returning();
+     if(!saved)throw Error('Exact decision receipt unavailable');
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.call_review.no_ticket_needed',entityType:noTicketKind,entityId:saved.id,
+       metadata:{callId:v.callId,routeRevision:v.routeRevision,reason}});
+     const readback=await ticketReviewRows(tx,tenant,actor,params.id,true);if(readback?.items[0]?.recorded?.receiptId!==saved.id)throw Error('Exact decision readback unavailable');
+     return readback.items[0];
+   });return result??reply.code(409).send({error:'Call analysis, destination, existing work or decision changed. Reload before reviewing.'});}
+   catch{return reply.code(409).send({error:'Review decision unconfirmed. Reload the original call.'});}
+ });
  // Reopen original native outcomes from a real call, independently of its
  // current preferred destination or later re-analysis. Only exact delivered
  // fabric relationships and current destination-manager access are accepted.

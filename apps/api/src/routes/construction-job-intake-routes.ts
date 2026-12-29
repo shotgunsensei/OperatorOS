@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup} from '../lib/industry/construction-job-intake.js';
+import {convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup,intakeKickoffCommand,convertIntakeWithKickoff,readIntakeKickoff} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -90,6 +90,8 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await recordIntakeFollowup(scope(r),p.data.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
   });
+  app.post(base+'/:id/kickoff',{onRequest,preHandler:write,bodyLimit:16384},async(r,reply)=>{if(!privateManager(r))return hidden(reply);const p=id.safeParse(r.params),c=intakeKickoffCommand.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);try{return await convertIntakeWithKickoff(scope(r),p.data.id,c.data);}catch(e){return fail(reply,e);}});
+  app.get(base+'/:id/kickoff/:requestId',{onRequest,preHandler:read},async(r,reply)=>{if(!privateManager(r))return hidden(reply);const p=id.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readIntakeKickoff(scope(r),p.data.id,p.data.requestId);}catch(e){return fail(reply,e);}});
   app.post(base+'/:id/convert',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r))return hidden(reply);
     const p=id.safeParse(r.params),b=conversion.safeParse(r.body);
