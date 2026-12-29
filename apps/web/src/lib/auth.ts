@@ -3483,7 +3483,7 @@ export interface FoodRegisterRefundPage {
   splitEvidenceAvailable?:true;
   refunds:FoodRegisterRefund[]; totalRefundedCents:number; remainingRefundableCents:number; canRecord:boolean; nextCursor:string|null;
 }
-export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string }
+export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string; offlineRecoveryAvailable?:true }
 export interface FoodRegisterMovementInput { kind: 'pay-in'|'pay-out'|'drop'; amountCents: number; reason: string }
 export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
   id:string; actorName:string|null; actorId:string|null; movedAt:string;
