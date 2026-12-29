@@ -511,6 +511,32 @@ test('manager guided field closeout checks current linked clean evidence and rec
  const replay=await complete(clean.json());assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved.json());
  const reopened=await app.inject({method:'GET',url,headers:h});assert.equal(reopened.statusCode,200,reopened.body);assert.equal(reopened.json().job.status,'completed');assert.equal(reopened.json().job.proofStatus,started.json().job.proofStatus);assert.equal(reopened.json().files.length,1);
 });
+test('evidence linked finding review pins exact same-job files and preserves original issue when manager resolves actual correction',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId);
+ const make=async(title:string)=>{const r=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title}});assert.equal(r.statusCode,201,r.body);return r.json().job;};
+ const job=await make('Synthetic issue job'),other=await make('Synthetic unrelated job');
+ async function file(j:string,key:string){
+  const r=await app.inject({method:'POST',url:base+'/jobs/'+j+'/files',headers:h,payload:{title:key,fileType:'document',originalName:key+'.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:key}});
+  assert.equal(r.statusCode,201,r.body);const f=r.json().file;
+  // Synthetic scan state for exact isolated fixture, not an actual scanner.
+  await db.execute(sql`UPDATE shared_attachments SET scan_status='clean' WHERE id=${f.attachmentId} AND tenant_id=${ownerA.currentTenantId}`);return f;
+ }
+ const original=await file(job.id,'original-finding-proof'),corrective=await file(job.id,'corrective-finding-proof'),foreign=await file(other.id,'different-job-proof');
+ const pin=(f:any)=>({evidenceId:f.id,expectedEvidenceVersion:f.version,expectedEvidenceSha256:f.attachmentSha256});
+ const identity={expectedActorId:ownerA.id,expectedTenantId:ownerA.currentTenantId},create={...identity,...pin(original),commandId:'8d711e9d-1101-405d-8b0b-098c174a0005',issue:'Observed loose fitting',cause:'Observed fastening issue',severity:'medium'};
+ const add=(payload:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+job.id+'/findings',headers:h,payload});
+ assert.equal((await add({...create,...pin(foreign)})).statusCode,409);assert.equal((await add({...create,expectedEvidenceVersion:original.version+1})).statusCode,409);
+ const made=await add(create);assert.equal(made.statusCode,201,made.body);const f=made.json().finding;assert.equal(f.evidenceId,original.id);
+ const replay=await add(create);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().finding.id,f.id);
+ const command={...identity,...pin(corrective),jobId:job.id,expectedVersion:f.version,commandId:'8d711e9d-1101-405d-8b0b-098c174a0006',resolution:'Reviewed replacement and recorded follow-up check',confirmed:true};
+ const resolve=(payload:Record<string,unknown>,headers=h)=>app.inject({method:'POST',url:base+'/findings/'+f.id+'/review-resolution',headers,payload});
+ assert.equal((await resolve(command,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+ assert.equal((await resolve({...command,...pin(original)})).statusCode,409);assert.equal((await resolve({...command,...pin(foreign)})).statusCode,409);
+ const done=await resolve(command);assert.equal(done.statusCode,200,done.body);assert.equal(done.json().finding.status,'resolved');assert.equal(done.json().finding.evidenceId,original.id);assert.equal(done.json().finding.resolvedByUserId,ownerA.id);
+ const retried=await resolve(command);assert.equal(retried.statusCode,200,retried.body);assert.equal(retried.json().receiptId,done.json().receiptId);
+ const refreshed=await app.inject({method:'GET',url:base+'/jobs/'+job.id,headers:h});assert.equal(refreshed.statusCode,200,refreshed.body);assert.equal(refreshed.json().findings.length,1);assert.equal(refreshed.json().findings[0].resolutionEvidence.evidenceId,corrective.id);assert.equal(refreshed.json().job.proofStatus,job.proofStatus);
+ assert.equal((await app.inject({method:'PATCH',url:base+'/findings/'+f.id,headers:h,payload:{resolution:'Rewrite after reviewed resolution'}})).statusCode,409);
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',

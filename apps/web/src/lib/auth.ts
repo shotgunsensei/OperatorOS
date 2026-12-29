@@ -1898,6 +1898,7 @@ export const moduleShellApi = {
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<any>,
     createJobFinding: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/findings`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
+    reviewFindingResolution:(id:string,input:Record<string,unknown>):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/findings/${encodeURIComponent(id)}/review-resolution`,{method:'POST',cache:'no-store',body:JSON.stringify(input)}) as Promise<any>,
     createJobNote: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     downloadVoiceNote: (id: string): Promise<Blob> =>
