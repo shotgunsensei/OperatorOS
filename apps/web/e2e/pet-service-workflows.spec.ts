@@ -4424,3 +4424,23 @@ test('mobile front desk books from exact current pet profile without re-entering
  expect(writes).toEqual([{kind:'service_booking',title:'New walking visit',status:'booked',data:{petId:pet,serviceType:'walking',packageId:null,date:'2027-12-11',startTime:'14:00',duration:30,staff:'New worker',location:'Studio',instruction:'',followUp:''}}]);
  expect(records.find(r=>r.id===pet)?.data.handling).toBe('Private handling instructions');expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('mobile manager starts exact verified staff request directly from current appointment',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-10',records=[row('house','household','Current household','active',{handoff:'Private household note'}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),row('one','service_booking','Current morning appointment','booked',{petId:'pet',date,startTime:'09:00',duration:30,staff:'Private worker',location:'Private address',instruction:'Private handoff'}),row('two','service_booking','Other afternoon appointment','booked',{petId:'pet',date,startTime:'15:00',duration:30})];
+ const prior=structuredClone(records[2]),other=structuredClone(records[3]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const agenda=page.getByRole('region',{name:'Visit agenda'});await page.getByLabel('Agenda date').fill(date);
+ await agenda.getByRole('article',{name:prior.title}).getByRole('button',{name:'Record verified request for this visit'}).click();
+ const desk=page.getByLabel('Staff-recorded Pet requests'),form=desk.getByRole('form',{name:'Record a verified visit request'});
+ await expect(form.getByRole('region',{name:'Request from exact booked visit'})).toContainText(prior.title);
+ await expect(form.getByLabel('How staff verified the request')).toBeFocused();await expect(form.getByRole('combobox',{name:'Exact booked visit'})).toHaveCount(0);
+ await form.getByLabel('How staff verified the request').selectOption('in_person_verified');await form.getByLabel('Preferred date').fill('2027-06-12');await form.getByLabel('Preferred time window').selectOption('afternoon');
+ await agenda.getByRole('article',{name:other.title}).getByRole('button',{name:'Record verified request for this visit'}).click();
+ await expect(desk).toContainText('Finish or cancel the open staff request');await expect(form.getByLabel('Preferred date')).toHaveValue('2027-06-12');expect(writes).toEqual([]);
+ await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Record as pending'}).click();
+ await expect(desk.getByRole('article',{name:'Alternate timing request'})).toContainText('Pending staff review');
+ expect(writes).toEqual([{kind:'staff_request_intake',title:'Staff-recorded request',status:'pending',data:{householdId:'house',petId:'pet',visitId:'one',visitVersion:1,requestType:'alternate_time',source:'in_person_verified',staffVerified:true,preferredDate:'2027-06-12',preferredWindow:'afternoon'}}]);
+ expect(records.find(r=>r.id==='one')).toEqual(prior);expect(records.find(r=>r.id==='two')).toEqual(other);
+ await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
