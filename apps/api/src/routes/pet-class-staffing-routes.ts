@@ -148,7 +148,7 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       }
     });
   };
-  // A trainer sees only their own currently assigned future occurrences; no roster or household data.
+  // A trainer sees their own upcoming and in-progress occurrences; no roster or household data.
   async function mine(request:FastifyRequest,input:{date:string}|z.infer<typeof responseCommand>){
     const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string;status?:string;viaPlatformRole?:boolean};user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
     const c=r.tenantContext,worker=r.user?.id;
@@ -169,7 +169,8 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       const views=[];
       for(const claim of claims.rows){
         const slot=exactStaffingClass(claim.classData);
-        if(!slot||slot.start<=Date.now()||claim.data.classVersion!==claim.classVersion)continue;
+        const now=Date.now();
+        if(!slot||slot.end<=now||write&&slot.start<=now||claim.data.classVersion!==claim.classVersion)continue;
         const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(t,'industry_v1:class_series'),eq(rows.id,String(claim.classData.seriesId)),eq(rows.status,'published'))).limit(1).for('share');
         const [q]=await tx.select().from(rows).where(and(petClassScope(t,'industry_v1:worker_qualification'),eq(rows.id,String(claim.data.qualificationId)))).limit(1).for('share');
         if(!series||!q||q.version!==claim.data.qualificationVersion||q.status!=='qualified'||q.data.workerId!==worker||String(q.data.effectiveFrom)>slot.date||String(q.data.validThrough)<slot.date)continue;
@@ -185,7 +186,7 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
             await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:responseKind,status:'recorded',title:'Private assigned trainer response',createdByUserId:worker,data:{classId:claim.classId,classVersion:claim.classVersion,staffingId:claim.id,membershipId:member,...response}});
           }
         }
-        views.push({classId:claim.classId,classVersion:claim.classVersion,staffingId:claim.id,title:claim.title,date:slot.date,time:slot.localTime,timeZone:slot.timeZone,duration:slot.duration,response});
+        views.push({classId:claim.classId,classVersion:claim.classVersion,staffingId:claim.id,title:claim.title,date:slot.date,time:slot.localTime,timeZone:slot.timeZone,duration:slot.duration,response,responseOpen:slot.start>now,arrivalWindow:now>=slot.start-30*60_000&&now<slot.end});
       }
       if(write&&views.length!==1)return {status:409,body:stale};
       return {status:200,body:{tenantId:t,assignments:views.sort((a,b)=>a.time.localeCompare(b.time))}};
