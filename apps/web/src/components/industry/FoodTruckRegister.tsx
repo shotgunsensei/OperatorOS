@@ -43,6 +43,7 @@ import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckCashierAssignment from './FoodTruckCashierAssignment';
 import FoodTruckStock from './FoodTruckStock';
+import type {FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
 import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
@@ -113,6 +114,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
   const [loading,setLoading]=useState(true);
   const [,notifyCloseChange]=useState(0);
   const [sealedStation,setSealedStation]=useState('');
+  const [prepAvailability,setPrepAvailability]=useState<FoodPrepAvailabilityHandoff|null>(null);
   const [openingChecked,setOpeningChecked]=useState(false);
   useEffect(()=>{setOpeningChecked(true);},[]);
   useEffect(()=>{
@@ -158,7 +160,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
     {openingRecovery.unreadable&&<p role="alert">This tab cannot verify the opening cash record. Ask a manager to reconcile the register before opening a drawer.</p>}
     {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<><p>{initialStationId?'This exact register is no longer available to your account.':'No register is assigned to you. Ask a manager to set one up.'}</p>{initialStationId&&stations.length>0&&<button type="button" style={button} onClick={()=>setStationId(stations[0].id)}>Choose an available register</button>}</>:<>
-      <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
+      <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>{setPrepAvailability(null);setStationId(e.target.value);}}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
       <section aria-label="Counter work areas" style={counterPanel}>
@@ -196,8 +198,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&stations.length>=2&&<FoodTruckFleetAvailability key={'fleet:'+tenantId} tenant={tenantId} stations={stations} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
-        epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+        epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)} prepHandoff={prepAvailability?.stationId===station.id?prepAvailability:undefined} onClearPrepHandoff={()=>setPrepAvailability(null)}/>}
+      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} onAvailabilityReview={handoff=>{if(handoff.stationId===station.id){setPrepAvailability(handoff);requestAnimationFrame(()=>focusCounterDesk('prep-availability-'+station.id,true));}}}/>}
       </section>}
     </>)}
   </section>;

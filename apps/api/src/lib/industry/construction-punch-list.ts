@@ -552,6 +552,69 @@ export async function applyPunchDailyBatch(s:AgendaScope,input:DailyReviewInput,
  });
 }
 
+// A crew reassignment spans projects under the same native tenant workflow lock.
+const dailyHandoffType='construction_punch_daily_handoff_v1';
+export type DailyHandoff={requestId:string;assigneeId:string;reason:string;items:{projectId:string;id:string;expectedVersion:number;expectedAssigneeId:string}[]};
+async function dailyHandoffFacts(tx:Tx,root:Scope,input:DailyHandoff){
+ if(input.items.length<2||input.items.length>20||new Set(input.items.map(x=>x.id)).size!==input.items.length)throw blocked('Select two to twenty distinct current assignments.');
+ const selected=[];
+ for(const c of input.items){
+  const s={...root,projectId:c.projectId};await project(tx,s);
+  const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,c.id))).limit(1);
+  if(!row)throw missing();
+  if(row.version!==c.expectedVersion||row.data.assigneeId!==c.expectedAssigneeId||row.data.assigneeId===input.assigneeId||!['open','rework'].includes(row.status))throw blocked('One current assignment or owner changed. Review all assignments again.');
+  const before=await resolveProof(tx,s,String(row.data.beforeEvidenceId));
+  if(before.reference!==row.data.beforeReference||before.observed!==row.data.beforeObserved)throw blocked('Original work reference changed.');
+  const returned=row.status==='rework'?await resolveProof(tx,s,String(row.data.lastReturnedEvidenceId)):null;
+  selected.push({projectId:s.projectId,id:row.id,title:row.title,location:String(row.data.location),trade:String(row.data.trade),version:row.version,status:row.status,assigneeId:c.expectedAssigneeId,before:{id:before.id,reference:before.reference,observed:before.observed},returned:returned?{id:returned.id,reference:returned.reference,observed:returned.observed}:null,blockerId:row.data.openBlockerId??null,blockerReason:row.data.blockerReason??null});
+ }
+ return {selected,sha256:hash({input,selected})};
+}
+async function dailyHandoffTarget(root:Scope,input:DailyHandoff){
+ const access=await resolveTenantModuleAccess(input.assigneeId,root.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Select an active named tenant worker with Permit & Warranty write access.');
+}
+async function checkDailyHandoffTarget(tx:Tx,root:Scope,input:DailyHandoff){
+ const [worker]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,root.tenantId),eq(tenantUsers.userId,input.assigneeId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+ if(!worker||worker.role==='viewer')throw blocked('Replacement worker is no longer eligible.');
+}
+export async function reviewPunchDailyHandoff(s:AgendaScope,input:DailyHandoff){
+ const root={...s,projectId:''},level=await requireDailyReviewManager(root);await dailyHandoffTarget(root,input);
+ return db.transaction(async tx=>{await lock(tx,root);await checkDailyReviewMember(tx,root,level);await checkDailyHandoffTarget(tx,root,input);return dailyHandoffFacts(tx,root,input);});
+}
+function dailyHandoffReceipt(row:Row,root:Scope,requestId:string,binding?:string){
+ const payload=row.data.payload;
+ if(row.createdByUserId!==root.actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==row.data.sha256)throw missing();
+ const receipt=JSON.parse(payload);if(receipt.requestId!==requestId||receipt.binding!==row.data.binding||!Array.isArray(receipt.changes))throw missing();return {...receipt,id:row.id};
+}
+const handoffRows=(s:Scope,requestId:string)=>and(privateRows(s),eq(items.itemType,dailyHandoffType),sql`${items.data}->>'requestId'=${requestId}`);
+export async function readPunchDailyHandoff(s:AgendaScope,requestId:string){
+ const root={...s,projectId:''},level=await requireDailyReviewManager(root);return db.transaction(async tx=>{await lock(tx,root);await checkDailyReviewMember(tx,root,level);const rows=await tx.select().from(items).where(handoffRows(root,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:dailyHandoffReceipt(rows[0],root,requestId)};});
+}
+export async function applyPunchDailyHandoff(s:AgendaScope,input:DailyHandoff,expectedSha256:string){
+ const root={...s,projectId:''},level=await requireDailyReviewManager(root),binding=hash({input,expectedSha256});
+ const prior=await db.select().from(items).where(handoffRows(root,input.requestId)).limit(2);
+ if(prior.length)return db.transaction(async tx=>{await lock(tx,root);await checkDailyReviewMember(tx,root,level);if(prior.length!==1)throw missing();return {receipt:dailyHandoffReceipt(prior[0],root,input.requestId,binding),replayed:true};});
+ await dailyHandoffTarget(root,input);
+ return db.transaction(async tx=>{
+  await lock(tx,root);await checkDailyReviewMember(tx,root,level);
+  const again=await tx.select().from(items).where(handoffRows(root,input.requestId)).limit(2);
+  if(again.length){if(again.length!==1)throw missing();return {receipt:dailyHandoffReceipt(again[0],root,input.requestId,binding),replayed:true};}
+  await checkDailyHandoffTarget(tx,root,input);
+  const review=await dailyHandoffFacts(tx,root,input);if(review.sha256!==expectedSha256)throw blocked('Reviewed assignments changed. No handoffs recorded.');
+  const changes=[];
+  for(const row of review.selected){
+   const scope={...root,projectId:row.projectId};const next=await changePunchLocked(tx,scope,row.id,{action:'reassign',expectedVersion:row.version,expectedAssigneeId:row.assigneeId,assigneeId:input.assigneeId,reason:input.reason});
+   const [witness]=await tx.select().from(items).where(and(privateRows(scope),eq(items.itemType,handoffType),eq(items.id,String(next.data.lastHandoffId)))).limit(1);
+   if(!witness||witness.createdByUserId!==root.actorId||witness.data.projectId!==row.projectId||witness.data.punchId!==row.id||witness.data.oldAssigneeId!==row.assigneeId||witness.data.newAssigneeId!==input.assigneeId||witness.data.reason!==input.reason||next.version!==row.version+1||next.status!==row.status||next.data.assigneeId!==input.assigneeId||(next.data.openBlockerId??null)!==row.blockerId)throw blocked('Exact native handoff witness unavailable.');
+   changes.push({...row,witnessId:witness.id,nextVersion:next.version,newAssigneeId:input.assigneeId});
+  }
+  const receipt={requestId:input.requestId,binding,expectedSha256,assigneeId:input.assigneeId,reason:input.reason,changes},payload=JSON.stringify(receipt);
+  const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:dailyHandoffType,title:'Daily native punch crew handoffs',status:'recorded',createdByUserId:root.actorId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
+}
+
 // Walkthrough intake makes an entire room/trade pass one atomic native assignment.
 const intakeType='construction_punch_walkthrough_v1';
 type WalkItem=Omit<Create,'requestId'|'location'>;

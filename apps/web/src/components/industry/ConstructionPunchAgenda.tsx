@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionPunchCrewHandoff} from './ConstructionPunchCrewHandoff';
 import {ConstructionPunchManagerBatch} from './ConstructionPunchManagerBatch';
 import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
 import {ConstructionPunchCaptureGroup} from './ConstructionPunchCaptureGroup';
@@ -79,7 +80,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
   }
   const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview||r.canResolveBlocker||!!r.openBlockerId):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
-    <h3>Daily punch desk across jobs</h3>{canWrite&&<><ConstructionPunchCaptureGroup key={'capture:'+tenantId} tenantId={tenantId} openJob={openJob}/><ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/></>} {canWrite&&canManage&&<ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job. Refresh the daily list after a separate group submission.</p>
+    <h3>Daily punch desk across jobs</h3>{canWrite&&<><ConstructionPunchCaptureGroup key={'capture:'+tenantId} tenantId={tenantId} openJob={openJob}/><ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/></>} {canWrite&&canManage&&<><ConstructionPunchCrewHandoff key={tenantId} tenantId={tenantId} openJob={openJob}/><ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/></>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job. Refresh the daily list after a separate group submission.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCapture||resolutionPending} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
       <label>Work queue<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="actionable">My actionable work</option><option value="all">All visible work</option><option value="rework">Returned for correction</option><option value="ready">Awaiting independent review</option><option value="open">Open assignments</option></select></label></div>
     {truncated&&<p>Showing the first 200 prioritized items. Refresh after completing work; this is not a complete count.</p>}

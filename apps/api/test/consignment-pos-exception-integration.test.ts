@@ -27,10 +27,10 @@ test('signed excluded POS row review preserves its original source and native sa
      userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
    })}});
   const source={kind:'pos_evidence_review',status:'recorded',title:'Synthetic reviewed mapped register file',data:{
-    ...encodeConsignmentPosEvidence([{line:2,reason:'matched',basis:2003},{line:3,reason:'invalid',basis:0},{line:4,reason:'changed',basis:0}]),
+    ...encodeConsignmentPosEvidence([{line:2,reason:'matched',basis:2003},{line:3,reason:'invalid',basis:0},{line:4,reason:'changed',basis:0},{line:5,reason:'repeated',basis:0},{line:6,reason:'invalid',basis:0}]),
     mappingVersion:CONSIGNMENT_MAPPED_POS_MAPPING,sourceProfile:'item_detail',mappingSha256:'b'.repeat(64),
-    normalizedRowsSha256:'c'.repeat(64),sourceSha256:'a'.repeat(64),totalRows:3,reviewed:1,duplicates:0,conflicts:1,
-    invalid:1,unresolved:0,saleBasisCents:2003,refundBasisCents:0,
+    normalizedRowsSha256:'c'.repeat(64),sourceSha256:'a'.repeat(64),totalRows:5,reviewed:1,duplicates:1,conflicts:1,
+    invalid:2,unresolved:0,saleBasisCents:2003,refundBasisCents:0,
   }};
   const recorded=await call('POST',source);assert.equal(recorded.statusCode,201,recorded.body);
   const row=recorded.json(),url=path+'/pos-exceptions/'+row.id+'/3',ref='00000000-0000-4000-8000-000000000001';
@@ -48,6 +48,21 @@ test('signed excluded POS row review preserves its original source and native sa
   assert.equal(get.headers['cache-control'],'private, no-store');assert.equal(get.json().receipt.disposition,'source_reexport_required');
   assert.equal((await call('POST',{...command,sourceReason:'changed'},owner,tenant,url.replace(/3$/,'4'))).statusCode,409);
   assert.equal((await call('PATCH',{expectedVersion:1,title:'Rewrite'},owner,tenant,path+'/'+get.json().receipt.id)).statusCode,404);
+  const batchUrl=path+'/pos-exceptions/'+row.id+'/batch',batchView=await call('GET',undefined,owner,tenant,batchUrl);
+  assert.equal(batchView.statusCode,200,batchView.body);assert.equal(batchView.json().rows.length,4);assert.equal(batchView.json().rows[0].receipt.id,get.json().receipt.id);
+  assert.equal((await call('GET',undefined,member,tenant,batchUrl)).statusCode,403);
+  assert.equal((await call('GET',undefined,outsider,outsider.currentTenantId,batchUrl)).statusCode,409);
+  const selection=[{row:4,sourceReason:'changed',reference:'00000000-0000-4000-8000-000000000004',disposition:'confirmed_nonposting'},{row:5,sourceReason:'repeated',reference:'00000000-0000-4000-8000-000000000005',disposition:'confirmed_duplicate'},{row:6,sourceReason:'invalid',reference:'00000000-0000-4000-8000-000000000006',disposition:'source_reexport_required'}];
+  const batch={expectedVersion:row.version,sourceSha256:'a'.repeat(64),reviewed:true,selection};
+  assert.equal((await call('POST',batch,member,tenant,batchUrl)).statusCode,403);
+  assert.equal((await call('POST',batch,outsider,outsider.currentTenantId,batchUrl)).statusCode,409);
+  assert.equal((await call('POST',{...batch,selection:[selection[0],{...selection[1],disposition:'confirmed_nonposting'}]},owner,tenant,batchUrl)).statusCode,409);
+  assert.equal((await call('POST',{...batch,selection:[selection[0],{...selection[1],reference:ref}]},owner,tenant,batchUrl)).statusCode,409);
+  assert.equal((await call('GET',undefined,owner,tenant,batchUrl)).json().rows.filter((r:any)=>r.receipt).length,1);
+  const done=await call('POST',batch,owner,tenant,batchUrl);assert.equal(done.statusCode,201,done.body);assert.equal(done.json().receipts.length,3);
+  const replay=await call('POST',batch,owner,tenant,batchUrl);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json().receipts,done.json().receipts);
+  assert.equal((await call('POST',{...batch,selection:selection.slice(0,2)},owner,tenant,batchUrl)).statusCode,409);
+  assert.equal((await call('GET',undefined,owner,tenant,batchUrl)).json().rows.filter((r:any)=>r.receipt).length,4);
   const rows=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),
     eq(moduleWorkflowItems.moduleSlug,'consignment')));
   assert.equal(rows.length,1);assert.deepEqual(rows[0].data,source.data);assert.equal(rows[0].version,row.version);

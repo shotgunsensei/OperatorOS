@@ -88,6 +88,13 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
     try{empty.parse(request.query);const input=correction.parse(request.body);const result=await service.recoverReturnedProof(actor(request),path.parse(request.params).jobId,input.proofDigest,input.instructions);return {prior:result.prior,replacement:result.replacement};}
     catch(error){return sendError(reply,request,error);}
   });
+  const correctionCohort=z.object({reviewedWork:z.array(z.object({jobId:uuid,proofDigest:correction.shape.proofDigest,instructions:text}).strict()).min(2).max(8),eachProofReviewed:z.literal(true),internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/correction-cohort',{...write,bodyLimit:65536},async(request,reply)=>{
+    try{empty.parse(request.query);const p=correctionCohort.parse(request.body);const result=await service.returnProofCohort(actor(request),p.reviewedWork);return reply.code(result.created?201:200).send({corrections:result.corrections});}catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/correction-cohort/recover',{...read,bodyLimit:65536},async(request,reply)=>{
+    try{empty.parse(request.query);const p=correctionCohort.parse(request.body);const result=await service.returnProofCohort(actor(request),p.reviewedWork,true);return {corrections:result.corrections};}catch(error){return sendError(reply,request,error);}
+  });
   const cohort=z.object({reviewedWork:z.array(z.object({jobId:uuid,proofDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(2).max(10),eachProofReviewed:z.literal(true)}).strict();
   app.put(base+'/acceptance-cohort',write,async(request,reply)=>{
     try{empty.parse(request.query);const p=cohort.parse(request.body);const result=await service.acceptReviewedCohort(actor(request),p.reviewedWork);

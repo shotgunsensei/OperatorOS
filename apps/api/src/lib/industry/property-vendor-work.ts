@@ -163,6 +163,40 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     return {created:true,prior:routingView(revoked),replacement:routingView(saved)};
   }
   return{
+    returnProofCohort(actor:PropertyActor,entries:{jobId:string;proofDigest:string;instructions:string}[],recover=false){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.jobId)).size!==entries.length)throw conflict();
+        // Lock every original before making a change. An accepted, stale or
+        // revoked-without-matching-replacement member cannot partially succeed.
+        const ordered=[...entries].sort((a,b)=>a.jobId.localeCompare(b.jobId));
+        const digest=createHash('sha256').update(JSON.stringify(['hoa-vendor-correction-cohort-v1',actor.tenantId,actor.userId,ordered])).digest('hex');
+        const cohortId=digest.slice(0,8)+'-'+digest.slice(8,12)+'-5'+digest.slice(13,16)+'-a'+digest.slice(17,20)+'-'+digest.slice(20,32);
+        const originals=new Map<string,Row>();
+        for(const entry of ordered){
+          const old=await item(db,actor.tenantId,entry.jobId);
+          if(old.state!=='proof_submitted'||!old.unit_id||!old.vendor_id||proofDigest(old)!==entry.proofDigest||entry.instructions===old.instructions)throw conflict();
+          await liveUnit(db,actor.tenantId,old.unit_id);await vendor(db,actor.tenantId,old.vendor_id);
+          const grant=await resolveTenantModuleAccess(old.vendor_id,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+          if(!grant.hasAccess||!['user','manager'].includes(grant.accessLevel))throw conflict();
+          originals.set(entry.jobId,old);
+        }
+        const retained=(await db.query<{data:unknown;created_by_user_id:string;status:string;deleted_at:Date|null}>(`SELECT data,created_by_user_id,status,deleted_at FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type='private_hoa_vendor_correction_cohort_v1' FOR SHARE`,[cohortId,actor.tenantId,propertyModuleSlug])).rows[0];
+        const exactReceipt=retained&&retained.created_by_user_id===actor.userId&&retained.status==='recorded'&&!retained.deleted_at&&(retained.data as {digest?:unknown})?.digest===digest;
+        const existing=[...originals.values()].filter(old=>old.revoked_at!==null);
+        if(existing.length||recover||retained){
+          if(!exactReceipt||existing.length!==entries.length||!existing[0].revoked_at||existing.some(old=>old.revoked_by!==actor.userId||old.revoked_at?.getTime()!==existing[0].revoked_at?.getTime()))throw conflict();
+          const results=[];for(const entry of entries){const r=await correctProof(db,actor,entry.jobId,entry.proofDigest,entry.instructions,true);if(r.created)throw conflict();results.push({prior:r.prior,replacement:r.replacement});}
+          return {created:false,corrections:results};
+        }
+        const byId=new Map<string,{prior:ReturnType<typeof routingView>;replacement:ReturnType<typeof routingView>}>();
+        for(const entry of ordered){const r=await correctProof(db,actor,entry.jobId,entry.proofDigest,entry.instructions,false);if(!r.created)throw conflict();byId.set(entry.jobId,{prior:r.prior,replacement:r.replacement});}
+        const results=entries.map(entry=>byId.get(entry.jobId)!);
+        if(new Set(results.map(r=>r.prior.revokedAt?.getTime())).size!==1)throw conflict();
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,'private_hoa_vendor_correction_cohort_v1','Private reviewed vendor correction cohort','recorded',$5::jsonb)`,[cohortId,actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({digest})]);
+        return {created:true,corrections:results};
+      });
+    },
     returnProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,false));},
     recoverReturnedProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,true));},
     directory(actor:PropertyActor,vendorId:string){

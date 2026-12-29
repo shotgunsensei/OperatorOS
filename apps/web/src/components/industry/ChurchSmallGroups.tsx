@@ -4,7 +4,7 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import { ChurchGroupAvailabilityLeader } from './ChurchGroupAvailability';
-import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager,ChurchNewMeetingLeader,ChurchNewMeetingManager} from './ChurchGroupScheduleChange';
+import {ChurchGroupScheduleChangeLeader,ChurchGroupScheduleChangeManager,ChurchNewMeetingLeader,ChurchNewMeetingManager,ChurchGroupCancellationBatch} from './ChurchGroupScheduleChange';
 import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
@@ -391,6 +391,7 @@ export default function ChurchSmallGroupLeader() {
     {groups?.map(group=><button key={group.id} type="button" disabled={working||releasing||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
     {selected&&<section aria-label="Assigned group meetings">
       <h2>{selected.title}</h2>
+      <ChurchGroupCancellationBatch key={tenant+selected.id+':cancel-batch'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <ChurchNewMeetingLeader key={tenant+selected.id+':new-meeting'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending} onRefresh={()=>void run(()=>openGroup(selected))}/>
         <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>

@@ -48,6 +48,8 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
   const [pendingRevocations,setPendingRevocations]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const [pendingCorrection,setPendingCorrection]=useState<Correction|null>(null);
+  const [correctionChoices,setCorrectionChoices]=useState<ReadonlyMap<string,Correction>>(()=>new Map());
+  const [pendingCorrectionCohort,setPendingCorrectionCohort]=useState<Correction[]|null>(null);
   const [pendingAcceptance,setPendingAcceptance]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const [cohortSelection,setCohortSelection]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const [pendingCohort,setPendingCohort]=useState<Work[]|null>(null);
@@ -61,7 +63,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     try{await fn(controller.signal);}catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());setPendingCorrection(null);setCohortSelection(new Map());setPendingCohort(null);}
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());setPendingCorrection(null);setCorrectionChoices(new Map());setPendingCorrectionCohort(null);setCohortSelection(new Map());setPendingCohort(null);}
         setError(cause instanceof WorkError||cause instanceof ProofUnconfirmedError?cause.message:responseMessage);
       }
     }finally{
@@ -72,7 +74,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     void run(async signal=>{
       const overview=await request<{work:Work[]}>(tenantId,mode==='manager'?'/routing':'/mine',signal);
       const choices=mode==='manager'?await request<Directory>(tenantId,'/routing-options',signal):null;
-      if(!signal.aborted){setRows(overview.work);setDirectory(choices);setProofNeedsRefresh(new Set());setCohortSelection(new Map());}
+      if(!signal.aborted){setRows(overview.work);setDirectory(choices);setProofNeedsRefresh(new Set());setCohortSelection(new Map());setCorrectionChoices(new Map());}
     });
   },[mode,run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
@@ -275,7 +277,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       typeof prior.revokedAt==='string'&&Number.isFinite(Date.parse(prior.revokedAt))&&replacement.id===expected&&replacement.unitId===original.unitId&&replacement.vendorId===original.vendorId&&replacement.instructions===instructions&&replacement.dispatchedAt===prior.revokedAt;
   }
   function returnProof(draft:Correction,recover=false){
-    if(mode!=='manager'||active.current||!draft.original.proofDigest)return;
+    if(mode!=='manager'||active.current||!draft.original.proofDigest||pendingCorrectionCohort||correctionChoices.has(draft.original.id))return;
     if(!recover)setPendingCorrection(draft);
     void run(async signal=>{try{
       const path='/'+encodeURIComponent(draft.original.id)+'/return-proof'+(recover?'/recover':'');
@@ -283,6 +285,20 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       if(signal.aborted)return;if(!await exactCorrection(result,draft)||signal.aborted)throw new ProofUnconfirmedError('Could not verify the exact corrective assignment. Check saved correction before continuing.');
       update(result.prior);update(result.replacement);setPendingCorrection(null);setNotice('Original proof retained; previous access revoked and corrective work assigned privately. No notice sent.');
     }catch(cause){if(signal.aborted)return;if(!recover&&cause instanceof WorkError&&[400,401,403,404,409].includes(cause.status))setPendingCorrection(null);throw cause;}});
+  }
+  function returnCorrectionCohort(drafts:Correction[],recover=false){
+    if(mode!=='manager'||active.current||drafts.length<2||drafts.length>8||!crypto.subtle||drafts.some(d=>!d.original.proofDigest||d.instructions.length<10||d.instructions.length>1500||d.instructions===d.original.instructions))return;
+    if(!recover&&!pendingCorrectionCohort&&drafts.some(d=>!rows.some(r=>r.id===d.original.id&&r.state==='proof_submitted'&&!r.revokedAt&&r.proofDigest===d.original.proofDigest))){setError('A selected proof changed. Refresh before preparing corrected work.');return;}
+    if(!recover)setPendingCorrectionCohort(drafts);
+    const body={reviewedWork:drafts.map(d=>({jobId:d.original.id,proofDigest:d.original.proofDigest,instructions:d.instructions})),eachProofReviewed:true,internalOnlyConfirmed:true};
+    void run(async signal=>{try{
+      const result=await request<{corrections:{prior:Work;replacement:Work}[]}>(tenantId,'/correction-cohort'+(recover?'/recover':''),signal,body,recover?'POST':'PUT');
+      if(signal.aborted)return;
+      if(!Array.isArray(result.corrections)||result.corrections.length!==drafts.length||new Set(result.corrections.map(r=>r.prior.id)).size!==drafts.length||new Set(result.corrections.map(r=>r.prior.revokedAt)).size!==1)throw new ProofUnconfirmedError('Could not verify every original corrective assignment. Check the exact cohort.');
+      for(const draft of drafts){const r=result.corrections.find(x=>x.prior.id===draft.original.id);if(!r||!await exactCorrection(r,draft))throw new ProofUnconfirmedError('Could not verify every original corrective assignment. Check the exact cohort.');}
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      for(const row of result.corrections){update(row.prior);update(row.replacement);}setPendingCorrectionCohort(null);setCorrectionChoices(new Map());setNotice('Every reviewed original proof was retained and replaced by exact separate private corrective work. No notice, payment or visit was created.');
+    }catch(cause){if(signal.aborted)return;if(!recover&&cause instanceof WorkError&&[400,401,403,404,409].includes(cause.status)&&!pendingCorrectionCohort)setPendingCorrectionCohort(null);throw cause;}});
   }
   const visibleRows=mode==='manager'?selectVendorWorkQueue(rows,workQueue,new Set(pendingRevocations.keys())):rows;
   // A general refresh can show a saved revocation or a bounded list that
@@ -310,6 +326,12 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
         disabled={busy} onClick={()=>void run(signal=>readAcceptance(row,signal))}>Check saved acceptance for {row.id}</button>)}
     </section>}
     {mode==='manager'&&pendingCohort&&<section aria-label="Unconfirmed vendor acceptance cohort" style={card}><p>Check the original {pendingCohort.length} reviewed proofs without another acceptance.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>acceptCohort(pendingCohort,true)}>Check saved vendor acceptance cohort</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>acceptCohort(pendingCohort)}>Retry exact vendor acceptance cohort</button></section>}
+    {mode==='manager'&&pendingCorrectionCohort&&<section aria-label="Unconfirmed vendor correction cohort" style={card}><p>Check the exact selected original proofs and their saved corrective assignments without writing again.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>returnCorrectionCohort(pendingCorrectionCohort,true)}>Check saved vendor correction cohort</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>returnCorrectionCohort(pendingCorrectionCohort)}>Retry exact vendor correction cohort</button></section>}
+    {mode==='manager'&&correctionChoices.size>0&&!pendingCorrectionCohort&&<form aria-label="Reviewed vendor corrective work cohort" style={card} onSubmit={event=>{event.preventDefault();if(new FormData(event.currentTarget).get('confirmed')==='on')returnCorrectionCohort([...correctionChoices.values()].map(d=>({...d,instructions:d.instructions.trim()})));}}>
+      <h3>Return {correctionChoices.size} reviewed vendor proofs together</h3><p>Every original is retained and revoked only if all exact reviewed proofs can be replaced by separate same-unit, same-vendor internal corrective assignments. No notice or booking is sent. Do not include resident contact details, private case notes or entry codes.</p>
+      {[...correctionChoices.values()].map(({original,instructions})=><section key={original.id} style={card}><strong>Work {original.id}</strong><p style={wrap}>Original instructions: {original.instructions}</p><p style={wrap}>Original proof: {original.proof}</p><label style={field}>Corrective instructions for {original.id}<textarea required minLength={10} maxLength={1500} rows={3} disabled={busy} value={instructions} onChange={event=>{const value=event.currentTarget.value;setCorrectionChoices(current=>new Map([...current,[original.id,{original,instructions:value}]]));}}/></label></section>)}
+      <label><input name="confirmed" type="checkbox" required disabled={busy}/> I separately reviewed each exact proof and corrected private work instruction.</label><button style={buttonStyles.primary} disabled={busy||correctionChoices.size<2||[...correctionChoices.values()].some(d=>d.instructions.trim().length<10||d.instructions.trim()===d.original.instructions)}>Return selected proofs for corrective work</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>setCorrectionChoices(new Map())}>Clear selected corrective work</button>
+    </form>}
     {mode==='manager'&&cohortSelection.size>0&&!pendingCohort&&<form aria-label="Reviewed vendor completion cohort" style={card} onSubmit={event=>{event.preventDefault();if(new FormData(event.currentTarget).get('eachReviewed')==='on')acceptCohort([...cohortSelection.values()]);}}>
       <h3>{cohortSelection.size} separately reviewed vendor proofs</h3><p>Each selected exact completion must be independently reviewed. This accepts physical work only, not payment, invoice or notice.</p>
       <label><input type="checkbox" required name="eachReviewed" disabled={busy}/> I verified every selected proof against its assignment.</label>
@@ -362,13 +384,14 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
         <button disabled={busy||proofNeedsRefresh.has(row.id)} style={buttonStyles.primary}>Submit completion proof</button>
       </form>}
       {mode==='manager'&&!row.revokedAt&&<>
-        {row.state==='proof_submitted'&&row.unitId&&row.vendorId&&row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<label><input type="checkbox" checked={cohortSelection.has(row.id)} disabled={busy||!!pendingCohort||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)||pendingCorrection?.original.id===row.id||(!cohortSelection.has(row.id)&&cohortSelection.size>=10)} onChange={event=>{const checked=event.currentTarget.checked;setCohortSelection(current=>{const next=new Map(current);if(checked)next.set(row.id,row);else next.delete(row.id);return next;});}}/> I reviewed this exact proof for the acceptance cohort</label>}
+        {row.state==='proof_submitted'&&row.unitId&&row.vendorId&&row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<label><input type="checkbox" checked={correctionChoices.has(row.id)} disabled={busy||!!pendingCorrectionCohort||!!pendingCohort||cohortSelection.has(row.id)||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)||!!pendingCorrection||(!correctionChoices.has(row.id)&&correctionChoices.size>=8)} onChange={event=>{const checked=event.currentTarget.checked;setCorrectionChoices(current=>{const next=new Map(current);if(checked)next.set(row.id,{original:row,instructions:''});else next.delete(row.id);return next;});}}/> Select this exact proof for corrective work cohort</label>}
+        {row.state==='proof_submitted'&&row.unitId&&row.vendorId&&row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<label><input type="checkbox" checked={cohortSelection.has(row.id)} disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCohort||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)||pendingCorrection?.original.id===row.id||(!cohortSelection.has(row.id)&&cohortSelection.size>=10)} onChange={event=>{const checked=event.currentTarget.checked;setCohortSelection(current=>{const next=new Map(current);if(checked)next.set(row.id,row);else next.delete(row.id);return next;});}}/> I reviewed this exact proof for the acceptance cohort</label>}
         {row.state==='proof_submitted'&&(row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)
-          ? <button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCohort||cohortSelection.has(row.id)||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
+          ? <button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCohort||cohortSelection.has(row.id)||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
           : <p>Refresh work before accepting this proof.</p>)}
-        {row.state==='proof_submitted'&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<details><summary>Return proof for corrected work</summary><form aria-label="Return exact vendor proof for corrective work" style={field} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(data.get('confirmCorrection')!=='on'||pendingCorrection||pendingCohort||cohortSelection.has(row.id))return;returnProof({original:row,instructions:String(data.get('correctionBrief')??'').trim()});}}><p>The original proof remains unchanged. The same existing vendor receives a separate corrective work assignment for the same unit; no visit is booked, or notice sent.</p><label style={field}>Corrected sanitized work instructions<textarea name="correctionBrief" required minLength={10} maxLength={1500} rows={4} disabled={busy||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}/></label><label><input name="confirmCorrection" type="checkbox" required disabled={busy||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)}/> I reviewed this exact proof and authorize corrected internal work only.</label><button style={buttonStyles.secondary} disabled={busy||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}>Return proof and assign corrective work</button></form></details>}
+        {row.state==='proof_submitted'&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<details><summary>Return proof for corrected work</summary><form aria-label="Return exact vendor proof for corrective work" style={field} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(data.get('confirmCorrection')!=='on'||pendingCorrection||pendingCohort||cohortSelection.has(row.id))return;returnProof({original:row,instructions:String(data.get('correctionBrief')??'').trim()});}}><p>The original proof remains unchanged. The same existing vendor receives a separate corrective work assignment for the same unit; no visit is booked, or notice sent.</p><label style={field}>Corrected sanitized work instructions<textarea name="correctionBrief" required minLength={10} maxLength={1500} rows={4} disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}/></label><label><input name="confirmCorrection" type="checkbox" required disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)}/> I reviewed this exact proof and authorize corrected internal work only.</label><button style={buttonStyles.secondary} disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCorrection||!!pendingCohort||cohortSelection.has(row.id)||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}>Return proof and assign corrective work</button></form></details>}
         <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
-          <button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCohort||cohortSelection.has(row.id)||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
+          <button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCorrectionCohort||correctionChoices.has(row.id)||!!pendingCohort||cohortSelection.has(row.id)||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
           {pendingRevocations.has(row.id)&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{
             const original=pendingRevocations.get(row.id);if(original)void run(signal=>readRevocation(original,signal));
           }}>Check saved revocation</button>}

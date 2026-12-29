@@ -134,7 +134,7 @@ export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknow
    const commands=selected.map((r,i)=>parseOwnedMovement({stockId:r.stockId,intakeId:r.intakeId,expectedVersion:r.expectedVersion,expectedStatus:r.expectedStatus,expectedBin:r.expectedBin,expectedCondition:r.expectedCondition,action:body.action,destination:body.destination,condition:release?r.condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:release?String(body.reason).trim()+'; '+String(r.finding).trim():body.reason,verified:true}));
    // Pin the complete ordered cohort in each existing immutable child receipt; a subset cannot replay the batch.
    const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands,...(release?{skus:selected.map(r=>r.sku)}:{})})).digest('hex');
-   const pinned=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
+   const pinned:Data[]=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
    const result=await db.transaction(async tx=>{
     await lock(tx,tenantId);const records=[];
     for(let i=0;i<pinned.length;i++){
