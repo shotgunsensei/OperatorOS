@@ -1,6 +1,7 @@
 'use client';
 
 import {quickPickPreview} from './food-quick-pick-preview';
+import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
 import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
@@ -1469,6 +1470,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             {pick.kind==='exact'?'Exact cash '+usd(pick.cents):usd(pick.cents)}
           </button>)}
         </div>
+        <FoodTruckTenderCountPad key={'tender:'+ticket.id+':'+ticket.version} balance={ticket.remainingCents} fullOnly={cashFullOnly} disabled={busy} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue(value);}}/>
         {cashEstimate&&<p aria-live="polite" style={{margin:0}}>{cashEstimate.kind==='remaining'?'Estimated remaining balance '+usd(cashEstimate.cents):
           cashEstimate.kind==='change'?'Estimated change '+usd(cashEstimate.cents):'Exact tender — no change'}. Cash is not recorded yet.</p>}
         <div style={row}><button style={primary} disabled={busy}>Record cash</button>
