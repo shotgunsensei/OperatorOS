@@ -290,6 +290,7 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,
       <button type="submit" disabled={disabled||checking||!!transfer}>Check staff account</button>
       {ownerError&&<p role="alert">{ownerError}</p>}
     </form>
+    {owner&&<AnonymousIntakeBatch key={tenantId+':'+owner.id} tenantId={tenantId} owner={owner} disabled={disabled||checking||!!transfer} onChanged={()=>onDueChanged?.()}/>}
     <form aria-label="Record newcomer intake" onSubmit={intake}>
       <label>Opaque intake reference <input name="reference" required maxLength={23} placeholder="VC-8D3PKQ"/></label>
       <label>Optional first-name alias <input name="alias" maxLength={40}/></label>
@@ -468,4 +469,33 @@ export default function ChurchNewcomerOwner(){
       <button type="button" disabled={working} onClick={()=>{if(recovery==='check')setRows(null);setReview(null);setRecovery(null);setError('');}}>Go back</button>
     </section>}
   </main>;
+}
+
+type IntakeBatchPlan={ownerUserId:string;visitDate:string;due:string;references:string[];adultReferencesReviewed:true};
+type IntakeBatchReview={facts:{ownerUserId:string;ownerName:string;visitDate:string;due:string;references:string[]};digest:string};
+type IntakeBatchCommand={plan:IntakeBatchPlan;digest:string;requestId:string;confirmed:true};
+function AnonymousIntakeBatch({tenantId,owner,disabled,onChanged}:{tenantId:string;owner:{id:string;name:string};disabled:boolean;onChanged:()=>void}){
+ const [refs,setRefs]=useState(''),[visit,setVisit]=useState(''),[due,setDue]=useState(''),[reviewed,setReviewed]=useState(false),[review,setReview]=useState<IntakeBatchReview|null>(null),[plan,setPlan]=useState<IntakeBatchPlan|null>(null),[pending,setPending]=useState<IntakeBatchCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const gate=useRef(false);
+ const references=refs.split(/\s+/).filter(Boolean).map(r=>r.toUpperCase()),valid=references.length>=2&&references.length<=12&&new Set(references).size===references.length&&references.every(r=>/^VC-[A-Z0-9]{6,20}$/.test(r))&&exactDate(visit)&&exactDate(due)&&due>=visit;
+ const clear=()=>{setPlan(null);setReview(null);setReviewed(false);};
+ async function run(fn:()=>Promise<void>){if(gate.current||disabled)return;gate.current=true;setBusy(true);setNote('');try{await fn();}catch(e){setNote(e instanceof Error?e.message:'Exact intake batch unconfirmed.');}finally{gate.current=false;setBusy(false);}}
+ async function preview(){const p={ownerUserId:owner.id,visitDate:visit,due,references,adultReferencesReviewed:true as const};setReview(null);setPlan(null);
+   const v=await api<IntakeBatchReview>(tenantId,'/coordinator/intake-batch/review',p);
+   if(v.facts?.ownerUserId!==owner.id||v.facts.visitDate!==visit||v.facts.due!==due||JSON.stringify(v.facts.references)!==JSON.stringify(references)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact intake review unavailable.');setReview(v);setPlan(p);}
+ async function confirm(c:IntakeBatchCommand){const v=await api<{requestId:string;ownerUserId:string;visitDate:string;due:string;intakes:{id:string;version:number;reference:string}[]}>(tenantId,'/coordinator/intake-batch/confirm',c);
+   if(v.requestId!==c.requestId||v.ownerUserId!==c.plan.ownerUserId||v.visitDate!==c.plan.visitDate||v.due!==c.plan.due||!Array.isArray(v.intakes)||v.intakes.length!==c.plan.references.length||
+      new Set(v.intakes.map(r=>r.id)).size!==c.plan.references.length||c.plan.references.some(ref=>!v.intakes.some(r=>r.reference===ref&&isId(r.id)&&r.version===1)))throw Error('Original intake batch unconfirmed. Retry the same request only.');
+   setPending(null);clear();setRefs('');setNote('Created '+v.intakes.length+' separate anonymous adult follow-ups for the reviewed owner. No contact permission, outreach or message was created.');onChanged();
+ }
+ return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>Record several anonymous adult intakes together</summary><p>Use existing random VC- references, not names or contact information. Each reference must represent a separate reviewed adult intake. Follow-up owner: {owner.name}.</p>
+ {!pending&&<><label>Adult opaque intake references (one per line)<textarea value={refs} rows={4} maxLength={300} disabled={busy||disabled} onChange={e=>{setRefs(e.target.value);clear();}}/></label>
+ <label>Common visit date<input type="date" value={visit} disabled={busy||disabled} onChange={e=>{setVisit(e.target.value);clear();}}/></label>
+ <label>Internal follow-up due<input type="date" value={due} disabled={busy||disabled} onChange={e=>{setDue(e.target.value);clear();}}/></label>
+ <label><input type="checkbox" checked={reviewed} disabled={busy||disabled} onChange={e=>{setReviewed(e.target.checked);setReview(null);setPlan(null);}}/> I reviewed each adult intake reference and the common internal owner/date. No contact preference is inferred.</label>
+ <button type="button" disabled={busy||disabled||!valid||!reviewed} onClick={()=>void run(preview)}>Review anonymous adult intake batch</button></>}
+ {review&&plan&&<section aria-label="Review anonymous adult intakes"><p>{review.facts.ownerName} - {review.facts.visitDate} / due {review.facts.due}</p><ul>{review.facts.references.map(r=><li key={r}>{r}</li>)}</ul>
+ {!pending&&<button type="button" disabled={busy||disabled} onClick={()=>{const c={plan,digest:review.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(c);void run(()=>confirm(c));}}>Create reviewed internal follow-ups</button>}</section>}
+ {pending&&<><button type="button" disabled={busy||disabled} onClick={()=>void run(()=>confirm(pending))}>Retry exact anonymous intake batch</button><button type="button" disabled={busy} onClick={()=>{setPending(null);clear();onChanged();}}>Close uncertain request and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</details>;
 }
