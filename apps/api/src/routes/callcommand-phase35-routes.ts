@@ -1363,6 +1363,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return { call, duplicate: replay.duplicate };
       });
       const call = created.call;
+      if(created.duplicate&&call.status==='blocked'&&call.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line requires a configuration review. Please try again later.</Say><Hangup/></Response>');
       if (created.duplicate && call.status === 'blocked' && String(call.error_code ?? '').startsWith('CAPACITY_')) {
         const settings = await db.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${channel.tenant_id}`);
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String((settings.rows[0] as Row | undefined)?.overflow_policy ?? 'refuse'));
@@ -1388,6 +1390,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return sendTwiml(reply, overflow.twiml);
       }
       const security = await beginSecurityConfirmation(securityCall(call));
+      if(security&&'requiresConfigurationReview' in security)
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line requires a configuration review. Please try again later.</Say><Hangup/></Response>');
       if(security?.outcome==='pending')return sendTwiml(reply,buildSecurityConfirmationTwiml(String(call.id),security.attempt));
       return continueGeneralInbound(reply,channel,call,sid,created.duplicate);
     } catch (error) {
