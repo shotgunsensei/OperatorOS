@@ -235,7 +235,7 @@ export async function changeCrew(s:Scope,id:string,c:Action){
       const at=new Date();
       const [saved]=await tx.update(items).set({status:'field_blocked',version:row.version+1,updatedAt:at,data:{...row.data,
         fieldBlockedBy:s.actorId,fieldBlockedAt:at.toISOString(),fieldBlockedFromVersion:row.version,fieldBlockedMilestoneVersion:m.version,
-        fieldBlockCode:c.reasonCode,fieldBlockReason:c.reason}})
+        fieldBlockCode:c.reasonCode,fieldBlockReason:c.reason,...(row.data.fieldBlockResolutionId?{fieldBlockResolvedAt:null,fieldBlockResolutionReference:null,fieldBlockResolutionReason:null,fieldBlockResolutionId:null}:{})}})
         .where(and(matchDispatch(s),eq(items.id,id),eq(items.version,row.version))).returning();
       if(!saved)throw blocked('The exact appointment changed.');
       await audit(tx,s,saved,'field_blocked');
@@ -1092,7 +1092,7 @@ export async function listPersonalCrewWork(s:Omit<Scope,'projectId'|'manager'>){
     assignmentNote:String(row.data.assignmentNote??''),workArea:String(row.data.workArea??''),crew:String(row.data.crew??''),
     canAcknowledge:validWindow&&workOpen&&appointment.canAcknowledge,dependencyBlocked,
     canReportBlocker:validWindow&&workOpen&&appointment.canReportBlocker,canOpenHandoff:validWindow&&row.status==='acknowledged'&&target.milestoneStatus==='in_progress',
-    fieldBlockCode:row.status==='field_blocked'?String(row.data.fieldBlockCode??''):null,fieldBlockReason:row.status==='field_blocked'?String(row.data.fieldBlockReason??''):null});
+    fieldBlockCode:row.status==='field_blocked'?String(row.data.fieldBlockCode??''):null,fieldBlockReason:row.status==='field_blocked'?String(row.data.fieldBlockReason??''):null,...(row.status==='scheduled'&&row.data.fieldBlockResolvedAt?{resumedSameSlotReason:String(row.data.fieldBlockResolutionReason??'')}: {})});
   }
   const labels:Awaited<ReturnType<typeof crewResourceLabels>>=new Map();
   for(const [projectId,appointments] of assignedRows)for(const [id,allocation] of await crewResourceLabels(tx,{...root,projectId},appointments))labels.set(id,allocation);
@@ -1141,4 +1141,57 @@ export async function writeCrewVisitObservation(s:Scope,id:string,c:ObservationC
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:visitObservationType,title:'Actual field visit observation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,payload:JSON.stringify(p),sha256:proofDigest(p)}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:visitObservationType,entityId:saved.id,action:'permit_crew_visit_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});
  return observationView(await visitObservationContext(tx,s,id),s);
+});}
+
+// A verified same-slot administrative blocker may be cleared without creating
+// a duplicate appointment. Safety blockers and departed visits require the
+// separate manager follow-up path; this never certifies a safe worksite.
+const resumeSameType='construction_crew_same_slot_resume_v1';
+export const sameSlotResumeBasis=z.object({expectedVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive()}).strict();
+export const sameSlotResumeCommand=sameSlotResumeBasis.extend({requestId:z.string().uuid(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reference:z.string().trim().min(3).max(160),reason:z.string().trim().min(6).max(400),confirmedActualResolution:z.literal(true)}).strict();
+type SameSlotBasis=z.infer<typeof sameSlotResumeBasis>;type SameSlotCommand=z.infer<typeof sameSlotResumeCommand>;
+const resumeSameRows=(s:Scope,id:string)=>and(matchTenant(s),eq(items.itemType,resumeSameType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`);
+async function exactResumeParticipant(tx:Tx,s:Scope,userId:string,manager:boolean){
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${userId} AND m.slug=${slug} FOR SHARE OF a`);
+ await eligibleParticipant(tx,s,userId,manager);
+}
+async function sameSlotResumeFacts(tx:Tx,s:Scope,id:string,c:SameSlotBasis){
+ if(!s.manager)throw missing();await exactResumeParticipant(tx,s,s.actorId,true);
+ const row=await getAppointment(tx,s,id),m=await nativeMilestone(tx,s,String(row.data.milestoneId));if(!m)throw missing();
+ const workerId=String(row.data.assigneeId);await exactResumeParticipant(tx,s,workerId,false);
+ const [project]=await tx.select({id:items.id,version:items.version,status:items.status}).from(items).where(and(matchTenant(s),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);
+ if(!project||project.status!=='active'||row.status!=='field_blocked'||row.version!==c.expectedVersion||m.version!==c.expectedMilestoneVersion||row.data.fieldBlockedBy!==workerId||workerId===s.actorId||!actualInstant(row.data.startsAt)||!actualInstant(row.data.endsAt)||!actualInstant(row.data.fieldBlockedAt)||!['access_unavailable','materials_required','prior_work_incomplete'].includes(String(row.data.fieldBlockCode)))throw blocked('Only a current independent administrative blocker on an active unchanged appointment may use this same-slot recovery. Use the separate follow-up for other cases.');
+ const startsAt=row.data.startsAt,endsAt=row.data.endsAt;timeBounds(startsAt,endsAt);
+ if(Date.now()>=Date.parse(endsAt))throw blocked('The original visit window has ended. Assign a reviewed follow-up visit instead.');
+ const pre=await reviewCrewWindowLocked(tx,s,{milestoneId:m.id,assigneeId:workerId,startsAt,endsAt,replacing:{id,expectedVersion:row.version,expectedMilestoneVersion:m.version}});
+ if(pre.windowStatus!=='no_recorded_overlap'||!pre.predecessorReady||pre.milestone.stage!=='available_for_internal_review'||!pre.milestone.planning||startsAt.slice(0,10)<pre.milestone.planning.start||endsAt.slice(0,10)>pre.milestone.planning.due)throw blocked('The exact original window, active milestone, worker availability or recorded prerequisites cannot be verified. Plan a reviewed successor.');
+ const observation=await visitObservationContext(tx,s,id);
+ if(observation.entries.some(e=>e.p.command.action==='depart'||e.p.command.action==='review'))throw blocked('The worker has already recorded departure. Use a separate reviewed follow-up visit.');
+ const resourceLabels=(await crewResourceLabels(tx,s,[row])).get(id);if(resourceLabels?.resourceAllocationUnverified)throw blocked('The current named resource allocation cannot be verified. Review the resource desk first.');
+ const slots=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,'construction_resource_slot_v1'),eq(items.status,'held'),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`)).orderBy(items.id).limit(51);
+ if(slots.length>50)throw blocked('Too many resource allocations to verify the original visit.');
+ const facts={projectId:s.projectId,projectVersion:project.version,appointmentId:id,appointmentVersion:row.version,milestoneId:m.id,milestoneVersion:m.version,workerId,startsAt,endsAt,blockerCode:String(row.data.fieldBlockCode),blockerReason:String(row.data.fieldBlockReason),blockedAt:row.data.fieldBlockedAt,preflightSha256:pre.recoverySha256,resources:slots.map(r=>({id:r.id,version:r.version,data:r.data})),observationIds:observation.entries.map(e=>e.id)};
+ return {row,m,facts,review:{projectId:s.projectId,appointmentId:id,appointmentVersion:row.version,milestoneId:m.id,milestoneVersion:m.version,startsAt,endsAt,blockerCode:facts.blockerCode,blockerReason:facts.blockerReason,blockedAt:facts.blockedAt,resourceLabels:resourceLabels?.resourceAllocations??[],sha256:proofDigest(facts),requiresWorkerAcknowledgment:true}};
+}
+export async function previewSameSlotResume(s:Scope,id:string,c:SameSlotBasis){return db.transaction(async tx=>{await lock(tx,s);return (await sameSlotResumeFacts(tx,s,id,c)).review;});}
+function sameSlotReceipt(r:Row,s:Scope,id:string){
+ const payload=r.data.payload;if(typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256||r.createdByUserId!==s.actorId)throw blocked('Original same-slot recovery receipt could not be verified.');
+ let p;try{p=JSON.parse(payload);}catch{throw blocked('Original same-slot recovery receipt could not be verified.');}
+ if(p?.projectId!==s.projectId||p.appointmentId!==id||p.actorId!==s.actorId||p.requestId!==r.data.requestId||p.status!=='scheduled'||p.nextVersion!==p.previousVersion+1)throw blocked('Original same-slot recovery receipt could not be verified.');return {id:r.id,...p};
+}
+export async function readSameSlotResume(s:Scope,id:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactResumeParticipant(tx,s,s.actorId,true);await getAppointment(tx,s,id);
+ const [r]=await tx.select().from(items).where(and(resumeSameRows(s,id),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!r)throw missing();return {receipt:sameSlotReceipt(r,s,id)};
+});}
+export async function applySameSlotResume(s:Scope,id:string,c:SameSlotCommand){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactResumeParticipant(tx,s,s.actorId,true);await getAppointment(tx,s,id);
+ const [prior]=await tx.select().from(items).where(and(resumeSameRows(s,id),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ const commandSha256=proofDigest(c);if(prior){if(prior.data.commandSha256!==commandSha256)throw blocked('This request is already used.');return {receipt:sameSlotReceipt(prior,s,id),replayed:true};}
+ const {row,m,facts,review}=await sameSlotResumeFacts(tx,s,id,c);if(review.sha256!==c.expectedSha256)throw blocked('The reviewed original slot or its evidence changed. Review again.');
+ const now=new Date(),payload={projectId:s.projectId,appointmentId:id,actorId:s.actorId,requestId:c.requestId,milestoneId:m.id,milestoneVersion:m.version,workerId:facts.workerId,previousVersion:row.version,nextVersion:row.version+1,startsAt:facts.startsAt,endsAt:facts.endsAt,blockerCode:facts.blockerCode,blockerReason:facts.blockerReason,blockedAt:facts.blockedAt,reference:c.reference,reason:c.reason,reviewSha256:review.sha256,recordedAt:now.toISOString(),status:'scheduled',requiresWorkerAcknowledgment:true};
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:resumeSameType,title:'Actual administrative blocker cleared for original crew slot',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,requestId:c.requestId,commandSha256,payload:JSON.stringify(payload),sha256:proofDigest(payload)}}).returning();
+ // Preserve every previous blocker through the immutable receipt, and require a
+ // fresh native acknowledgement. Same assignee, dates and resource holds stay intact.
+ const [saved]=await tx.update(items).set({status:'scheduled',version:row.version+1,updatedAt:now,data:{...row.data,acknowledgedBy:null,acknowledgedAt:null,dependencyLinkId:null,predecessorId:null,predecessorVersion:null,predecessorCompletionSha256:null,predecessorChainSha256:null,fieldBlockResolvedAt:now.toISOString(),fieldBlockResolutionReference:c.reference,fieldBlockResolutionReason:c.reason,fieldBlockResolutionId:receipt.id}}).where(and(matchDispatch(s),eq(items.id,id),eq(items.version,row.version),eq(items.status,'field_blocked'))).returning();
+ if(!saved)throw blocked('The exact blocked appointment changed.');await audit(tx,s,saved,'same_slot_reopened');return {receipt:sameSlotReceipt(receipt,s,id),replayed:false};
 });}

@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type CSSProperties} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodExpoLine,type FoodExpoOrder,type FoodExpoBatchEntry} from '@/lib/auth';
+import {bagLabels,utensilLabels} from './FoodTruckPackingInstructions';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
 const card={...cardStyle,display:'grid',gap:8,padding:12,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -119,15 +120,16 @@ export default function FoodTruckExpo({tenant,stations}:{tenant:string;stations:
             <strong>{laneLabels[l.lane]} — {laneStates[l.state]}</strong>{l.readyAt&&<small> · {new Date(l.readyAt).toLocaleTimeString()}</small>}
             <ul style={{paddingInlineStart:20}}>{l.lines.map(moneylessLine)}</ul>
           </section>)}
+          {o.packing&&<section aria-label="Reviewed packing preference" style={{borderInlineStart:'3px solid #ffbf6b',paddingInlineStart:8}}><strong>Customer packing preference</strong><p>{bagLabels[o.packing.bags]} · {utensilLabels[o.packing.utensils]}</p><small>Review this current preference alongside the exact frozen items before assembly.</small></section>}
           {!!o.counterItems.length&&<section aria-label="Counter-only items"><strong>Counter-only items — check separately</strong><ul style={{paddingInlineStart:20}}>{o.counterItems.map(moneylessLine)}</ul></section>}
           {o.status==='assembled'&&o.previous&&<p>Assembly recorded {new Date(o.previous.assembledAt).toLocaleString()} · Ref {o.previous.id.slice(-6).toUpperCase()}</p>}
           {o.status==='ready-to-assemble'&&o.basis&&<button type="button" style={button} disabled={busy||offline||!!pendingBatch||batchStorageBlocked||Object.keys(batchSelection).length>0} onClick={()=>{setReview({orderId:o.orderId,drawerId:o.drawerId,basis:o.basis!});setObserved(false);}}>Review exact assembly</button>}
           {o.status==='ready-to-assemble'&&o.basis&&!review&&!pendingBatch&&<label><input type="checkbox"
             disabled={busy||offline||batchStorageBlocked||(!batchSelection[orderKey(o)]&&Object.keys(batchSelection).length>=12)}
             checked={batchSelection[orderKey(o)]===o.basis} onChange={e=>{const checked=e.target.checked;setBatchSelection(prev=>{const next={...prev};if(checked)next[orderKey(o)]=o.basis!;else delete next[orderKey(o)];return next;});}}/>
-            Physically checked every displayed item, modifier, allergy note and lane/counter item for batch assembly.</label>}
+            Physically checked every displayed item, modifier, allergy note, lane/counter item and current packing instruction for batch assembly.</label>}
           {review?.orderId===o.orderId&&review.drawerId===o.drawerId&&<div style={card}>
-            {selected?<><label><input type="checkbox" checked={observed} onChange={e=>setObserved(e.target.checked)}/> I physically checked the displayed items, modifiers, allergy notes and all lane/counter items.</label>
+            {selected?<><label><input type="checkbox" checked={observed} onChange={e=>setObserved(e.target.checked)}/> I physically checked the displayed items, modifiers, allergy notes, all lane/counter items and any current packing instruction.</label>
               <button type="button" style={button} disabled={!observed||busy||offline} onClick={()=>void assemble()}>Record assembled order</button></>:<p role="alert">The reviewed lane evidence changed. Review the current order again.</p>}
             <button type="button" style={button} disabled={busy} onClick={()=>{setReview(null);setObserved(false);}}>Cancel assembly review</button>
           </div>}

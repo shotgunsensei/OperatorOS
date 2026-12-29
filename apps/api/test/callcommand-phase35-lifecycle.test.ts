@@ -177,6 +177,8 @@ before(async () => {
   registerCallCommandSecurityConfirmationRoutes(app);
   const {registerCallCommandTicketRoutingRoutes}=await import('../src/routes/callcommand-ticket-routing-routes.js');
   registerCallCommandTicketRoutingRoutes(app);
+  const {registerCallCommandFailureFollowupRoutes}=await import('../src/routes/callcommand-failure-followup-routes.js');
+  registerCallCommandFailureFollowupRoutes(app);
   await commercialRoutes.registerCallCommandCommercialRoutes(app);
   await app.ready();
 });
@@ -946,6 +948,8 @@ test('expired rejected realtime parent requires exact provider terminal evidence
   const started=new Date(Date.now()-20*60_000),ended=new Date(started.getTime()+30_000);
   await db.execute(sql`UPDATE callcommand_calls SET started_at=${started},realtime_status='failed',openai_realtime_call_id=${`rtc_${randomBytes(16).toString('hex')}`} WHERE tenant_id=${tenantId} AND id=${old.id}`);
   await db.execute(sql`UPDATE callcommand_lane_leases SET acquired_at=${started},expires_at=${new Date(started.getTime()+900_000)} WHERE tenant_id=${tenantId} AND id=${old.lease_id}`);
+  const priorFallback=(await db.execute(sql`SELECT fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenantId} AND id=${profileId}`)).rows[0].fallback_behavior;
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='callback' WHERE tenant_id=${tenantId} AND id=${profileId}`);
   const originalFetch=globalThis.fetch;let providerStatus='in-progress';let calls=0;
   globalThis.fetch=(async (url,options)=>{
     assert.equal(String(url),`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Calls/${oldSid}.json`);
@@ -959,6 +963,22 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     assert.match(blocked.body,/All live assistants are busy/);assert.equal(calls,1);
     const oldBefore=(await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE id=${old.lease_id}`)).rows[0];assert.equal(oldBefore.status,'active');
     const blockedCall=(await db.execute(sql`SELECT id,started_at,created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${blockedSid}`)).rows[0];
+    assert.match(blocked.body,/<Gather/);assert.match(blocked.body,/Press 1 to record a request/);
+    const choicePath='/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id='+blockedCall.id+'&kind=capacity',choice={CallSid:blockedSid,Digits:'1'};
+    const beforeTask=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_tasks WHERE tenant_id=${tenantId} AND call_id=${blockedCall.id}`)).rows[0].n);
+    assert.equal(await beforeTask(),0);
+    const forged=await app.inject({method:'POST',url:choicePath,payload:choice});assert.equal(forged.statusCode,403);
+    assert.equal(await beforeTask(),0);
+    const choiceResult=await injectSigned(choicePath,choice);assert.equal(choiceResult.statusCode,200,choiceResult.body);assert.match(choiceResult.body,/request for human follow-up has been recorded/);
+    assert.equal((await injectSigned(choicePath,choice)).body,choiceResult.body);assert.equal(await beforeTask(),1);
+    assert.equal((await injectSigned(choicePath,{...choice,Digits:'2'})).statusCode,409);
+    const busyTask=(await db.execute(sql`SELECT task.status,run.safe_result FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id WHERE task.tenant_id=${tenantId} AND task.call_id=${blockedCall.id}`)).rows[0];
+    assert.equal(busyTask.status,'open');assert.equal((busyTask.safe_result as any).callerRequestSource,'capacity-busy');assert.equal((busyTask.safe_result as any).externalDelivery,false);
+    assert.equal(Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_lane_leases WHERE tenant_id=${tenantId} AND call_id=${blockedCall.id} AND status='active'`)).rows[0].n),0);
+    const workday=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/caller-workday',headers:authHeaders()});assert.equal(workday.statusCode,200,workday.body);
+    assert.equal(workday.json().work.find((r:any)=>r.callId===blockedCall.id)?.requestSource,'capacity-busy');
+    assert.equal(calls,1,'Busy caller opt-in did not perform provider read, admission, or outbound contact.');
+
     const blockedTerminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${blockedCall.id}`,{CallSid:blockedSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'4',Timestamp:new Date(Date.now()+5_000).toUTCString()});assert.equal(blockedTerminal.statusCode,200,blockedTerminal.body);
     const denied=(await db.execute(sql`SELECT status,error_code,provider_outcome FROM callcommand_calls WHERE id=${blockedCall.id}`)).rows[0];assert.equal(denied.status,'blocked');assert.equal(denied.error_code,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');assert.equal(denied.provider_outcome,'completed');
     const evidencePath='/v1/modules/callcommand-ai/product/ticket-routing/lines/'+channelId+'/evidence';
@@ -985,7 +1005,7 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     assert.equal(recoveredCapacity.unresolvedExpired,0);assert.equal(recoveredCapacity.availableWithoutExpiry,1);
     assert.equal(calls,2,'post-recovery evidence did not contact carrier');
 
-  }finally{globalThis.fetch=originalFetch;}
+  }finally{globalThis.fetch=originalFetch;await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior=${priorFallback} WHERE tenant_id=${tenantId} AND id=${profileId}`);}
 });
 
 test('managed stale lane uses exact tenant account and fences same-row generation changes before known-cost settlement',async()=>{

@@ -204,7 +204,7 @@ const dataSchema = z.record(z.string().regex(/^[a-z][a-zA-Z0-9_]{0,49}$/), z.uni
 ])).refine(data => Object.keys(data).length <= 30 && JSON.stringify(data).length <= 12000);
 const createSchema = z.object({ kind: z.string().min(1).max(40), title: titleSchema, status: z.string().max(40).optional(), data: dataSchema }).strict();
 const patchSchema = z.object({ expectedVersion: z.number().int().positive(),
-  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(),
+  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(), propertyTriageReason:z.string().trim().min(8).max(500).optional(),
 }).strict().refine(body => body.title !== undefined || body.status !== undefined || body.data !== undefined);
 const querySchema = z.object({ after: idSchema.optional() }).strict();
 const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
@@ -1248,6 +1248,20 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await assertConsignmentIntakeCanMoveToFloor(tx,tenantId,current,badState);
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='consignor'&&data.reference!==current.data.reference)await assertConsignorReferenceAvailable(tx,tenantId,data.reference,current.id,badState);
+          if(input.propertyTriageReason){
+            if(slug!=='hoa-property-management'||kind!=='maintenance')throw invalid('Property triage is only available for native maintenance.');
+            if(!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A manager must review current maintenance triage.');
+            const fields=['category','priority','dueDate',...(current.status==='assigned'?['assignee']:[])];
+            if(!['reported','assigned'].includes(current.status)||status!==current.status||input.title!==undefined||current.data.assetId||!input.data||
+              Object.keys(input.data).some(key=>!fields.includes(key))||!fields.some(key=>data[key]!==current.data[key]))throw badState('Only an exact ordinary unstarted work order can be re-triaged.');
+            const table=await tx.execute(sql`select to_regclass('hoa_preventive_work_order_receipts') is not null as present`);
+            if(table.rows[0]?.present===true){
+              const linked=await tx.execute(sql`select 1 from hoa_preventive_work_order_receipts where tenant_id=${tenantId} and work_key=${id}`);
+              if(linked.rows.length)throw badState('Review the original preventive occurrence instead of changing its generated work triage.');
+            }
+            if(['Preventive inspection work order','Corrective follow-up after preventive inspection'].includes(current.title))throw badState('Review the original preventive occurrence instead.');
+          }
+
           if(slug==='consignment'&&kind==='stock_item'&&data.sku!==current.data.sku){
             if(current.data.batchIntakeId)throw badState('A reviewed batch stock SKU cannot be rewritten.');
             await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,current.id,badState);
@@ -1316,6 +1330,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
                 replacement: String(updated.data.assignment ?? ''), previousVolunteerId: current.data.volunteerId || null,
                 replacementVolunteerId: updated.data.volunteerId || null, version: updated.version },
             });
+          }
+          if(input.propertyTriageReason){
+            const fields=['category','priority','dueDate','assignee'];
+            await tx.insert(items).values({tenantId,createdByUserId:userId,moduleSlug:slug,itemType:'private_hoa_ordinary_maintenance_triage_v1',title:'Reviewed ordinary maintenance triage',status:'recorded',
+              data:{workId:id,unitId:String(current.data.unitId),beforeVersion:current.version,afterVersion:updated.version,reason:input.propertyTriageReason,
+                before:JSON.stringify(Object.fromEntries(fields.map(k=>[k,current.data[k]??null]))),after:JSON.stringify(Object.fromEntries(fields.map(k=>[k,updated.data[k]??null])))}});
           }
           await tx.insert(activityFeed).values({ tenantId, userId, action: `${slug}_industry_updated`,
             entityType: updated.itemType, entityId: id,

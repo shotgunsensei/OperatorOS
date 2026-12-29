@@ -168,13 +168,14 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
     (r.title==='Preventive inspection work order'||preventiveOrder?.workOrderId===r.id)&&
     <PropertyPreventiveWorkOrigin key={tenantId+':'+r.id+':'+r.version} tenantId={tenantId} workOrderId={r.id}
       unitId={r.data.unitId} version={r.version} state={r.status}/>;
-  const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>{
+  const patch=(item:typeof requests[number], status:string, data:typeof item.data,propertyTriageReason?:string)=>{
     const current=ops.records.find(row=>row.id===item.id);
     if(!canEdit||getActiveTenantId()!==tenantId||!current||!currentMaintenanceOrder(item,current,tenantId)||
       !activeUnits.some(unit=>unit.id===current.data.unitId)||
       (item.status==='awaiting_acceptance'&&!ops.canManage))
       throw new Error('Reload the exact work order and check review permissions before saving.');
-    return ops.update(current,{status,data},saved=>confirmsMaintenanceChange(current,status,data,saved));
+    const reviewedPatch={status,data,...(propertyTriageReason?{propertyTriageReason}:{})};
+    return ops.update(current,reviewedPatch,saved=>confirmsMaintenanceChange(current,status,data,saved));
   };
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
     <header style={workHero}>
@@ -242,6 +243,21 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
 
           {canWrite&&ops.canManage&&['scheduled','awaiting_acceptance'].includes(record.status)&&activeUnits.filter(unit=>unit.id===record.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+record.id+':'+record.version+':'+unit.version} unit={unit} work={record} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}
 
+          {canWrite&&ops.canManage&&['reported','assigned'].includes(record.status)&&!record.data.assetId&&!['Preventive inspection work order','Corrective follow-up after preventive inspection'].includes(record.title)&&<details key={record.id+':triage:'+record.version}><summary>Review and correct unstarted work triage</summary>
+            <form style={field} onSubmit={e=>void submit(e,async form=>{
+              if(form.get('triageConfirmed')!=='on')throw new Error('Confirm the exact revised internal triage.');
+              const data={category:value(form,'triageCategory'),priority:value(form,'triagePriority'),dueDate:value(form,'triageDue'),...(record.status==='assigned'?{assignee:value(form,'triageAssignee')}:{})};
+              if(Object.entries(data).every(([k,v])=>record.data[k]===v))throw new Error('Choose at least one actual triage change.');
+              await patch(record,record.status,data,value(form,'triageReason'));
+            },false)}>
+              <p>Correct the current internal category, urgency, deadline or mistaken staff text before work begins. Unit, stage, original report and scheduling stay unchanged. No notice or dispatch is sent.</p>
+              <label style={field}>Reviewed category<select name="triageCategory" defaultValue={String(record.data.category)} required disabled={!canEdit}>{Object.entries(categories).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+              <label style={field}>Reviewed priority<select name="triagePriority" defaultValue={String(record.data.priority)} required disabled={!canEdit}>{Object.entries(priorities).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+              <label style={field}>Reviewed internal due date<input type="date" name="triageDue" defaultValue={String(record.data.dueDate)} required disabled={!canEdit}/></label>
+              {record.status==='assigned'&&<label style={field}>Correct responsible staff or vendor text<input name="triageAssignee" required maxLength={120} defaultValue={String(record.data.assignee??'')} disabled={!canEdit}/></label>}
+              <label style={field}>Reason for correcting internal triage<textarea name="triageReason" required minLength={8} maxLength={500} rows={3} disabled={!canEdit}/></label>
+              <label><input type="checkbox" name="triageConfirmed" required disabled={!canEdit}/> Confirm reviewed operational changes only.</label><button style={buttonStyles.primary} disabled={!canEdit}>Save reviewed triage</button>
+            </form></details>}
           {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
             <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>

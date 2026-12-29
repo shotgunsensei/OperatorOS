@@ -10,9 +10,10 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Kitchen from './src/components/industry/FoodTruckKitchen';
+    import Packing from './src/components/industry/FoodTruckPackingInstructions';
     import {setActiveTenantId} from '@/lib/auth';
-    const {tenant,manager}=document.documentElement.dataset;setActiveTenantId(tenant);
-    createRoot(document.getElementById('root')).render(<Kitchen tenant={tenant} canManage={manager==='yes'}/>);
+    const {tenant,manager,station,drawer,order,receipt}=document.documentElement.dataset;setActiveTenantId(tenant);
+    createRoot(document.getElementById('root')).render(<>{manager!=='yes'&&<Packing tenant={tenant} station={station} drawer={drawer} order={order} receipt={receipt}/>}<Kitchen tenant={tenant} canManage={manager==='yes'}/></>);
   `},bundle:true,write:false,outfile:'food-kitchen-expo.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
   const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--pickup-disposition'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
@@ -46,18 +47,31 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
       await c.addCookies([{name:f.cookieName,value:manager?f.managerSession:f.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
       const p=await c.newPage();await p.route('**/*',async route=>{
         const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
-        if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${f.tenant}" data-manager="${manager?'yes':'no'}"><meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main>`});
+        if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${f.tenant}" data-manager="${manager?'yes':'no'}" data-station="${f.station}" data-drawer="${drawer}" data-order="${order}" data-receipt="${paid.wire.receiptId}"><meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main>`});
         if(!u.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
         return route.fulfill({response:await route.fetch({url:f.url+u.pathname.replace(/^\/api\//,'/v1/')+u.search,maxRedirects:0})});
       });await p.goto(origin);await p.addScriptTag({content:bundle.outputFiles[0].text});return p;
     }
     const manager=await phone(true),prep=await phone(false);
+    const packingPath=station+'/drawers/'+drawer+'/receipts/'+paid.wire.receiptId+'/packing';
+    expect((await call('GET',packingPath)).status).toBe(404);
+    expect((await call('GET',packingPath,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    await prep.getByText('Add packing instructions for expo',{exact:true}).click();
+    const packing=prep.getByRole('region',{name:'Paid order packing instructions'});
+    await packing.getByRole('button',{name:'Review packing instruction for paid order'}).click();
+    await packing.getByLabel('Bag preference').selectOption('separate');await packing.getByLabel('Utensil preference').selectOption('include');
+    await packing.getByRole('checkbox',{name:/I confirmed these packing/}).check();
+    const packingSaved=prep.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/packing/'));
+    await packing.getByRole('button',{name:'Record reviewed packing instruction'}).click();
+    const packingResponse=await packingSaved;expect(packingResponse.status()).toBe(201);const originalPacking=await packingResponse.json();
+    expect(originalPacking.revision).toBe(1);expect((await call('PUT',packingPath+'/'+originalPacking.commandId,originalPacking.input,f.session))).toEqual({status:200,wire:originalPacking});
     await expect(prep.getByText('Manager expo — assemble orders across lanes',{exact:true})).toHaveCount(0);
     await manager.getByText('Manager expo — assemble orders across lanes',{exact:true}).click();
     const board=manager.getByRole('region',{name:'Manager expo'});await board.getByLabel('Expo station').selectOption(f.station);
     const card=board.getByRole('article',{name:'Expo ticket '+order.slice(-6).toUpperCase()});
     await expect(card).toContainText('Preparing');await expect(card).toContainText('Taco combo');await expect(card).toContainText('Beans');await expect(card).toContainText('Contains wheat');
     await expect(card.getByRole('region',{name:'Counter-only items'})).toContainText('Counter napkins');
+    await expect(card.getByRole('region',{name:'Reviewed packing preference'})).toContainText('Separate bags · Include utensils');
     await expect(card.getByRole('button',{name:'Review exact assembly'})).toHaveCount(0);
     async function ready(l:'hot'|'cold'){
       await prep.getByLabel('Prep lane').selectOption(f.station+':'+l);const queue=prep.getByRole('region',{name:(l==='hot'?'Hot':'Cold')+' prep queue'});
@@ -67,6 +81,12 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     await expect(card.getByRole('region',{name:'Hot prep'})).toContainText('Ready');await expect(card.getByRole('region',{name:'Cold prep'})).toContainText('Preparing');
     await expect(card.getByRole('button',{name:'Review exact assembly'})).toHaveCount(0);
     await ready('cold');await board.getByRole('button',{name:'Refresh expo orders'}).click();
+    const priorBasis=(await call('GET',expo)).wire.orders.find((o:{orderId:string})=>o.orderId===order).basis;
+    const changedPacking={...originalPacking.input,expectedRevision:1,utensils:'omit'};
+    expect((await call('PUT',packingPath+'/'+randomUUID(),changedPacking,f.session)).status).toBe(201);
+    expect((await call('PUT',expo+'/'+drawer+'/'+order+'/'+randomUUID(),{basis:priorBasis,observed:true})).status).toBe(409);
+    await board.getByRole('button',{name:'Refresh expo orders'}).click();
+    await expect(card.getByRole('region',{name:'Reviewed packing preference'})).toContainText('Separate bags · No utensils requested');
     await card.getByRole('button',{name:'Review exact assembly'}).click();await card.getByLabel(/I physically checked/).check();
     const cold=prep.getByRole('region',{name:'Cold prep queue'});
     await cold.getByRole('button',{name:'Ready tickets'}).click();await cold.getByRole('button',{name:'Recall to prep'}).click();
@@ -79,6 +99,7 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     const result=manager.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/expo/'));
     await card.getByRole('button',{name:'Record assembled order'}).click();const response=await result;expect(response.status()).toBe(201);
     const saved=await response.json();expect(saved).toMatchObject({orderId:order,drawerId:drawer,receiptId:paid.wire.receiptId,lanes:[{lane:'hot',revision:1},{lane:'cold',revision:3}]});
+    expect((await call('PUT',packingPath+'/'+randomUUID(),{...changedPacking,expectedRevision:2,bags:'standard'},f.session)).status).toBe(409);
     await board.getByLabel('Show assembled orders').check();await expect(card).toContainText('Assembly confirmed');
     await cold.getByRole('button',{name:'Ready tickets'}).click();await cold.getByRole('button',{name:'Recall to prep'}).click();await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
     await board.getByRole('button',{name:'Refresh expo orders'}).click();await expect(card).toContainText('Earlier assembly retained');await expect(card).toContainText('Preparing');
