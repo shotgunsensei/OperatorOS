@@ -1,0 +1,66 @@
+import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {moduleWorkflowItems as items} from '../schema.js';
+import {verifyCurrentManager,Refusal} from './pet-owner-report-routes.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import type {TenantContext} from '../lib/tenant-auth.js';
+const slug='pet-service-manager',kind='industry_v1:private_active_visit_milestone',id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646);
+const key=z.object({visitId:id,visitVersion:ver}).strict(),query=key.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
+const milestone=z.enum(['activity_started','activity_paused','activity_resumed','activity_finished','water_offered','rest_break_provided']);
+const command=key.extend({commandId:id,previousId:id.nullable(),milestone,confirmed:z.literal(true)}).strict();
+const stamp=z.string().datetime();
+const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp}).strict();
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Milestone=z.infer<typeof milestone>;type Activity='not_started'|'in_progress'|'paused'|'finished';
+const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+k),isNull(items.deletedAt));
+const missing=()=>new Refusal(404,'Exact assigned visit timeline unavailable.'),changed=()=>new Refusal(409,'Current visit timeline changed. Review again.');
+function choices(state:Activity):Milestone[]{return [...(state==='not_started'?['activity_started'] as const:state==='in_progress'?['activity_paused','activity_finished'] as const:state==='paused'?['activity_resumed','activity_finished'] as const:[]),'water_offered','rest_break_provided'];}
+function nextState(state:Activity,m:Milestone):Activity{
+ if(!choices(state).includes(m))throw changed();
+ return m==='activity_started'||m==='activity_resumed'?'in_progress':m==='activity_paused'?'paused':m==='activity_finished'?'finished':state;
+}
+export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
+ const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ async function run(req:FastifyRequest,p:z.infer<typeof query>|z.infer<typeof command>){
+  const r=req as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+  const ctx=r.tenantContext,actor=r.user?.id,manager=canManage(req),write='commandId' in p;
+  if(!ctx||ctx.status!=='active'||ctx.viaPlatformRole||!['owner','admin','member'].includes(String(ctx.membershipRole))||!actor||!id.safeParse(actor).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
+  const t=ctx.tenantId;return db.transaction(async tx=>{
+   await lock(tx,t);
+   const [visit]=await tx.select().from(items).where(and(scope(t,'service_booking'),eq(items.id,p.visitId),eq(items.version,p.visitVersion))).limit(1).for('share');
+   if(!visit||!['arrived','completed'].includes(visit.status)||!id.safeParse(visit.data.workerQualificationId).success||!stamp.safeParse(visit.data.actualArrivedAt).success)throw missing();
+   const [q]=await tx.select().from(items).where(and(scope(t,'worker_qualification'),eq(items.id,String(visit.data.workerQualificationId)),eq(items.status,'qualified'))).limit(1).for('share');
+   const worker=q?.data.workerId,arrivedAt=String(visit.data.actualArrivedAt),completedAt=visit.status==='completed'?visit.data.actualCompletedAt:null;
+   if(!q||typeof worker!=='string'||!id.safeParse(worker).success||visit.data.actualArrivalWorkerId!==worker||visit.status==='completed'&&(!stamp.safeParse(completedAt).success||visit.data.actualCompletionWorkerId!==worker||String(completedAt)<arrivedAt))throw missing();
+   const nowRows=await tx.execute<{ms:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as ms`),ms=nowRows.rows[0]?.ms;if(!Number.isFinite(ms))throw changed();const at=new Date(Number(ms)).toISOString(),today=at.slice(0,10);
+   if(typeof visit.data.date!=='string'||typeof q.data.effectiveFrom!=='string'||typeof q.data.validThrough!=='string'||q.data.effectiveFrom>today||q.data.effectiveFrom>visit.data.date||q.data.validThrough<today||q.data.validThrough<visit.data.date||arrivedAt>at)throw missing();
+   if(manager)await verifyCurrentManager(tx,t,actor);else if(actor!==worker)throw missing();
+   if(write&&(actor!==worker||visit.status!=='arrived'))throw missing();
+   const m=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${worker} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
+   await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${worker} and mod.slug=${slug} for share of a`);
+   const access=await resolveTenantModuleAccess(worker,t,slug);if(m.rows.length!==1||access.viaPlatformRole||!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw missing();
+   const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visit.id}`)).limit(33).for('share');
+   if(history.length>32)throw changed();
+   const parsed=history.map(x=>({row:x,d:record.parse(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
+   const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string}[]=[];let state:Activity='not_started',previousId:string|null=null,lastTime=arrivedAt;
+   for(const {row,d} of parsed){
+    if(row.deletedAt||row.version!==1||row.status!=='recorded'||row.createdByUserId!==worker||d.workerId!==worker||d.qualificationId!==q.id||d.membershipId!==m.rows[0].id||d.arrivedAt!==arrivedAt||d.visitId!==visit.id||
+      (visit.status==='arrived'?d.visitVersion!==visit.version:d.visitVersion>=visit.version||d.visitVersion!==parsed[0].d.visitVersion)||d.ordinal!==events.length+1||d.previousId!==previousId||d.recordedAt<lastTime||d.recordedAt>at||completedAt&&d.recordedAt>String(completedAt)||events.some(x=>x.commandId===d.commandId))throw changed();
+    state=nextState(state,d.milestone);events.push({id:row.id,commandId:d.commandId,milestone:d.milestone,recordedAt:d.recordedAt});previousId=row.id;lastTime=d.recordedAt;
+   }
+   if(write){const prior=parsed.find(x=>x.d.commandId===p.commandId);
+    if(prior){if(prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone)throw changed();}
+    else{if(events.length>=32||p.previousId!==previousId)throw changed();const next=nextState(state,p.milestone);
+     const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone})}).returning({id:items.id});
+     events.push({id:saved.id,commandId:p.commandId,milestone:p.milestone,recordedAt:at});state=next;
+    }
+   }
+   return {tenantId:t,visitId:visit.id,visitVersion:visit.version,visitStatus:visit.status,activityState:state,events,available:actor===worker&&visit.status==='arrived'&&events.length<32?choices(state):[]};
+  });
+ }
+ const fail=(reply:FastifyReply,e:unknown)=>e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose the exact visit and observed activity.'}):reply.code(409).send({error:'Exact visit timeline unavailable. Review again.'});
+ app.get(path,opts,async(req,reply)=>{try{return await run(req,query.parse(req.query));}catch(e){return fail(reply,e);}});
+ app.post(path,opts,async(req,reply)=>{try{return await run(req,command.parse(req.body));}catch(e){return fail(reply,e);}});
+}

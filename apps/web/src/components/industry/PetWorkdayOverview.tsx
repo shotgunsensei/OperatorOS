@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {PetMyClassAssignments} from './PetMyClassAssignments';
 import type {IndustryRecord} from './useIndustryRecords';
 type Row=IndustryRecord;
-export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling';
+export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling'|'timeline';
 export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userId:string,manager:boolean){
  const qualifications=new Map(records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification').map(q=>[q.id,q]));
  return records.filter(r=>r.tenantId===tenantId&&r.kind==='service_booking'&&r.data.date===date&&['booked','arrived','completed'].includes(r.status)).filter(r=>{
@@ -54,7 +54,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
   </div>
   <p style={{color:semantic.textMuted,margin:0}}>Check access blockers, handoffs and training together, then open the exact native appointment or class action. An observed care flag does not prove an open handoff; a planned visit is not checked in automatically.</p>
   {blocked&&<p>Finish or cancel the open visit form before opening another workday action.</p>}
-  {arrived.length>0&&<section style={panel}><strong>1. Finish checked-in visits</strong>{arrived.slice(0,12).map(r=><div key={r.id}>{open(r,'complete','Open completion workflow')}</div>)}</section>}
+  {arrived.length>0&&<section style={panel}><strong>1. Finish checked-in visits</strong>{arrived.slice(0,12).map(r=><div key={r.id}>{typeof r.data.actualArrivedAt==='string'&&typeof r.data.workerQualificationId==='string'&&open(r,'timeline','Open in-service care timeline')}{open(r,'complete','Open completion workflow')}</div>)}</section>}
   {booked.length>0&&<section style={panel}><strong>2. Prepare scheduled work</strong>
     {reviewable.length>0&&<button type="button" style={actionButton} disabled={!ready||blocked||busy} onClick={()=>void check()}>Check current access blockers, handoffs and training plans</button>}
     {reviewable.length>12&&<p>Only the first twelve qualified appointments are checked here for access exceptions, handoffs and training. Open remaining visits individually.</p>}
