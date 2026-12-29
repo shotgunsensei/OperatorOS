@@ -37,7 +37,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
-import {reviewedScriptIdentity,verifyReviewedScriptBlob} from '@/lib/scriptops-reviewed-download';
+import {reviewedScriptIdentity,verifyReviewedScriptBlob,buildReviewedScriptHandoff,safeScriptHandoffFilename} from '@/lib/scriptops-reviewed-download';
+import {useAuth} from '@/components/AuthProvider';
 import { useModuleDeepLinkTarget } from '@/app/apps/[slug]/ModuleDeepLinkTarget';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ExperiencePrimitives';
 import { ShellWorkspaceBadge } from './ShellChrome';
@@ -211,6 +212,7 @@ export default function NinjamationShell({
   canManage: boolean;
 }) {
   const router = useRouter();
+  const {user,captureIdentity}=useAuth();
   const deepLink = useModuleDeepLinkTarget();
   const [active, setActive] = useState<Section>(() =>
     view ? sectionFromView(view) : sectionFromTarget(deepLink.sectionId),
@@ -405,21 +407,23 @@ export default function NinjamationShell({
       setError('Clipboard permission was not available.');
     }
   }
-  async function downloadSource() {
+  async function downloadSource(asHandoff=false) {
     if (!detail || busy) return;
     const reviewed=reviewedScriptIdentity(detail.script),tenant=getActiveTenantId(),selection=detailSequence.current;
-    if(!reviewed||!tenant){setError('Reopen the active approved version before downloading.');return;}
-    setBusy('download');
+    if(!reviewed||!tenant||!user){setError('Reopen the active approved version before downloading.');return;}
+    const identity=captureIdentity(user),sourceFilename=detail.script.fileName || (asHandoff?`script-v${reviewed.expectedVersion}.txt`:`${detail.script.displayName || 'ninjamation-script'}.txt`);
+    if(asHandoff&&!safeScriptHandoffFilename(sourceFilename)){setError('The reviewed filename is not safe for an offline package. Download the verified source normally.');return;}
+    setBusy(asHandoff?'handoff-package':'download');
     setError(null);
     try {
       const blob=await moduleShellApi.ninjamation.productDownload(reviewed.id,{expectedVersion:reviewed.expectedVersion,expectedSha256:reviewed.expectedSha256});
-      if(!await verifyReviewedScriptBlob(blob,reviewed.expectedSha256))throw new Error('The received file does not match the reviewed SHA-256. No file was saved.');
-      if(tenant!==getActiveTenantId()||selection!==detailSequence.current)throw new Error('The selected script or organization changed. No file was saved.');
-      const url = URL.createObjectURL(blob);
+      const packageFile=asHandoff?await buildReviewedScriptHandoff(blob,reviewed,sourceFilename):null;
+      if(!asHandoff&&!await verifyReviewedScriptBlob(blob,reviewed.expectedSha256))throw new Error('The received file does not match the reviewed SHA-256. No file was saved.');
+      if(!identity()||tenant!==getActiveTenantId()||selection!==detailSequence.current)throw new Error('The selected script or organization changed. No file was saved.');
+      const url = URL.createObjectURL(packageFile?.blob??blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download =
-        detail.script.fileName || `${detail.script.displayName || 'ninjamation-script'}.txt`;
+      link.download = packageFile?.filename??sourceFilename;
       link.hidden = true;
       document.body.append(link);
       link.click();
@@ -428,7 +432,7 @@ export default function NinjamationShell({
         link.remove();
       }, 1_000);
       setNotice(
-        `Downloaded approved version ${reviewed.expectedVersion}. Received bytes matched the reviewed SHA-256.`,
+        asHandoff?`Downloaded offline handoff package for approved version ${reviewed.expectedVersion}. Exact source bytes, checksum and manifest included. Nothing was executed.`:`Downloaded approved version ${reviewed.expectedVersion}. Received bytes matched the reviewed SHA-256.`,
       );
       await Promise.all([loadDetail(detail.script.id), loadWorkspace()]);
     } catch (caught) {
@@ -1244,6 +1248,7 @@ export default function NinjamationShell({
                               {busy === 'download' ? 'Preparing…' : 'Download verified version'}
                             </button>
                           )}
+                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
                           {canManage && detail.script.status !== 'retired' && (
                             <button
                               data-testid="button-ninjamation-retire"
