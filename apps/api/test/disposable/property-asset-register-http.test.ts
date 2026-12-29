@@ -85,6 +85,14 @@ test('signed manager registers and retires a verified shared-area asset after ac
     assert.equal((await call('POST','/asset-intake/multi-location',manager,{...multiLocationInventory,requestId:randomUUID()})).statusCode,409);
     const multiLocationRecords=(await call('GET','',manager)).json().records;
     for(const e of multiLocationInventory.rows){const r=multiLocationProof.json().assets.find((x:any)=>x.assetTag===e.assetTag);assert.equal(r.unitId,e.unitId);assert.equal(r.locationKind,e.locationKind);assert.equal(multiLocationRecords.find((x:any)=>x.id===r.id).data.unitId,e.unitId);}
+    const multiInspectCommand={requestId:randomUUID(),observationsConfirmed:true,rows:multiLocationProof.json().assets.map((a:any,i:number)=>({assetId:a.id,assetVersion:a.version,unitId:a.unitId,unitVersion:a.unitVersion,condition:i===0?'attention':'good',note:i===0?'Fictional worn bearing observed during round.':'Fictional equipment condition observed as stable.',work:i===0?{priority:'planned',dueDate:'2026-12-30'}:null}))};
+    assert.equal((await call('POST','/asset-intake/inspection-multi-location',staff,multiInspectCommand)).statusCode,403);
+    assert.equal((await call('POST','/asset-intake/inspection-multi-location',manager,{...multiInspectCommand,rows:[multiInspectCommand.rows[0],{...multiInspectCommand.rows[1],assetVersion:99}]})).statusCode,409);
+    assert.ok((await call('GET','',manager)).json().records.filter((r:any)=>multiInspectCommand.rows.some((a:any)=>a.assetId===r.id)).every((r:any)=>r.version===1));
+    const multiInspectProof=await call('POST','/asset-intake/inspection-multi-location',manager,multiInspectCommand);assert.equal(multiInspectProof.statusCode,201,multiInspectProof.body);
+    assert.deepEqual((await call('POST','/asset-intake/inspection-multi-location/recover',manager,multiInspectCommand)).json(),multiInspectProof.json());
+    const multiInspectRecords=(await call('GET','',manager)).json().records;
+    for(const e of multiInspectCommand.rows){const r=multiInspectProof.json().observations.find((x:any)=>x.assetId===e.assetId);assert.equal(r.unitId,e.unitId);assert.equal(r.afterVersion,2);assert.equal(r.note,e.note);if(e.work){const work=multiInspectRecords.find((x:any)=>x.id===r.workId);assert.equal(work.data.description,e.note);assert.equal(work.data.assetVersion,2);assert.equal(work.status,'reported');}else assert.equal(r.workId,null);}
     const correctedAsset=(await call('POST','',manager,{...payload,title:'Separate verified asset',data:{...payload.data,assetTag:'CORRECTION-01',serialNumber:null}})).json();
     const correction={expectedVersion:correctedAsset.version,data:{manufacturer:'Verified Maker',model:'Corrected model',serialNumber:'SYNTHETIC-NEW',installedOn:'2026-12-01'},propertyAssetCorrectionReason:'Verified original equipment label and installation record.'};
     assert.equal((await call('PATCH','/'+correctedAsset.id,staff,correction)).statusCode,404);
