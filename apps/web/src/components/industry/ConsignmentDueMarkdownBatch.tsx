@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -32,7 +33,7 @@ const parse=(batch:IndustryRecord):Basis|null=>{
   }catch{return null;}
 };
 const child=(records:IndustryRecord[],b:Basis,i:number)=>records.find(r=>r.id===b.planIds[i]&&r.tenantId===b.batch.tenantId&&r.kind==='markdown_plan');
-function currentLines(records:IndustryRecord[],b:Basis){
+function currentLines(records:IndustryRecord[],b:Basis,withdrawing=false){
   const children=b.lines.map((l,i)=>{
     const plan=child(records,b,i),stock=records.find(r=>r.id===l.stockId&&r.tenantId===b.batch.tenantId&&r.kind==='stock_item');
     const terminal=records.some(r=>r.tenantId===b.batch.tenantId&&['markdown_application','markdown_withdrawal'].includes(r.kind)&&r.data.planId===b.planIds[i]);
@@ -43,7 +44,7 @@ function currentLines(records:IndustryRecord[],b:Basis){
     const overlap=records.some(r=>r.kind==='markdown_plan'&&r.tenantId===b.batch.tenantId&&r.id!==plan.id&&r.status==='scheduled'&&
       r.data.stockId===stock.id&&r.data.expectedVersion===stock.version&&r.data.oldCents===l.oldCents&&
       !records.some(e=>e.tenantId===b.batch.tenantId&&['markdown_application','markdown_withdrawal'].includes(e.kind)&&e.data.planId===r.id));
-    return overlap?null:{...l,tag:String(stock.data.sku)};
+    return overlap&&!withdrawing?null:{...l,tag:String(stock.data.sku)};
   });
   return children.every(row=>row!==null)?children as Array<Line&{tag:string}>:null;
 }
@@ -62,6 +63,32 @@ function completeHistory(records:IndustryRecord[],b:Basis,r:IndustryRecord){
       e.data.oldCents===l.oldCents&&e.data.newCents===l.newCents&&e.data.priorVersion===l.expectedVersion&&e.data.newVersion===l.expectedVersion+1&&
       e.data.appliedOn===r.data.appliedOn&&e.data.reference===String(b.batch.data.reference)+'/'+(i+1);
   });
+}
+// Cancelling an exact original campaign is separate from applying its due prices.
+function WithdrawCampaign({b,ops,canEdit,onResult}:{b:Basis;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onResult:(text:string)=>void}){
+ const [reference,setReference]=useState(''),[reason,setReason]=useState(''),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[pending,setPending]=useState<(Draft&{withdrawalReference:string;reason:string})|null>(null),[error,setError]=useState('');
+ const running=useRef(false),tenant=b.batch.tenantId,lines=currentLines(ops.records,b,true),active=()=>getActiveTenantId()===tenant;
+ const valid=canEdit&&active()&&!ops.loading&&!ops.working&&!ops.refreshRequired&&!busy&&!pending&&!!lines&&checked&&/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/.test(reference.trim().toUpperCase())&&reason.trim().length>=8;
+ async function submit(recover=false){
+  if(running.current||!active()||(recover?!pending:!valid))return;
+  const c=pending??{batchId:b.batch.id,expectedBatchVersion:b.batch.version,requestId:crypto.randomUUID(),effectiveOn:String(b.batch.data.effectiveOn),reference:String(b.batch.data.reference),expectedLines:String(b.batch.data.lines),expectedPlanIds:String(b.batch.data.planIds),reviewed:true as const,withdrawalReference:reference.trim().toUpperCase(),reason:reason.trim()};
+  setPending(c);setBusy(true);running.current=true;setError('');
+  try{
+   const path='/api/modules/consignment/industry-operations/markdown-batch-withdrawal',response=await fetch(path+(recover?'/receipt?requestId='+encodeURIComponent(c.requestId):''),{method:recover?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},...(!recover?{body:JSON.stringify(c)}:{})}),value=await response.json();
+   if(!active())return;
+   if(!response.ok||!idPattern.test(String(value.receiptId))||value.requestId!==c.requestId||value.batchId!==c.batchId||value.withdrawalReference!==c.withdrawalReference||JSON.stringify(value.planIds)!==c.expectedPlanIds||!Array.isArray(value.withdrawalIds)||value.withdrawalIds.length!==b.planIds.length||!value.withdrawalIds.every((id:unknown)=>typeof id==='string'&&idPattern.test(id))||new Set(value.withdrawalIds).size!==b.planIds.length)throw Error('The exact original campaign withdrawal was not confirmed. Check the original request before taking another action.');
+   setPending(null);setChecked(false);onResult('All '+b.planIds.length+' original markdown plans withdrawn. Current asking prices and sales history are unchanged.');ops.reload();
+  }catch(e){if(active())setError(e instanceof Error?e.message:'Original campaign withdrawal unavailable.');}finally{running.current=false;setBusy(false);}
+ }
+ if(!lines&&!pending)return null;
+ return <details style={panel}><summary>Cancel this unapplied markdown campaign</summary><p>Withdraw every exact original still-unapplied plan at once, including a future campaign. All current asking prices remain unchanged. A changed, applied, held or missing item blocks the whole withdrawal; review individual plans separately.</p>
+ {lines&&<ul>{lines.map(l=><li key={l.stockId}>{l.tag} · keep {money(l.oldCents)} · cancel planned {money(l.newCents)}</li>)}</ul>}
+ <label>Withdrawal evidence reference<input value={reference} maxLength={64} disabled={!canEdit||busy||!!pending} onChange={e=>{setReference(e.target.value);setChecked(false);}}/></label>
+ <label>Reason campaign is withdrawn<textarea value={reason} maxLength={180} disabled={!canEdit||busy||!!pending} onChange={e=>{setReason(e.target.value);setChecked(false);}}/></label>
+ <label><input type="checkbox" checked={checked} disabled={!canEdit||busy||!!pending||!lines} onChange={e=>setChecked(e.target.checked)}/> I reviewed every original plan and confirm the campaign should not take effect.</label>
+ <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!valid} onClick={()=>void submit()}>Withdraw all {b.planIds.length} original markdown plans</button>
+ {pending&&<><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void submit(true)}>Check original campaign withdrawal</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setPending(null);setChecked(false);ops.reload();}}>Refresh individual plan status before a new action</button></>}
+ {error&&<p role="alert">{error}</p>}</details>;
 }
 export function ConsignmentDueMarkdownBatch({ops,canEdit,onResult}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onResult:(text:string)=>void}){
   const [selected,setSelected]=useState<string>(),[error,setError]=useState(''),[pending,setPending]=useState<{draft:Draft;basis:Basis;checking:boolean;checked:boolean}>(),[busy,setBusy]=useState(false);
@@ -105,6 +132,7 @@ export function ConsignmentDueMarkdownBatch({ops,canEdit,onResult}:{ops:ReturnTy
           receipts.length?<p>Saved batch evidence is incomplete. Reopen the original individual application history before relying on it.</p>:
           !eligible?<p>{lines?'Not due yet.':'One or more original plans are unavailable or no longer exact. Review individual history.'}</p>:
           <button type="button" style={buttonStyles.secondary} disabled={!canEdit||locked||!!pending} onClick={()=>setSelected(selected===batch.id?undefined:batch.id)}>{selected===batch.id?'Close batch review':'Review due batch '+String(batch.data.reference)}</button>}
+        <WithdrawCampaign key={batch.id+':'+batch.version} b={b} ops={ops} canEdit={canEdit&&!locked&&!pending} onResult={onResult}/>
         {eligible&&selected===batch.id&&lines&&<form style={panel} onSubmit={e=>void apply(e,b)}>
           <ul>{lines.map(l=><li key={l.stockId}>{l.tag}: {money(l.oldCents)} → {money(l.newCents)}</li>)}</ul>
           <label><input type="checkbox" name="reviewed" required/> I reviewed every exact current floor price and its scheduled replacement.</label>

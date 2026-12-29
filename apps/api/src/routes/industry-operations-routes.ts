@@ -125,6 +125,7 @@ import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContr
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { consignmentManagerPricingEnabled,recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import {registerConsignmentCheckoutRecovery} from './consignment-checkout-recovery-routes.js';
+import {registerConsignmentMarkdownBatchWithdrawal} from '../lib/industry/consignment-markdown-batch-withdrawal.js';
 import { applyConsignmentMarkdown, applyConsignmentMarkdownBatch, scheduleConsignmentMarkdown, scheduleConsignmentMarkdownBatch, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentIntakeReceipt } from '../lib/industry/consignment-intake-receipt.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
@@ -412,6 +413,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentBatchIntakePreparation(app,hasManagerAccess);
   registerConsignmentReceivedCatalogCorrection(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
+  registerConsignmentMarkdownBatchWithdrawal(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerSourceReview(app,hasManagerAccess);
