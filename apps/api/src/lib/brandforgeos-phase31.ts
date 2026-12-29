@@ -85,6 +85,11 @@ export const templateInput = z.object({
   tags: z.array(bounded(80)).max(30).default([]),
 }).strict();
 
+export const templateBriefEdit=z.object({
+  expectedVersion:z.number().int().positive().max(2147483646),
+  name:bounded(180),description:z.string().trim().max(8000),category:bounded(80),brief:bounded(16000),
+}).strict();
+
 export const integrationConnectInput = z.object({
   mode: z.enum(['disabled', 'test', 'live']).default('disabled'),
   accountLabel: optionalText(200), publicConfig: jsonObject,
