@@ -33,6 +33,10 @@ type BoundPlanInput=z.infer<typeof preventiveBoundPlanInput>;
 export const preventiveBoundPlanBatchInput=preventiveBoundPlanInput.pick({unitId:true,checkScope:true,intervalDays:true,firstDue:true,confirmed:true}).extend({
  assets:z.array(preventiveBoundPlanInput.pick({assetId:true,assetVersion:true,assetLabel:true}).extend({planId:acceptedId}).strict()).min(2).max(8)
 }).strict();
+export const preventiveMultiLocationBoundPlanInput=preventiveBoundPlanInput.pick({checkScope:true,intervalDays:true,firstDue:true,confirmed:true}).extend({
+ assets:z.array(preventiveBoundPlanInput.pick({unitId:true,assetId:true,assetVersion:true,assetLabel:true}).extend({planId:acceptedId,unitVersion:z.number().int().positive()}).strict()).min(2).max(8)
+}).strict();
+type MultiLocationBoundInput=z.infer<typeof preventiveMultiLocationBoundPlanInput>;
 type BoundPlanBatchInput=z.infer<typeof preventiveBoundPlanBatchInput>;
 const boundPlanBatchKind='private_hoa_bound_plan_setup_batch_v1';
 
@@ -580,6 +584,36 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
       FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:property_asset'
       AND data->>'unitId'=$3 AND status='active' AND deleted_at IS NULL ORDER BY title,id LIMIT 51`,[actor.tenantId,propertyModuleSlug,unitId])).rows;
     return {unitId,assets:assets.slice(0,50),more:assets.length>50};
+   });
+  },
+  multiLocationBoundOptions(actor:PropertyActor){
+   return managed(actor,async db=>{
+    const assets=(await db.query<{id:string;version:number;title:string;assetTag:string;unitId:string;unitVersion:number;propertyName:string;unitCode:string}>(`SELECT a.id,a.version,a.title,a.data->>'assetTag' AS "assetTag",u.id AS "unitId",u.version AS "unitVersion",u.data->>'propertyName' AS "propertyName",u.data->>'unitCode' AS "unitCode"
+      FROM module_workflow_items a JOIN module_workflow_items u ON u.tenant_id=a.tenant_id AND u.id=a.data->>'unitId'
+      WHERE a.tenant_id=$1 AND a.module_slug=$2 AND u.module_slug=a.module_slug AND a.item_type='industry_v1:property_asset' AND u.item_type='industry_v1:unit'
+       AND a.status='active' AND u.status='active' AND a.deleted_at IS NULL AND u.deleted_at IS NULL ORDER BY u.data->>'propertyName',u.data->>'unitCode',a.title,a.id LIMIT 101`,[actor.tenantId,propertyModuleSlug])).rows;
+    return {tenantId:actor.tenantId,assets:assets.slice(0,100),more:assets.length>100};
+   });
+  },
+  createMultiLocationBoundPlans(actor:PropertyActor,batchId:string,input:MultiLocationBoundInput,recover=false){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const assets=[...input.assets].sort((a,b)=>a.assetId.localeCompare(b.assetId));
+    if(new Set(assets.map(a=>a.assetId)).size!==assets.length||new Set(assets.map(a=>a.planId)).size!==assets.length||new Set(assets.map(a=>a.unitId)).size<2)throw conflict();
+    const membership=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!membership)throw missing();
+    const kind='private_hoa_multi_location_bound_plan_batch_v1',command={...input,assets};
+    const commandDigest=hash([kind,actor.tenantId,actor.userId,membership.id,batchId,command]),h=hash([kind,actor.tenantId,actor.userId,membership.id,batchId]),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const old=(await db.query<{created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null;data:{batchId?:string;digest?:string}}>(`SELECT created_by_user_id,status,version,deleted_at,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 FOR SHARE`,[actor.tenantId,propertyModuleSlug,kind,marker])).rows[0];
+    if(old||recover){if(!old||old.created_by_user_id!==actor.userId||old.status!=='recorded'||old.version!==1||old.deleted_at||old.data.batchId!==batchId||old.data.digest!==commandDigest)throw conflict();}
+    if(!old)for(const a of assets){
+     const current=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:unit' AND id=$3 AND version=$4 AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,a.unitId,a.unitVersion]);
+     if(current.rowCount!==1)throw conflict();
+    }
+    const receipts=[];
+    for(const asset of assets){const {planId,unitVersion,...equipment}=asset;const result=await createBoundPlanOn(db,actor,planId,{checkScope:input.checkScope,intervalDays:input.intervalDays,firstDue:input.firstDue,confirmed:true,...equipment},old?'recover':'new');
+     if(result.created===!!old)throw conflict();receipts.push({...result.receipt,unitVersion});}
+    if(!old)await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private reviewed multi-location preventive plan batch','recorded',$6::jsonb)`,[marker,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({batchId,digest:commandDigest})]);
+    return {created:!old,batchId,receipts};
    });
   },
   createBoundPlan(actor:PropertyActor,planId:string,input:BoundPlanInput){
