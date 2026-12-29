@@ -1,5 +1,6 @@
 'use client';
 import ChurchResourceTurnover from './ChurchResourceTurnover';
+import ChurchResourceWorkday from './ChurchResourceWorkday';
 import ChurchResourceSeries from './ChurchResourceSeries';
 import ChurchRoomReconciliation from './ChurchRoomReconciliation';
 import {churchFollowOnResourceRequest} from './church-resource-follow-on';
@@ -347,6 +348,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   }
 
   return <section aria-label="Rooms and equipment" style={grid}>
+    {canWrite&&<ChurchResourceWorkday key={tenantId} tenantId={tenantId} records={records} canManage={canManage} disabled={disabled} reload={reload}/>}
     {canWrite&&canManage&&<ChurchRoomReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled} reload={reload}/>}
     <section aria-label="Resource schedule" style={pane}>
       <h3>Room and equipment reservations</h3>
