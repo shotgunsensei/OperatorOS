@@ -459,8 +459,28 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(publicationBypass.statusCode, 409, publicationBypass.body);
   assert.equal(publicationBypass.json().code, 'BRANDFORGE_PUBLICATION_CONFIRMATION_REQUIRED');
 
+  const calendarPath = `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}`;
+  const calendarOwner = headers(ownerA, ownerA.currentTenantId);
+  const calendarPlan = { expectedVersion: 1, title:'Revised launch email', description:'Review approved copy before sending externally.', channel:'Email', scheduledAt:'2026-08-16T15:00:00.000Z',status:'scheduled' };
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:headers(viewer,ownerA.currentTenantId),payload:calendarPlan})).statusCode,403);
+  const planEdit = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan});
+  assert.equal(planEdit.statusCode,200,planEdit.body);
+  assert.match(String(planEdit.headers['cache-control']),/no-store/);
+  assert.equal(planEdit.json().version,2);
+  assert.equal(planEdit.json().scheduledAt,calendarPlan.scheduledAt);
+  assert.equal(planEdit.json().description,calendarPlan.description);
+  assert.equal(planEdit.json().brandId,brandId);
+  assert.equal(planEdit.json().campaignId,campaignId);
+  assert.equal(planEdit.json().copyAssetId,copy.json().id);
+  assert.equal(planEdit.json().itemType,'email');
+  const planRead = await app.inject({method:'GET',url:calendarPath,headers:calendarOwner});
+  assert.equal(planRead.statusCode,200,planRead.body);
+  assert.match(String(planRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(planRead.json(),planEdit.json());
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan})).statusCode,409);
   const publicationRequest = {
-    expectedVersion: 1,
+    expectedVersion: 2,
     externalPublicationConfirmed: true,
     externalReference: 'provider-post:launch-email-2026-08-15',
     idempotencyKey: 'brandforge-publication-email-0001',
@@ -474,6 +494,11 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(published.statusCode, 200, published.body);
   assert.equal(published.json().calendarItem.status, 'published');
   assert.equal(published.json().externalPublication.performedByOperatorOS, false);
+  const immutablePlan = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:{expectedVersion:3,title:'Attempt to overwrite published record'}});
+  assert.equal(immutablePlan.statusCode,409,immutablePlan.body);
+  assert.equal(immutablePlan.json().code,'BRANDFORGE_PUBLICATION_IMMUTABLE');
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:calendarOwner})).json().title,calendarPlan.title);
+
   const publishedReplay = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}/record-publication`,
