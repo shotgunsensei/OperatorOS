@@ -1911,6 +1911,34 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  const before=await get();assert.equal(before.statusCode,200,before.body);assert.equal(before.json().canReview,true);assert.equal(before.json().status,'new');assert.equal(Object.hasOwn(before.json(),'callId'),false);assert.notEqual((await get(foreign,foreign.currentTenantId)).statusCode,200);
  const command={expectedVersion:before.json().version,sourceLinkId:before.json().sourceLinkId,summary:'Workstation unavailable',description:'Verified operational workstation issue; human triage required.',category:'it_infrastructure',priority:'high',reviewed:true};assert.equal((await post({...command,sourceLinkId:randomUUID()})).statusCode,409);assert.notEqual((await post({...command,description:'MRN: 123456'})).statusCode,201);
  const accepted=await post(command);assert.equal(accepted.statusCode,201,accepted.body);const saved=await db.execute(sql`SELECT * FROM pulsedesk_requests WHERE tenant_id=${tenant} AND id=${ticketId}`);assert.equal(saved.rows[0].status,'triage');assert.equal(saved.rows[0].summary,command.summary);assert.equal(saved.rows[0].category,'it_infrastructure');assert.equal(saved.rows[0].version,command.expectedVersion+1);assert.equal((await post(command)).statusCode,200);assert.equal((await post({...command,priority:'critical'})).statusCode,409);const check=await get();assert.equal(check.json().review.reviewedByMe,true);assert.equal(check.json().review.id,accepted.json().reviewId);
+ // A new analysis version must never duplicate native support tickets or overwrite a human edit.
+ const nativeHandoff=async(workflowKey:'callcommand.analysis_to_pulsedesk'|'callcommand.analysis_to_techdeck')=>{
+  const q=await fabric.publishDataFabricWorkflow({tenantId:tenant,actorUserId:owner.id,workflowKey,aggregateId:callId,
+   sourceDeepLink:'/modules/callcommand-ai/calls/'+callId,expectedSourceVersion:await currentWorkflowSourceVersion(workflowKey,callId),
+   idempotencyKey:'native-recovery-'+randomUUID(),correlationId:'native-recovery',payload:workflowKey.endsWith('pulsedesk')?
+    {destinationType:'pulsedesk_ticket',operationsOnlyApproved:true}:{destinationType:'techdeck_ticket'},maxAttempts:1});
+  await fabric.deliverDataFabricInbox(String(q.run.inbox_id));
+  return fabric.getDataFabricRun({tenantId:tenant,actorUserId:owner.id,runId:String(q.run.id)});
+ };
+ const firstTech=await nativeHandoff('callcommand.analysis_to_techdeck');
+ assert.equal(firstTech.run.status,'completed');const techId=String(firstTech.links[0].destination_id);assert.ok(techId);
+ await db.execute(sql`UPDATE techdeck_tickets SET title='Human technical follow-up',version=version+1 WHERE tenant_id=${tenant} AND id=${techId}`);
+ await db.execute(sql`UPDATE callcommand_calls SET summary='Revised analyzed issue; do not overwrite human triage',updated_at=NOW()+interval '2 seconds',analyzed_at=NOW()+interval '2 seconds' WHERE tenant_id=${tenant} AND id=${callId}`);
+ const [againPulse,againTech]=await Promise.all([nativeHandoff('callcommand.analysis_to_pulsedesk'),nativeHandoff('callcommand.analysis_to_techdeck')]);
+ assert.equal(againPulse.run.status,'completed');assert.equal(againTech.run.status,'completed');
+ assert.equal(againPulse.links.length,1);assert.equal(againPulse.links[0].destination_id,ticketId);
+ assert.equal(againTech.links.length,1);assert.equal(againTech.links[0].destination_id,techId);
+ assert.match(String((againPulse.run.details_json as any).summary),/No duplicate was created/);
+ assert.match(String((againTech.run.details_json as any).summary),/No duplicate was created/);
+ const unchanged=await db.execute(sql`SELECT summary,version FROM pulsedesk_requests WHERE tenant_id=${tenant} AND id=${ticketId}`);
+ assert.equal(unchanged.rows[0].summary,command.summary);assert.equal(unchanged.rows[0].version,command.expectedVersion+1);
+ const techUnchanged=await db.execute(sql`SELECT title FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.equal(techUnchanged.rows[0].title,'Human technical follow-up');
+ assert.equal((await get()).json().review.id,accepted.json().reviewId);
+ const linkedCount=await db.execute(sql`SELECT count(*)::int AS count FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id WHERE l.tenant_id=${tenant} AND src.resource_id=${callId} AND l.relationship='call_generated_ticket'`);
+ assert.equal(linkedCount.rows[0].count,2);
+ await db.execute(sql`UPDATE techdeck_tickets SET deleted_at=NOW() WHERE tenant_id=${tenant} AND id=${techId}`);
+ await db.execute(sql`UPDATE callcommand_calls SET updated_at=NOW()+interval '4 seconds',analyzed_at=NOW()+interval '4 seconds' WHERE tenant_id=${tenant} AND id=${callId}`);
+ const blocked=await nativeHandoff('callcommand.analysis_to_techdeck');assert.equal(blocked.run.status,'dead_letter');assert.equal(blocked.run.delivery_error_code,'FABRIC_DESTINATION_ARCHIVED');
  const after=await get(owner,tenant,queuePath);assert.equal(after.statusCode,200,after.body);assert.ok(!after.json().entries.some((r:any)=>r.id===ticketId));
  const spoof=await db.execute(sql`INSERT INTO pulsedesk_requests(tenant_id,number,created_by_user_id,summary,description,category,priority,status,location_label) VALUES (${tenant},999999,${owner.id},'Spoofed label','Manual label only','administrative','normal','new','CallCommand intake') RETURNING id`);assert.equal((await get(owner,tenant,'/v1/modules/pulsedesk/tickets/'+spoof.rows[0].id+'/call-intake-review')).statusCode,404);const count=await db.execute(sql`SELECT count(*)::int AS count FROM pulsedesk_request_events WHERE tenant_id=${tenant} AND request_id=${ticketId} AND metadata->>'action'='callcommand_intake_reviewed'`);assert.equal(count.rows[0].count,1);
 });

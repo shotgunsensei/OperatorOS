@@ -1064,7 +1064,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 idempotencyScope="call-to-pulsedesk"
                 payload={{ destinationType: 'pulsedesk_ticket', operationsOnlyApproved: true }}
                 title="Create an operations request"
-                description="Open a PulseDesk request from the analyzed call so the right department can take ownership without duplicate intake."
+                description="Open a PulseDesk request from the analyzed call, or recover the original linked request after re-analysis. Existing technician edits remain unchanged."
                 destinationLabel="PulseDesk"
                 confirmationText="I reviewed this call summary and confirm it is limited to facility, equipment, supply, vendor, or department operations and contains no patient or clinical data. This creates an internal request only and does not message the caller."
                 previewItems={[
@@ -1086,7 +1086,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 idempotencyScope="call-to-techdeck"
                 payload={{ destinationType: 'techdeck_ticket' }}
                 title="Create a technical support ticket"
-                description="Open a TechDeck ticket with the analyzed issue and priority so technicians can begin triage from the call context."
+                description="Open a TechDeck ticket with the analyzed issue and priority, or recover the original linked ticket after re-analysis without duplicating it or changing technician edits."
                 destinationLabel="TechDeck"
                 confirmationText={confirmationText}
                 previewItems={[
