@@ -8,8 +8,10 @@ type Draft={id:string;version:number;status:'draft'|'reviewed'|'returned'|'froze
   canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string};
 type Content={question:string;choices:Choice[];officerIds:string[];reviewerId:string};
 type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze';content:Content;digest?:string;reason?:string;path:string;body:unknown};
-const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
-const field={display:'grid',gap:4,minWidth:0} as const;
+const card={...cardStyle,display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:space.sm,minWidth:0,maxWidth:'100%',boxSizing:'border-box',overflowWrap:'anywhere',padding:space.md} as const;
+const field={display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:4,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'} as const;
+const control={minWidth:0,width:'100%',maxWidth:'100%',boxSizing:'border-box'} as const;
+const buttons={primary:{...buttonStyles.primary,...control,whiteSpace:'normal',overflowWrap:'anywhere'},secondary:{...buttonStyles.secondary,...control,whiteSpace:'normal',overflowWrap:'anywhere'}} as const;
 const root='/api/modules/hoa-property-management/advisory-polls/drafts';
 const blank=():Content=>({question:'',choices:[{id:crypto.randomUUID(),label:''},{id:crypto.randomUUID(),label:''}],officerIds:[],reviewerId:''});
 const same=(a:Content,b:Content)=>a.question===b.question&&a.reviewerId===b.reviewerId&&
@@ -84,11 +86,11 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
   function change(patch:Partial<Content>){setEdit(v=>v?{...v,...patch}:v);setConfirmed(false);}
   return <details style={card}><summary>Reviewed advisory poll drafts</summary>
     <p>Save a private proposal first. A different eligible officer reviews its exact question, choices and proposed roster; only the author can then open the actual nonbinding poll. No ballots or participation counts are visible here.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>run(async signal=>{await load(signal);})}>Load reviewed drafts</button>
-    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{setSelected('');setEdit(blank());setConfirmed(false);setReturnReason('');}}>New reviewed draft</button>
+    <button type="button" style={buttons.secondary} disabled={locked} onClick={()=>run(async signal=>{await load(signal);})}>Load reviewed drafts</button>
+    <button type="button" style={buttons.secondary} disabled={locked} onClick={()=>{setSelected('');setEdit(blank());setConfirmed(false);setReturnReason('');}}>New reviewed draft</button>
     {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}{busy&&<p role="status">Working on poll draft.</p>}
-    {pending&&<button type="button" style={buttonStyles.primary} disabled={busy||disabled} onClick={()=>send(pending)}>Retry exact draft operation</button>}
-    <label style={field}>Open reviewed draft<select value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);setReturnReason('');}}>
+    {pending&&<button type="button" style={buttons.primary} disabled={busy||disabled} onClick={()=>send(pending)}>Retry exact draft operation</button>}
+    <label style={field}>Open reviewed draft<select style={control} value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);setReturnReason('');}}>
       <option value="">Choose private draft</option>{list.map(d=><option key={d.id} value={d.id}>{d.question} · {d.status}</option>)}</select></label>
     {current&&!edit&&<section style={field}>
       <h3>{current.question}</h3><p>Version {current.version} · {current.status}</p>
@@ -96,29 +98,29 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       <p>Proposed eligible officers: {current.officerIds.length}</p>
       <ul>{current.officerIds.map(id=><li key={id}>{officers.find(o=>o.id===id)?.name??'Previously selected officer'}</li>)}</ul>
       <p>Review officer: {officers.find(o=>o.id===current.reviewerId)?.name??'Previously selected officer'}</p>
-      {current.canEdit&&<button type="button" disabled={locked} style={buttonStyles.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId});setConfirmed(false);}}>Revise poll draft</button>}
+      {current.canEdit&&<button type="button" disabled={locked} style={buttons.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId});setConfirmed(false);}}>Revise poll draft</button>}
       {(current.canReview||current.canFreeze)&&<label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact nonbinding question, choices and proposed eligible roster.</label>}
       {current.status==='returned'&&current.returnReason&&<p style={{overflowWrap:'anywhere'}}>Correction requested: {current.returnReason}</p>}
-      {current.canReview&&<><button disabled={locked||!confirmed} type="button" style={buttonStyles.primary} onClick={()=>action('review')}>Approve exact draft</button>
-        <label style={field}>Correction direction (internal only)<textarea value={returnReason} minLength={8} maxLength={500} rows={3} disabled={locked}
+      {current.canReview&&<><button disabled={locked||!confirmed} type="button" style={buttons.primary} onClick={()=>action('review')}>Approve exact draft</button>
+        <label style={field}>Correction direction (internal only)<textarea style={control} value={returnReason} minLength={8} maxLength={500} rows={3} disabled={locked}
           onChange={e=>{setReturnReason(e.target.value);setConfirmed(false);}}/></label>
-        <button disabled={locked||!confirmed||returnReason.trim().length<8} type="button" style={buttonStyles.secondary} onClick={()=>action('return')}>Return exact draft for correction</button></>}
+        <button disabled={locked||!confirmed||returnReason.trim().length<8} type="button" style={buttons.secondary} onClick={()=>action('return')}>Return exact draft for correction</button></>}
 
-      {current.canFreeze&&<button disabled={locked||!confirmed} type="button" style={buttonStyles.primary} onClick={()=>action('freeze')}>Open reviewed poll</button>}
+      {current.canFreeze&&<button disabled={locked||!confirmed} type="button" style={buttons.primary} onClick={()=>action('freeze')}>Open reviewed poll</button>}
     </section>}
     {edit&&<form style={field} onSubmit={submit}>
-      <label style={field}>Draft advisory question<textarea value={edit.question} minLength={8} maxLength={300} required disabled={locked} onChange={e=>change({question:e.target.value})}/></label>
-      {edit.choices.map((choice,i)=><label key={choice.id} style={field}>Draft choice {i+1}<input value={choice.label} required minLength={2} maxLength={80} disabled={locked} onChange={e=>change({choices:edit.choices.map(c=>c.id===choice.id?{...c,label:e.target.value}:c)})}/></label>)}
-      <button type="button" disabled={locked||edit.choices.length>=5} style={buttonStyles.secondary} onClick={()=>change({choices:[...edit.choices,{id:crypto.randomUUID(),label:''}]})}>Add draft choice</button>
-      <button type="button" disabled={locked||edit.choices.length<=2} style={buttonStyles.secondary} onClick={()=>change({choices:edit.choices.slice(0,-1)})}>Remove draft choice</button>
+      <label style={field}>Draft advisory question<textarea style={control} value={edit.question} minLength={8} maxLength={300} required disabled={locked} onChange={e=>change({question:e.target.value})}/></label>
+      {edit.choices.map((choice,i)=><label key={choice.id} style={field}>Draft choice {i+1}<input style={control} value={choice.label} required minLength={2} maxLength={80} disabled={locked} onChange={e=>change({choices:edit.choices.map(c=>c.id===choice.id?{...c,label:e.target.value}:c)})}/></label>)}
+      <button type="button" disabled={locked||edit.choices.length>=5} style={buttons.secondary} onClick={()=>change({choices:[...edit.choices,{id:crypto.randomUUID(),label:''}]})}>Add draft choice</button>
+      <button type="button" disabled={locked||edit.choices.length<=2} style={buttons.secondary} onClick={()=>change({choices:edit.choices.slice(0,-1)})}>Remove draft choice</button>
       <fieldset style={{minWidth:0,maxHeight:220,overflowY:'auto'}}><legend>Proposed roster ({edit.officerIds.length}, 5–50)</legend>
         {officers.map(o=><label key={o.id} style={{display:'block',overflowWrap:'anywhere'}}><input type="checkbox" checked={edit.officerIds.includes(o.id)}
           disabled={locked||edit.officerIds.length>=50&&!edit.officerIds.includes(o.id)}
           onChange={e=>change({officerIds:e.target.checked?[...edit.officerIds,o.id]:edit.officerIds.filter(id=>id!==o.id)})}/> {o.name}</label>)}</fieldset>
-      <label style={field}>Independent draft reviewer<select required disabled={locked} value={edit.reviewerId} onChange={e=>change({reviewerId:e.target.value})}>
+      <label style={field}>Independent draft reviewer<select style={control} required disabled={locked} value={edit.reviewerId} onChange={e=>change({reviewerId:e.target.value})}>
         <option value="">Select a different eligible officer</option>{officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
       <label><input type="checkbox" checked={confirmed} required disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> Advisory only. Submit for independent internal review, not an election.</label>
-      <button style={buttonStyles.primary} disabled={locked||!confirmed||edit.officerIds.length<5}>Save reviewed poll draft</button>
+      <button style={buttons.primary} disabled={locked||!confirmed||edit.officerIds.length<5}>Save reviewed poll draft</button>
     </form>}
   </details>;
 }
