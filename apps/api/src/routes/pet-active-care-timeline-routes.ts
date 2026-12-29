@@ -8,12 +8,13 @@ import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import type {TenantContext} from '../lib/tenant-auth.js';
 const slug='pet-service-manager',kind='industry_v1:private_active_visit_milestone',id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646);
 const key=z.object({visitId:id,visitVersion:ver}).strict(),query=key.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
-const milestone=z.enum(['activity_started','activity_paused','activity_resumed','activity_finished','water_offered','rest_break_provided','training_trial_met','training_trial_not_met']);
+const milestone=z.enum(['activity_started','activity_paused','activity_resumed','activity_finished','activity_ended_early','water_offered','rest_break_provided','training_trial_met','training_trial_not_met']);
+const stopReason=z.enum(['pet_needed_rest','environment_unsuitable','operational_limit','worker_safety']);
 const goalPin=z.object({goalId:id,goalVersion:ver}).strict();
 const trial=(m:string)=>m==='training_trial_met'||m==='training_trial_not_met';
-const command=key.extend({commandId:id,previousId:id.nullable(),milestone,goal:goalPin.optional(),confirmed:z.literal(true)}).strict().refine(p=>trial(p.milestone)===!!p.goal);
+const command=key.extend({commandId:id,previousId:id.nullable(),milestone,stopReason:stopReason.optional(),goal:goalPin.optional(),confirmed:z.literal(true)}).strict().refine(p=>trial(p.milestone)===!!p.goal&&(p.milestone==='activity_ended_early')===!!p.stopReason);
 const stamp=z.string().datetime();
-const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp,goal:goalPin.extend({label:z.string().min(1).max(100).refine(x=>!!x.trim())}).strict().optional()}).strict().refine(p=>trial(p.milestone)===!!p.goal);
+const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp,stopReason:stopReason.optional(),goal:goalPin.extend({label:z.string().min(1).max(100).refine(x=>!!x.trim())}).strict().optional()}).strict().refine(p=>trial(p.milestone)===!!p.goal&&(p.milestone==='activity_ended_early')===!!p.stopReason);
 function parseStored(raw:Record<string,string|number|boolean|null>){
  if(Object.hasOwn(raw,'goal'))throw changed();
  const {goalId,goalVersion,goalLabel,...plain}=raw;const hasGoal=[goalId,goalVersion,goalLabel].some(v=>v!==undefined);
@@ -21,14 +22,14 @@ function parseStored(raw:Record<string,string|number|boolean|null>){
 }
 function storeRecord(value:z.infer<typeof record>){const {goal,...plain}=value;return {...plain,...(goal?{goalId:goal.goalId,goalVersion:goal.goalVersion,goalLabel:goal.label}:{})};}
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-type Milestone=z.infer<typeof milestone>;type Activity='not_started'|'in_progress'|'paused'|'finished';
+type Milestone=z.infer<typeof milestone>;type Activity='not_started'|'in_progress'|'paused'|'finished'|'ended_early';
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+k),isNull(items.deletedAt));
 const missing=()=>new Refusal(404,'Exact assigned visit timeline unavailable.'),changed=()=>new Refusal(409,'Current visit timeline changed. Review again.');
-function choices(state:Activity):Milestone[]{return [...(state==='not_started'?['activity_started'] as const:state==='in_progress'?['activity_paused','activity_finished'] as const:state==='paused'?['activity_resumed','activity_finished'] as const:[]),'water_offered','rest_break_provided'];}
+function choices(state:Activity):Milestone[]{return [...(state==='not_started'?['activity_started','activity_ended_early'] as const:state==='in_progress'?['activity_paused','activity_finished','activity_ended_early'] as const:state==='paused'?['activity_resumed','activity_finished','activity_ended_early'] as const:[]),'water_offered','rest_break_provided'];}
 function nextState(state:Activity,m:Milestone):Activity{
  if(trial(m)){if(state!=='in_progress')throw changed();return state;}
  if(!choices(state).includes(m))throw changed();
- return m==='activity_started'||m==='activity_resumed'?'in_progress':m==='activity_paused'?'paused':m==='activity_finished'?'finished':state;
+ return m==='activity_started'||m==='activity_resumed'?'in_progress':m==='activity_paused'?'paused':m==='activity_finished'?'finished':m==='activity_ended_early'?'ended_early':state;
 }
 export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
  const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
@@ -53,22 +54,22 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
    const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visit.id}`)).limit(33).for('share');
    if(history.length>32)throw changed();
    const parsed=history.map(x=>({row:x,d:parseStored(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
-   const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string;goal?:{goalId:string;goalVersion:number;label:string}}[]=[];
+   const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string;stopReason?:z.infer<typeof stopReason>;goal?:{goalId:string;goalVersion:number;label:string}}[]=[];
    let trainingGoal:z.infer<typeof goalPin>&{label:string}|null=null;let attempts=0,successes=0;let state:Activity='not_started',previousId:string|null=null,lastTime=arrivedAt;
    for(const {row,d} of parsed){
     if(row.deletedAt||row.version!==1||row.status!=='recorded'||row.createdByUserId!==worker||d.workerId!==worker||d.qualificationId!==q.id||d.membershipId!==m.rows[0].id||d.arrivedAt!==arrivedAt||d.visitId!==visit.id||
       (visit.status==='arrived'?d.visitVersion!==visit.version:d.visitVersion>=visit.version||d.visitVersion!==parsed[0].d.visitVersion)||d.ordinal!==events.length+1||d.previousId!==previousId||d.recordedAt<lastTime||d.recordedAt>at||completedAt&&d.recordedAt>String(completedAt)||events.some(x=>x.commandId===d.commandId))throw changed();
     if(d.goal){if(visit.data.serviceType!=='training'||trainingGoal&&JSON.stringify(trainingGoal)!==JSON.stringify(d.goal))throw changed();trainingGoal=d.goal;attempts++;if(d.milestone==='training_trial_met')successes++;}
-    state=nextState(state,d.milestone);events.push({id:row.id,commandId:d.commandId,milestone:d.milestone,recordedAt:d.recordedAt,...(d.goal?{goal:d.goal}:{})});previousId=row.id;lastTime=d.recordedAt;
+    state=nextState(state,d.milestone);events.push({id:row.id,commandId:d.commandId,milestone:d.milestone,recordedAt:d.recordedAt,...(d.stopReason?{stopReason:d.stopReason}:{}),...(d.goal?{goal:d.goal}:{})});previousId=row.id;lastTime=d.recordedAt;
    }
    const goalRows=visit.status==='arrived'&&actor===worker&&visit.data.serviceType==='training'&&id.safeParse(visit.data.petId).success?await tx.select().from(items).where(and(scope(t,'training_goal'),eq(items.status,'working'),sql`${items.data}->>'petId'=${String(visit.data.petId)}`)).limit(51).for('share'):[];
    const goals=goalRows.length>50?[]:goalRows.filter(g=>ver.safeParse(g.version).success&&typeof g.data.goalLabel==='string'&&g.data.goalLabel.trim().length>0&&g.data.goalLabel.length<=100).map(g=>({goalId:g.id,goalVersion:g.version,label:String(g.data.goalLabel)})).filter(g=>!trainingGoal||g.goalId===trainingGoal.goalId&&g.goalVersion===trainingGoal.goalVersion&&g.label===trainingGoal.label);
    if(write){const prior=parsed.find(x=>x.d.commandId===p.commandId);
-    if(prior){if(prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone||prior.d.goal?.goalId!==p.goal?.goalId||prior.d.goal?.goalVersion!==p.goal?.goalVersion)throw changed();}
+    if(prior){if(prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone||prior.d.stopReason!==p.stopReason||prior.d.goal?.goalId!==p.goal?.goalId||prior.d.goal?.goalVersion!==p.goal?.goalVersion)throw changed();}
     else{if(events.length>=32||p.previousId!==previousId)throw changed();const next=nextState(state,p.milestone);
      const goal=p.goal?goals.find(g=>g.goalId===p.goal?.goalId&&g.goalVersion===p.goal.goalVersion):undefined;if(trial(p.milestone)&&!goal)throw changed();
-     const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:storeRecord(record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone,...(goal?{goal}:{})}))}).returning({id:items.id});
-     events.push({id:saved.id,commandId:p.commandId,milestone:p.milestone,recordedAt:at,...(goal?{goal}:{})});state=next;if(goal){trainingGoal=goal;attempts++;if(p.milestone==='training_trial_met')successes++;}
+     const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:storeRecord(record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone,...(p.stopReason?{stopReason:p.stopReason}:{}),...(goal?{goal}:{})}))}).returning({id:items.id});
+     events.push({id:saved.id,commandId:p.commandId,milestone:p.milestone,recordedAt:at,...(p.stopReason?{stopReason:p.stopReason}:{}),...(goal?{goal}:{})});state=next;if(goal){trainingGoal=goal;attempts++;if(p.milestone==='training_trial_met')successes++;}
     }
    }
    return {tenantId:t,visitId:visit.id,visitVersion:visit.version,visitStatus:visit.status,activityState:state,events,training:visit.data.serviceType==='training'?{goal:trainingGoal,attempts,successes,goals:goals.filter(g=>!trainingGoal||g.goalId===trainingGoal.goalId&&g.goalVersion===trainingGoal.goalVersion)}:null,available:actor===worker&&visit.status==='arrived'&&events.length<32?[...choices(state),...(state==='in_progress'&&goals.length?['training_trial_met','training_trial_not_met'] as const:[])]:[]};

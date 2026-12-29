@@ -1,3 +1,4 @@
+import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
 import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
 import {assertConsignorReferenceAvailable,registerConsignmentNewConsignor} from '../lib/industry/consignment-new-consignor.js';
@@ -633,6 +634,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             const contract=kinds.service_booking;
             if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==(next.data.packageId??null))throw badState('Only current booked appointments retaining the exact original package may move.');
             await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetHouseholdCancellation(app,path+'/household-cancellation',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||(current.data.packageId??null)!==null||!contract.transitions[current.status]?.includes('cancelled'))throw badState('Only current ordinary uncredited visits can be cancelled.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:'cancelled',data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This visit requires an independent ordinary cancellation.');
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetReadinessVisitRelease(app,path+'/readiness-visit-release',writeGuards,hasManagerAccess,

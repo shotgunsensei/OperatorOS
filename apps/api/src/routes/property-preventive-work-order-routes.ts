@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput,preventiveRetirementInput} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput,preventiveRetirementInput,preventiveBoundPlanInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -83,6 +83,14 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
   },60_000);timer.unref?.();});
   app.addHook('onClose',async()=>{if(timer)clearInterval(timer);});
  }
+ app.get(base+'/bound-plan-options',read,async(request,reply)=>{
+  try{return await service.boundPlanOptions(actor(request),z.object({unitId:uuid}).strict().parse(request.query).unitId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(base+'/bound-plans/:planId',{...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{empty.parse(request.query);const result=await service.createBoundPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveBoundPlanInput.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
+  catch(error){return sendError(reply,request,error);}
+ });
  const bindingPath=base+'/:planId/asset-binding';
  app.get(bindingPath,read,async(request,reply)=>{
   try{empty.parse(request.query);return await service.assetBinding(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}

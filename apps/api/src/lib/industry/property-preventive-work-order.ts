@@ -26,6 +26,11 @@ type AcceptedMarker=z.infer<typeof acceptedMarker>;
 const bindingKind='private_hoa_preventive_asset_binding_v1';
 const bindingInput=z.object({planDigest:acceptedDigest,assetId:acceptedId,assetVersion:z.number().int().positive(),confirmed:z.literal(true)}).strict();
 export const preventiveAssetBindingInput=bindingInput;
+export const preventiveBoundPlanInput=z.object({unitId:acceptedId,assetId:acceptedId,assetVersion:z.number().int().positive(),
+ assetLabel:z.string().trim().min(2).max(100),checkScope:z.string().trim().min(8).max(1000),intervalDays:z.number().int().min(1).max(366),
+ firstDue:acceptedDay.refine(d=>d>='2000-01-01'&&d<='2099-12-31'),confirmed:z.literal(true)}).strict();
+type BoundPlanInput=z.infer<typeof preventiveBoundPlanInput>;
+
 type BindingInput=z.infer<typeof bindingInput>;
 const bindingMarker=z.object({planId:acceptedId,unitId:acceptedId,assetId:acceptedId,assetVersion:z.number().int().positive(),
  planDigest:acceptedDigest}).strict();
@@ -479,6 +484,58 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     return {planId,unitId:plan.unit_id,planDigest:planDigest(actor.tenantId,planId,plan),binding:existing,
       currentAsset:existing?await physicalAsset(db,actor,plan.unit_id,existing.assetId):null,canBind:!existing&&!history.rowCount,
       assets:assets.slice(0,50),more:assets.length>50};
+   });
+  },
+  boundPlanOptions(actor:PropertyActor,unitId:string){
+   return managed(actor,async db=>{
+    const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND id=$3
+      AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,unitId]);
+    if(unit.rowCount!==1)throw missing();
+    const assets=(await db.query<{id:string;version:number;title:string;assetTag:string}>(`SELECT id,version,title,data->>'assetTag' AS "assetTag"
+      FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:property_asset'
+      AND data->>'unitId'=$3 AND status='active' AND deleted_at IS NULL ORDER BY title,id LIMIT 51`,[actor.tenantId,propertyModuleSlug,unitId])).rows;
+    return {unitId,assets:assets.slice(0,50),more:assets.length>50};
+   });
+  },
+  createBoundPlan(actor:PropertyActor,planId:string,input:BoundPlanInput){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND id=$3
+      AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,input.unitId]);
+    if(unit.rowCount!==1)throw missing();
+    const existing=(await db.query<Plan & {created_by:string|null}>(`SELECT unit_id,asset_label,check_scope,interval_days,first_due::text,next_due::text,created_by
+      FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[actor.tenantId,planId])).rows[0];
+    const initial={unit_id:input.unitId,asset_label:input.assetLabel,check_scope:input.checkScope,interval_days:input.intervalDays,first_due:input.firstDue,next_due:input.firstDue,today:input.firstDue};
+    const binding={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,planDigest:planDigest(actor.tenantId,planId,initial)};
+    const receipt={planId,unitId:input.unitId,assetId:input.assetId,assetVersion:input.assetVersion,assetLabel:input.assetLabel,checkScope:input.checkScope,intervalDays:input.intervalDays,firstDue:input.firstDue,bindingDigest:binding.planDigest};
+    const commandDigest=hash(['hoa-bound-plan-setup-v1',actor.tenantId,actor.userId,receipt]);
+    if(existing){
+     const marker=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_bound_plan_setup_v1'
+       AND created_by_user_id=$3 AND data->>'planId'=$4 AND data->>'digest'=$5 AND status='recorded' AND version=1 AND deleted_at IS NULL FOR SHARE`,
+       [actor.tenantId,propertyModuleSlug,actor.userId,planId,commandDigest]);
+     if(marker.rows.length!==1)throw conflict();
+     const saved=await getBinding(db,actor,planId);
+     if(existing.created_by!==actor.userId||existing.unit_id!==initial.unit_id||existing.asset_label!==initial.asset_label||existing.check_scope!==initial.check_scope||
+       existing.interval_days!==initial.interval_days||existing.first_due!==initial.first_due||!saved||JSON.stringify(saved)!==JSON.stringify(binding))throw conflict();
+     return {created:false,receipt};
+    }
+    const asset=await physicalAsset(db,actor,input.unitId,input.assetId);
+    if(!asset||asset.version!==input.assetVersion)throw conflict();
+    const duplicate=await db.query(`SELECT 1 FROM module_workflow_items b JOIN hoa_preventive_plans p ON p.tenant_id=b.tenant_id AND p.plan_id::text=b.data->>'planId'
+      WHERE b.tenant_id=$1 AND b.module_slug=$2 AND b.item_type=$3 AND b.status='recorded' AND b.deleted_at IS NULL
+       AND b.data->>'assetId'=$4 AND p.check_scope=$5 AND p.interval_days=$6 LIMIT 1`,[actor.tenantId,propertyModuleSlug,bindingKind,input.assetId,input.checkScope,input.intervalDays]);
+    if(duplicate.rows.length)throw conflict();
+    const created=await db.query(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,created_by,asset_label,check_scope,interval_days,first_due,next_due)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date) ON CONFLICT DO NOTHING RETURNING plan_id`,
+      [actor.tenantId,planId,input.unitId,actor.userId,input.assetLabel,input.checkScope,input.intervalDays,input.firstDue]);
+    if(created.rowCount!==1)throw conflict();
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Preventive physical asset binding','recorded',$6::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,bindingKind,JSON.stringify(binding)]);
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,'private_hoa_bound_plan_setup_v1','Reviewed atomic asset plan setup','recorded',$5::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({planId,digest:commandDigest})]);
+    return {created:true,receipt};
    });
   },
   bindAsset(actor:PropertyActor,planId:string,input:BindingInput){

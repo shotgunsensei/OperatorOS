@@ -118,6 +118,23 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(savedReport.followUp, 'Review loose lead handling next time.');
     assert.equal(savedReport.careOutcome, report.careOutcome);
     assert.equal(savedReport.ownerSummary, report.ownerSummary);
+    const cohortVisit=(startTime:string)=>({...visit,data:{...visit.data,date:'2027-04-10',startTime,serviceType:'training'}});
+    const cancelA=check(await post(pet,cohortVisit('08:00')),201),cancelB=check(await post(pet,cohortVisit('09:00')),201),preserveC=check(await post(pet,cohortVisit('10:00')),201);
+    const householdCancellationPath=endpoint(pet)+'/household-cancellation',cancelCommand={householdId:house.id,householdVersion:house.version,timeZone:'UTC',visits:[{visitId:cancelA.id,version:cancelA.version},{visitId:cancelB.id,version:cancelB.version}],commandId:'e97226ec-dd6a-4ecb-a767-7b063bb45b51',confirmed:true};
+    const cancelCohort=(payload:typeof cancelCommand,u=owner)=>app.inject({method:'POST',url:householdCancellationPath,headers:headers(u),payload});
+    check(await cancelCohort(cancelCommand,staff),404);
+    check(await cancelCohort(cancelCommand,other),404);
+    check(await cancelCohort({...cancelCommand,visits:[cancelCommand.visits[0],{...cancelCommand.visits[1],version:cancelB.version+1}]}),409);
+    assert.equal(check(await list(pet),200).records.find((r:{id:string})=>r.id===cancelA.id).status,'booked');
+    const cancelledCohort=check(await cancelCohort(cancelCommand),200).receipt;
+    assert.equal(cancelledCohort.entries.length,2);
+    assert.equal(check(await cancelCohort(cancelCommand),200).receipt.id,cancelledCohort.id);
+    check(await cancelCohort({...cancelCommand,visits:[cancelCommand.visits[0],{visitId:preserveC.id,version:preserveC.version}]}),409);
+    assert.equal(check(await app.inject({method:'GET',url:householdCancellationPath+'/receipt?commandId='+cancelCommand.commandId,headers:headers(owner)}),200).receipt.id,cancelledCohort.id);
+    const bookingRows=check(await list(pet),200).records;
+    assert.equal(bookingRows.find((r:{id:string})=>r.id===cancelA.id).status,'cancelled');assert.equal(bookingRows.find((r:{id:string})=>r.id===cancelB.id).status,'cancelled');assert.equal(bookingRows.find((r:{id:string})=>r.id===preserveC.id).status,'booked');
+    check(await patch(pet,preserveC,{status:'cancelled'}),200);
+
     assert.deepEqual(check(await list(pet, other), 200).records, []);
     const issue = (policy:'release'|'consume') => ({kind:'visit_package',title:'Single studio visit',data:{petId:profile.id,credits:1,noShowPolicy:policy}});
     check(await post(pet,issue('release'),staff),403);

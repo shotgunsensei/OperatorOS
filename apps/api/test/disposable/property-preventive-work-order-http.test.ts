@@ -354,6 +354,22 @@ test('signed preventive action creates one ordinary internal work order with exa
       tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic registered gate',status:'active',
       data:{unitId:unit.id,assetTag:'PHYSICAL-GATE',locationKind:'unit',locationDetail:'Gate',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}
     }).returning();
+    const boundRoot='/v1/modules/'+slug+'/preventive-work-orders',atomicPlan=randomUUID();
+    const setupCall=(method:'GET'|'PUT',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:boundRoot+path,headers:signed(who),payload});
+    const options=await setupCall('GET','/bound-plan-options?unitId='+unit.id,manager);
+    assert.equal(options.statusCode,200,options.body);assert.ok(options.json().assets.some((a:any)=>a.id===physicalAsset.id&&a.version===physicalAsset.version));
+    const setup={unitId:unit.id,assetId:physicalAsset.id,assetVersion:physicalAsset.version,assetLabel:'Independent gate scope',checkScope:'Inspect the synthetic gate hinge manually.',intervalDays:7,firstDue:days(0),confirmed:true};
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,vendor,setup)).statusCode,403);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,manager,{...setup,assetVersion:physicalAsset.version+1})).statusCode,409);
+    const absentSetup=await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2',[tenant,atomicPlan]);assert.equal(absentSetup.rows.length,0);
+    const atomic=await Promise.all([1,2].map(()=>setupCall('PUT','/bound-plans/'+atomicPlan,manager,setup)));
+    assert.deepEqual(atomic.map(r=>r.statusCode).sort(),[200,201],atomic.map(r=>r.body).join(' '));assert.deepEqual(atomic[0].json(),atomic[1].json());
+    const atomicBinding=(await setupCall('GET','/'+atomicPlan+'/asset-binding',manager)).json().binding;
+    assert.equal(atomicBinding.assetId,physicalAsset.id);assert.equal(atomicBinding.planDigest,atomic[0].json().bindingDigest);
+    assert.equal((await setupCall('PUT','/bound-plans/'+randomUUID(),manager,setup)).statusCode,409);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,reviewer,setup)).statusCode,409);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,manager,{...setup,checkScope:'Changed inspection scope.'})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2',[tenant,atomicPlan])).rows.length,0);
     assert.equal((await call('PUT','/'+physicalPlan,manager,{...seed,assetLabel:'Registered gate',firstDue:physicalDue,intervalDays:1})).statusCode,201);
     const binder='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/asset-binding';
     const bind=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,target=tenant)=>api.inject({method,url:binder,headers:signed(who,target),payload});

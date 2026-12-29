@@ -21,11 +21,13 @@ function exact(raw:unknown,keys:string[]){if(!raw||typeof raw!=='object'||Array.
 function text(raw:unknown,min:number,max:number){if(typeof raw!=='string')return invalid();const v=raw.trim();return v.length>=min&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v)?v:invalid();}
 function ref(v:unknown){const r=text(v,3,80).toUpperCase();return /^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(r)?r:invalid();}
 export const consignmentLocationCountEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT==='1';
+const largeLocationCountEnabled=()=>consignmentLocationCountEnabled()&&process.env.OPERATOROS_CONSIGNMENT_LARGE_LOCATION_COUNT==='1';
+const legacyCountLimit=12,largeCountLimit=24;
 const digest=(tenant:string,bin:string,stage:string,rows:Row[])=>createHash('sha256').update(JSON.stringify({tenant,bin,stage,rows})).digest('hex');
 /** Complete server-owned cohort for one named bin and physical stock state; no client-selected subset can masquerade as a full location count. */
 export async function readLocationCount(tx:Tx,tenant:string,bin:string,stage:'received'|'on_floor'){
-  const scope=lane(tenant),matches=await tx.select().from(items).where(and(...scope,eq(items.itemType,stock),eq(items.status,stage),sql`${items.data}->>'binCode'=${bin}`)).orderBy(items.id).limit(13);
-  if(matches.length>12)return {state:'over_limit' as const};
+  const scope=lane(tenant),matches=await tx.select().from(items).where(and(...scope,eq(items.itemType,stock),eq(items.status,stage),sql`${items.data}->>'binCode'=${bin}`)).orderBy(items.id).limit((largeLocationCountEnabled()?largeCountLimit:legacyCountLimit)+1);
+  if(matches.length>(largeLocationCountEnabled()?largeCountLimit:legacyCountLimit))return {state:'over_limit' as const,maximum:largeLocationCountEnabled()?largeCountLimit:legacyCountLimit};
   if(!matches.length)return {state:'empty' as const};
   const rows:Row[]=matches.map(r=>({id:r.id,version:r.version,sku:String(r.data.sku??''),title:r.title,status:r.status,binCode:bin}));
   const tags=rows.map(r=>r.sku.trim().toUpperCase());
@@ -34,11 +36,11 @@ export async function readLocationCount(tx:Tx,tenant:string,bin:string,stage:'re
   if(rows.some((r,i)=>unique.filter(x=>x.sku===tags[i]).length!==1||!unique.some(x=>x.id===r.id&&x.sku===tags[i])))return {state:'ambiguous' as const};
   return {state:'ready' as const,tenantId:tenant,bin,stage,rows,digest:digest(tenant,bin,stage,rows)};
 }
-export function parseLocationCount(raw:unknown):Data{
+export function parseLocationCount(raw:unknown,large=false):Data{
   const d=exact(raw,['bin','stage','cohortDigest','reference','reason','observations','verified']),bin=normalizeConsignmentBin(d.bin);
-  if(!status(d.stage)||typeof d.cohortDigest!=='string'||!hash.test(d.cohortDigest)||d.verified!==true||typeof d.observations!=='string'||d.observations.length>2000)return invalid();
+  if(!status(d.stage)||typeof d.cohortDigest!=='string'||!hash.test(d.cohortDigest)||d.verified!==true||typeof d.observations!=='string'||d.observations.length>(large?5000:2000))return invalid();
   let input:unknown;try{input=JSON.parse(d.observations);}catch{return invalid();}
-  if(!Array.isArray(input)||!input.length||input.length>12)return invalid();
+  if(!Array.isArray(input)||!input.length||input.length>(large?largeCountLimit:legacyCountLimit)||large&&input.length<=legacyCountLimit)return invalid();
   const seen=new Set<string>();
   const observations:Observation[]=input.map(value=>{
     if(!Array.isArray(value)||value.length!==5)return invalid();
@@ -58,6 +60,7 @@ export async function recordLocationCount(tx:Tx,{tenantId,actorId}:{tenantId:str
   const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,count),sql`${items.data}->>'reference'=${data.reference}`)).limit(1);
   if(prior){if(prior.createdByUserId===actorId&&Object.entries(data).every(([k,v])=>prior.data[k]===v))return {record:prior,replay:true};throw conflict('Count reference already records a different cohort.');}
   if(!consignmentLocationCountEnabled())throw conflict('Location counts are not enabled.');
+  const observationCount=(JSON.parse(String(data.observations)) as unknown[]).length;if(observationCount>legacyCountLimit&&!largeLocationCountEnabled())throw conflict('Larger complete location counts are not enabled.');
   const cohort=await readLocationCount(tx,tenantId,String(data.bin),data.stage as 'received'|'on_floor'),observations=(JSON.parse(String(data.observations)) as Array<[string,number,string,Observation['outcome'],string|null]>).map(([id,version,sku,outcome,observedBin])=>({id,version,sku,outcome,observedBin}));
   if(cohort.state!=='ready'||cohort.digest!==data.cohortDigest||cohort.rows.length!==observations.length||!cohort.rows.every(r=>observations.some(o=>o.id===r.id&&o.version===r.version&&o.sku===r.sku)))throw conflict('Complete location cohort changed or a tag is unconfirmed. Reload and recount before sealing.');
   const lines=cohort.rows.map(row=>({...row,...observations.find(o=>o.id===row.id)!})),missingCount=lines.filter(l=>l.outcome==='missing').length,misplacedCount=lines.filter(l=>l.outcome==='misplaced').length;
@@ -114,7 +117,7 @@ async function exactSealedCount(tx:Tx,tenant:string,c:ReviewBatch){
  const [source]=await tx.select().from(items).where(and(...lane(tenant),eq(items.itemType,count),eq(items.id,c.countId),eq(items.status,'recorded'))).limit(1);
  if(!source||source.version!==1||source.data.cohortDigest!==c.cohortDigest||typeof source.data.bin!=='string'||!status(source.data.stage))return null;
  try{const lines: (Row&Observation)[]=JSON.parse(String(source.data.lines)),observed=JSON.parse(String(source.data.observations));
-  if(!Array.isArray(lines)||!Array.isArray(observed)||lines.length!==source.data.expectedCount||lines.length<1||lines.length>12||new Set(lines.map(l=>l.id)).size!==lines.length||!lines.every(l=>id(l.id)&&version(l.version)&&typeof l.sku==='string'&&typeof l.title==='string'&&l.binCode===source.data.bin&&l.status===source.data.stage&&['seen','missing','misplaced'].includes(l.outcome)))return null;
+  if(!Array.isArray(lines)||!Array.isArray(observed)||lines.length!==source.data.expectedCount||lines.length<1||lines.length>largeCountLimit||new Set(lines.map(l=>l.id)).size!==lines.length||!lines.every(l=>id(l.id)&&version(l.version)&&typeof l.sku==='string'&&typeof l.title==='string'&&l.binCode===source.data.bin&&l.status===source.data.stage&&['seen','missing','misplaced'].includes(l.outcome)))return null;
   const rows=lines.map(({id,version,sku,title,status,binCode})=>({id,version,sku,title,status,binCode}));
   if(digest(tenant,source.data.bin,source.data.stage,rows)!==c.cohortDigest||JSON.stringify(lines.map(l=>[l.id,l.version,l.sku,l.outcome,l.observedBin]))!==JSON.stringify(observed)||lines.filter(l=>l.outcome==='missing').length!==source.data.missingCount||lines.filter(l=>l.outcome==='misplaced').length!==source.data.misplacedCount||lines.filter(l=>l.outcome==='seen').length!==source.data.seenCount)return null;
   return c.lines.every(l=>lines.some(o=>o.id===l.stockId&&o.version===l.expectedVersion&&o.sku===l.sku&&['missing','misplaced'].includes(o.outcome)))?source:null;
@@ -162,7 +165,7 @@ async function recordLocationCorrection(tx:Tx,tenant:string,user:string,c:Correc
  const scope=lane(tenant),[source]=await tx.select().from(items).where(and(...scope,eq(items.itemType,count),eq(items.id,c.countId),eq(items.status,'recorded'))).limit(1);
  const [review]=await tx.select().from(items).where(and(...scope,eq(items.itemType,reviewKind),eq(items.id,c.reviewId),eq(items.status,'reviewed'))).limit(1);
  if(!source||!review||source.version!==1||review.version!==1||source.createdByUserId===user||review.createdByUserId!==user||review.data.countId!==source.id||review.data.stockId!==c.stockId||review.data.expectedVersion!==c.expectedVersion||review.data.sku!==c.sku||review.data.expectedBin!==c.from||review.data.observedBin!==c.to||review.data.outcome!=='located_elsewhere')throw Error('LOCATION_CHANGED');
- let line:Row&Observation|undefined;try{const rows=JSON.parse(String(source.data.lines));if(Array.isArray(rows)&&rows.length===source.data.expectedCount&&rows.length<=12&&new Set(rows.map(r=>r.id)).size===rows.length)line=rows.find(r=>r.id===c.stockId);}catch{/* invalid source */}
+ let line:Row&Observation|undefined;try{const rows=JSON.parse(String(source.data.lines));if(Array.isArray(rows)&&rows.length===source.data.expectedCount&&rows.length<=largeCountLimit&&new Set(rows.map(r=>r.id)).size===rows.length)line=rows.find(r=>r.id===c.stockId);}catch{/* invalid source */}
  if(!line||!['missing','misplaced'].includes(line.outcome)||line.version!==c.expectedVersion||line.sku!==c.sku||line.binCode!==c.from||line.status!==source.data.stage||source.data.bin!==c.from||review.data.expectedStatus!==line.status||review.data.originalOutcome!==line.outcome)throw Error('LOCATION_CHANGED');
  const tags=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stock,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${c.sku.toUpperCase()}`)).limit(2),item=tags[0];
  if(tags.length!==1||!item||item.itemType!==stock||item.id!==c.stockId||item.version!==c.expectedVersion||item.status!==line.status||item.data.sku!==c.sku||item.data.binCode!==c.from)throw Error('LOCATION_CHANGED');
@@ -211,6 +214,16 @@ export function registerConsignmentLocationCount(app:FastifyInstance,manager:(r:
  try{const result=await db.transaction(async tx=>{await lock(tx,tenant);return recordLocationCorrection(tx,tenant,user,c);
  });return reply.code(result.status).send(result.body);}catch(e){if(e instanceof Error&&e.message==='LOCATION_CHANGED')return reply.code(409).send({error:'Exact independent located-elsewhere review or stock changed, or location counts are disabled. No correction recorded.',code:'LOCATION_CORRECTION_CHANGED'});return reply.code(503).send({error:'Original location correction not confirmed. Recover original request before another change.'});}});
 
+ // Keep the generic industry string limit unchanged. Larger complete counts
+ // use a dedicated bounded command and the same native immutable count record.
+ app.post('/v1/modules/consignment/industry-operations/location-count-large',{preHandler:guards,bodyLimit:12000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  let data:Data;try{data=parseLocationCount(request.body,true);}catch{return reply.code(400).send({error:'Review all thirteen to twenty-four distinct exact physical observations.'});}
+  const {tenant,user}=actor(request);
+  try{const result=await db.transaction(async tx=>{await lock(tx,tenant);return recordLocationCount(tx,{tenantId:tenant,actorId:user},data,()=>Error('LARGE_COUNT_CHANGED'));});
+   const r=result.record;return reply.code(result.replay?200:201).send({id:r.id,tenantId:r.tenantId,kind:'location_cycle_count',status:r.status,version:r.version,data:{...r.data,recordedByMe:true}});
+  }catch{return reply.code(409).send({error:'The full larger cohort changed, is incomplete or the larger workflow is disabled. No count was sealed.'});}
+ });
  app.get('/v1/modules/consignment/industry-operations/location-count-preview',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
   if(!consignmentLocationCountEnabled())return {state:'disabled'};

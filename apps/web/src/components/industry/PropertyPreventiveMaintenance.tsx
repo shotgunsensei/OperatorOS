@@ -5,6 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
 import PropertyPreventiveAcceptedBatch from './PropertyPreventiveAcceptedBatch';
+import PropertyPreventiveBoundPlan from './PropertyPreventiveBoundPlan';
 import PropertyPreventiveScheduleCohort from './PropertyPreventiveScheduleCohort';
 import PropertyPreventiveFieldCohort from './PropertyPreventiveFieldCohort';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -207,6 +208,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       <label style={field}>First due date<input type="date" name="firstDue" min="2000-01-01" max="2099-12-31" required disabled={busy||Boolean(retry)}/></label>
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||queue.units.length===0}>Create schedule</button>
     </form>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBoundPlan tenantId={tenantId} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
     {queue&&<PropertyPreventiveScheduleCohort tenantId={tenantId} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
     {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveFieldCohort tenantId={tenantId} plans={queue.plans} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}

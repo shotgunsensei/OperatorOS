@@ -20,7 +20,7 @@ const empty = z.object({}).strict();
 const submit = z.object({unitId:uuid,description:z.string().trim().min(10).max(2000)}).strict();
 const assignment = z.object({expectedVersion:version,reviewerId:uuid.nullable()}).strict();
 const returnRouting=z.object({expectedVersion:version,returnConfirmed:z.literal(true)}).strict();
-const routingQuery=z.object({attention:z.literal('unassigned').optional()}).strict();
+const routingQuery=z.object({attention:z.enum(['unassigned','unavailable']).optional()}).strict();
 const grant = z.object({active:z.boolean()}).strict();
 const review = z.object({expectedVersion:version,status:z.enum(['under_review','closed']),
   residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable(),
@@ -172,7 +172,7 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.get(base+'/routing',read,async(request,reply)=>{
     try {
       const query=routingQuery.parse(request.query);
-      return await service.listRoutingQueue(actor(request),query.attention==='unassigned');
+      return await service.listRoutingQueue(actor(request),query.attention==='unassigned',query.attention==='unavailable');
     }
     catch(error){return respond(reply,request,error);}
   });
@@ -233,6 +233,13 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       const {expectedVersion,reviewerId}=assignment.parse(request.body);
       return await service.assignReviewer(actor(request),casePath.parse(request.params).caseId,expectedVersion,reviewerId);
     } catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/replace-unavailable-reviewer',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const input=z.object({expectedVersion:version,expectedReviewerId:uuid,reviewerId:uuid,confirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.assignReviewer(actor(request),casePath.parse(request.params).caseId,input.expectedVersion,input.reviewerId,input.expectedReviewerId);
+    }catch(error){return respond(reply,request,error);}
   });
   app.put(base+'/:caseId/return-to-routing',write,async(request,reply)=>{
     try {
