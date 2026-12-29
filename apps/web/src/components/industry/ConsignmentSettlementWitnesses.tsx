@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import type {PayoutExceptionSource} from './ConsignmentPayoutException';
 import type {IndustryRecord} from './useIndustryRecords';
 const pane={...cardStyle,display:'grid',padding:space.sm,gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),money=(v:number)=>usd.format(v/100);
@@ -45,8 +46,8 @@ function matches(value:Result|null,pin:Pin,offset:number):value is Result{
   return true;
 }
 export type GoToWorksheet=(consignorId:string,worksheetId:string)=>void;
-export default function ConsignmentSettlementWitnesses({tenantId,statements,onOpenWorksheet}:{
-  tenantId:string;statements:IndustryRecord[];onOpenWorksheet:GoToWorksheet;
+export default function ConsignmentSettlementWitnesses({tenantId,statements,onOpenWorksheet,onReviewException}:{
+  tenantId:string;statements:IndustryRecord[];onOpenWorksheet:GoToWorksheet;onReviewException?:(source:PayoutExceptionSource)=>boolean;
 }){
   const [selected,setSelected]=useState(''),[stored,setResult]=useState<Result|null>(null),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[offset,setOffset]=useState(0);
@@ -97,6 +98,7 @@ export default function ConsignmentSettlementWitnesses({tenantId,statements,onOp
         {line.on&&<p>Recorded date {line.on} UTC {line.reference?'· '+line.reference:''}</p>}
         {line.source&&<p>Exact original witness line: {money(line.source.shareCents)}</p>}
         <p>{statuses[line.status][1]}</p>
+        {onReviewException&&['manual_only','missing_witness','stale_original','witness_mismatch','invalid_sale'].includes(line.status)&&<button type="button" style={buttonStyles.primary} onClick={()=>{if(getActiveTenantId()!==tenantId||!pin||!matches(result,pin,offset)||!onReviewException(pin))setError('Finish any existing exception review, or refresh the original archive before opening its exact blocker workflow.');else setError('');}}>Review exact statement blockers for this witness</button>}
         {line.source&&<button type="button" style={buttonStyles.secondary}
           onClick={()=>{if(getActiveTenantId()===tenantId)onOpenWorksheet(result.consignorId,line.source!.worksheetId);else{setResult(null);setError('Shop changed. Reopen the review.');}}}>Open original payout worksheet</button>}
       </article>)}

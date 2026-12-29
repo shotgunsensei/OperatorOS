@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useImperativeHandle,useRef,useState,type FormEvent,type Ref} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
@@ -61,12 +61,19 @@ function validateReview(value:unknown,statement:IndustryRecord):Review|null{
   if(value.packet!==null&&!packet)return null;
   return {witness,packet};
 }
-export default function ConsignmentPayoutException({tenantId,statements}:{tenantId:string;statements:IndustryRecord[]}){
+export type PayoutExceptionSource={statementId:string;version:number;sourceDigest:string;periodThrough:string;consignorId:string};
+export type PayoutExceptionHandoff={open:(source:PayoutExceptionSource)=>boolean};
+export default function ConsignmentPayoutException({tenantId,statements,handoffRef}:{tenantId:string;statements:IndustryRecord[];handoffRef?:Ref<PayoutExceptionHandoff>}){
   const [selected,setSelected]=useState(''),[retained,setResult]=useState<Review|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false);
-  const guard=useRef<AbortController|null>(null);
+  const guard=useRef<AbortController|null>(null),details=useRef<HTMLDetailsElement>(null),select=useRef<HTMLSelectElement>(null);
   useEffect(()=>()=>guard.current?.abort(),[]);
-  const statement=statements.find(row=>row.id===selected);
+  const statement=statements.find(row=>row.id===selected&&row.tenantId===tenantId&&row.kind==='period_statement'&&row.status==='closed');
+  useImperativeHandle(handoffRef,()=>({open:(source)=>{
+    if(getActiveTenantId()!==tenantId||busy||guard.current||reviewed||retained&&selected!==source.statementId)return false;
+    const current=statements.filter(r=>r.tenantId===tenantId&&r.kind==='period_statement'&&r.status==='closed'&&r.id===source.statementId&&r.version===source.version&&r.data.sourceDigest===source.sourceDigest&&r.data.periodThrough===source.periodThrough&&r.data.consignorId===source.consignorId);
+    if(current.length!==1)return false;setSelected(source.statementId);setResult(null);setReviewed(false);setError('');setNotice('');if(details.current){details.current.open=true;details.current.scrollIntoView({block:'nearest'});select.current?.focus();}return true;
+  }}));
   const result=retained&&statement&&sameStatement(retained.witness,statement)?retained:null;
   async function perform(action?:'prepare'|'confirm'){
     if(!statement||guard.current||action&&(!reviewed||!result||!result.witness.reasons.length||
@@ -123,11 +130,11 @@ export default function ConsignmentPayoutException({tenantId,statements}:{tenant
   function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();void perform();}
   const packet=result?.packet,action=packet?.isCurrent?(packet.canConfirm?'confirm':null):'prepare';
   const count=(n:number)=>n>500?'More than 500':String(n);
-  return <details style={pane}>
+  return <details ref={details} style={pane}>
     <summary>Review a blocked payout worksheet</summary>
     <p>Document why one exact closed statement cannot use the standard worksheet. This creates an internal finance follow-up only; it cannot mark items paid or verify a bank transaction.</p>
     <form style={pane} aria-label="Open payout worksheet exception" onSubmit={submit}>
-      <label>Closed statement for exception <select required value={selected} disabled={busy} style={{maxWidth:'100%'}}
+      <label>Closed statement for exception <select ref={select} required value={selected} disabled={busy} style={{maxWidth:'100%'}}
         onChange={e=>{setSelected(e.target.value);setResult(null);setReviewed(false);setError('');setNotice('');}}>
         <option value="">Choose a closed statement</option>
         {statements.map(item=><option key={item.id} value={item.id}>{String(item.data.month)} · {String(item.data.consignorTitle??'Consignor')}</option>)}
