@@ -7,7 +7,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
 import {PetOfferRotation} from './PetOfferRotation';
-import {PetWaitlistTransfer} from './PetWaitlistTransfer';
+import {PetWaitlistTransfer,PetWaitlistBatchTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadinessRelease} from './PetClassReadinessRelease';
@@ -351,6 +351,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
+            {tenantId&&store.canManage&&canWrite&&<PetWaitlistBatchTransfer tenantId={tenantId} session={session} sessions={sessions} waiting={waiting} pets={pets} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetOfferRotation tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. The hold ends at the offer deadline; recording expiry closes its history without making a reservation. No message is sent here.</p>
             {waiting.map(row=>{

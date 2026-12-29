@@ -93,3 +93,56 @@ export function PetWaitlistTransfer({tenantId,entry,session,sessions,ready,reloa
   </section>}
  </details>;
 }
+
+// Small manager-selected cohort; the server preserves source FIFO at the target tail.
+type BatchPin=Omit<Pin,'entryId'|'entryVersion'>&{entries:{entryId:string;entryVersion:number}[]};
+type BatchReview=Omit<BatchPin,'entries'>&{tenantId:string;reviewDigest:string;entries:Preview[]};
+export function PetWaitlistBatchTransfer({tenantId,session,sessions,waiting,pets,ready,reload}:{tenantId:string;session:IndustryRecord;sessions:IndustryRecord[];waiting:IndustryRecord[];pets:IndustryRecord[];ready:boolean;reload:()=>void}){
+ const {user,loading,captureIdentity}=useAuth(),[target,setTarget]=useState(''),[chosen,setChosen]=useState<string[]>([]),[review,setReview]=useState<{pin:BatchPin;view:BatchReview}|null>(null),
+  [attempt,setAttempt]=useState<{pin:BatchPin;view:BatchReview}|null>(null),[receipts,setReceipts]=useState<Receipt[]|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const scope=JSON.stringify([tenantId,user?.id,session.id,session.version]),latest=useRef(scope),active=useRef<AbortController|null>(null);latest.current=scope;
+ const visible=!!user&&!loading&&getActiveTenantId()===tenantId;
+ const eligible=waiting.filter(r=>r.tenantId===tenantId&&r.data.classId===session.id&&r.status==='queued'&&r.version===1&&r.data.offerExpiresAt===undefined&&r.data.enrollmentId===undefined);
+ const alternatives=sessions.filter(r=>r.tenantId===tenantId&&r.id!==session.id&&r.status==='open'&&r.data.date!==session.data.date&&sameCourse(session,r));
+ const destination=alternatives.find(r=>r.id+':'+r.version===target);
+ const clearReview=()=>{setReview(null);setConfirmed(false);setReceipts(null);setMessage('');};
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setTarget('');setChosen([]);clearReview();setAttempt(null);setBusy(false);};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{active.current?.abort();active.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ async function run(work:(call:(path:string,body:object)=>Promise<unknown>,live:()=>boolean)=>Promise<void>){
+  if(!visible||!user||!ready||!navigator.onLine||active.current)return;
+  const ctl=new AbortController(),identity=captureIdentity(user),live=()=>!ctl.signal.aborted&&latest.current===scope&&identity()&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';active.current=ctl;setBusy(true);setMessage('');
+  const call=async(path:string,body:object)=>{if(!live())throw Error('Organization changed.');const r=await fetch(endpoint+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error('Exact cohort changed or unavailable. Review current waitlist.');return await r.json() as unknown;};
+  try{await work(call,live);}catch(e){if(live())setMessage(e instanceof Error?e.message:'Exact cohort unavailable.');}finally{if(active.current===ctl){active.current=null;setBusy(false);}}
+ }
+ function prepare(){
+  const rows=eligible.filter(r=>chosen.includes(r.id));if(!destination||rows.length!==chosen.length||rows.length<2||rows.length>6||attempt)return;
+  const pin:BatchPin={sourceClassId:session.id,sourceClassVersion:session.version,targetClassId:destination.id,targetClassVersion:destination.version,entries:rows.map(r=>({entryId:r.id,entryVersion:r.version}))};
+  clearReview();void run(async(call,live)=>{const v=await call('/batch/preview',pin) as BatchReview;
+   if(!v||v.tenantId!==tenantId||!hex(v.reviewDigest)||!Array.isArray(v.entries)||v.entries.length!==rows.length||new Set(v.entries.map(r=>r.entryId)).size!==rows.length||v.entries.some((p,i)=>{
+    const row=rows.find(r=>r.id===p.entryId);return !row||!samePin({...pin,entryId:row.id,entryVersion:row.version},p)||p.tenantId!==tenantId||p.petId!==row.data.petId||p.sourcePosition!==row.data.queuePosition||
+     p.sourceDate!==session.data.date||p.targetDate!==destination.data.date||!hex(p.reviewDigest)||!Number.isSafeInteger(p.targetPosition)||p.targetPosition<1||i>0&&(p.sourcePosition<=v.entries[i-1].sourcePosition||p.targetPosition!==v.entries[i-1].targetPosition+1);}))throw Error('Reviewed cohort did not match selected queue entries.');
+   if(live()){setReview({pin,view:v});setMessage('Exact target queue tail reviewed. No seat is held.');}
+  });
+ }
+ function transfer(recover=false){
+  const exact=recover?attempt:review;if(!exact||(!recover&&!confirmed))return;
+  setAttempt(exact);setReview(null);setConfirmed(false);
+  const input={...exact.pin,reviewDigest:exact.view.reviewDigest};
+  void run(async(call,live)=>{
+   let raw:unknown;try{raw=await call(recover?'/batch/receipts':'/batch/commit',recover?input:{...input,confirmed:true});}catch{if(!live())return;if(recover)throw Error('Exact cohort receipt not available. Do not submit another transfer.');raw=await call('/batch/receipts',input);}
+   const packet=raw as {tenantId:string;reviewDigest:string;receipts:Receipt[]|null},r=packet?.receipts;
+   if(packet?.tenantId!==tenantId||packet.reviewDigest!==input.reviewDigest)throw Error('Exact receipt scope unavailable.');
+   if(r===null){if(live()){setAttempt(null);setMessage('No exact cohort receipt found. Reopen the current queue before another transfer.');}return;}
+   if(!Array.isArray(r)||r.length!==exact.view.entries.length||r.some((x,i)=>{const p=exact.view.entries[i];return !samePin(p,x)||p.petId!==x.petId||p.sourcePosition!==x.sourcePosition||p.targetPosition!==x.targetPosition||p.reviewDigest!==x.reviewDigest||!uuid(x.receiptId)||!uuid(x.newEntryId)||!['queued','offered','accepted','withdrawn','expired','deferred'].includes(x.currentTargetStatus);}))throw Error('Exact transfer cohort receipt not verified.');
+   if(live()){setReceipts(r);setAttempt(null);setChosen([]);setMessage('Exact cohort transferred in source queue order. No seats reserved.');}
+  });
+ }
+ if(!visible||session.status!=='open'||eligible.length<2&&!attempt&&!receipts)return null;
+ return <details style={box} aria-label="Transfer selected waiting pets"><summary>Move selected waiting pets to another class date</summary><p>Choose 2–6 ordinary waiting pets. The target receives them in their original queue order after all existing entries. Offers and reserved seats must use their separate workflows.</p>
+ {eligible.map(r=><label key={r.id}><input type="checkbox" checked={chosen.includes(r.id)} disabled={!ready||busy||!!attempt||chosen.length>=6&&!chosen.includes(r.id)} onChange={()=>{setChosen(old=>old.includes(r.id)?old.filter(id=>id!==r.id):[...old,r.id]);clearReview();}}/> Position {String(r.data.queuePosition)} — {pets.find(p=>p.id===r.data.petId)?.title??'Pet unavailable'}</label>)}
+ <label>Destination class<select style={field} value={target} disabled={busy||!!attempt} onChange={e=>{setTarget(e.target.value);clearReview();}}><option value="">Choose another class date</option>{alternatives.map(r=><option key={r.id} value={r.id+':'+r.version}>{String(r.data.classLabel)} | {String(r.data.date)} {String(r.data.startTime)}</option>)}</select></label>
+ <button type="button" style={button} disabled={!ready||busy||!!attempt||!destination||chosen.length<2||chosen.length>6} onClick={prepare}>Review selected waitlist transfers</button>
+ {review&&<section style={box} aria-label="Exact cohort transfer review">{review.view.entries.map(r=><p key={r.entryId}>{r.petLabel}: position {r.sourcePosition} to {r.targetPosition} on {r.targetDate}.</p>)}<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm selected waiting entries only, with no reservation.</label><button style={buttonStyles.primary} type="button" disabled={!ready||busy||!confirmed} onClick={()=>transfer()}>Apply exact cohort transfer</button></section>}
+ {attempt&&!busy&&<button type="button" style={button} disabled={!ready} onClick={()=>transfer(true)}>Recover exact cohort receipts</button>}
+ {receipts&&<section style={box} aria-label="Recorded cohort transfers">{receipts.map(r=><p key={r.receiptId}>Target position {r.targetPosition} | Current {r.currentTargetStatus} | Receipt <code>{r.receiptId}</code></p>)}<button style={button} type="button" onClick={reload}>Refresh native waitlists</button></section>}
+ {message&&<p role="status">{message}</p>}</details>;
+}
