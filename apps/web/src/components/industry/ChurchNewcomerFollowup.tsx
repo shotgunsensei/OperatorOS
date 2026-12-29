@@ -246,9 +246,9 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned,onDueChan
     <p>Receipt {receipt.id} | Prior acknowledgement {receipt.previousAcknowledgedAt} | Due {receipt.due} | {receipt.contact==='opted-out'?'Do not contact':'No contact permission'}.</p></section>}
  </section>;
 }
-export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,receiptId,onReassigned,onOptOut}:{
+export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,receiptId,onReassigned,onOptOut,onDueChanged}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
-  receiptId?:string;onReassigned:(id:string)=>void;onOptOut:(id:string)=>void;
+  receiptId?:string;onReassigned:(id:string)=>void;onOptOut:(id:string)=>void;onDueChanged?:()=>void;
 }){
   const [optoutReceipt,setOptoutReceipt]=useState('');
   const [transfer,setTransfer]=useState<{id:string;version:number;prior:string;next:string;name:string;requestId:string}|null>(null);
@@ -283,7 +283,7 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,
     {receiptId&&<p role="status">Internal owner reassigned. Receipt {receiptId}. Nothing was sent.</p>}
     <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
     <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
-    <ChurchNewcomerWorkload tenantId={tenantId} disabled={disabled} onReassigned={onReassigned} onDueChanged={()=>onOptOut('')}/>
+    <ChurchNewcomerWorkload tenantId={tenantId} disabled={disabled} onReassigned={onReassigned} onDueChanged={onDueChanged}/>
     <form aria-label="Verify internal follow-up owner" onSubmit={event=>void checkOwner(event)} style={{display:'grid',gap:8}}>
       <label>Known staff account email <input type="email" value={email} autoComplete="off" required maxLength={254}
         disabled={disabled||checking||!!transfer} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>
