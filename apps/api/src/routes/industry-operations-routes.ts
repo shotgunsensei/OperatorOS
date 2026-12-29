@@ -33,6 +33,7 @@ import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/i
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosSaleBatch,registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPetWaitlistRequeue} from './pet-class-waitlist-requeue-routes.js';
 import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
 import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
@@ -643,6 +644,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetWaitlistRequeue(app,path+'/waitlist-requeue',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'class_waitlist',kinds.class_waitlist,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWaitlistTransfer(app,path+'/waitlist-transfer',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{

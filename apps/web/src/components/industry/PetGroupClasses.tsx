@@ -6,6 +6,7 @@ import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSPropert
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
+import {PetWaitlistRequeue} from './PetWaitlistRequeue';
 import {PetOfferRotation} from './PetOfferRotation';
 import {PetWaitlistTransfer,PetWaitlistBatchTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
@@ -367,6 +368,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
                 {tenantId&&store.canManage&&canWrite&&['queued','withdrawn'].includes(row.status)&&
                   <PetWaitlistTransfer tenantId={tenantId} entry={row} session={session} sessions={sessions}
                     ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+                {tenantId&&store.canManage&&canWrite&&row.status==='deferred'&&session.status==='open'&&<PetWaitlistRequeue tenantId={tenantId} entry={row} session={session} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
                 {row.status==='offered'&&Number.isFinite(expiry)&&<small style={css.help}>Offer deadline: <time dateTime={String(row.data.offerExpiresAt)}>{new Date(expiry).toISOString().slice(0,19).replace('T',' ')} UTC</time></small>}
                 {elapsed&&store.canManage&&canWrite&&session.status==='open'&&
                   <button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
