@@ -1,7 +1,7 @@
 'use client';
 
 import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
-import {RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel} from './CallCommandRoutingControls';
+import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
@@ -702,6 +702,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {view === 'setup' && product && <CallCommandExistingLine lines={generalChannels} profiles={generalProfiles} flows={generalFlows}
       numbers={commercialNumbers} canAdmin={canAdmin&&!commercialUnavailable} disabled={!!busy||commercialUnavailable}
       runtimeConfigured={realtimeConfigured} isSavedReady={savedInboundRouteReady} onSave={saveLineAssignment} onRefresh={refresh} hrefFor={hrefFor}/>}
+    {['setup','agents','workflows'].includes(view)&&product&&<UnusedRouteCleanup canAdmin={canAdmin&&!commercialUnavailable} disabled={!!busy||commercialUnavailable} onRefresh={refresh}/>}
     {view === 'setup' && product && <CallCommandSetup actorId={actorId} product={product} commercial={commercial} canAdmin={canAdmin} refresh={refresh} hrefFor={hrefFor}/>}
     {view === 'setup' && <details style={{ marginTop: 24 }}><summary style={{ cursor: 'pointer', padding: 14 }}>Advanced setup, existing numbers, and custom routing</summary><div style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}><Heading icon={<PhoneCall/>} title="1. Choose your business number" subtitle="Get a new number, forward an existing line, or connect an existing provider account. Twilio purchases remain blocked until phone-number billing is active."/>
