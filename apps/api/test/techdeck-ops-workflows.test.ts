@@ -280,6 +280,13 @@ test('native TechDeck completed work records exact non-billable time and interna
   const copies=(await db.execute(sql`SELECT (SELECT count(*)::int FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS time,
     (SELECT count(*)::int FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}) AS notes`)).rows[0];
   assert.deepEqual(copies,{time:1,notes:1});
+  const after=check(await call('GET','/tickets/'+initial.id,member),200),evidencePath='/tickets/'+initial.id+'/work-evidence?version='+after.version;
+  const evidence=check(await call('GET',evidencePath,member),200);assert.equal(evidence.nonBillableMinutes,25);assert.equal(evidence.lines.length,1);assert.deepEqual(evidence.lines[0],{receiptId:command,commentId:saved.commentId,timeEntryId:saved.timeEntryId,workedAt:work.workedAt,minutes:25,note:work.note,recordedAt:saved.recordedAt});assert.deepEqual(check(await call('GET',evidencePath,ownerA),200),evidence);
+  check(await call('GET',evidencePath,viewer),403);check(await call('GET',evidencePath,ownerB),404);check(await call('GET',evidencePath.replace('version='+after.version,'version='+initial.version),member),409);
+  await db.execute(sql`UPDATE techdeck_ticket_comments SET body='Altered source note' WHERE tenant_id=${tenant} AND id=${saved.commentId}`);check(await call('GET',evidencePath,ownerA),409);
+  await db.execute(sql`UPDATE techdeck_ticket_comments SET body=${work.note} WHERE tenant_id=${tenant} AND id=${saved.commentId}`);assert.deepEqual(check(await call('GET',evidencePath,ownerA),200),evidence);
+  await db.execute(sql`UPDATE techdeck_time_entries SET minutes=26 WHERE tenant_id=${tenant} AND id=${saved.timeEntryId}`);check(await call('GET',evidencePath,member),409);
+  await db.execute(sql`UPDATE techdeck_time_entries SET minutes=25 WHERE tenant_id=${tenant} AND id=${saved.timeEntryId}`);assert.deepEqual(check(await call('GET',evidencePath,member),200),evidence);
  }finally{
   await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_work_log_v1' AND data->>'ticketId'=${initial.id}`);
   await db.execute(sql`DELETE FROM techdeck_time_entries WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`);
