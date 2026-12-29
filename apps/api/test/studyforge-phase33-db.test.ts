@@ -286,6 +286,25 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal})).statusCode,409);
   assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(viewer,ownerA.currentTenantId),payload:planned})).statusCode,403);
   assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(ownerB,ownerB.currentTenantId),payload:planned})).statusCode,404);
+  const batchBase=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions`,batchPath=batchBase+'/reschedule-batch';
+  const added=[];
+  for(const n of [1,2]){
+    const id=randomUUID(),res=await app.inject({method:'PUT',url:batchBase+'/'+id+'/planned',headers:own,payload:{...planned,title:'Synthetic cohort '+n,scheduledFor:'2028-01-1'+n}});
+    assert.equal(res.statusCode,201,res.body);added.push(res.json().session);
+  }
+  const entries=added.map((r:any,i:number)=>({sessionId:r.id,expectedVersion:r.version,originalDate:String(r.scheduledFor).slice(0,10),nextDate:'2028-01-2'+(i+1)}));
+  const payload={confirmed:true,entries};
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:headers(viewer,ownerA.currentTenantId),payload})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:headers(ownerB,ownerB.currentTenantId),payload})).statusCode,404);
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:own,payload:{...payload,entries:[entries[0],{...entries[1],expectedVersion:99}]}})).statusCode,409);
+  const unchangedBatch=await app.inject({method:'GET',url:batchBase+'/'+entries[0].sessionId,headers:own});assert.equal(unchangedBatch.json().session.version,entries[0].expectedVersion);
+  const shifted=await app.inject({method:'PUT',url:batchPath,headers:own,payload});assert.equal(shifted.statusCode,200,shifted.body);
+  for(const [i,row] of shifted.json().sessions.entries()){
+    assert.equal(row.scheduledFor,entries[i].nextDate);assert.equal(row.version,entries[i].expectedVersion+1);
+    assert.equal(row.title,added[i].title);assert.equal(row.focus,added[i].focus);assert.equal(row.estimatedMinutes,added[i].estimatedMinutes);assert.equal(row.position,added[i].position);
+  }
+  assert.equal((await app.inject({method:'PUT',url:batchPath,headers:own,payload})).statusCode,409);
+  const verifiedBatch=await app.inject({method:'POST',url:batchPath+'/verify',headers:own,payload});assert.equal(verifiedBatch.statusCode,200,verifiedBatch.body);assert.deepEqual(verifiedBatch.json().sessions,shifted.json().sessions);assert.equal(verifiedBatch.json().verifiedCurrentDates,true);
   const unchangedActivity=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(unchangedActivity.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(unchangedActivity.rows[0].sessions_completed),3);
   assert.equal((await app.inject({method:'PATCH',url:planPath+'/schedule',headers:own,payload:{...planned,expectedVersion:reclosed.json().version}})).statusCode,409);

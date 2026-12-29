@@ -929,6 +929,49 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  // Replan multiple already scheduled, unperformed sessions atomically.
+  // This shifts dates only; completion, time, content, order and credits do not change.
+  async function shiftPlanSessions(request:FastifyRequest,reply:FastifyReply,verify:boolean){
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),input=body(request);
+      if(input.confirmed!==true||Object.keys(input).some(k=>!['entries','confirmed'].includes(k))||!Array.isArray(input.entries)||input.entries.length<2||input.entries.length>20)
+        throw new InputError('Review 2-20 exact unperformed scheduled sessions');
+      const entries=(input.entries as unknown[]).map(raw=>{
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new InputError('Each session needs exact dates and revision');
+        const e=raw as Row;
+        if(Object.keys(e).some(k=>!['sessionId','expectedVersion','originalDate','nextDate'].includes(k)))throw new InputError('Only exact scheduled dates may change');
+        const id=optionalId(e.sessionId,'sessionId'),original=date(e.originalDate,'originalDate'),next=date(e.nextDate,'nextDate');
+        if(!id||!original||!next||original===next)throw new InputError('Select a different scheduled date');
+        return {id,original,next,version:integer(e.expectedVersion,'expectedVersion',1,2147483646)};
+      });
+      if(new Set(entries.map(e=>e.id)).size!==entries.length)throw new InputError('Duplicate planned session');
+      const conflict=()=>new InputError('A selected session or plan changed. Review all dates again.','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+      const rows=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw conflict();
+        const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
+        if(!plan.rows[0])throw conflict();
+        const pinned=new Map<string,Row>();
+        for(const e of [...entries].sort((a,b)=>a.id.localeCompare(b.id))){
+          const current=await tx.execute(sql`SELECT *,scheduled_for::text AS scheduled_for FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${e.id} FOR UPDATE`);
+          const row=current.rows[0] as Row|undefined;
+          if(!row||row.completed_at||row.activity_counted_at||Number(row.version)!==e.version+(verify?1:0)||row.scheduled_for!==(verify?e.next:e.original))throw conflict();
+          pinned.set(e.id,row);
+        }
+        if(!verify)for(const e of entries){
+          const result=await tx.execute(sql`UPDATE studyforge_plan_sessions SET scheduled_for=${e.next}::date,version=version+1,updated_at=NOW()
+            WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${e.id} AND version=${e.version} AND completed_at IS NULL AND activity_counted_at IS NULL RETURNING *,scheduled_for::text AS scheduled_for`);
+          if(!result.rows[0])throw conflict();pinned.set(e.id,result.rows[0] as Row);
+        }
+        return entries.map(e=>camel(pinned.get(e.id)!));
+      });
+      return {studySetId:setId,sessions:rows,verifiedCurrentDates:verify};
+    }catch(error){return failure(reply,error);}
+  }
+  app.put(`${base}/study-sets/:setId/plan-sessions/reschedule-batch`,{preHandler:writeGuards},(request,reply)=>shiftPlanSessions(request,reply,false));
+  app.post(`${base}/study-sets/:setId/plan-sessions/reschedule-batch/verify`,{preHandler:readGuards},(request,reply)=>shiftPlanSessions(request,reply,true));
+
   app.get(`${base}/study-sets/:setId/plan-sessions/:sessionId`, { preHandler: readGuards }, async (request, reply) => {
     try {
       reply.header('Cache-Control','no-store');
