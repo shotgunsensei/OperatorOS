@@ -1200,6 +1200,25 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       `);
   }
 
+  // Legacy direct forwarding must use an exact current verified human
+  // destination, not an arbitrary raw saved number or a recursive business line.
+  async function verifiedLegacyDirectForward(channel:Row,open:boolean,now:Date):Promise<string|null>{
+    if(typeof channel.forward_phone_e164!=='string'||!/^\+[1-9]\d{7,14}$/.test(channel.forward_phone_e164))return null;
+    const targets=await db.execute(sql`SELECT t.phone_e164,t.business_hours,c.timezone,c.business_hours AS line_hours
+      FROM callcommand_channels c JOIN callcommand_transfer_targets t ON t.tenant_id=c.tenant_id AND t.phone_e164=c.forward_phone_e164
+      WHERE c.tenant_id=${channel.tenant_id} AND c.id=${channel.id} AND c.version=${channel.version}
+      AND c.product_mode='general' AND c.routing_mode<>'msp' AND c.status='active' AND c.deleted_at IS NULL
+      AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND c.forward_phone_e164=${channel.forward_phone_e164}
+      AND ${open?sql`c.live_behavior='forward_only'`:sql`c.after_hours_behavior='forward'`}
+      AND t.kind='external' AND t.status='active' AND t.verified_at IS NOT NULL AND t.deleted_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM callcommand_channels other WHERE other.tenant_id=c.tenant_id AND other.phone_e164=t.phone_e164
+        AND other.deleted_at IS NULL AND other.status<>'archived' AND other.lifecycle_state<>'RELEASED')
+      LIMIT 2`);
+    if(targets.rows.length!==1)return null;const target=targets.rows[0];
+    if(isWithinBusinessHours(target.line_hours,now,String(target.timezone))!==open||!isWithinBusinessHours(target.business_hours,now,String(target.timezone)))return null;
+    return typeof target.phone_e164==='string'?target.phone_e164:null;
+  }
+
   async function continueGeneralInbound(reply:FastifyReply,channel:Row,call:Row,sid:string,duplicate:boolean) {
       const realtimeEligible=channel.commercial_realtime_ready===true && isRealtimeCallEligible(channel);
       const requiresConsent=realtimeEligible?realtimeConsentRequired(channel):legacyRecordingConsentRequired(channel);
@@ -1209,7 +1228,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         if (requiresConsent && !call.consent_id) {
           return sendTwiml(reply,buildIncomingTwiml({
             greeting:String(channel.greeting),consentRequired:true,consentAction:consent,gatherAction:gather,
-            behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording,
+            behavior:String(channel.live_behavior),recordingCallback:recording,
           }));
         }
         if (!duplicate && recordingEnabledForCall) {
@@ -1233,7 +1252,27 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line is temporarily unavailable.</Say><Hangup/></Response>');
         }
       }
-      const open = isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone));
+      if(duplicate&&(await db.execute(sql`SELECT 1 FROM callcommand_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND event_type='callcommand.direct_forward_unavailable' LIMIT 1`)).rows.length)
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The human forwarding destination is currently unavailable. Please try again later.</Say><Hangup/></Response>');
+      const routingNow=new Date(),open = isWithinBusinessHours(channel.business_hours,routingNow,String(channel.timezone));
+      const direct=open?channel.live_behavior==='forward_only':channel.after_hours_behavior==='forward';
+      const verifiedForward=direct?await verifiedLegacyDirectForward(channel,open,routingNow):null;
+      if(direct&&!verifiedForward){
+        // No permitted dialing or recording has been initiated. Preserve the
+        // signed original call for operator review without inventing a transfer.
+        if(!duplicate){
+          await db.transaction(async tx=>{
+            await tx.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',status='blocked',error_code='CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE',
+              completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+            await tx.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),sequence=sequence+1,updated_at=NOW()
+              WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+            await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+              VALUES(${channel.tenant_id},${call.id},'callcommand.direct_forward_unavailable','{"localConfigurationBlocked":true,"providerDialConfirmed":false}'::jsonb)`);
+          });
+          await releaseCallCommandLane({tenantId:String(channel.tenant_id),callId:String(call.id),reason:'direct_forward_unavailable'});
+        }
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The human forwarding destination is currently unavailable. Please try again later.</Say><Hangup/></Response>');
+      }
       const voicemail=open?channel.live_behavior==='voicemail_only':channel.after_hours_behavior==='voicemail';
       if(voicemail){
         // Required-consent voicemail has no dedicated proven opt-in path here.
@@ -1275,8 +1314,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
       }
       const twiml = open||consentBehavior!==null
-        ? buildIncomingTwiml({ greeting:`${channel.greeting}${!open?' We are currently closed.':''}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:consentBehavior!==null,consentAction:consent,gatherAction:gather,behavior:consentBehavior??String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
-        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
+        ? buildIncomingTwiml({ greeting:`${channel.greeting}${!open?' We are currently closed.':''}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:consentBehavior!==null,consentAction:consent,gatherAction:gather,behavior:consentBehavior??String(channel.live_behavior),forwardPhone:verifiedForward,recordingCallback:recording })
+        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:verifiedForward,gatherAction:gather,recordingCallback:recording });
       return sendTwiml(reply,twiml);
   }
 
@@ -1353,6 +1392,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         return { call, duplicate: replay.duplicate };
       });
       const call = created.call;
+      if(created.duplicate&&(call.error_code==='CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE'||(await db.execute(sql`SELECT 1 FROM callcommand_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND event_type='callcommand.direct_forward_unavailable' LIMIT 1`)).rows.length))
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The human forwarding destination is currently unavailable. Please try again later.</Say><Hangup/></Response>');
       if(created.duplicate&&call.status==='blocked'&&call.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED')
         return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line requires a configuration review. Please try again later.</Say><Hangup/></Response>');
       if (created.duplicate && call.status === 'blocked' && String(call.error_code ?? '').startsWith('CAPACITY_')) {
