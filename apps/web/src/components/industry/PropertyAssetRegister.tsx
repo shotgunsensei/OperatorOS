@@ -3,6 +3,7 @@ import {useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords,IndustryRecord,IndustryData} from './useIndustryRecords';
+import PropertyAssetIntake from './PropertyAssetIntake';
 import {confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -89,6 +90,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
     <h2 style={{margin:0}}>Asset and common-area register</h2>
     <p>Track physical equipment against existing unit or shared-area codes. Classify the asset from association records, not ownership or residency. An asset is not a unit, access grant, dispatch or charge.</p>
     {error&&<p role="alert" style={wrap}>{error}</p>}{notice&&<p role="status">{notice}</p>}
+    <PropertyAssetIntake tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
     <div style={{display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'}}>
       <section aria-label="Registered assets" style={card}>
         <h3 style={{margin:0}}>Registered assets</h3>

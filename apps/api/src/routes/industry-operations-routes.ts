@@ -1,3 +1,4 @@
+import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
 import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-unpaid-hold-batch.js';
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
@@ -449,7 +450,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
-    if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
+    if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);registerPropertyAssetIntake(app,path+'/asset-intake',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetFreezeReplacement(app,path+'/freeze-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),

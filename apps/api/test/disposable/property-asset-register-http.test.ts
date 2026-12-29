@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {inArray} from 'drizzle-orm';
 import type {FastifyInstance} from 'fastify';
@@ -63,6 +64,18 @@ test('signed manager registers and retires a verified shared-area asset after ac
     assert.equal((await call('GET','',portal)).statusCode,403);
     assert.equal((await call('PATCH','/'+asset.id,staff,{expectedVersion:asset.version,data:{condition:'good'}})).statusCode,404);
     assert.equal((await call('PATCH','/'+asset.id,manager,{expectedVersion:asset.version,data:{assetTag:'OTHER'}})).statusCode,409);
+    const batchRow={title:'Synthetic second pump',assetTag:'BATCH-01',locationDetail:'Pool room',category:'plumbing',condition:'attention',manufacturer:null,model:null,serialNumber:null};
+    const batch={requestId:randomUUID(),unitId:area.id,unitVersion:area.version,locationKind:'common_area',sourceConfirmed:true,rows:[batchRow,{...batchRow,title:'Synthetic filter',assetTag:'BATCH-02'}]};
+    assert.equal((await call('POST','/asset-intake',staff,batch)).statusCode,403);
+    assert.equal((await call('POST','/asset-intake',portal,batch)).statusCode,403);
+    assert.equal((await call('POST','/asset-intake',manager,{...batch,unitVersion:area.version+1})).statusCode,409);
+    assert.equal((await call('POST','/asset-intake',manager,{...batch,rows:[batchRow,{...batchRow,assetTag:'PUMP-01'}]})).statusCode,409);
+    assert.equal((await call('GET','',manager)).json().records.some((r:any)=>r.data.assetTag==='BATCH-01'),false);
+    const batchRace=await Promise.all([1,2].map(()=>call('POST','/asset-intake',manager,batch)));
+    assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201],batchRace.map(r=>r.body).join('\n'));assert.deepEqual(batchRace[0].json(),batchRace[1].json());
+    const imported=batchRace[0].json().assets;assert.deepEqual(imported.map((r:any)=>r.assetTag),['BATCH-01','BATCH-02']);
+    const actual=(await call('GET','',manager)).json().records;assert.ok(imported.every((r:any)=>actual.some((saved:any)=>saved.id===r.id&&saved.kind==='property_asset'&&saved.data.unitId===area.id&&saved.version===1)));
+    assert.equal((await call('POST','/asset-intake',manager,{...batch,rows:[batchRow,{...batchRow,assetTag:'BATCH-03'}]})).statusCode,409);
     const observed=await call('PATCH','/'+asset.id,manager,{expectedVersion:asset.version,data:{condition:'out_of_service',conditionNote:'Seal leaking during inspection'}});
     assert.equal(observed.statusCode,200,observed.body);const updated=observed.json();
     const workPayload={kind:'maintenance',title:'Replace physical seal',status:'reported',data:{unitId:area.id,
