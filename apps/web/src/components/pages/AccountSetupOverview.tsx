@@ -17,7 +17,7 @@ export default function AccountSetupOverview({name,email,organization,organizati
  };
  const security=protection?.enabled?'Enabled':protection?.pendingSetup?'Setup not finished':protection?'Not enabled':protectionFailed?'Unavailable':'Checking…';
  return <section aria-label="OperatorOS account setup" className={styles.overview}>
-  <div className={styles.hero}>
+  <div className={styles.hero} style={{backgroundImage: "linear-gradient(100deg,#071522f5,#0c1a2ada),url('/app-brand/operatoros-hero.webp')"}}>
    <div className={styles.identity}><UserRound size={26} aria-hidden="true"/></div>
    <div className={styles.heroCopy}><small>OPERATOROS / PERSONAL WORKSPACE</small><h2>{name.trim()||'Your OperatorOS account'}</h2><p>{email||'Sign-in address unavailable'}</p></div>
    <button type="button" className={styles.primary} onClick={()=>onNavigate('my-apps')}>Open my apps <ChevronRight size={16} aria-hidden="true"/></button>
