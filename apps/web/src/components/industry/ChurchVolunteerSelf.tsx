@@ -189,6 +189,39 @@ export function ChurchRoleMaterialRequest({tenantId,coverageId,coverageVersion,s
     {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
   </details>;
 }
+export function ChurchServiceRoleBriefs({tenantId,service,slots,disabled}:{tenantId:string;service:IndustryRecord;slots:IndustryRecord[];disabled:boolean}){
+ const eligible=slots.filter(s=>s.tenantId===tenantId&&s.status==='confirmed'&&s.data.serviceId===service.id);
+ const [selected,setSelected]=useState<string[]>([]),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [review,setReview]=useState<{digest:string;roles:{coverageId:string;coverageVersion:number;title:string}[]}|null>(null);
+ const active=useRef(false);
+ const plan={serviceId:service.id,serviceVersion:service.version,steps,roles:eligible.filter(r=>selected.includes(r.id)).map(r=>({coverageId:r.id,coverageVersion:r.version})),adultRoleAttested:true};
+ const edit=()=>{setReview(null);setAdult(false);setNote('');};
+ async function run(confirm=false){if(active.current||disabled||!adult||plan.roles.length<2||!steps.length||confirm&&!review)return;
+  active.current=true;setBusy(true);setNote('');
+  try{
+   const r=await request<{serviceId:string;serviceVersion:number;roles:{coverageId:string;coverageVersion:number;title:string;briefId?:string}[];steps:Step[];digest?:string}>(tenantId,'/brief-batch/'+(confirm?'confirm':'review'),confirm?{plan,digest:review!.digest,confirmed:true}:plan);
+   if(r.serviceId!==service.id||r.serviceVersion!==service.version||JSON.stringify(r.steps)!==JSON.stringify(steps)||r.roles.length!==plan.roles.length||plan.roles.some(x=>!r.roles.some(y=>y.coverageId===x.coverageId&&y.coverageVersion===x.coverageVersion)))throw Error('Exact service role brief response unavailable.');
+   if(!confirm){if(!r.digest||!/^[a-f0-9]{64}$/.test(r.digest))throw Error('Exact review unavailable.');setReview({digest:r.digest,roles:r.roles});return;}
+   const checked=await Promise.all(r.roles.map(async role=>{
+     const v=await request<Brief>(tenantId,'/brief-admin/'+encodeURIComponent(role.coverageId));
+     return !!role.briefId&&v.briefId===role.briefId&&v.coverageId===role.coverageId&&v.coverageVersion===role.coverageVersion&&v.serviceVersion===service.version&&JSON.stringify(v.steps)===JSON.stringify(steps);
+   }));
+   if(checked.some(v=>!v))throw Error('Publication could not be verified. Load individual role briefs before acting.');
+   setReview(null);setSelected([]);setSteps([]);setAdult(false);setNote('Published and verified '+checked.length+' private role briefs. No message sent.');
+  }catch(e){setReview(null);setNote(e instanceof Error?e.message:'Publication unconfirmed; load each individual role brief before retrying.');}
+  finally{active.current=false;setBusy(false);}
+ }
+ if(eligible.length<2)return null;
+ return <details style={{marginBlock:10}}><summary>Prepare several accepted volunteers together</summary>
+ <p>Choose 2 to 12 confirmed roles on this exact service and share the same fixed operational checklist. Each must have its own current signed adult acceptance. Existing published briefs are not overwritten. Nothing is sent.</p>
+ <fieldset disabled={busy||disabled}><legend>Confirmed roles</legend>{eligible.map(row=><label key={row.id} style={{display:'block'}}><input type="checkbox" checked={selected.includes(row.id)} disabled={!selected.includes(row.id)&&selected.length>=12} onChange={e=>{setSelected(e.target.checked?[...selected,row.id]:selected.filter(id=>id!==row.id));edit();}}/>{row.title}</label>)}</fieldset>
+ <fieldset disabled={busy||disabled}><legend>Shared operational checklist</legend>{(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}><input type="checkbox" checked={steps.includes(step)} onChange={e=>{setSteps(e.target.checked?[...steps,step]:steps.filter(v=>v!==step));edit();}}/>{label}</label>)}</fieldset>
+ <label><input type="checkbox" checked={adult} disabled={busy||disabled} onChange={e=>{setAdult(e.target.checked);setReview(null);}}/> I verified every selected role is an adult operational assignment.</label>
+ <button type="button" disabled={busy||disabled||!adult||plan.roles.length<2||!steps.length} onClick={()=>void run()}>Review selected role briefs</button>
+ {review&&<section aria-label="Review exact selected role briefs"><strong>{service.title}</strong><ul>{review.roles.map(row=><li key={row.coverageId}>{row.title}</li>)}</ul><button type="button" disabled={busy||disabled} onClick={()=>void run(true)}>Publish reviewed private role briefs</button></section>}
+ {note&&<p role="status">{note}</p>}</details>;
+}
+
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');

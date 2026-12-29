@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import {churchRoleMaterialIds,churchRoleMaterialPack,exactChurchRoleMaterial} from '@operatoros/sdk/church-role-material-packs';
 import {registerChurchPrivateCalendarSubscription} from './church-volunteer-private-calendar-routes.js';
@@ -481,6 +482,48 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       });
     } catch(error) {return failure(reply,error);}
   });
+  // Publish shared fixed checklist to individually selected, currently accepted
+  // adult roles. No group disclosure, new access, guide attachments or notices.
+  const batchBrief=z.object({serviceId:uuid,serviceVersion:version,steps:materialSteps,roles:z.array(z.object({coverageId:uuid,coverageVersion:version}).strict()).min(2).max(12),adultRoleAttested:z.literal(true)}).strict().refine(v=>new Set(v.roles.map(r=>r.coverageId)).size===v.roles.length);
+  const batchConfirm=z.object({plan:batchBrief,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
+  type BriefPlan=z.infer<typeof batchBrief>;
+  async function batchBriefReview(tx:Tx,actor:Actor,plan:BriefPlan){
+    const checked=[];
+    for(const role of plan.roles){
+      const {coverage,service}=await currentRole(tx,actor,role.coverageId);
+      if(coverage.version!==role.coverageVersion||service.id!==plan.serviceId||service.version!==plan.serviceVersion)throw badState('The exact service or accepted role changed.');
+      const binding=await packAuthority(tx,actor,coverage,service),prior=await latestBrief(tx,actor,coverage.id);
+      if(prior&&applies(prior,coverage.version,service.version))throw badState('One selected role already has a current brief. Keep it and choose other roles.');
+      checked.push({coverage,prior,binding});
+    }
+    const facts=checked.map(({coverage,prior})=>({coverageId:coverage.id,coverageVersion:coverage.version,title:coverage.title,basis:prior?.id??null}));
+    const digest=createHash('sha256').update(JSON.stringify([actor.tenantId,actor.userId,plan,facts,checked.map(row=>row.binding)])).digest('hex');
+    return {checked,facts,digest};
+  }
+  function batchBriefActor(req:unknown){
+    const r=req as {authTokenFingerprint?:string;tenantContext:{status:string;viaPlatformRole?:boolean;membershipRole?:string}};
+    if(!hasManagerAccess(req))throw new Refusal(403,'Only Church Ops managers can publish role briefs.');
+    if(!r.authTokenFingerprint||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw notFound();
+    return authority(req);
+  }
+  app.post(base+'/brief-batch/review',manager,async(req,reply)=>{try{
+    const actor=batchBriefActor(req),plan=batchBrief.parse(req.body);
+    if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+    return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const v=await batchBriefReview(tx,actor,plan);return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:v.facts,digest:v.digest,steps:plan.steps};});
+  }catch(e){return failure(reply,e);}});
+  app.post(base+'/brief-batch/confirm',manager,async(req,reply)=>{try{
+    const actor=batchBriefActor(req),{plan,digest}=batchConfirm.parse(req.body);
+    if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+    return await db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);const v=await batchBriefReview(tx,actor,plan);
+      if(v.digest!==digest)throw badState('The exact accepted roles or brief history changed. Review again.');
+      const rows=await tx.insert(items).values(v.checked.map(({coverage,prior})=>({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+        itemType:'industry_v1:'+materialKind,title:'Adult role brief',status:'recorded',version:(prior?.version??0)+1,
+        data:{coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:plan.serviceVersion,steps:plan.steps.join(','),adultRoleAttested:true}}))).returning();
+      if(rows.length!==v.checked.length)throw badState('No exact publication was confirmed.');
+      return {serviceId:plan.serviceId,serviceVersion:plan.serviceVersion,roles:rows.map(row=>({coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion,briefId:row.id})),steps:plan.steps};
+    });
+  }catch(e){return failure(reply,e);}});
   app.get(base+'/brief-admin/:coverageId',manager,async(request,reply)=>{
     try {
       if(!hasManagerAccess(request))throw new Refusal(403,'Only a Church Ops manager can review a role brief.');

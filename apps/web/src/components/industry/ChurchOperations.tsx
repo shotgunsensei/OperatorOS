@@ -18,7 +18,7 @@ import {currentChurchCue,confirmsChurchCue,confirmsNewChurchCue} from './church-
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
-import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
+import { ChurchRoleBrief, ChurchVolunteerAccountLinks, ChurchServiceRoleBriefs } from './ChurchVolunteerSelf';
 import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
@@ -592,6 +592,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             <div style={{...line,marginBlock:space.sm}}><button type="button" style={buttonStyles.primary} disabled={disabled||!!error}
               onClick={()=>startRoleReview(nextOpenRole)}>Staff next open role: {nextOpenRole.title}</button>
               <small>Opens the existing exact candidate check for the next unfilled role. No assignment is made automatically.</small></div>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchServiceRoleBriefs key={tenantId+':'+selected.id+':'+selected.version+':role-briefs'} tenantId={tenantId} service={selected} slots={slots} disabled={disabled||!!error}/>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);
             const roleReasons=assessment?.reasons.get(slot.id)??[];
