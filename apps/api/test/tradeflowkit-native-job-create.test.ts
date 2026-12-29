@@ -225,6 +225,11 @@ test('native exact job revenue desk creates one reviewed multi-line draft withou
  const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Reviewed revenue customer'),other=await createCustomer(ownerB,ownerB.currentTenantId,'Other revenue customer');
  const job=(await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs',headers:{...headers(ownerA,tenant),'idempotency-key':'revenue-job-create-1'},payload:{customerId:customer.id,title:'Retained native job',priority:'normal'}})).json();
  const path='/v1/modules/tradeflowkit/jobs/'+job.id+'/revenue-desk';
+ const local=await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Labor scope',description:'Internal private work description',priority:'normal'}});
+ assert.equal(local.statusCode,201,local.body);
+ const otherJob=(await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs',headers:{...headers(ownerA,tenant),'idempotency-key':'revenue-other-job-create-1'},payload:{customerId:customer.id,title:'Other native job',priority:'normal'}})).json();
+ const unrelated=await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/jobs/'+otherJob.id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Unrelated job work',priority:'normal'}});
+ assert.equal(unrelated.statusCode,201,unrelated.body);
  const command={requestId:crypto.randomUUID(),customerId:customer.id,jobVersion:job.version,lineItems:[{description:'Labor',quantity:2,unitPriceCents:1500},{description:'Materials',quantity:1,unitPriceCents:400}],taxRateBps:500,notes:'Reviewed draft only',reviewed:true};
  const call=(user:any,scope:string,method:'GET'|'POST',url=path,payload?:unknown)=>app.inject({method,url,headers:headers(user,scope),...(payload?{payload}:{})});
  assert.equal((await call(viewer,tenant,'POST',path,command)).statusCode,403);
@@ -235,7 +240,7 @@ test('native exact job revenue desk creates one reviewed multi-line draft withou
  assert.ok([200,201].includes(created.statusCode),created.body);assert.ok([200,201].includes(duplicate.statusCode),duplicate.body);
  const receipt=created.json();assert.equal(receipt.quoteId,duplicate.json().quoteId);assert.equal(receipt.totalCents,3570);assert.equal(receipt.status,'draft');
  const recovered=await call(ownerA,tenant,'GET',path+'/receipt?requestId='+command.requestId);assert.equal(recovered.statusCode,200);assert.equal(recovered.json().quoteId,receipt.quoteId);
- const board=(await call(ownerA,tenant,'GET')).json();assert.equal(board.job.version,job.version);assert.equal(board.job.status,job.status);assert.equal(board.quotes.length,1);assert.equal(board.quotes[0].id,receipt.quoteId);assert.deepEqual(board.invoices,[]);
+ const board=(await call(ownerA,tenant,'GET')).json();assert.equal(board.job.version,job.version);assert.equal(board.job.status,job.status);assert.equal(board.quotes.length,1);assert.equal(board.quotes[0].id,receipt.quoteId);assert.deepEqual(board.invoices,[]);assert.deepEqual(board.workItems,[{id:local.json().id,version:local.json().version,title:'Labor scope',status:local.json().status}]);assert.equal(board.workItemsTruncated,false);
 });
 test('native accepted quote execution handoff atomically creates actual scoped job tasks once',async()=>{
  const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Accepted scope customer');
