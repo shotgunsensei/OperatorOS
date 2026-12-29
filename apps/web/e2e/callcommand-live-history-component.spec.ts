@@ -176,9 +176,9 @@ test('390px existing-number setup uses one selected line through defaults, ticke
      else reads.push(url.pathname);
      return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[]}});
    }
-   if(url.pathname===root+'/lines/'+lineB+'/answering-policy'){
-     const policy={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,flowId:fB,flowVersion:4,timezone:'UTC',liveBehavior:'ai_receptionist',afterHoursBehavior:'voicemail',fallbackBehavior:'callback',digest:'d'.repeat(64),alwaysOpen:true,businessHoursOpen:true,recordingEnabled:false,recordingConsentRequired:true,verifiedTargets:[{id:'help',label:'Verified support team',verifiedAt:'2026-12-29T14:00:00Z',updatedAt:'2026-12-29T14:00:00Z'}]};
-     if(req.method()==='PATCH'){const body=req.postDataJSON();policyWrites.push(body);return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...policy,lineVersion:3,liveBehavior:body.liveBehavior,afterHoursBehavior:body.afterHoursBehavior,digest:'e'.repeat(64)}});}
+   if(url.pathname===root+'/lines/'+lineB+'/answering-policy'||url.pathname===root+'/lines/'+lineB+'/business-hours'){
+     const policy={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,flowId:fB,flowVersion:4,timezone:'UTC',liveBehavior:'ai_receptionist',afterHoursBehavior:'voicemail',fallbackBehavior:'callback',digest:'d'.repeat(64),schedule:{always:true,timezone:'UTC',weekly:{mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}},alwaysOpen:true,businessHoursOpen:true,recordingEnabled:false,recordingConsentRequired:true,verifiedTargets:[{id:'help',label:'Verified support team',verifiedAt:'2026-12-29T14:00:00Z',updatedAt:'2026-12-29T14:00:00Z'}]};
+     if(req.method()==='PATCH'){const body=req.postDataJSON();policyWrites.push(body);if(body.schedule)return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...policy,lineVersion:4,liveBehavior:'ai_screen_then_transfer',afterHoursBehavior:'ai_intake',schedule:body.schedule,alwaysOpen:false,digest:'f'.repeat(64)}});return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{...policy,lineVersion:3,liveBehavior:body.liveBehavior,afterHoursBehavior:body.afterHoursBehavior,digest:'e'.repeat(64)}});}
      return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:policy});
    }
    if(url.pathname===root+'/lines/'+lineB+'/receptionist'){
@@ -236,6 +236,16 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await policy.getByRole('checkbox').check();await policy.getByRole('button',{name:'Save reviewed answering policy'}).click();
  await expect(policy.getByRole('status')).toContainText('Saved exact answering policy');
  expect(policyWrites).toEqual([{digest:'d'.repeat(64),liveBehavior:'ai_screen_then_transfer',afterHoursBehavior:'ai_intake',confirmed:true}]);
+ await policy.getByRole('button',{name:'Edit weekly business hours'}).click();
+ await policy.getByLabel('Schedule timezone (IANA name)').fill('America/New_York');
+ await policy.getByLabel('Open 24 hours every day (clears weekly intervals)').uncheck();
+ await policy.getByRole('button',{name:'Add Monday shift'}).click();
+ await expect(policy.getByRole('button',{name:'Save reviewed weekly business hours'})).toBeDisabled();
+ await policy.getByLabel('I reviewed all days and the timezone for this selected number.',{exact:false}).check();
+ await policy.getByRole('button',{name:'Save reviewed weekly business hours'}).click();
+ await expect(policy.getByRole('status')).toContainText('Saved exact weekly business hours');
+ expect(policyWrites[1]).toEqual({digest:'e'.repeat(64),confirmed:true,schedule:{always:false,timezone:'America/New_York',weekly:{mon:[{open:'09:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}}});
+
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
