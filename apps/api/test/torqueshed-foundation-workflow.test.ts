@@ -505,12 +505,17 @@ test('TorqueShed owner completes exact maintenance reminder and schedules next i
  const service=check(await inject('POST',path+'/service-records',ownerA,{title:'Synthetic completed oil service',kind:'maintenance',status:'completed',mileage:19000,occurredAt:'2026-01-01T12:00:00.000Z'}),201);
  const reminder=check(await inject('POST',path+'/reminders',ownerA,{title:'Oil reminder',dueMileage:19000,intervalMiles:5000,intervalDays:30,dueAt:'2026-01-01T12:00:00.000Z'}),201);
  const planCommand=randomUUID(),planPath=path+'/reminder-plans/'+planCommand;
+ const revisionCommand=randomUUID();
  const command=randomUUID(),endpoint=path+'/reminders/'+reminder.id+'/complete/'+command,input={expectedVersion:reminder.version,serviceId:service.id,serviceVersion:service.version,scheduleNext:true,reviewed:true};
  try{
   const plan={title:'Synthetic brake inspect',notes:'Owner documented interval',dueAt:'2026-02-01T12:00:00.000Z',dueMileage:25000,intervalDays:180,intervalMiles:6000,reviewed:true};
   check(await inject('PUT',planPath,viewer,plan),403);check(await inject('PUT',planPath,member,plan),404);check(await inject('PUT',planPath,ownerB,plan),404);
   const planReceipt=check(await inject('PUT',planPath,ownerA,plan),201);assert.deepEqual(check(await inject('PUT',planPath,ownerA,plan),200),planReceipt);check(await inject('PUT',planPath,ownerA,{...plan,intervalMiles:5000}),409);
   const planRows=check(await inject('GET',path,ownerA),200).reminders.filter((r:any)=>r.id===planReceipt.reminderId);assert.equal(planRows.length,1);assert.equal(planRows[0].dueMileage,25000);assert.equal(planRows[0].intervalMiles,6000);assert.equal(planRows[0].intervalDays,180);
+  const revisionPath=path+'/reminders/'+planReceipt.reminderId+'/reschedule/'+revisionCommand,revisionInput={expectedVersion:planRows[0].version,dueAt:'2026-03-01T12:00:00.000Z',dueMileage:26000,reason:'Documented service interval correction',reviewed:true};
+  check(await inject('PUT',revisionPath,viewer,revisionInput),403);check(await inject('PUT',revisionPath,member,revisionInput),404);check(await inject('PUT',revisionPath,ownerB,revisionInput),404);
+  const correction=check(await inject('PUT',revisionPath,ownerA,revisionInput),201);assert.equal(correction.previousDueMileage,25000);assert.equal(correction.newVersion,planRows[0].version+1);assert.deepEqual(check(await inject('PUT',revisionPath,ownerA,revisionInput),200),correction);check(await inject('PUT',revisionPath,ownerA,{...revisionInput,dueMileage:27000}),409);check(await inject('PUT',path+'/reminders/'+planReceipt.reminderId+'/reschedule/'+randomUUID(),ownerA,revisionInput),409);
+  const revised=check(await inject('GET',path,ownerA),200).reminders.find((r:any)=>r.id===planReceipt.reminderId);assert.equal(revised.status,'open');assert.equal(revised.dueMileage,26000);assert.equal(revised.intervalMiles,6000);assert.equal(revised.intervalDays,180);
   check(await inject('PUT',endpoint,viewer,input),403);check(await inject('PUT',endpoint,member,input),404);check(await inject('PUT',endpoint,ownerB,input),404);
   check(await inject('PUT',endpoint,ownerA,{...input,serviceVersion:service.version+1}),409);
   const result=check(await inject('PUT',endpoint,ownerA,input),201);assert.equal(result.completedVersion,reminder.version+1);assert.equal(result.nextDueMileage,24000);assert.equal(result.nextDueAt,'2026-01-31T12:00:00.000Z');
@@ -518,5 +523,5 @@ test('TorqueShed owner completes exact maintenance reminder and schedules next i
   const detail=check(await inject('GET',path,ownerA),200);assert.equal(detail.vehicle.currentMileage,20000);assert.equal(detail.serviceRecords.length,1);
   assert.equal(detail.reminders.find((r:any)=>r.id===reminder.id).status,'completed');const next=detail.reminders.find((r:any)=>r.id===result.nextReminderId);assert.equal(next.status,'open');assert.equal(next.dueMileage,24000);
   check(await inject('PUT',path+'/reminders/'+next.id+'/complete/'+randomUUID(),ownerA,{...input,expectedVersion:next.version}),409);
- }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND ((item_type='private_torqueshed_reminder_completion_v1' AND id=${command}) OR (item_type='private_torqueshed_reminder_plan_v1' AND id=${planCommand}))`);}
+ }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND ((item_type='private_torqueshed_reminder_completion_v1' AND id=${command}) OR (item_type='private_torqueshed_reminder_plan_v1' AND id=${planCommand}) OR (item_type='private_torqueshed_reminder_reschedule_v1' AND id=${revisionCommand}))`);}
 });
