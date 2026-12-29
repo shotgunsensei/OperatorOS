@@ -6,6 +6,7 @@ import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
 import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
 import {ScriptOpsReviewWorksheet} from './ScriptOpsReviewWorksheet';
+import {ScriptOpsAdaptation,ScriptOpsDraftEditor,ScriptOpsAdaptationLineage} from './ScriptOpsAdaptation';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -1199,6 +1200,9 @@ export default function NinjamationShell({
                             <code>{detail.script.content}</code>
                           </pre>
                         </div>
+                        <ScriptOpsAdaptationLineage script={detail.script}/>
+                        {canWrite&&<ScriptOpsDraftEditor key={'draft-edit:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='source-edit')} onBusy={v=>setBusy(old=>v?'source-edit':old==='source-edit'?null:old)} onRefresh={()=>void loadDetail(detail.script.id).catch(e=>setError(errorMessage(e,'Could not reload saved draft')))}/>}
+                        {canWrite&&reviewedScriptIdentity(detail.script)&&<ScriptOpsAdaptation key={'adapt:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='adaptation')} onBusy={v=>setBusy(old=>v?'adaptation':old==='adaptation'?null:old)} onOpen={id=>void openNewDraft(id).catch(e=>setError(errorMessage(e,'Could not open the adaptation draft')))}/>}
                         {canManage&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&typeof detail.script.content==='string'&&<ScriptOpsRevisionComparison key={'comparison:'+detail.script.id+':'+detail.script.currentVersionNumber} scriptId={detail.script.id} currentVersion={detail.script.currentVersionNumber} currentSha256={detail.script.contentSha256} content={detail.script.content} versions={detail.versions.map(v=>({versionNumber:Number(v.versionNumber),contentSha256:String(v.contentSha256??'')}))}/> }
                         <div
                           id="ninjamation-review"
