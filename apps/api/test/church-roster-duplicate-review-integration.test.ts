@@ -83,6 +83,26 @@ test('Two exact roster entries expose only authorized reference evidence and nev
     assert.equal(different.consolidation,'blocked-no-stable-source');
     check(await request('/roster-duplicate-review',{leftId:imported.id,rightId:explicit.id}),404);
     assert.deepEqual(check(await list(),200).records,original);
+    const teamPath='/roster-team-change',people=[{id:explicit.id,version:explicit.version},{id:unrelated.id,version:unrelated.version}],teamPlan={team:'Service team',people};
+    check(await request(teamPath+'/review',teamPlan,staff),403);check(await request(teamPath+'/review',teamPlan,outsider),409);
+    check(await request(teamPath+'/review',{team:'New team',people:[{id:imported.id,version:imported.version},{id:explicit.id,version:explicit.version}]}),409);
+    check(await request(teamPath+'/review',{team:'Media',people:[{id:explicit.id,version:explicit.version}]}),409);
+    const teamReview=check(await request(teamPath+'/review',teamPlan),200);
+    assert.equal(teamReview.facts.team,'Service team');assert.equal(teamReview.facts.people.length,2);assert.doesNotMatch(JSON.stringify(teamReview),/Preserve me|PRIVATE_|FOREIGN_REFERENCE/);
+    const teamCommand={plan:teamPlan,digest:teamReview.digest,requestId:randomUUID(),confirmed:true};
+    check(await request(teamPath+'/confirm',{...teamCommand,digest:'0'.repeat(64)}),409);
+    const race=await Promise.all([request(teamPath+'/confirm',teamCommand),request(teamPath+'/confirm',teamCommand)]);
+    const changed=check(race[0],200);assert.deepEqual(check(race[1],200),changed);
+    assert.equal(changed.changes.length,2);check(await request(teamPath+'/confirm',{...teamCommand,requestId:randomUUID()}),409);
+    const latest=check(await list(),200).records;
+    for(const previous of [explicit,unrelated]){
+      const saved=latest.find((r:any)=>r.id===previous.id);assert.equal(saved.version,previous.version+1);assert.equal(saved.title,previous.title);assert.equal(saved.status,previous.status);assert.deepEqual(saved.data,{...previous.data,team:'Service team'});
+    }
+    assert.deepEqual(latest.find((r:any)=>r.id===imported.id),imported);
+    const afterComparison=check(await review(imported,latest.find((r:any)=>r.id===explicit.id)),200);
+    assert.deepEqual(afterComparison.right.referenceCategories,comparison.right.referenceCategories);
+    assert.equal(afterComparison.consolidation,'blocked-no-stable-source');
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
