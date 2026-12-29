@@ -560,7 +560,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
               {canWrite && selected.status === 'planned' && c.status!=='skipped' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
-            {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
+            {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
             {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>
               <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
               <label>Local time <input name="time" type="time" required /></label>
