@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../db.js';
@@ -220,6 +220,64 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     return receptionist(tx,tenant,params.id);
   });return saved??reply.code(409).send({error:'The receptionist, affected lines or unfinished live calls changed. Reload before editing.'});}
   catch{return reply.code(409).send({error:'The exact receptionist change could not be confirmed. Refresh before retrying.'});}
+ });
+ // Split one number from a shared general receptionist, without widening its
+ // policies or silently losing advanced knowledge/identity-dependent rules.
+ const splitKind='line_receptionist_split_v1';
+ async function splitReview(tx:Tx,tenant:string,id:string,write=false){
+   const current=await receptionist(tx,tenant,id,write),line=await starterView(tx,tenant,id);if(!current||!line||!line.workflow||line.profile?.id!==current.profileId)return null;
+   const source=(await tx.execute(sql`SELECT id,version,advanced_prompt,recording_policy,transcription_policy,retention_days,data_permissions
+     FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${current.profileId} AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows[0];
+   if(!source)return null;
+   const cap=50;
+   const knowledge=await tx.execute(sql`SELECT id,version,knowledge_type,title,content,priority,source_label FROM callcommand_agent_knowledge WHERE tenant_id=${tenant} AND profile_id=${current.profileId}
+     AND enabled=TRUE AND deleted_at IS NULL ORDER BY priority,id LIMIT ${cap+1} ${write?sql`FOR SHARE`:sql``}`);
+   const referenced=(await tx.execute(sql`SELECT
+     EXISTS(SELECT 1 FROM callcommand_automation_rules WHERE tenant_id=${tenant} AND enabled=TRUE AND deleted_at IS NULL AND (position(${current.profileId} in conditions_json::text)>0 OR position(${current.profileId} in actions_json::text)>0)) AS automation,
+     EXISTS(SELECT 1 FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${line.workflow.id} AND version=${line.workflow.version} AND position(${current.profileId} in graph_json::text)>0) AS workflow,
+     EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${id} AND provider='twilio' AND status IN ('queued','ringing','in_progress')) AS open_call`)).rows[0];
+   const reasons:string[]=[];
+   if(current.affectedLines.length<2)reasons.push('This receptionist is not shared by multiple saved lines.');
+   if(String(source.advanced_prompt??'').trim()||knowledge.rows.length>cap||knowledge.rows.some(k=>k.knowledge_type!=='faq'||k.source_label!=='Reviewed public business FAQ'))reasons.push('Advanced prompt or non-FAQ knowledge must be reviewed separately. This quick split cannot copy it.');
+   if(referenced.automation||referenced.workflow)reasons.push('A saved rule or workflow references the original receptionist identity.');
+   if(referenced.open_call)reasons.push('An unfinished live call exists on this number.');
+   const facts={lineId:id,lineVersion:current.lineVersion,profileId:current.profileId,profileVersion:current.profileVersion,profileName:current.profileName,
+     workflowId:line.workflow.id,workflowVersion:line.workflow.version,affectedLines:current.affectedLines,faqCount:knowledge.rows.length,reasons,eligible:reasons.length===0};
+   return {facts,digest:digest([facts,current.digest,line.digest,source,knowledge.rows,referenced]),knowledge:knowledge.rows};
+ }
+ app.get(root+'/lines/:id/dedicated-receptionist',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact shared receptionist unavailable.'});
+   try{const v=await withCallCommandRoutingLock(tenant,tx=>splitReview(tx,tenant,params.id));return v?{...v.facts,digest:v.digest}:reply.code(404).send({error:'Exact shared receptionist unavailable.'});}
+   catch{return reply.code(409).send({error:'Shared receptionist review unavailable.'});}
+ });
+ app.post(root+'/lines/:id/dedicated-receptionist',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['name','digest','requestId','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||typeof raw.name!=='string'||raw.name!==raw.name.trim()||!raw.name.length||raw.name.length>120||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review the exact shared receptionist and name the separate copy.'});
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     const line=await starterView(tx,tenant,params.id,true);if(!line)return null;
+     const hash=digest(raw),prior=await tx.select().from(items).where(and(...scope(tenant,splitKind),sql`${items.data}->>'requestId'=${raw.requestId}`)).limit(2);
+     if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==actor||prior[0].data.lineId!==params.id||prior[0].data.hash!==hash||prior[0].data.savedDigest!==line.digest)return null;return line;}
+     const v=await splitReview(tx,tenant,params.id,true);if(!v?.facts.eligible||v.digest!==raw.digest)return null;
+     const made=await tx.execute(sql`INSERT INTO callcommand_profiles(tenant_id,created_by_user_id,name,mode,greeting,intake_fields,status,script,tone,escalation_rules,
+       product_mode,is_default,business_name,department_name,voice_id,personality,agent_purpose,business_description,faqs,business_hours_config,holiday_schedule,
+       primary_language,additional_languages,fallback_behavior,voicemail_greeting,after_hours_instructions,data_permissions,recording_policy,transcription_policy,retention_days,advanced_prompt)
+       SELECT tenant_id,${actor},${raw.name},mode,greeting,intake_fields,'active',script,tone,escalation_rules,product_mode,FALSE,business_name,department_name,voice_id,
+       personality,agent_purpose,business_description,faqs,business_hours_config,holiday_schedule,primary_language,additional_languages,fallback_behavior,voicemail_greeting,
+       after_hours_instructions,data_permissions,recording_policy,transcription_policy,retention_days,advanced_prompt FROM callcommand_profiles
+       WHERE tenant_id=${tenant} AND id=${v.facts.profileId} AND version=${v.facts.profileVersion} AND status='active' RETURNING id`);
+     const id=String(made.rows[0]?.id??'');if(!uuid(id))throw Error('New profile unconfirmed.');
+     // Preserve relative ordering even where the original FAQs share priority.
+     const copyIds=v.knowledge.map(()=>randomUUID()).sort();
+     for(const [index,faq] of v.knowledge.entries())await tx.execute(sql`INSERT INTO callcommand_agent_knowledge(id,tenant_id,profile_id,created_by_user_id,updated_by_user_id,knowledge_type,title,content,enabled,priority,source_label)
+       VALUES (${copyIds[index]},${tenant},${id},${actor},${actor},'faq',${faq.title},${faq.content},TRUE,${faq.priority},'Reviewed public business FAQ')`);
+     const changed=await tx.execute(sql`UPDATE callcommand_channels SET profile_id=${id},version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id}
+       AND version=${line.lineVersion} AND profile_id=${v.facts.profileId} RETURNING id`);if(!changed.rows[0])throw Error('Exact line changed.');
+     const result=await starterView(tx,tenant,params.id);if(!result||result.profile?.id!==id||result.workflow?.id!==v.facts.workflowId||result.workflow.version!==v.facts.workflowVersion||result.lineVersion!==line.lineVersion+1)throw Error('Exact dedicated assignment unconfirmed.');
+     await tx.insert(items).values({tenantId:tenant,moduleSlug:lane,itemType:splitKind,title:'Reviewed separate receptionist assignment',status:'recorded',createdByUserId:actor,data:{lineId:params.id,requestId:String(raw.requestId),hash,savedDigest:result.digest}});
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.receptionist_split',entityType:'channel',entityId:params.id,metadata:{oldProfileId:v.facts.profileId,newProfileId:id,lineVersion:result.lineVersion}});
+     return result;
+   });return saved??reply.code(409).send({error:'Shared receptionist, assigned workflow or unfinished call changed. Review again.'});}
+   catch{return reply.code(409).send({error:'Dedicated receptionist assignment unconfirmed. Refresh the saved line.'});}
  });
  // Manage actual FAQ records consumed by the Realtime instruction compiler.
  // Only selected line's exact assigned profile and all affected lines, no caller
