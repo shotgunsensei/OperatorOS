@@ -4,9 +4,10 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Choice={id:string;label:string};
 type Officer={id:string;name:string};
-type Draft={id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
+type FollowUp={pollId:string;digest:string};
+type Draft={followUpOf?:FollowUp;id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
   canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string};
-type Content={question:string;choices:Choice[];officerIds:string[];reviewerId:string};
+type Content={followUpOf?:FollowUp;question:string;choices:Choice[];officerIds:string[];reviewerId:string};
 type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze';content:Content;digest?:string;reason?:string;path:string;body:unknown};
 const card={...cardStyle,display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:space.sm,minWidth:0,maxWidth:'100%',boxSizing:'border-box',overflowWrap:'anywhere',padding:space.md} as const;
 const field={display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:4,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'} as const;
@@ -14,7 +15,7 @@ const control={minWidth:0,width:'100%',maxWidth:'100%',boxSizing:'border-box'} a
 const buttons={primary:{...buttonStyles.primary,...control,whiteSpace:'normal',overflowWrap:'anywhere'},secondary:{...buttonStyles.secondary,...control,whiteSpace:'normal',overflowWrap:'anywhere'}} as const;
 const root='/api/modules/hoa-property-management/advisory-polls/drafts';
 const blank=():Content=>({question:'',choices:[{id:crypto.randomUUID(),label:''},{id:crypto.randomUUID(),label:''}],officerIds:[],reviewerId:''});
-const same=(a:Content,b:Content)=>a.question===b.question&&a.reviewerId===b.reviewerId&&
+const same=(a:Content,b:Content)=>(a.followUpOf?.pollId??null)===(b.followUpOf?.pollId??null)&&(a.followUpOf?.digest??null)===(b.followUpOf?.digest??null)&&a.question===b.question&&a.reviewerId===b.reviewerId&&
   JSON.stringify(a.choices.map(c=>[c.id,c.label]))===JSON.stringify(b.choices.map(c=>[c.id,c.label]))&&
   JSON.stringify([...a.officerIds].sort())===JSON.stringify([...b.officerIds].sort());
 class Refused extends Error{}
@@ -27,9 +28,10 @@ async function request<T>(tenant:string,path:string,signal:AbortSignal,body?:unk
   if(!res.ok)throw new Error('Draft operation not confirmed.');
   return await res.json() as T;
 }
-export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFrozen,disabled}:{tenantId:string;officers:Officer[];onFrozen:()=>void;disabled:boolean}){
+export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFrozen,disabled,closedPolls=[]}:{tenantId:string;officers:Officer[];onFrozen:()=>void;disabled:boolean;closedPolls?:{id:string;question:string}[]}){
   const [list,setList]=useState<Draft[]>([]);
   const [selected,setSelected]=useState('');
+  const [sourcePollId,setSourcePollId]=useState('');
   const [edit,setEdit]=useState<Content|null>(null);
   const [confirmed,setConfirmed]=useState(false);
   const [returnReason,setReturnReason]=useState('');
@@ -72,6 +74,14 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       if(command.kind==='freeze')onFrozen();
     });
   }
+  function startFollowUp(){if(!sourcePollId||locked)return;run(async signal=>{
+      const id=sourcePollId;
+      const res=await fetch('/api/modules/hoa-property-management/advisory-polls/'+encodeURIComponent(id)+'/follow-up-source',{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+      if(!res.ok||getActiveTenantId()!==tenantId||!res.headers.get('cache-control')?.includes('no-store'))throw new Refused('Only the original author may start a follow-up from an exact closed, non-cancelled poll.');
+      const source=await res.json() as {pollId:string;digest:string;question:string;choiceLabels:string[]};
+      if(source.pollId!==id||!/^([a-f0-9]{64})$/.test(source.digest)||typeof source.question!=='string'||!Array.isArray(source.choiceLabels)||source.choiceLabels.length<2||source.choiceLabels.length>5||source.choiceLabels.some(c=>typeof c!=='string'))throw new Refused('Closed source changed.');
+      if(!signal.aborted){setSelected('');setEdit({question:source.question,choices:source.choiceLabels.map(label=>({id:crypto.randomUUID(),label})),officerIds:[],reviewerId:'',followUpOf:{pollId:id,digest:source.digest}});setConfirmed(false);setReturnReason('');}
+    });}
   function submit(e:FormEvent){
     e.preventDefault();if(!edit||locked||!confirmed||edit.officerIds.length<5)return;
     const content={...edit,question:edit.question.trim(),choices:edit.choices.map(c=>({...c,label:c.label.trim()}))};
@@ -88,17 +98,18 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
     <p>Save a private proposal first. A different eligible officer reviews its exact question, choices and proposed roster; only the author can then open the actual nonbinding poll. No ballots or participation counts are visible here.</p>
     <button type="button" style={buttons.secondary} disabled={locked} onClick={()=>run(async signal=>{await load(signal);})}>Load reviewed drafts</button>
     <button type="button" style={buttons.secondary} disabled={locked} onClick={()=>{setSelected('');setEdit(blank());setConfirmed(false);setReturnReason('');}}>New reviewed draft</button>
+    {!!closedPolls.length&&<section style={card}><h3>Plan a fresh advisory follow-up</h3><p>Only the original author can reuse the closed nonbinding question and labels as a new proposal. No prior roster, ballot, approval or results carried forward.</p><label style={field}>Closed advisory source<select style={control} value={sourcePollId} disabled={locked} onChange={e=>setSourcePollId(e.target.value)}><option value="">Choose a closed poll</option>{closedPolls.map(p=><option key={p.id} value={p.id}>{p.question}</option>)}</select></label><button type="button" style={buttons.secondary} disabled={locked||!sourcePollId} onClick={startFollowUp}>Prepare fresh follow-up draft</button></section>}
     {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}{busy&&<p role="status">Working on poll draft.</p>}
     {pending&&<button type="button" style={buttons.primary} disabled={busy||disabled} onClick={()=>send(pending)}>Retry exact draft operation</button>}
     <label style={field}>Open reviewed draft<select style={control} value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);setReturnReason('');}}>
       <option value="">Choose private draft</option>{list.map(d=><option key={d.id} value={d.id}>{d.question} · {d.status}</option>)}</select></label>
     {current&&!edit&&<section style={field}>
-      <h3>{current.question}</h3><p>Version {current.version} · {current.status}</p>
+      <h3>{current.question}</h3>{current.followUpOf&&<p>Linked prior closed advisory source {current.followUpOf.pollId}. Fresh independent review and eligibility only.</p>}<p>Version {current.version} · {current.status}</p>
       <ul>{current.choices.map(c=><li key={c.id}>{c.label}</li>)}</ul>
       <p>Proposed eligible officers: {current.officerIds.length}</p>
       <ul>{current.officerIds.map(id=><li key={id}>{officers.find(o=>o.id===id)?.name??'Previously selected officer'}</li>)}</ul>
       <p>Review officer: {officers.find(o=>o.id===current.reviewerId)?.name??'Previously selected officer'}</p>
-      {current.canEdit&&<button type="button" disabled={locked} style={buttons.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId});setConfirmed(false);}}>Revise poll draft</button>}
+      {current.canEdit&&<button type="button" disabled={locked} style={buttons.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId,...(current.followUpOf?{followUpOf:current.followUpOf}:{})});setConfirmed(false);}}>Revise poll draft</button>}
       {(current.canReview||current.canFreeze)&&<label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact nonbinding question, choices and proposed eligible roster.</label>}
       {current.status==='returned'&&current.returnReason&&<p style={{overflowWrap:'anywhere'}}>Correction requested: {current.returnReason}</p>}
       {current.canReview&&<><button disabled={locked||!confirmed} type="button" style={buttons.primary} onClick={()=>action('review')}>Approve exact draft</button>
@@ -108,7 +119,7 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
 
       {current.canFreeze&&<button disabled={locked||!confirmed} type="button" style={buttons.primary} onClick={()=>action('freeze')}>Open reviewed poll</button>}
     </section>}
-    {edit&&<form style={field} onSubmit={submit}>
+    {edit&&<form style={field} onSubmit={submit}>{edit.followUpOf&&<p>Fresh proposal from a verified closed poll. Select a new current roster and independent reviewer; no prior responses were copied.</p>}
       <label style={field}>Draft advisory question<textarea style={control} value={edit.question} minLength={8} maxLength={300} required disabled={locked} onChange={e=>change({question:e.target.value})}/></label>
       {edit.choices.map((choice,i)=><label key={choice.id} style={field}>Draft choice {i+1}<input style={control} value={choice.label} required minLength={2} maxLength={80} disabled={locked} onChange={e=>change({choices:edit.choices.map(c=>c.id===choice.id?{...c,label:e.target.value}:c)})}/></label>)}
       <button type="button" disabled={locked||edit.choices.length>=5} style={buttons.secondary} onClick={()=>change({choices:[...edit.choices,{id:crypto.randomUUID(),label:''}]})}>Add draft choice</button>
