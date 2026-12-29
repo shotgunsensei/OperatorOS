@@ -14,6 +14,12 @@ const trial=(m:string)=>m==='training_trial_met'||m==='training_trial_not_met';
 const command=key.extend({commandId:id,previousId:id.nullable(),milestone,goal:goalPin.optional(),confirmed:z.literal(true)}).strict().refine(p=>trial(p.milestone)===!!p.goal);
 const stamp=z.string().datetime();
 const record=key.extend({commandId:id,previousId:id.nullable(),milestone,ordinal:z.number().int().min(1).max(32),workerId:id,qualificationId:id,membershipId:id,arrivedAt:stamp,recordedAt:stamp,goal:goalPin.extend({label:z.string().min(1).max(100).refine(x=>!!x.trim())}).strict().optional()}).strict().refine(p=>trial(p.milestone)===!!p.goal);
+function parseStored(raw:Record<string,string|number|boolean|null>){
+ if(Object.hasOwn(raw,'goal'))throw changed();
+ const {goalId,goalVersion,goalLabel,...plain}=raw;const hasGoal=[goalId,goalVersion,goalLabel].some(v=>v!==undefined);
+ return record.parse({...plain,...(hasGoal?{goal:{goalId,goalVersion,label:goalLabel}}:{})});
+}
+function storeRecord(value:z.infer<typeof record>){const {goal,...plain}=value;return {...plain,...(goal?{goalId:goal.goalId,goalVersion:goal.goalVersion,goalLabel:goal.label}:{})};}
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Milestone=z.infer<typeof milestone>;type Activity='not_started'|'in_progress'|'paused'|'finished';
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+k),isNull(items.deletedAt));
@@ -46,7 +52,7 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
    const access=await resolveTenantModuleAccess(worker,t,slug);if(m.rows.length!==1||access.viaPlatformRole||!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw missing();
    const history=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visit.id}`)).limit(33).for('share');
    if(history.length>32)throw changed();
-   const parsed=history.map(x=>({row:x,d:record.parse(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
+   const parsed=history.map(x=>({row:x,d:parseStored(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
    const events:{id:string;commandId:string;milestone:Milestone;recordedAt:string;goal?:{goalId:string;goalVersion:number;label:string}}[]=[];
    let trainingGoal:z.infer<typeof goalPin>&{label:string}|null=null;let attempts=0,successes=0;let state:Activity='not_started',previousId:string|null=null,lastTime=arrivedAt;
    for(const {row,d} of parsed){
@@ -61,7 +67,7 @@ export function registerPetActiveCareTimeline(app:FastifyInstance,path:string,gu
     if(prior){if(prior.d.previousId!==p.previousId||prior.d.milestone!==p.milestone||prior.d.goal?.goalId!==p.goal?.goalId||prior.d.goal?.goalVersion!==p.goal?.goalVersion)throw changed();}
     else{if(events.length>=32||p.previousId!==previousId)throw changed();const next=nextState(state,p.milestone);
      const goal=p.goal?goals.find(g=>g.goalId===p.goal?.goalId&&g.goalVersion===p.goal.goalVersion):undefined;if(trial(p.milestone)&&!goal)throw changed();
-     const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone,...(goal?{goal}:{})})}).returning({id:items.id});
+     const [saved]=await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:kind,status:'recorded',title:'Internal in-service care milestone',createdByUserId:actor,data:storeRecord(record.parse({visitId:visit.id,visitVersion:visit.version,commandId:p.commandId,previousId,ordinal:events.length+1,workerId:worker,qualificationId:q.id,membershipId:m.rows[0].id,arrivedAt,recordedAt:at,milestone:p.milestone,...(goal?{goal}:{})}))}).returning({id:items.id});
      events.push({id:saved.id,commandId:p.commandId,milestone:p.milestone,recordedAt:at,...(goal?{goal}:{})});state=next;if(goal){trainingGoal=goal;attempts++;if(p.milestone==='training_trial_met')successes++;}
     }
    }
