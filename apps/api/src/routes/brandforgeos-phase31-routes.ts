@@ -48,6 +48,7 @@ import {
   landingDraftEdit,
   leadInput,
   offerInput,
+  offerPositioningEdit,
   parsePhase31,
   reportInput,
   stableJsonHash,
@@ -453,6 +454,19 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
     const row = result.rows[0] as Row;
     await activity(request, 'brandforge_offer', row.id, 'created', `Created offer ${input.name}`);
     return reply.code(201).send(row);
+  });
+  app.get(`${base}/offers/:id`,{preHandler:readGuards},async(request,reply)=>{
+    const result=await db.execute(sql`SELECT * FROM brandforge_offers WHERE tenant_id=${tenant(request)} AND id=${param(request,'id')} AND deleted_at IS NULL`);
+    if(!result.rows[0])return reply.code(404).send({error:'Offer not found',code:'BRANDFORGE_OFFER_NOT_FOUND'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
+  app.patch(`${base}/offers/:id/positioning`,{preHandler:writeGuards,bodyLimit:65536},async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(offerPositioningEdit,body(request));}catch(error){return failure(reply,error);}
+    const result=await db.execute(sql`UPDATE brandforge_offers SET name=${input.name},description=${input.description||null},price_label=${input.priceLabel||null},offer_type=${input.offerType},target_audience=${input.targetAudience||null},call_to_action=${input.callToAction||null},urgency=${input.urgency||null},status=${input.status},version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant(request)} AND id=${param(request,'id')} AND deleted_at IS NULL AND version=${input.expectedVersion} RETURNING *`);
+    if(!result.rows[0])return reply.code(409).send({error:'Offer changed or was not found',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
   });
   app.patch(`${base}/offers/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const patch = body(request);

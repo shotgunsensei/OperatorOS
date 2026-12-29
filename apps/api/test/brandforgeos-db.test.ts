@@ -567,6 +567,23 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   });
   assert.equal(offer.statusCode, 201, offer.body);
 
+  const offerPath='/v1/modules/brandforgeos/offers/'+offer.json().id;
+  const offerOwner=headers(ownerA,ownerA.currentTenantId);
+  const offerPositioning={expectedVersion:offer.json().version,name:offer.json().name,description:'Verified service benefit',priceLabel:'Starting at a quoted rate',offerType:'service',targetAudience:'Operations managers',callToAction:'Request scoped review',urgency:'Available during the review window',status:'draft'};
+  const positioned=await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning});
+  assert.equal(positioned.statusCode,200,positioned.body);
+  assert.equal(positioned.json().price_label,offerPositioning.priceLabel);
+  assert.equal(positioned.json().target_audience,offerPositioning.targetAudience);
+  assert.equal(positioned.json().call_to_action,offerPositioning.callToAction);
+  assert.equal(positioned.json().brand_id,brandId);
+  assert.equal(positioned.json().status,'draft');
+  const offerRead=await app.inject({method:'GET',url:offerPath,headers:offerOwner});
+  assert.equal(offerRead.statusCode,200,offerRead.body);assert.match(String(offerRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(offerRead.json(),positioned.json());
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:offerPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:headers(viewer,ownerA.currentTenantId),payload:offerPositioning})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:{...offerPositioning,expectedVersion:positioned.json().version,brandId:brandId}})).statusCode,400);
   const task = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/campaigns/${campaignId}/tasks`,
