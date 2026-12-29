@@ -760,6 +760,23 @@ test('signed preferred published workflow route and reviewed external ticket que
   const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
   await assert.rejects(()=>db.transaction(executor=>deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:tenant,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:cc.id,destinationModuleId:td.id,aggregateId:manualCall,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:new Date(String(later.updated_at)).toISOString()},executor})),/original reviewed call intake already created native work/i);
   assert.equal((await call('GET',manualPath,200)).receipt.recordId,manualSaved.receipt.recordId);
+  // A separate signed completed carrier call can be reviewed without a ticket,
+  // and future actual analysis remains eligible for independent review.
+  const noActionSid='CA'+'b'.repeat(32),noActionCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'b'.repeat(64)},'***0082','+15550000082','inbound','support','twilio',${noActionSid},'completed',${'manual-no-action:'+noActionSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${noActionSid+':incoming'},${'b'.repeat(64)},${noActionCall},'processed',NOW())`);
+  const noActionPath='/failure-followup/'+noActionCall+'/manual-native-intake',noActionView=await call('GET',noActionPath,200);
+  assert.equal(noActionView.eligible,true);
+  const noActionInput={sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,reason:'information-only',confirmed:true};
+  await call('POST',noActionPath+'/no-action',409,{...noActionInput,routeDigest:'0'.repeat(64)});
+  const noActionSaved=await call('POST',noActionPath+'/no-action',200,noActionInput);assert.equal(noActionSaved.noAction.noNativeWork,true);assert.equal(noActionSaved.eligible,false);
+  assert.deepEqual(await call('POST',noActionPath+'/no-action',200,noActionInput),noActionSaved);
+  await call('POST',noActionPath,409,{sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,note:'Contradictory follow-up',priority:'medium',confirmed:true,operationsOnlyApproved:false});
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===noActionCall));
+  await db.execute(sql`UPDATE callcommand_calls SET analyzed_at=NOW(),updated_at=NOW(),summary='New actual analysis fixture' WHERE tenant_id=${tenant} AND id=${noActionCall}`);
+  assert.equal((await call('GET',route+'/calls/'+noActionCall+'/no-ticket-review',200)).recorded,null);
+  assert.equal(await count(),externalBeforeManual);
+
   // Original human-created native work enters the existing resolution workday.
   // No synthetic AI fabric edge, current preference or provider call is needed.
   await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);
