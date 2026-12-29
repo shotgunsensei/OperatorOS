@@ -438,13 +438,36 @@ test('actual Next configuration has only frozen exact-host management families, 
   try {
     const loaded = requireWeb(fileURLToPath(new URL('../../web/next.config.js', import.meta.url))) as { default: { rewrites(): Promise<{ beforeFiles: Array<any> }> } };
     const rewrites = (await loaded.default.rewrites()).beforeFiles.filter(row => row.source.startsWith('/manage'));
-    assert.equal(rewrites.length, 25);
-    assert.ok(rewrites.some(row=>row.source==='/manage/device-status'));
+    // The three exact enrolled-device status routes added by the triage UI
+    // remain behind the same fixed gateway; enumerate rather than trusting
+    // only a count (which would permit a different arbitrary path).
+    const expected = [
+      '/manage', '/manage/', '/manage/device-status',
+      '/manage/device-status/attention', '/manage/device-status/pairing', '/manage/device-status/connected',
+      '/manage/assets/index-B5aEKOjw.css', '/manage/assets/index-BWuDwhpj.js',
+      '/manage/api/auth/operatoros/status', '/manage/api/auth/operatoros/signup',
+      '/manage/api/auth/operatoros/setup/confirm', '/manage/api/auth/operatoros/link',
+      '/manage/api/auth/operatoros/consume', '/manage/api/auth/operatoros/mfa/verify',
+      '/manage/api/auth/operatoros/mfa/status', '/manage/api/auth/operatoros/mfa/recovery',
+      '/manage/api/auth/me', '/manage/api/auth/logout', '/manage/api/nodes',
+      '/manage/api/nodes/:nodeId([0-9a-fA-F-]{36})',
+      '/manage/api/nodes/:nodeId([0-9a-fA-F-]{36})/enrollment',
+      '/manage/api/nodes/:nodeId([0-9a-fA-F-]{36})/revoke',
+      '/manage/api/nodes/:nodeId([0-9a-fA-F-]{36})/access',
+      '/manage/api/users', '/manage/api/users/:userId([0-9a-fA-F-]{36})', '/manage/api/audit',
+      '/manage/nodes/:nodeId([0-9a-fA-F-]{36})/console',
+      '/manage/nodes/:nodeId([0-9a-fA-F-]{36})/api/v1/:path*',
+    ];
+    assert.equal(rewrites.length, 28);
+    assert.deepEqual(rewrites.map(row=>row.source).sort(), expected.sort());
     for (const row of rewrites) {
       assert.equal(row.has.length, 1);
       assert.equal(row.has[0].type, 'header');
       assert.equal(row.has[0].key, 'host');
       assert.equal(new RegExp(`^${row.has[0].value}$`).test('fieldnode.operatoros.net'), true);
+      for (const invalidHost of ['fieldnode.operatoros.net.attacker.invalid', 'attacker.invalid', 'fieldnode.operatoros.net:54432']) {
+        assert.equal(new RegExp(`^${row.has[0].value}$`).test(invalidHost), false);
+      }
       assert.equal(row.destination, `http://127.0.0.1:51999/v1/modules/fieldnode${row.source}`);
       if (row.source.includes('*')) assert.equal(row.source, '/manage/nodes/:nodeId([0-9a-fA-F-]{36})/api/v1/:path*');
     }

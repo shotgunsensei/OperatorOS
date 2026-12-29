@@ -534,3 +534,53 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
  const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
 });
+test('PulseDesk exact equipment issue creation locks recorded asset identity and routing',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const asset=check(await inject('POST','/v1/modules/pulsedesk/assets',member,{assetTag:'EXACT-ISSUE-85',name:'Office scanner',equipmentType:'operational_equipment',locationLabel:'Room A',phiAcknowledged:true}),201);
+ const path='/v1/modules/pulsedesk/tickets',input={summary:'Equipment issue: EXACT-ISSUE-85',description:'Observed paper feed issue',category:'other',ticketTypeKey:'incident',priority:'normal',assetId:asset.id,locationLabel:'Room A',expectedAssetVersion:asset.version,phiAcknowledged:true};
+ check(await inject('POST',path,member,{...input,expectedAssetVersion:asset.version+1}),409);
+ check(await inject('POST',path,member,{...input,locationLabel:'Room B'}),409);
+ const foreign=await inject('POST',path,ownerB,input);assert.ok([404,409].includes(foreign.statusCode),foreign.body);
+ check(await inject('POST',path,viewer,input),403);
+ const saved=check(await inject('POST',path,member,input),201);assert.equal(saved.tenantId,t);assert.equal(saved.assetId,asset.id);assert.equal(saved.locationLabel,'Room A');assert.equal(saved.version,1);
+ const writes=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(writes.length,1);assert.equal(writes[0].createdByUserId,member.id);
+ const updated=check(await inject('PATCH','/v1/modules/pulsedesk/assets/'+asset.id,member,{expectedVersion:asset.version,locationLabel:'Room C',phiAcknowledged:true}),200);
+ assert.equal(updated.version,asset.version+1);check(await inject('POST',path,member,input),409);
+ const unchanged=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(unchanged.length,1);assert.equal(unchanged[0].locationLabel,'Room A');
+});
+test('PulseDesk linked facility intake exact native ticket command and actor recovery',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900008,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic linked facility intake',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal',locationLabel:'Room A'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/facility-intake',commandId=randomUUID(),read=path+'?commandId='+commandId;
+ const input={commandId,expectedVersion:ticket.version,title:'Inspect office door latch',requestType:'maintenance',priority:'normal',phiAcknowledged:true};
+ check(await inject('GET',read,member),404);check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1}),409);
+ check(await inject('POST',path,viewer,input),403);check(await inject('POST',path,ownerB,input),404);
+ const attempts=await Promise.all([inject('POST',path,member,input),inject('POST',path,member,input)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().receipt.facilityId,attempts[1].json().receipt.facilityId);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.receipt.locationLabel,'Room A');assert.equal(exact.receipt.expectedVersion,ticket.version);assert.equal(exact.facilityStatus,'new');
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input),409);check(await inject('POST',path,member,{...input,title:'Changed work'}),409);
+ const rows=await db.select().from(pulsedeskFacilityRequests).where(eq(pulsedeskFacilityRequests.ticketId,ticket.id));assert.equal(rows.length,1);assert.equal(rows[0].requestedByUserId,member.id);assert.equal(rows[0].locationLabel,'Room A');assert.equal(rows[0].assignedToUserId,null);
+ const events=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,ticket.id),eq(activityFeed.action,'exact_facility_intake')));assert.equal(events.length,1);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+});
+
+test('PulseDesk published knowledge outcome pins exact internal procedure and ticket revision',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900009,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic procedure outcome',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal'}).returning();
+ const knowledge='/v1/modules/pulsedesk/knowledge',create=(actor:any,title:string,status='published',visibility='internal')=>inject('POST',knowledge,actor,{title,body:'Check recorded operational state.',status,visibility,phiAcknowledged:true});
+ const article=check(await create(ownerA,'Synthetic internal guide 91'),201),draft=check(await create(ownerA,'Synthetic draft guide 91','draft'),201),external=check(await create(ownerA,'Synthetic requester guide 91','published','requester'),201),foreign=check(await create(ownerB,'Synthetic foreign guide 91'),201);
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/internal-notes',key='pulsedesk:knowledge:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
+ const make=(a:any)=>({body:`Internal procedure: ${a.title} (version ${a.version})\nOutcome: partially_applied\nObserved work: Reviewed configuration; further access required.`,expectedVersion:ticket.version,knowledgeSource:{articleId:a.id,articleVersion:a.version,title:a.title,outcome:'partially_applied'},phiAcknowledged:true});
+ const input=make(article);for(const forbidden of [draft,external,foreign])check(await inject('POST',path,member,make(forbidden),head),409);
+ check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);check(await inject('POST',path,viewer,input,head),403);
+ check(await inject('POST',path,member,{...input,body:'Unmatched evidence'},head),422);
+ const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().message.id,attempts[1].json().message.id);assert.equal(attempts[0].json().notification,null);
+ const exact=check(await inject('GET',read,member),200);assert.deepEqual(exact.knowledgeSource,input.knowledgeSource);assert.equal(exact.message.body,input.body);assert.equal(exact.message.authorUserId,member.id);
+ check(await inject('PATCH',knowledge+'/'+article.id,ownerA,{expectedVersion:article.version,body:'Revised procedure.',phiAcknowledged:true}),200);
+ check(await inject('POST',path,member,input,{'idempotency-key':'pulsedesk:knowledge:'+randomUUID()}),409);assert.equal(check(await inject('POST',path,member,input,head),200).message.id,exact.message.id);
+ check(await inject('POST',path,ownerA,input,head),409);check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);
+ const record=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,member),200);assert.equal(record.messages.length,1);assert.equal(record.events.length,1);assert.deepEqual(record.events[0].metadata.knowledgeSource,input.knowledgeSource);
+ const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
+ const [same]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(same.version,ticket.version);assert.equal(same.status,ticket.status);
+});

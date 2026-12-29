@@ -36,3 +36,20 @@ export async function buildReviewedScriptHandoff(blob:Blob,edition:ReviewedEditi
  const zip=storedZip([{name:path,content},{name:'SHA256SUMS.txt',content:encode(hash+'  '+path+'\n')},{name:'manifest.json',content:encode(JSON.stringify(manifest,null,2)+'\n')},{name:'README.txt',content:encode(readme)}]);
  return {blob:zip,filename:'scriptops-'+filename.replace(/\.[^.]*$/,'')+'-v'+edition.expectedVersion+'-handoff.zip',sha256:hash};
 }
+
+// Accept only our exact deterministic stored package. Never extract paths, inflate
+// compressed data, execute source, or trust a manifest/checksum from the archive.
+export async function verifyReviewedScriptHandoff(archive:Blob,edition:ReviewedEdition){
+ const limit=16*1024*1024+16*1024;
+ if(archive.size<100||archive.size>limit)throw Error('Choose a non-empty ScriptOps offline handoff package up to 16 MB plus manifest overhead.');
+ const data=await archive.arrayBuffer(),bytes=new Uint8Array(data),view=new DataView(data);
+ if(view.getUint32(0,true)!==0x04034b50||view.getUint16(6,true)!==0x0800||view.getUint16(8,true)!==0||view.getUint16(28,true)!==0)throw Error('This is not an exact stored ScriptOps handoff package.');
+ const size=view.getUint32(18,true),nameLength=view.getUint16(26,true),start=30+nameLength;
+ if(size<1||size>16*1024*1024||view.getUint32(22,true)!==size||nameLength<8||nameLength>168||start+size>=bytes.length)throw Error('The stored package structure does not match.');
+ let path:string;try{path=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(30,start));}catch{throw Error('The source package path is invalid.');}
+ if(!path.startsWith('source/')||!safeScriptHandoffFilename(path.slice(7)))throw Error('The source package path is not a safe exact ScriptOps path.');
+ const canonical=await buildReviewedScriptHandoff(archive.slice(start,start+size),edition,path.slice(7));
+ const expected=new Uint8Array(await canonical.blob.arrayBuffer());
+ if(expected.length!==bytes.length||expected.some((byte,i)=>byte!==bytes[i]))throw Error('Package content or manifest does not match the exact reviewed handoff.');
+ return {sourceFile:path,sourceBytes:size,sha256:canonical.sha256};
+}

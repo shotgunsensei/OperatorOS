@@ -47,7 +47,12 @@ test('Phase 49 is URL-driven, route-focused, and keeps credit settlement out of 
 
   assert.match(workspace, /<ModuleApplicationShell/);
   assert.match(workspace, /resolveTorqueShedRoute\(routePath \|\| pathname\)/);
-  assert.match(workspace, /router\.push\(hrefFor\(`\/garage\/vehicles\/\$\{row\.id\}`\)\)/);
+  const garage = read('apps/web/src/components/module-shells/TorqueShedGarageSpread.tsx');
+  assert.match(workspace, /import TorqueShedGarageSpread from '\.\/TorqueShedGarageSpread'/);
+  assert.match(workspace, /route\.kind === 'garage' && <TorqueShedGarageSpread[^\n]+vehicleHref=\{id=>hrefFor\(`\/garage\/vehicles\/\$\{id\}`\)\}/);
+  assert.match(garage, /import Link from 'next\/link'/);
+  assert.match(garage, /<Link href=\{vehicleHref\(row\.id\)\}[^>]+aria-label=\{'Open vehicle /);
+  assert.match(garage, /<Link href=\{vehicleHref\(featured\.id\)\}/);
   assert.match(workspace, /router\.push\(hrefFor\(`\/diagnostics\/\$\{row\.id\}`\)\)/);
   assert.match(workspace, /Promise\.allSettled\(tasks\)/);
   assert.doesNotMatch(workspace, /useState<Tab>|setTab\(|\btab ===/);

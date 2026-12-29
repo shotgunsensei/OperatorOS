@@ -364,7 +364,10 @@ function ticketCreateInput(body: Record<string, unknown>) {
 
 async function createTicket(request: FastifyRequest, reply: FastifyReply) {
   try {
-    const input = ticketCreateInput(pulseDeskObject(request.body));
+    const body=pulseDeskObject(request.body);
+    const input = ticketCreateInput(body);
+    const assetVersion=body.expectedAssetVersion===undefined?null:versionValue(body.expectedAssetVersion);
+    if(assetVersion!==null&&!input.assetId)throw new PulseDeskServiceDeskError('Choose the exact current equipment','PULSEDESK_FIELD_REQUIRED','assetId',400);
     const tenantId = tenant(request);
     const actorId = user(request);
     await assertOperationalReferences({ tenantId, organizationId: input.directoryOrganizationId, siteId: input.directorySiteId, contactId: input.requesterContactId, departmentId: input.departmentId, assetId: input.assetId, queueId: input.queueId, teamId: input.teamId, slaPolicyId: input.slaPolicyId });
@@ -372,6 +375,10 @@ async function createTicket(request: FastifyRequest, reply: FastifyReply) {
     const now = new Date();
     const targets = policy ? calculatePulseDeskSlaTargets(now, policy.responseMinutes, policy.resolutionMinutes) : { responseDueAt: null, resolutionDueAt: null };
     const ticket = await db.transaction(async (tx) => {
+      if(assetVersion!==null&&input.assetId){
+        const [asset]=await tx.select().from(pulsedeskAssets).where(and(eq(pulsedeskAssets.tenantId,tenantId),eq(pulsedeskAssets.id,input.assetId),isNull(pulsedeskAssets.archivedAt))).limit(1).for('share');
+        if(!asset||asset.status==='retired'||asset.version!==assetVersion||asset.directoryOrganizationId!==input.directoryOrganizationId||asset.directorySiteId!==input.directorySiteId||asset.departmentId!==input.departmentId||asset.locationLabel!==input.locationLabel)throw new PulseDeskServiceDeskError('Equipment changed or routing differs; review current equipment before creating the issue','PULSEDESK_VERSION_CONFLICT','expectedAssetVersion',409);
+      }
       const [allocation] = await tx.insert(pulsedeskRequestSequences).values({ tenantId, lastNumber: 1 })
         .onConflictDoUpdate({ target: pulsedeskRequestSequences.tenantId, set: { lastNumber: sql`${pulsedeskRequestSequences.lastNumber} + 1`, updatedAt: now } })
         .returning({ number: pulsedeskRequestSequences.lastNumber });
@@ -535,7 +542,12 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
     if (visibility === 'internal' && !capabilities(request).canViewInternal) {
       return reply.code(403).send({ error: 'Internal-note access is required', code: 'PULSEDESK_INTERNAL_ACCESS_REQUIRED' });
     }
+    const knowledgeSchema=z.object({articleId:z.string().uuid(),articleVersion:z.number().int().positive().max(2147483646),title:z.string().min(2).max(200),outcome:z.enum(['applied','partially_applied','not_applicable','reviewed_only'])}).strict();
+    const knowledge=body.knowledgeSource===undefined?null:knowledgeSchema.safeParse(body.knowledgeSource);
+    if(knowledge&&(!knowledge.success||forcedVisibility!=='internal'||body.expectedVersion===undefined))throw new PulseDeskServiceDeskError('Choose an exact internal knowledge source','PULSEDESK_FIELD_INVALID','knowledgeSource');
+    const source=knowledge?.success?knowledge.data:null;
     const text = pulseDeskText(body.body, 'body', 10_000, { required: true, min: 2 })!;
+    if(source){const prefix=`Internal procedure: ${source.title} (version ${source.articleVersion})\nOutcome: ${source.outcome}\nObserved work: `;if(!text.startsWith(prefix)||!text.slice(prefix.length).trim())throw new PulseDeskServiceDeskError('The procedure note does not match its exact source','PULSEDESK_FIELD_INVALID','knowledgeSource');}
     const key = pulseDeskIdempotencyKey(request.headers['idempotency-key']);
     const { id } = request.params as { id: string };
     const tenantId = tenant(request);
@@ -552,13 +564,19 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
         if(existing){
           if(existing.visibility!=='internal'||existing.authorUserId!==actorId||existing.body!==text||existing.deletedAt)throw new PulseDeskServiceDeskError('Internal handoff key conflicts with existing work','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           const [event]=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${existing.id}`)).limit(1);
-          if(!event||event.metadata?.expectedVersion!==expectedVersion)throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          const priorSource=event?.metadata?.knowledgeSource as Record<string,unknown>|undefined;
+          if(!event||event.metadata?.expectedVersion!==expectedVersion||Boolean(priorSource)!==Boolean(source)||source&&(!priorSource||!Object.entries(source).every(([k,v])=>priorSource[k]===v)))throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
           return {message:existing,duplicate:true,notification:null};
         }
         if(current.version!==expectedVersion)throw new PulseDeskServiceDeskError('Ticket changed; review current work before recording handoff','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+        if(source){
+          if(['resolved','closed'].includes(current.status))throw new PulseDeskServiceDeskError('Open work is required to record a procedure outcome','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          const [article]=await tx.select({id:pulsedeskKnowledgeArticles.id,title:pulsedeskKnowledgeArticles.title}).from(pulsedeskKnowledgeArticles).where(and(eq(pulsedeskKnowledgeArticles.tenantId,tenantId),eq(pulsedeskKnowledgeArticles.id,source.articleId),eq(pulsedeskKnowledgeArticles.version,source.articleVersion),eq(pulsedeskKnowledgeArticles.status,'published'),eq(pulsedeskKnowledgeArticles.visibility,'internal'),isNull(pulsedeskKnowledgeArticles.archivedAt))).limit(1).for('share');
+          if(!article||article.title!==source.title)throw new PulseDeskServiceDeskError('Internal procedure changed or unavailable; review current guidance','PULSEDESK_VERSION_CONFLICT','knowledgeSource',409);
+        }
         const [message]=await tx.insert(pulsedeskTicketMessages).values({id:randomUUID(),tenantId,ticketId:id,authorUserId:actorId,visibility:'internal',body:text,idempotencyKey:key}).returning();
-        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion}});
-        await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion}});
+        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion,...(source?{knowledgeSource:source}:{})}});
+        await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion,...(source?{knowledgeSource:source}:{})}});
         return {message,duplicate:false,notification:null};
       });
       return exact?reply.code(exact.duplicate?200:201).send(exact):notFound(reply,'ticket');
@@ -614,7 +632,7 @@ async function readOwnInternalHandoff(request:FastifyRequest,reply:FastifyReply)
   const [message]=await db.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.authorUserId,actor),eq(pulsedeskTicketMessages.visibility,'internal'),eq(pulsedeskTicketMessages.idempotencyKey,key),isNull(pulsedeskTicketMessages.deletedAt))).limit(1);
   if(!message)return notFound(reply,'internal handoff');
   const [event]=await db.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${message.id}`)).limit(1);
-  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion}:notFound(reply,'internal handoff');
+  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion,...(event.metadata.knowledgeSource?{knowledgeSource:event.metadata.knowledgeSource}:{})}:notFound(reply,'internal handoff');
  }catch(e){if(handleError(reply,e))return;throw e;}
 }
 
@@ -1426,6 +1444,45 @@ async function createFacilityRequest(request: FastifyRequest, reply: FastifyRepl
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+// Exact internal facility intake from one existing operational ticket. The
+// ticket lock serializes command replay and the native task plus audit receipt.
+const facilityIntakeAction='exact_facility_intake';
+const facilityIntakeCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),title:z.string().trim().min(2).max(200),requestType:z.enum(['maintenance','equipment','access','other']),priority:z.enum(['low','normal','high','critical']),phiAcknowledged:z.literal(true)}).strict();
+const facilityIntakeReceipt=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),facilityId:z.string().uuid(),title:z.string(),requestType:z.enum(['maintenance','equipment','access','other']),priority:z.enum(['low','normal','high','critical']),directorySiteId:z.string().uuid().nullable(),departmentId:z.string().uuid().nullable(),locationLabel:z.string().nullable()}).strict();
+async function exactFacilityIntake(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ try{
+  const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+  const parsed=write?facilityIntakeCommand.safeParse(pulseDeskObject(request.body)):null,q=request.query as Record<string,unknown>;
+  if(!z.string().uuid().safeParse(id).success||write&&(!parsed?.success||Object.keys(q).length)||!write&&(Object.keys(q).length!==1||!z.string().uuid().safeParse(q.commandId).success))return reply.code(400).send({error:'Choose one exact facility task.'});
+  const cmd=parsed?.success?{...parsed.data,title:pulseDeskText(parsed.data.title,'title',200,{required:true,singleLine:true,min:2})!}:null;
+  const commandId=cmd?.commandId??String(q.commandId);
+  const result=await db.transaction(async tx=>{
+   const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+   if(!ticket)return null;
+   const [prior]=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_ticket'),eq(activityFeed.entityId,id),eq(activityFeed.action,facilityIntakeAction),sql`${activityFeed.metadata}->>'commandId' = ${commandId}`)).limit(1);
+   if(prior){
+    const receipt=facilityIntakeReceipt.safeParse(prior.metadata);
+    if(!receipt.success)throw new PulseDeskServiceDeskError('Facility intake receipt changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+    if(prior.userId!==actor)return cmd?{conflict:true as const}:null;
+    if(cmd&&(receipt.data.expectedVersion!==cmd.expectedVersion||receipt.data.title!==cmd.title||receipt.data.requestType!==cmd.requestType||receipt.data.priority!==cmd.priority))return {conflict:true as const};
+    const [facility]=await tx.select().from(pulsedeskFacilityRequests).where(and(eq(pulsedeskFacilityRequests.tenantId,t),eq(pulsedeskFacilityRequests.id,receipt.data.facilityId),eq(pulsedeskFacilityRequests.ticketId,id),isNull(pulsedeskFacilityRequests.archivedAt))).limit(1);
+    return facility?{tenantId:t,ticketId:id,receipt:receipt.data,facilityStatus:facility.status,replayed:true}:null;
+   }
+   if(!cmd)return null;
+   if(ticket.version!==cmd.expectedVersion||['resolved','closed'].includes(ticket.status))return {conflict:true as const};
+   await assertOperationalReferences({tenantId:t,siteId:ticket.directorySiteId,departmentId:ticket.departmentId});
+   const [facility]=await tx.insert(pulsedeskFacilityRequests).values({tenantId:t,ticketId:id,directorySiteId:ticket.directorySiteId,departmentId:ticket.departmentId,locationLabel:ticket.locationLabel,requestType:cmd.requestType,title:cmd.title,priority:cmd.priority,requestedByUserId:actor,updatedByUserId:actor}).returning();
+   const receipt={commandId,expectedVersion:cmd.expectedVersion,facilityId:facility.id,title:cmd.title,requestType:cmd.requestType,priority:cmd.priority,directorySiteId:ticket.directorySiteId,departmentId:ticket.departmentId,locationLabel:ticket.locationLabel};
+   await audit(tx,{tenantId:t,userId:actor,action:facilityIntakeAction,entityType:'ticket',entityId:id,metadata:receipt});
+   return {tenantId:t,ticketId:id,receipt,facilityStatus:facility.status,replayed:false};
+  });
+  if(!result)return notFound(reply,'facility intake');
+  if('conflict' in result)return reply.code(409).send({error:'The ticket or facility intake command changed. Review the exact current ticket.'});
+  return reply.code(write&&!result.replayed?201:200).send(result);
+ }catch(error){if(handleError(reply,error))return;throw error;}
+}
+
 async function updateFacilityRequest(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body); const { id } = request.params as { id: string };
@@ -1783,6 +1840,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
   app.post('/v1/modules/pulsedesk/facility-requests', { preHandler: writeGuards }, createFacilityRequest);
+  app.get('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply));
+  app.post('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply,true));
   app.get('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards},async(req,reply)=>{try{return await exactFacilityWork(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactFacilityWork(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.patch('/v1/modules/pulsedesk/facility-requests/:id', { preHandler: internalGuards }, updateFacilityRequest);

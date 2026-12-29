@@ -38,7 +38,11 @@ test('SnapProofOS UI mirrors ordinary-write and organization-admin server guards
   assert.match(field, /<Customers[\s\S]{0,200}canWrite=\{canWrite\} canManage=\{canManage\}/);
   assert.match(field, /canManage && <div[\s\S]{0,300}archiveCustomer/);
   assert.match(field, /canManage \? <Form onSubmit=\{submit\}>[\s\S]{0,1400}Save branding/);
-  assert.match(field, /disabled=\{!canWrite \|\| saving \|\| !job\}/);
+  // The draft composer is now unmounted for viewers or a missing job; the
+  // submit handler independently checks the same authority before native work.
+  assert.match(field, /\{job&&canWrite&&<form aria-label="Compose a private field report" onSubmit=\{create\}/);
+  assert.match(field, /const create = \(event:FormEvent<HTMLFormElement>\) => \{[\s\S]{0,220}if \(!canWrite \|\| !job \|\| saving \|\| draftLock\.current/);
+  assert.match(field, /disabled=\{saving\|\|draftUnknown\|\|!!draftReceipt\|\|!draftTitle\.trim\(\)\}>Generate draft report/);
   assert.match(field, /if \(!canWrite\) return;[\s\S]{0,450}createReportExport/);
 });
 

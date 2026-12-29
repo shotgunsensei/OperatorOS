@@ -25,6 +25,9 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   const flow=line&&flows.find(f=>f.id===line.activeFlowId&&f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0);
   const number=line&&numbers.find(n=>n.id===line.id&&n.profileId===line.profileId&&n.activeFlowId===line.activeFlowId);
   const savedReady=!!number&&isSavedReady(number),current=!!tenant&&!disabled&&getActiveTenantId()===tenant;
+  const sharedProfileLines=profile?eligible.filter(l=>l.profileId===profile.id):[];
+  const sharedWorkflowLines=flow?eligible.filter(l=>l.activeFlowId===flow.id):[];
+  const canEdit=current&&canAdmin;
   if(!eligible.length)return null;
   return <section aria-label="Configure an existing business number" style={{...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <h2 style={{margin:0}}>Already have your number? Finish its setup here.</h2>
@@ -37,7 +40,17 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Current default workflow</strong><div>{flow?flow.name+' - revision '+flow.activeVersion:'No available published assignment'}</div></div>
         <div style={{border:'1px solid #39716d',borderRadius:8,padding:10}}><strong>Saved connection checks</strong><div>{!current?'Refresh required':savedReady?'Saved number, routing and billing checks passed':'Saved number, routing or billing checks need attention'}</div><small>{runtimeConfigured?'Realtime configuration present':'Realtime configuration not confirmed'}. Not a live call result.</small></div>
       </div>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
+      <div style={{border:'1px solid #39716d',borderRadius:10,padding:12,display:'grid',gap:8}}>
+        <strong>Next step for {lineLabel(line)}</strong>
+        {!profile||!flow?<><span>Assign the receptionist and published workflow before choosing how calls are handled.</span><button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('assignment')}>Start with missing answering defaults</button></>:<>
+          <span>Both answering defaults are assigned. Review how this number answers, then choose where reviewed requests go.</span>
+          <button type="button" style={{...button,background:'#126a58'}} disabled={!canEdit} onClick={()=>setStage('answering')}>Review this number's answering policy</button>
+          {sharedProfileLines.length>1&&<small>The receptionist is shared with {sharedProfileLines.length-1} other saved business {sharedProfileLines.length===2?'number':'numbers'}. Review affected numbers before editing.</small>}
+          {sharedWorkflowLines.length>1&&<small>The ticket preference is shared with {sharedWorkflowLines.length-1} other saved business {sharedWorkflowLines.length===2?'number':'numbers'} using the same workflow.</small>}
+        </>}
+        <small>Saved routing is not proof of a successful call, live activation, or external ticket delivery.</small>
+      </div>
+      <div role="group" aria-label="Saved number setup sections" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:8}}>
         {([{id:'assignment',label:'1. Set the answering defaults',ready:!!profile&&!!flow},
           {id:'receptionist',label:'Review current receptionist behavior',ready:!!profile},
           {id:'answering',label:'Set how this number answers and transfers',ready:!!profile&&!!flow},
@@ -56,14 +69,22 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         {!flows.some(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0)&&<a href={hrefFor('/workflows')}>Create and publish a workflow first</a>}
       </div>}
       {stage==='receptionist'&&canAdmin&&profile&&current&&<ReceptionistBehavior key={tenant+':'+line.id+':'+line.version+':'+profile.id} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='receptionist'&&canAdmin&&profile&&current&&eligible.filter(l=>l.profileId===profile.id).length>1&&<DedicatedReceptionist key={tenant+':'+line.id+':'+line.version+':dedicated'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
       {stage==='receptionist'&&canAdmin&&profile&&current&&<PublicFaqEditor key={tenant+':'+line.id+':'+line.version+':'+profile.id+':faq'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<LineAnsweringPolicy key={tenant+':'+line.id+':'+line.version+':'+profile.id+':'+flow.activeVersion}
         tenant={tenant} line={line} profileId={String(profile.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
         disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
       {stage==='destination'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <p>Ticket destination for {flow.name}, published revision {flow.activeVersion}. Applies to every line sharing this workflow revision. No ticket is created by saving.</p>
-        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}/>
+        {sharedWorkflowLines.length>1&&<div style={{...cardStyle,padding:10}}>
+          <strong>Review all affected saved business numbers</strong>
+          <ul aria-label="Numbers sharing this workflow" style={{marginBlock:6,paddingInlineStart:20}}>{sharedWorkflowLines.map(l=><li key={l.id}>{lineLabel(l)}{l.id===line.id?' (selected number)':''}</li>)}</ul>
+        </div>}
+        {sharedWorkflowLines.length>1&&<DedicatedWorkflow key={tenant+':'+line.id+':'+line.version+':workflow-split'} tenant={tenant} line={line} flowId={String(flow.id)} flowVersion={flow.activeVersion} disabled={disabled} onRefresh={onRefresh}/>}
+        <TicketRouteEditor tenant={tenant} flowId={String(flow.id)} flowVersion={flow.activeVersion}
+          onContinue={()=>setStage('evidence')}/>
       </div>}
+      {stage==='answering'&&canAdmin&&profile&&flow&&current&&<button type="button" style={button} onClick={()=>setStage('destination')}>Continue to this workflow's ticket destination</button>}
       {stage==='security'&&canAdmin&&flow&&current&&<div key={tenant+':'+line.id+':'+flow.id+':'+flow.activeVersion} style={{display:'grid',gap:8}}>
         <CallCommandSecurityConfirmation canAdmin={current&&canAdmin} lineScope={{id:String(line.id),flowId:String(flow.id),flowVersion:flow.activeVersion}}/>
         <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
@@ -108,6 +129,60 @@ function StarterDefaults({tenant,line,disabled,onRefresh}:{tenant:string;line:Ro
  <button type="button" style={button} disabled={busy||disabled||!confirmed||!view.profile&&(!business.trim()||!greeting.trim())} onClick={()=>{const c={digest:view.digest,requestId:crypto.randomUUID(),businessName:view.profile?'':business.trim(),greeting:view.profile?'':greeting.trim(),confirmed:true as const};setPending(c);void act(c);}}>Create and assign missing defaults</button></>}
  {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact starter configuration</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
  {note&&<p role="status">{note}</p>}</section>;
+}
+
+type DedicatedView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;workflowId:string;workflowVersion:number;affectedLines:{id:string;name:string;version:number}[];faqCount:number;reasons:string[];eligible:boolean;digest:string};
+type DedicatedCommand={name:string;requestId:string;digest:string;confirmed:true};
+function DedicatedReceptionist({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<DedicatedView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<DedicatedCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const running=useRef<AbortController|null>(null);useEffect(()=>()=>running.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/dedicated-receptionist';
+ async function act(command?:DedicatedCommand){if(disabled||running.current||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();running.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setView(null);setPending(null);setConfirmed(false);}throw Error(v.error??'Exact shared receptionist review unavailable.');}
+   if(command){if(!view||v.lineId!==line.id||v.lineVersion!==line.version+1||!v.profile?.id||v.profile.id===profileId||v.profile.name!==command.name||v.workflow?.id!==view.workflowId||v.workflow.version!==view.workflowVersion)throw Error('Exact separate assignment unconfirmed. Refresh the saved line.');
+     setPending(null);setView(null);setConfirmed(false);setNote('Separate receptionist assigned only to this number. The original receptionist and other numbers are unchanged.');await onRefresh?.();
+   }else{if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==profileId||!Array.isArray(v.affectedLines)||v.affectedLines.length<1||!Array.isArray(v.reasons)||!Number.isSafeInteger(v.faqCount)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact shared receptionist review unavailable.');
+     setView(v);setName((String(line.name??'Business number')+' receptionist').slice(0,120));setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Exact assignment unconfirmed.');}finally{if(running.current===c)running.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Give this number its own receptionist</summary><p>Keep the current behavior and reviewed public FAQs, but separate future edits for this number. The workflow, caller verification, recording and other numbers remain unchanged. Advanced prompts and non-reviewed knowledge need separate review.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review shared receptionist split</button>
+ {view&&<section aria-label="Review separate receptionist"><strong>{view.profileName}</strong><p>{view.faqCount} enabled reviewed FAQ records. Current shared numbers:</p><ul>{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (will change)':' (keeps original)'}</li>)}</ul>
+ {view.reasons.map(r=><p key={r}>{r}</p>)}
+ {view.eligible&&!pending&&<><label>Separate receptionist name<input style={field} maxLength={120} value={name} disabled={busy||disabled} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label>
+ <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the current shared receptionist and want a separate copy for only this number.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const c={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(c);void act(c);}}>Create separate assigned receptionist</button></>}</section>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact separate assignment</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</details>;
+}
+
+type WorkflowSplitView={lineId:string;lineVersion:number;profileId:string;workflowId:string;workflowVersion:number;workflowName:string;previousDestination:string;affectedLines:{id:string;name:string;version:number}[];reasons:string[];eligible:boolean;digest:string};
+function DedicatedWorkflow({tenant,line,flowId,flowVersion,disabled,onRefresh}:{tenant:string;line:Row;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<WorkflowSplitView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<DedicatedCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const running=useRef<AbortController|null>(null);useEffect(()=>()=>running.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/dedicated-workflow';
+ async function act(command?:DedicatedCommand){if(disabled||running.current||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();running.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+   const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')){if([400,403,404,409].includes(r.status)){setView(null);setPending(null);setConfirmed(false);}throw Error(v.error??'Exact shared workflow unavailable.');}
+   if(command){if(!view||v.lineId!==line.id||v.lineVersion!==line.version+1||!v.workflow?.id||v.workflow.id===flowId||v.workflow.name!==command.name||v.workflow.version!==1||v.profile?.id!==view.profileId)throw Error('Exact separate workflow unconfirmed. Refresh the saved number.');
+     setPending(null);setView(null);setConfirmed(false);setNote('Separate basic workflow assigned. The original ticket destination is unchanged. Choose a new preference for this number after refreshing.');await onRefresh?.();
+   }else{if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==line.profileId||v.workflowId!==flowId||v.workflowVersion!==flowVersion||!Array.isArray(v.affectedLines)||!Array.isArray(v.reasons)||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact shared workflow review unavailable.');
+     setView(v);setName((String(line.name??'Business number')+' follow-up').slice(0,120));setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Exact workflow assignment unconfirmed.');}finally{if(running.current===c)running.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Give this number its own basic ticket workflow</summary><div style={{display:'grid',gap:8}}>
+ <p>Separate a basic internal follow-up workflow without copying its ticket destination. Other numbers keep the original. The new workflow requires its own reviewed destination. Existing caller confirmation or custom workflow behavior blocks this shortcut.</p>
+ <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review shared workflow separation</button>
+ {view&&<section aria-label="Review separate basic workflow"><strong>{view.workflowName} - revision {view.workflowVersion}</strong><p>Previous preference: {view.previousDestination}. No destination will be copied.</p><ul>{view.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===line.id?' (will change)':' (keeps original)'}</li>)}</ul>{view.reasons.map(reason=><p key={reason}>{reason}</p>)}
+ {view.eligible&&!pending&&<><label>Separate workflow name<input style={field} maxLength={120} value={name} disabled={busy||disabled} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact number and want a separate basic follow-up workflow with no inherited ticket preference.</label>
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!name.trim()} onClick={()=>{const command={name:name.trim(),digest:view.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void act(command);}}>Create separate assigned workflow</button></>}</section>}
+ {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact workflow separation</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain workflow save and refresh</button></>}
+ {note&&<p role="status">{note}</p>}</div></details>;
 }
 
 const voices=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];

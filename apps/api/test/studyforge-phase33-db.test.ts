@@ -269,6 +269,32 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal(reclosed.statusCode,200,reclosed.body);assert.equal(reclosed.json().version,saved.version+2);
   const same=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(same.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(same.rows[0].sessions_completed),3);
+  const personalId=randomUUID(),personalPath=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${personalId}`;
+  const planned={title:'Practice final recall',focus:'Work through the actual saved notes without looking at the answer key.',scheduledFor:'2028-01-15',estimatedMinutes:25};
+  const plannedResult=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:planned});
+  assert.equal(plannedResult.statusCode,201,plannedResult.body);
+  assert.equal(plannedResult.json().session.completedAt,null);
+  assert.ok(plannedResult.json().session.position>detail.studyPlan.at(-1).position);
+  const replayPlanned=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:planned});
+  assert.equal(replayPlanned.statusCode,200,replayPlanned.body);assert.deepEqual(replayPlanned.json(),plannedResult.json());
+  const invalidReplay=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:{...planned,estimatedMinutes:30}});
+  assert.equal(invalidReplay.statusCode,409);
+  const revisedPersonal={...planned,expectedVersion:1,estimatedMinutes:35,scheduledFor:null};
+  const schedule=await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal});
+  assert.equal(schedule.statusCode,200,schedule.body);
+  assert.equal(schedule.json().session.estimatedMinutes,35);assert.equal(schedule.json().session.scheduledFor,null);
+  assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal})).statusCode,409);
+  assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(viewer,ownerA.currentTenantId),payload:planned})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(ownerB,ownerB.currentTenantId),payload:planned})).statusCode,404);
+  const unchangedActivity=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.equal(Number(unchangedActivity.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(unchangedActivity.rows[0].sessions_completed),3);
+  assert.equal((await app.inject({method:'PATCH',url:planPath+'/schedule',headers:own,payload:{...planned,expectedVersion:reclosed.json().version}})).statusCode,409);
+  const personalCompletion=await app.inject({method:'PATCH',url:personalPath+'/complete',headers:own,payload:{completed:true,expectedVersion:2}});
+  assert.equal(personalCompletion.statusCode,200,personalCompletion.body);
+  const afterPractice=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.equal(Number(afterPractice.rows[0].study_seconds),Number(daily.rows[0].study_seconds)+35*60);assert.equal(Number(afterPractice.rows[0].sessions_completed),4);
+  assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:{...revisedPersonal,expectedVersion:3}})).statusCode,409);
+
 
 });
 
@@ -390,6 +416,34 @@ test('archive/restore and soft-delete cascade remove active generated outcomes w
   assert.equal(archived.statusCode, 200, archived.body);
   const restored = await app.inject({ method: 'PATCH', url: `/v1/modules/studyforge-ai/study-sets/${setId}`, headers: headers(ownerA, ownerA.currentTenantId), payload: { status: 'active', expectedVersion: archived.json().version } });
   assert.equal(restored.statusCode, 200, restored.body);
+  const own=headers(ownerA,ownerA.currentTenantId),folderRoot='/v1/modules/studyforge-ai/folders',organize='/v1/modules/studyforge-ai/study-sets/organize';
+  const folder=await app.inject({method:'POST',url:folderRoot,headers:own,payload:{name:'Project review'}});
+  assert.equal(folder.statusCode,201,folder.body);
+  const library=(await app.inject({method:'GET',url:'/v1/modules/studyforge-ai/study-sets?status=all',headers:own})).json().sets;
+  const chosen=[library.find((r:any)=>r.id===setId),library.find((r:any)=>r.id!==setId&&r.folderId===null)];
+  assert.ok(chosen.every(Boolean));
+  const command={destinationFolderId:folder.json().id,destinationVersion:folder.json().version,entries:chosen.map((r:any)=>({setId:r.id,sourceFolderId:r.folderId,expectedVersion:r.version}))};
+  const noUsageBefore=await db.execute(sql`SELECT count(*)::int AS n FROM shared_usage_events WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  const original=await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${setId}`,headers:own});
+  assert.equal((await app.inject({method:'PUT',url:organize,headers:headers(viewer,ownerA.currentTenantId),payload:command})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:organize,headers:headers(ownerB,ownerB.currentTenantId),payload:command})).statusCode,409);
+  assert.equal((await app.inject({method:'POST',url:organize+'/verify',headers:own,payload:command})).statusCode,409);
+  assert.equal((await app.inject({method:'PUT',url:organize,headers:own,payload:{...command,destinationVersion:folder.json().version+1}})).statusCode,409);
+  assert.equal((await app.inject({method:'PUT',url:organize,headers:own,payload:{...command,entries:[command.entries[0],{...command.entries[1],expectedVersion:command.entries[1].expectedVersion+1}]}})).statusCode,409);
+  const retained=(await app.inject({method:'GET',url:'/v1/modules/studyforge-ai/study-sets?status=all',headers:own})).json().sets;
+  for(const row of chosen){const r=retained.find((i:any)=>i.id===row.id);assert.equal(r.version,row.version);assert.equal(r.folderId,row.folderId);}
+  const moved=await app.inject({method:'PUT',url:organize,headers:own,payload:command});
+  assert.equal(moved.statusCode,200,moved.body);assert.equal(moved.headers['cache-control'],'no-store');
+  assert.equal(moved.json().verifiedCurrentPlacement,false);
+  assert.deepEqual(moved.json().sets,command.entries.map((r:any)=>({setId:r.setId,folderId:command.destinationFolderId,version:r.expectedVersion+1})));
+  assert.equal((await app.inject({method:'PUT',url:organize,headers:own,payload:command})).statusCode,409);
+  const verified=await app.inject({method:'POST',url:organize+'/verify',headers:own,payload:command});
+  assert.equal(verified.statusCode,200,verified.body);assert.equal(verified.json().verifiedCurrentPlacement,true);assert.deepEqual(verified.json().sets,moved.json().sets);
+  const afterMove=(await app.inject({method:'GET',url:`/v1/modules/studyforge-ai/study-sets/${setId}`,headers:own})).json();
+  for(const key of ['cards','questions','shortAnswers','studyPlan','progress','attempts','generationProvenance'])assert.deepEqual(afterMove[key],original.json()[key]);
+  assert.equal(Number((await db.execute(sql`SELECT count(*)::int AS n FROM shared_usage_events WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`)).rows[0].n),Number(noUsageBefore.rows[0].n));
+  assert.equal((await app.inject({method:'DELETE',url:folderRoot+'/'+folder.json().id,headers:own})).statusCode,204);
+  assert.equal((await app.inject({method:'POST',url:organize+'/verify',headers:own,payload:command})).statusCode,409);
   const removed = await app.inject({ method: 'DELETE', url: `/v1/modules/studyforge-ai/study-sets/${setId}`, headers: headers(ownerA, ownerA.currentTenantId) });
   assert.equal(removed.statusCode, 204, removed.body);
   const gone = await app.inject({ method: 'GET', url: `/v1/modules/studyforge-ai/study-sets/${setId}`, headers: headers(ownerA, ownerA.currentTenantId) });

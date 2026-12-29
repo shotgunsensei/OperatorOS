@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyAdvisoryPollService,pollInput,advisoryCancellationReasons} from '../lib/industry/property-advisory-poll.js';
+import {propertyAdvisoryPollService,pollInput,advisoryCancellationReasons,followUpSource} from '../lib/industry/property-advisory-poll.js';
 
 const base='/v1/modules/'+slug+'/advisory-polls';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -58,10 +58,15 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
     try{empty.parse(request.query);return await service.drafts(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/:pollId/follow-up-source',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.followUpSource(actor(request),pollPath.parse(request.params).pollId);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/drafts/:pollId',write,async(request,reply)=>{
-    try{empty.parse(request.query);const {expectedVersion,reviewerId,question,choices,officerIds}=pollInput.extend({
+    try{empty.parse(request.query);const {expectedVersion,reviewerId,question,choices,officerIds,followUpOf}=pollInput.extend({
+      followUpOf:followUpSource.optional(),
       reviewerId:uuid,expectedVersion:z.number().int().min(0).max(1000),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
-      return await service.saveDraft(actor(request),pollPath.parse(request.params).pollId,expectedVersion,{reviewerId,question,choices,officerIds});}
+      return await service.saveDraft(actor(request),pollPath.parse(request.params).pollId,expectedVersion,{reviewerId,question,choices,officerIds,followUpOf});}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/drafts/:pollId/review',write,async(request,reply)=>{

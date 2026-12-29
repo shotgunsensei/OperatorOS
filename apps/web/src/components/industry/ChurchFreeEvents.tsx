@@ -24,6 +24,50 @@ async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   return content as T;
 }
 type Workflow=ReturnType<typeof useIndustryRecords>;
+type RepeatOccurrence={date:string;time:string;location:string;capacity:string};
+type RepeatInput={sourceVersion:number;title:string;dates:string[];time:string;location:string;capacity:string};
+type RepeatReview={sourceId:string;sourceVersion:number;title:string;occurrences:RepeatOccurrence[];digest:string};
+type RepeatCommand=RepeatInput&{digest:string;requestId:string;confirmed:true};
+function RecurringPrivateEventDrafts({tenantId,sources,disabled,reload}:{tenantId:string;sources:IndustryRecord[];disabled:boolean;reload:()=>void}){
+  const [selected,setSelected]=useState(''),[first,setFirst]=useState(''),[count,setCount]=useState(4),[interval,setInterval]=useState(7);
+  const [review,setReview]=useState<RepeatReview|null>(null),[input,setInput]=useState<RepeatInput|null>(null),[pending,setPending]=useState<RepeatCommand|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+  const active=useRef(false),source=sources.find(r=>r.id===selected);
+  const reset=()=>{setReview(null);setInput(null);setMessage('');};
+  async function act(command?:RepeatCommand){
+    if(active.current||disabled||!source||getActiveTenantId()!==tenantId)return;
+    active.current=true;setBusy(true);setMessage('');
+    const path='/'+source.id+'/coordinator/repeat-drafts';
+    try{
+      if(command){
+        const result=await request<{sourceId:string;sourceVersion:number;requestId:string;drafts:{id:string;version:number;title:string;status:string;data:RepeatOccurrence}[]}>(tenantId,path+'/confirm',command);
+        if(result.sourceId!==source.id||result.sourceVersion!==command.sourceVersion||result.requestId!==command.requestId||!Array.isArray(result.drafts)||result.drafts.length!==command.dates.length||new Set(result.drafts.map(d=>d.id)).size!==command.dates.length||
+           !command.dates.every(date=>result.drafts.some(d=>d.id!==source.id&&d.version===1&&d.status==='draft'&&d.title===command.title&&d.data.date===date&&d.data.time===command.time&&d.data.location===command.location&&d.data.capacity===command.capacity)))throw Error('Exact private drafts could not be verified. Retry the same request, not a new batch.');
+        setPending(null);setReview(null);setInput(null);setMessage('Created '+result.drafts.length+' private event drafts. Review and open each separately.');reload();
+      }else{
+        if(!first||count<2||count>12||![7,14,28].includes(interval)||!Number.isInteger(count)||first<=String(source.data.date))throw Error('Choose a first date after the source and 2 to 12 occurrences.');
+        const start=Date.parse(first+'T00:00:00Z');if(!Number.isFinite(start))throw Error('Choose a valid date.');
+        const dates=Array.from({length:count},(_,i)=>new Date(start+i*interval*86400000).toISOString().slice(0,10));
+        const next={sourceVersion:source.version,title:source.title,time:String(source.data.time),location:String(source.data.location),capacity:String(source.data.capacity),dates};
+        const result=await request<RepeatReview>(tenantId,path+'/review',next);
+        if(result.sourceId!==source.id||result.sourceVersion!==source.version||result.title!==next.title||!Array.isArray(result.occurrences)||result.occurrences.length!==dates.length||!dates.every((date,i)=>{const d=result.occurrences[i];return d.date===date&&d.time===next.time&&d.location===next.location&&d.capacity===next.capacity;})||!/^[a-f0-9]{64}$/.test(result.digest))throw Error('Exact repeat event review unavailable.');
+        setInput(next);setReview(result);
+      }
+    }catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setInput(null);setReview(null);}setMessage(e instanceof Error?e.message:'Repeat event request unconfirmed.');}
+    finally{active.current=false;setBusy(false);}
+  }
+  return <details><summary>Plan multiple private repeat events</summary><section aria-label="Plan recurring private free events" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+    <p>Reuse one closed event's time, location and seat limit for several dates. Review the actual schedule; each saved draft remains private until separately opened. No registration, approval, or notice is copied.</p>
+    <label>Repeat event source<select value={selected} disabled={disabled||busy||!!pending} onChange={e=>{setSelected(e.target.value);reset();}}><option value="">Choose a closed event</option>{sources.map(s=><option key={s.id} value={s.id}>{s.title} - {String(s.data.date)}</option>)}</select></label>
+    <label>First repeat date<input type="date" value={first} disabled={disabled||busy||!!pending} onChange={e=>{setFirst(e.target.value);reset();}}/></label>
+    <label>Number of event drafts<input type="number" min={2} max={12} value={count} disabled={disabled||busy||!!pending} onChange={e=>{setCount(Number(e.target.value));reset();}}/></label>
+    <label>Repeat interval<select value={interval} disabled={disabled||busy||!!pending} onChange={e=>{setInterval(Number(e.target.value));reset();}}><option value={7}>Every week</option><option value={14}>Every two weeks</option><option value={28}>Every four weeks</option></select></label>
+    <button type="button" disabled={!source||!first||disabled||busy||!!pending} onClick={()=>void act()}>Review all repeat event dates</button>
+    {review&&input&&<div><strong>{review.title} - {input.time}, {input.location}, {input.capacity} seats per draft</strong><ul>{review.occurrences.map(d=><li key={d.date}>{d.date}</li>)}</ul>
+      <button type="button" disabled={disabled||busy||!!pending} onClick={()=>{const cmd={...input,digest:review.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(cmd);void act(cmd);}}>Create all reviewed private drafts</button></div>}
+    {pending&&<button type="button" disabled={disabled||busy} onClick={()=>void act(pending)}>Retry exact recurring draft request</button>}
+    {message&&<p role="status">{message}</p>}
+  </section></details>;
+}
 export type ChurchCapacityReceipt={eventId:string;receiptId:string;capacity:number;promotedCount:number};
 export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,update,run,reload,onCapacityReceipt}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:Workflow['create'];update:Workflow['update'];
@@ -144,6 +188,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       </form>}
       {templateError&&<p role="alert">{templateError}</p>}
     </section>}
+    {closedTemplates.length>0&&<RecurringPrivateEventDrafts key={tenantId+':repeat-drafts'} tenantId={tenantId} sources={closedTemplates} disabled={disabled||queueWorking} reload={reload}/>}
     {events.map(row=>{
       const reviewing=closeReview?.id===row.id&&closeReview.tenantId===tenantId;
       const closeCurrent=reviewing&&row.tenantId===tenantId&&row.version===closeReview.version&&row.status===closeReview.status;

@@ -45,6 +45,14 @@ export const offerInput = z.object({
   status: z.enum(['draft', 'active', 'retired']).default('draft'),
 }).strict();
 
+export const offerPositioningEdit=z.object({
+  expectedVersion:z.number().int().positive().max(2147483646),name:bounded(160),
+  description:z.string().trim().max(8000),priceLabel:z.string().trim().max(120),
+  offerType:bounded(60),targetAudience:z.string().trim().max(4000),
+  callToAction:z.string().trim().max(300),urgency:z.string().trim().max(2000),
+  status:z.enum(['draft','active','retired']),
+}).strict();
+
 export const taskInput = z.object({
   title: bounded(240), description: optionalText(8_000), assigneeUserId: id.nullable().optional(),
   status: z.enum(['todo', 'in_progress', 'blocked', 'done']).default('todo'),

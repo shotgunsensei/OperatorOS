@@ -95,4 +95,75 @@ export function registerPropertyAssetIntake(app:FastifyInstance,base:string,guar
   }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check the observed asset and work fields.'});return reply.code(503).send({error:'The exact inspection could not be confirmed.'});}
  });
 
+ const replacementKind='private_hoa_asset_replacement_v1';
+ const replaceInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),oldAssetId:id,oldVersion:z.number().int().positive(),reason:z.string().trim().min(8).max(500),replacementConfirmed:z.literal(true),
+   replacement:z.object({title:text(160),assetTag:text(64),manufacturer:optional(100),model:optional(100),serialNumber:optional(120),installedOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),condition:z.enum(['good','attention','out_of_service','unknown']),conditionNote:optional(1000)}).strict()}).strict();
+ const replacementReceipt=z.object({oldAssetId:id,oldTag:text(64),oldVersion:z.number().int().positive(),retiredVersion:z.number().int().positive(),newAssetId:id,newTag:text(64),newVersion:z.literal(1),unitId:id}).strict();
+ async function replacementAction(request:any,reply:any,mode:'replace'|'recover'|'history'){
+  reply.header('Cache-Control','no-store');
+  try{
+   const r=request as {tenantContext?:{tenantId:string;viaPlatformRole:boolean;status:string};user?:{id:string};hoaPortalOnly?:boolean};
+   if(!r.tenantContext||!r.user||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||r.hoaPortalOnly||!canManage(request))throw new Rejected(403,'Current manager access is required.');
+   const tenant=r.tenantContext.tenantId,actor=r.user.id;
+   const command=mode==='history'?null:replaceInput.parse(request.body);
+   const historyId=mode==='history'?z.object({assetId:id}).strict().parse(request.body).assetId:null;
+   const result=await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenant+':'+slug},0))`);
+    const [membership]=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenant),eq(users.id,actor),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    if(!membership)throw new Rejected(403,'Current manager access is required.');
+    const limited=await tx.execute(sql`select 1 from hoa_case_portal_principals where tenant_id=${tenant} and user_id=${actor} limit 1`),access=await resolveTenantModuleAccess(actor,tenant,slug,{requireTenantGrants:true});
+    if(limited.rows.length||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(membership.role)))throw new Rejected(403,'Current manager access is required.');
+    const asset=async(assetId:string)=>{const [row]=await tx.select().from(items).where(and(...scope(tenant,assetKind),eq(items.id,assetId))).limit(1);return row;};
+    const validate=async(marker:typeof items.$inferSelect)=>{
+      const receipt=replacementReceipt.safeParse(typeof marker.data.receipt==='string'?JSON.parse(marker.data.receipt):null);
+      if(marker.status!=='recorded'||!receipt.success||hash(receipt.data)!==marker.data.receiptDigest||
+        marker.data.oldAssetId!==receipt.data.oldAssetId||marker.data.newAssetId!==receipt.data.newAssetId)throw new Rejected(409,'Retained replacement evidence is unavailable.');
+      const d=receipt.data,old=await asset(d.oldAssetId),next=await asset(d.newAssetId);
+      if(!old||!next||old.status!=='retired'||old.version!==d.retiredVersion||d.retiredVersion!==d.oldVersion+1||
+        old.data.assetTag!==d.oldTag||next.data.assetTag!==d.newTag||old.data.unitId!==d.unitId||next.data.unitId!==d.unitId||old.data.locationKind!==next.data.locationKind||
+        next.version<d.newVersion)throw new Rejected(409,'Retained replacement evidence is no longer exact.');
+      return d;
+    };
+    if(historyId){
+      if(!await asset(historyId))throw new Rejected(404,'Asset is unavailable.');
+      const rows=await tx.select().from(items).where(and(...scope(tenant,replacementKind),sql`(${items.data}->>'oldAssetId'=${historyId} OR ${items.data}->>'newAssetId'=${historyId})`)).limit(3);
+      if(rows.length>2)throw new Rejected(409,'Replacement history could not be confirmed.');
+      const lineage=[];for(const row of rows)lineage.push(await validate(row));
+      if(new Set(lineage.map(d=>d.oldAssetId)).size!==lineage.length||new Set(lineage.map(d=>d.newAssetId)).size!==lineage.length)throw new Rejected(409,'Replacement history is inconsistent.');
+      return {created:false,lineage};
+    }
+    const p=command!,commandDigest=hash(p),h=hash([replacementKind,tenant,actor,membership.id,p.requestId]),receiptId=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const [prior]=await tx.select().from(items).where(and(...scope(tenant,replacementKind),eq(items.id,receiptId))).limit(1);
+    if(prior){if(prior.createdByUserId!==actor||prior.data.commandDigest!==commandDigest)throw new Rejected(409,'The replacement reference no longer matches.');return {created:false,receipt:await validate(prior)};}
+    if(mode==='recover')throw new Rejected(409,'No exact retained replacement receipt is available.');
+    const [unit]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:unit'),eq(items.id,p.unitId),eq(items.version,p.unitVersion),eq(items.status,'active'))).limit(1);
+    const old=await asset(p.oldAssetId);
+    if(!unit||!old||old.status!=='active'||old.version!==p.oldVersion||old.data.unitId!==p.unitId)throw new Rejected(409,'The reviewed asset or property location changed.');
+    const [work]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,'industry_v1:maintenance'),sql`${items.status}<>'accepted'`,sql`${items.data}->>'assetId'=${old.id}`)).limit(1);
+    if(work)throw new Rejected(409,'Accept all linked open work before replacing this asset.');
+    const {title,...newFields}=p.replacement;
+    let newData,retiredData;
+    try{
+      newData=propertyContract.property_asset.parse({...newFields,unitId:p.unitId,locationKind:old.data.locationKind,locationDetail:old.data.locationDetail,category:old.data.category,retiredReason:null,sourceConfirmed:true});
+      propertyContract.property_asset.validateState({status:'active',data:newData});
+      retiredData=propertyContract.property_asset.parse({...old.data,retiredReason:p.reason});
+      propertyContract.property_asset.validateState({status:'retired',data:retiredData},{status:old.status,data:old.data});
+    }catch{throw new Rejected(400,'Check the verified replacement fields.');}
+    const [duplicate]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assetKind),sql`lower(${items.data}->>'assetTag')=lower(${String(newData.assetTag)})`)).limit(1);
+    if(duplicate)throw new Rejected(409,'Use a new unique equipment tag.');
+    const [retired]=await tx.update(items).set({status:'retired',data:retiredData,version:old.version+1,updatedAt:new Date()}).where(and(...scope(tenant,assetKind),eq(items.id,old.id),eq(items.version,old.version),eq(items.status,'active'))).returning();
+    if(!retired)throw new Rejected(409,'Asset changed during replacement.');
+    const [replacement]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:assetKind,title,status:'active',data:newData}).returning();
+    const receipt=replacementReceipt.parse({oldAssetId:old.id,oldTag:old.data.assetTag,oldVersion:old.version,retiredVersion:retired.version,newAssetId:replacement.id,newTag:replacement.data.assetTag,newVersion:replacement.version,unitId:p.unitId});
+    await tx.insert(activityFeed).values([{tenantId:tenant,userId:actor,action:slug+'_industry_updated',entityType:assetKind,entityId:old.id,metadata:{moduleSlug:slug,from:old.status,status:retired.status,version:retired.version}},{tenantId:tenant,userId:actor,action:slug+'_industry_created',entityType:assetKind,entityId:replacement.id,metadata:{moduleSlug:slug,status:replacement.status}}]);
+    await tx.insert(items).values({id:receiptId,tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:replacementKind,title:'Verified physical asset replacement',status:'recorded',data:{oldAssetId:receipt.oldAssetId,newAssetId:receipt.newAssetId,commandDigest,receiptDigest:hash(receipt),receipt:JSON.stringify(receipt)}});
+    return {created:true,receipt};
+   });
+   return reply.code(result.created?201:200).send(mode==='history'?{assetId:historyId,lineage:result.lineage}:{requestId:command!.requestId,receipt:result.receipt});
+  }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError)return reply.code(400).send({error:'Check the verified replacement fields.'});return reply.code(503).send({error:'Exact asset replacement could not be confirmed.'});}
+ }
+ app.post(base+'/replacement',{preHandler:guards,bodyLimit:8192},(request,reply)=>replacementAction(request,reply,'replace'));
+ app.post(base+'/replacement/recover',{preHandler:guards,bodyLimit:8192},(request,reply)=>replacementAction(request,reply,'recover'));
+ app.post(base+'/replacement/history',{preHandler:guards,bodyLimit:1024},(request,reply)=>replacementAction(request,reply,'history'));
+
 }

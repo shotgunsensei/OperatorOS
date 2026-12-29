@@ -28,6 +28,8 @@ test('attendance window uses the issued UTC occurrence across DST and rejects un
     start:Date.parse('2027-03-14T14:00:00Z'),end:Date.parse('2027-03-14T14:45:00Z')});
   assert.equal(petClassAttendanceWindow({...terms,...after,startsAtUtc:'2027-03-14T15:00:00.000Z'}),null);
   assert.equal(petClassAttendanceWindow({...terms,...after,seriesId:undefined}),null);
+  const standalone={timeZone:terms.timeZone,startTime:terms.startTime,duration:terms.duration};
+  assert.deepEqual(petClassAttendanceWindow({...standalone,...after}),petClassAttendanceWindow({...terms,...after}));
   assert.equal(petClassAttendanceWindow({...terms,...after,duration:0}),null);
   assert.equal(petClassAttendanceWindow({date:'2027-03-14',startTime:'10:00',duration:45}),'legacy');
 });

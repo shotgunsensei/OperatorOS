@@ -149,6 +149,8 @@ export default function TechDeckTicketQueue({
   const [tickets, setTickets] = useState<TechDeckTicket[]>([]);
   const [workLogRequest,setWorkLogRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[workLogBlocked,setWorkLogBlocked]=useState(false);
   const [followupRequest,setFollowupRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[followupBlocked,setFollowupBlocked]=useState(false);
+  const [runbookRequest,setRunbookRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[runbookBlocked,setRunbookBlocked]=useState(false);
+  const [dispatchRequest,setDispatchRequest]=useState<{ticketId:string;version:number;assignee:string|null;requestId:string;tenant:string;actor:string}>(),[dispatchBlocked,setDispatchBlocked]=useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{ ticketId?: string; message: string } | null>(null);
@@ -437,9 +439,9 @@ export default function TechDeckTicketQueue({
         </div>
       )}
 
-      {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={dispatchRequest} onBlocked={setDispatchBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} requested={runbookRequest} onBlocked={setRunbookBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">
         <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
@@ -721,8 +723,10 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
+                {canDispatchTickets&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setDispatchRequest({ticketId:ticket.id,version:ticket.version,assignee:ticket.assignedToUserId,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Review technician dispatch on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setRunbookRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Use reviewed runbook on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
                 {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (

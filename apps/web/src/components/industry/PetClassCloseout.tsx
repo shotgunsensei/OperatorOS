@@ -88,7 +88,7 @@ export function PetClassCloseout({row,ready,reload}:{row:Row;ready:boolean;reloa
  }
  return <section aria-label="Complete reviewed class roster" style={panel}>
   <strong>Complete reviewed class roster</strong>
-  {row.status==='open'&&<><p>After the published class ends, explicitly record every unresolved seat and close the class together. No attendance is assumed.</p>
+  {row.status==='open'&&<><p>After the scheduled zoned class ends, explicitly record every unresolved seat and close the class together. No attendance is assumed.</p>
    <button type="button" style={button} disabled={!ready||busy||!!pending||!!receipt} onClick={()=>void run('preview')}>Review current roster for closeout</button></>}
   {review&&<><p>{review.seats.length} unresolved reservations. Closing the class also withdraws {review.withdrawn} remaining queue entries through the normal class close action.</p>
    {review.seats.map(s=><fieldset key={s.seatId} style={{minWidth:0,border:'1px solid currentColor',borderRadius:8}}>

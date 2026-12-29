@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {churchContract} from '../lib/industry/church.js';
 import {churchRegistrationSeatCount} from '../lib/industry/church-free-event-seats.js';
 import { registerChurchFreeEventReadinessRoutes } from './church-free-event-readiness-routes.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -316,6 +317,45 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   });
 
   function reductionManager(request:unknown){managerOnly(request);const r=request as {authTokenFingerprint?:string;tenantContext:{viaPlatformRole?:boolean;status:string;membershipRole?:string}};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();return auth(request);}
+  // Create only private native drafts. Each occurrence must separately pass the
+  // normal opening/room/readiness workflow; no prior registrations are copied.
+  const repeatKind='church_free_event_repeat_drafts';
+  const repeatDraft=z.object({sourceVersion:z.number().int().positive(),title:z.string().trim().min(1).max(160),dates:z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).min(2).max(12),time:z.string(),location:z.string(),capacity:z.string()}).strict();
+  const repeatConfirm=repeatDraft.extend({requestId:uuid,digest:z.string().regex(/^[0-9a-f]{64}$/),confirmed:z.literal(true)}).strict();
+  type RepeatDraft=z.infer<typeof repeatDraft>;
+  async function reviewRepeat(tx:Tx,a:Actor,eventId:string,input:RepeatDraft,membershipId:string){
+    const source=await event(tx,a,eventId);
+    if(source.status!=='closed'||source.version!==input.sourceVersion||new Set(input.dates).size!==input.dates.length)throw new Refusal(409,'Review a closed source event and distinct dates.');
+    let occurrences:ReturnType<typeof churchContract.church_free_event.parse>[];
+    try{occurrences=input.dates.map(date=>churchContract.church_free_event.parse({date,time:input.time,location:input.location,capacity:input.capacity}));}
+    catch{throw new Refusal(400,'Check event dates, time, location and seat limit.');}
+    if(occurrences.some(d=>String(d.date)<=String(source.data.date)))throw new Refusal(409,'Every new date must follow the closed source event.');
+    const existing=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'church_free_event'),
+      sql`lower(trim(${items.title}))=lower(${input.title})`,inArray(sql<string>`${items.data}->>'date'`,input.dates),
+      sql`${items.data}->>'time'=${String(occurrences[0].time)}`,sql`lower(trim(${items.data}->>'location'))=lower(${String(occurrences[0].location)})`)).limit(1);
+    if(existing.length)throw new Refusal(409,'A matching event already exists. No new drafts were created.');
+    const facts={sourceId:eventId,sourceVersion:source.version,title:input.title,occurrences};
+    return {...facts,digest:hashReduction([a.tenantId,a.userId,membershipId,facts])};
+  }
+  app.post(base+'/:eventId/coordinator/repeat-drafts/review',managers,async(req,r)=>{try{
+    const a=reductionManager(req),{eventId}=params.parse(req.params),input=repeatDraft.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);return reviewRepeat(tx,a,eventId,input,await member(tx,a));});
+  }catch(e){return fail(r,e);}});
+  app.post(base+'/:eventId/coordinator/repeat-drafts/confirm',managers,async(req,r)=>{try{
+    const a=reductionManager(req),{eventId}=params.parse(req.params),input=repeatConfirm.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await member(tx,a),hash=hashReduction(input);
+      const previous=await tx.select().from(items).where(and(...scope(a.tenantId,repeatKind),eq(field('requestId'),input.requestId))).limit(2);
+      if(previous.length){if(previous.length!==1||previous[0].createdByUserId!==a.userId||previous[0].data.membershipId!==m||previous[0].data.eventId!==eventId||previous[0].data.hash!==hash)throw new Refusal(409,'Exact repeat draft request changed.');return JSON.parse(String(previous[0].data.result));}
+      const v=await reviewRepeat(tx,a,eventId,input,m);
+      if(v.digest!==input.digest)throw new Refusal(409,'Review current repeat event dates again.');
+      const created=await tx.insert(items).values(v.occurrences.map(data=>({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:church_free_event',createdByUserId:a.userId,title:v.title,status:'draft',data}))).returning();
+      if(created.length!==v.occurrences.length)throw new Refusal(409,'Could not verify every private draft.');
+      const result={sourceId:eventId,sourceVersion:v.sourceVersion,requestId:input.requestId,drafts:created.map(row=>({id:row.id,version:row.version,title:row.title,status:row.status,data:row.data}))};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+repeatKind,createdByUserId:a.userId,title:'Reviewed recurring private event drafts',status:'recorded',data:{eventId,requestId:input.requestId,membershipId:m,hash,result:JSON.stringify(result)}});
+      for(const row of created)await audit(tx,a,row,'church_free_event_repeat_draft_created');
+      return result;
+    });
+  }catch(e){return fail(r,e);}});
   app.post(base+'/:eventId/coordinator/reduce-capacity/review',managers,async(req,r)=>{try{const a=reductionManager(req),{eventId}=params.parse(req.params),d=reductionDraft.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await member(tx,a);const v=await reductionReview(tx,a,eventId,d);return {review:{...v.facts,digest:v.digest}};});}catch(e){return fail(r,e);}});
   app.post(base+'/:eventId/coordinator/reduce-capacity/confirm',managers,async(req,r)=>{try{
     const a=reductionManager(req),{eventId}=params.parse(req.params),p=reductionConfirm.parse(req.body);

@@ -19,6 +19,7 @@ import {currentChurchCue,confirmsChurchCue,confirmsNewChurchCue} from './church-
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
+import ChurchRosterAvailability from './ChurchRosterAvailability';
 import { ChurchRoleBrief, ChurchVolunteerAccountLinks, ChurchServiceRoleBriefs, ChurchServicePrepWorkday } from './ChurchVolunteerSelf';
 import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
@@ -329,6 +330,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 <label>Last unavailable date <input name="through" type="date" required /></label>
                 <button type="submit" style={buttonStyles.secondary} disabled={disabled || !!error}>Save unavailable dates</button>
               </form>}
+              {person.status==='active'&&<ChurchRosterAvailability key={tenantId+':'+person.id+':'+person.version} tenantId={tenantId} person={person} disabled={disabled||!!error} onChanged={reload}/>}
             </details>}
           </li>)}
         </ul>}

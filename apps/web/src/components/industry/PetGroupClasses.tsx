@@ -1,7 +1,8 @@
 'use client';
+import {PetClassScheduleCorrection} from './PetClassScheduleCorrection';
 import {PetClassArrivalDesk} from './PetClassArrivalDesk';
 
-import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
@@ -30,8 +31,12 @@ const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(
 const rosterWords=(value:string)=>value.normalize('NFKC').trim().toLocaleLowerCase();
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
-export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
+type ProfileRegistrationSource={tenantId:string;petId:string;petVersion:number;householdId:string;householdVersion:number};
+export type PetGroupClassesHandle={openProfileRegistration:(source:ProfileRegistrationSource)=>boolean};
+export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}>(({store,pets,canWrite,ready,tenantId},ref)=>{
   const [adding,setAdding]=useState(false);
+  const [profileSource,setProfileSource]=useState<ProfileRegistrationSource|null>(null),[profileNotice,setProfileNotice]=useState('');
+  const profileFocus=useRef<HTMLDivElement>(null);
   const [selected,setSelected]=useState('');
   const [attendanceScope,setAttendanceScope]=useState('');
   const [reservationSearch,setReservationSearch]=useState('');
@@ -75,6 +80,16 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     return <option value={pet.id} key={pet.id} disabled={choice.disabled}>{choice.label}</option>;
   });
   const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
+  const sourceCurrent=(source:ProfileRegistrationSource)=>source.tenantId===tenantId&&store.canManage&&store.records.some(r=>r.tenantId===tenantId&&r.kind==='household'&&r.id===source.householdId&&r.version===source.householdVersion&&r.status==='active')&&pets.some(r=>r.tenantId===tenantId&&r.id===source.petId&&r.version===source.petVersion&&r.status==='active'&&r.data.householdId===source.householdId)&&actionablePet(source.petId);
+  const profileReady=!!tenantId&&getActiveTenantId()===tenantId&&store.canManage&&canWrite&&ready&&!store.refreshRequired&&!store.working&&!store.error;
+  useImperativeHandle(ref,()=>({openProfileRegistration(source){
+    if(!profileReady||!sourceCurrent(source))return false;
+    if(profileSource||adding){setProfileNotice('Finish or clear the current class draft before selecting a different pet.');requestAnimationFrame(()=>profileFocus.current?.focus());return false;}
+    setProfileSource(source);setProfileNotice('');setSelected('');setReview(null);
+    requestAnimationFrame(()=>profileFocus.current?.focus());return true;
+  }}));
+  useEffect(()=>{setProfileSource(null);setProfileNotice('');},[tenantId]);
+
   // Keep the roster display current at the actual deadline, not only on the coarse class clock.
   const nextOfferDeadline=waitlist.reduce<number|null>((earliest,row)=>{
     const deadline=typeof row.data.offerExpiresAt==='string'?Date.parse(row.data.offerExpiresAt):NaN;
@@ -103,18 +118,28 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     event.preventDefault();
     const f=new FormData(event.currentTarget),classLabel=text(f,'label');
     try {
-      const session=await store.create({kind:'group_class',title:classLabel,status:'open',data:{
+      const zone=text(f,'timeZone'),data={
         ...(text(f,'prerequisite')?{prerequisiteId:text(f,'prerequisite')}:{}),
+        ...(zone?{timeZone:zone}:{}),
         classLabel,date:text(f,'date'),startTime:text(f,'start'),duration:Number(text(f,'duration')),capacity:Number(text(f,'capacity')),
-      }});
+      };
+      const session=await store.create({kind:'group_class',title:classLabel,status:'open',data},zone?saved=>{
+        if(saved.tenantId!==tenantId||saved.kind!=='group_class'||saved.status!=='open'||saved.version!==1||saved.data.seriesId!==undefined||Object.entries(data).some(([k,v])=>k!=='timeZone'&&saved.data[k]!==v)||typeof saved.data.timeZone!=='string'||typeof saved.data.startsAtUtc!=='string')return false;
+        try{
+          const fmt=new Intl.DateTimeFormat('en-US',{timeZone:saved.data.timeZone,calendar:'gregory',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23',hour:'2-digit',minute:'2-digit'});
+          if(fmt.resolvedOptions().timeZone!==new Intl.DateTimeFormat('en-US',{timeZone:zone}).resolvedOptions().timeZone)return false;
+          const dt=new Date(saved.data.startsAtUtc),parts=Object.fromEntries(fmt.formatToParts(dt).map(p=>[p.type,p.value]));
+          return dt.toISOString()===saved.data.startsAtUtc&&parts.year+'-'+parts.month+'-'+parts.day===data.date&&parts.hour+':'+parts.minute===data.startTime;
+        }catch{return false;}
+      }:undefined);
       setAdding(false);setSelected(session.id);
     } catch { /* Keep an unconfirmed draft. */ }
   }
   async function enroll(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const petId=text(new FormData(event.currentTarget),'pet');
-    if(!actionablePet(petId))return;
-    await store.create({kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:session.id,petId}}).catch(()=>{});
+    if(!actionablePet(petId)||profileSource&&(!profileReady||!sourceCurrent(profileSource)||petId!==profileSource.petId||!sessions.some(r=>r.tenantId===tenantId&&r.id===session.id&&r.version===session.version&&r.status==='open')))return;
+    await store.create({kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:session.id,petId}},profileSource?saved=>saved.tenantId===tenantId&&saved.kind==='class_enrollment'&&saved.status==='reserved'&&saved.version===1&&saved.data.classId===session.id&&saved.data.petId===petId:undefined).then(()=>{if(profileSource){setProfileSource(null);setProfileNotice('Exact class reservation recorded for the selected pet. No payment or message.');}}).catch(()=>{});
   }
   async function dropIn(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
@@ -126,16 +151,25 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
   async function joinWaitlist(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const petId=text(new FormData(event.currentTarget),'pet');
-    if(!actionablePet(petId))return;
-    await store.create({kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:session.id,petId}}).catch(()=>{});
+    if(!actionablePet(petId)||profileSource&&(!profileReady||!sourceCurrent(profileSource)||petId!==profileSource.petId||!sessions.some(r=>r.tenantId===tenantId&&r.id===session.id&&r.version===session.version&&r.status==='open')))return;
+    await store.create({kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:session.id,petId}},profileSource?saved=>saved.tenantId===tenantId&&saved.kind==='class_waitlist'&&saved.status==='queued'&&saved.version===1&&saved.data.classId===session.id&&saved.data.petId===petId:undefined).then(()=>{if(profileSource){setProfileSource(null);setProfileNotice('Exact class waitlist entry recorded for the selected pet. No seat, payment or message.');}}).catch(()=>{});
   }
   const change=(row:Row,status:string)=>void store.update(row,{status}).then(saved=>{
     if(saved.kind==='group_class'||saved.status==='accepted')store.reload();
   }).catch(()=>{});
   return <section aria-label="Group class desk" style={css.panel}>
     <div style={css.row}><h2 style={{margin:0,flex:1}}>Group classes</h2>
-      {store.canManage&&canWrite&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
+      {store.canManage&&canWrite&&<button type="button" style={buttonStyles.secondary} disabled={!ready||!!profileSource}
         aria-expanded={adding} onClick={()=>setAdding(!adding)}>Schedule class</button>}
+    </div>
+    <div ref={profileFocus} tabIndex={-1} style={{minWidth:0,outlineOffset:3}}>
+      {profileNotice&&<p role="status">{profileNotice}</p>}
+      {profileSource&&<section aria-label="Class registration from exact pet profile" style={css.panel}>
+        <strong>{petsById.get(profileSource.petId)?.title??'Current pet needs review'} | {householdNames.get(profileSource.householdId)??'Household needs review'}</strong>
+        <p>Choose a current class, review the available seat or waitlist, then explicitly record the reservation. No previous consent, notes or billing details are copied.</p>
+        {!sourceCurrent(profileSource)&&<p role="alert">This pet or household changed. Clear this draft and reopen its current profile.</p>}
+        <button type="button" style={buttonStyles.secondary} disabled={store.working} onClick={()=>{setProfileSource(null);setProfileNotice('');}}>Clear selected pet registration</button>
+      </section>}
     </div>
     <p style={css.help}>Reserve seats and mark attendance for one scheduled session. Times are local; group sessions don’t reserve a room or debit visit packages.</p>
     {store.canManage&&canWrite&&adding&&<form aria-label="Schedule group class" onSubmit={event=>void publish(event)} style={css.panel}>
@@ -143,6 +177,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         <label style={css.field}>Class name<input style={css.input} name="label" required minLength={2} maxLength={100}/></label>
         <label style={css.field}>Class date<input style={css.input} name="date" type="date" required/></label>
         <label style={css.field}>Local class time<input style={css.input} name="start" type="time" required/></label>
+        <label style={css.field}>Class time zone (IANA)<input style={css.input} name="timeZone" maxLength={100} placeholder="America/New_York" /></label>
+        <p style={css.help}>Enter the actual IANA time zone for verified start/end, attendance and same-day drop-in eligibility. Leave blank only for legacy class scheduling without verified same-day drop-ins.</p>
         <label style={css.field}>Class minutes<input style={css.input} name="duration" type="number" required defaultValue={45} min={5} max={480}/></label>
         <label style={css.field}>Required prior class<select name="prerequisite" style={css.input} defaultValue="">
           <option value="">No prerequisite</option>{sessions.filter(row=>row.status==='completed').map(row=>
@@ -191,6 +227,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         seats.some(seat=>seat.data.classId===session.data.prerequisiteId&&seat.data.petId===pet.id&&seat.status==='attended'))&&
         !roster.some(row=>row.data.petId===pet.id&&row.status!=='cancelled'));
       const waitCandidates=options.filter(pet=>!waiting.some(row=>row.data.petId===pet.id&&(row.status==='queued'||liveOffer(row,now))));
+      const reserveOptions=profileSource?options.filter(pet=>pet.id===profileSource.petId&&sourceCurrent(profileSource)):options;
+      const queueOptions=profileSource?waitCandidates.filter(pet=>pet.id===profileSource.petId&&sourceCurrent(profileSource)):waitCandidates;
       const available=Math.max(0,Number(session.data.capacity)-used-holds.length);
       const start=Date.parse(String(session.data.startsAtUtc));
       const inProgress=now>=start&&now<start+Number(session.data.duration)*60_000;
@@ -217,8 +255,9 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             }}>{petName?'Review elapsed offer for '+petName:'Review elapsed offer due '+at}{sameName?' (offer '+(index+1)+')':''}</button>;
         })}
         {selected===session.id&&<>
-          {canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&<PetClassArrivalDesk key={tenantId+':class-arrival:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
-          {store.canManage&&canWrite&&tenantId&&session.data.seriesId&&['open','completed'].includes(session.status)&&
+          {store.canManage&&canWrite&&tenantId&&session.status==='open'&&!session.data.seriesId&&session.data.timeZone&&session.data.startsAtUtc&&<PetClassScheduleCorrection key={tenantId+':class-correction:'+session.id+':'+session.version} tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+          {canWrite&&tenantId&&session.status==='open'&&session.data.timeZone&&session.data.startsAtUtc&&<PetClassArrivalDesk key={tenantId+':class-arrival:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
+          {store.canManage&&canWrite&&tenantId&&session.data.timeZone&&session.data.startsAtUtc&&['open','completed'].includes(session.status)&&
             <PetClassCloseout key={tenantId+':class-closeout:'+session.id+':'+session.version} row={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&
             <PetOwnerClassDesk key={tenantId+':owner-class:'+session.id+':'+session.version}
@@ -282,20 +321,22 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
           {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
           {session.status==='open'&&canWrite&&options.some(pet=>petChoice(pet).disabled)&&
             <p style={css.help}>Confirm the household in the pet's profile before adding a pet whose name is not unique.</p>}
-          {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
-            <label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
+          {profileSource&&session.status==='open'&&!reserveOptions.length&&<p style={css.help}>The selected pet does not currently qualify for a new reservation in this class or already has one.</p>}
+          {profileSource&&session.status==='open'&&(available===0||waitMode)&&!queueOptions.length&&<p style={css.help}>No new waitlist action is available for the selected pet.</p>}
+          {session.status==='open'&&canWrite&&reserveOptions.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
+            {profileSource?<><input type="hidden" name="pet" value={profileSource.petId}/><strong>Reserve for {petsById.get(profileSource.petId)?.title}</strong></>:<label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
               <option value="" disabled>Choose a pet</option>{petOptions(options)}
-            </select></label>
-            <div><button style={buttonStyles.primary} disabled={!ready}>Reserve seat</button></div>
+            </select></label>}
+            <div><button style={buttonStyles.primary} disabled={!ready||!!profileSource&&!profileReady}>Reserve seat</button></div>
           </form>}
-          {session.status==='open'&&canWrite&&waitCandidates.length>0&&(available===0||waitMode)&&
+          {session.status==='open'&&canWrite&&queueOptions.length>0&&(available===0||waitMode)&&
             <form key={'waitlist-'+waiting.length} aria-label="Join class waitlist" style={css.fields} onSubmit={event=>void joinWaitlist(event,session)}>
-              <label style={css.field}>Waitlist pet<select name="pet" required defaultValue="" style={css.input}>
+              {profileSource?<><input type="hidden" name="pet" value={profileSource.petId}/><strong>Queue for {petsById.get(profileSource.petId)?.title}</strong></>:<label style={css.field}>Waitlist pet<select name="pet" required defaultValue="" style={css.input}>
                 <option value="" disabled>Choose a pet</option>{petOptions(waitCandidates)}
-              </select></label>
-              <div><button style={buttonStyles.secondary} disabled={!ready}>Add to waitlist</button></div>
+              </select></label>}
+              <div><button style={buttonStyles.secondary} disabled={!ready||!!profileSource&&!profileReady}>Add to waitlist</button></div>
             </form>}
-          {store.canManage&&canWrite&&session.status==='open'&&inProgress&&!waitMode&&available>0&&options.length>0&&qualified.length>0&&
+          {store.canManage&&canWrite&&!profileSource&&session.status==='open'&&inProgress&&!waitMode&&available>0&&options.length>0&&qualified.length>0&&
             <form aria-label="Record same-day class drop-in" style={css.panel} onSubmit={event=>void dropIn(event,session)}>
               <strong>Record a drop-in</strong>
               <p style={css.help}>Counts as attended and takes one seat. No charge or package credit change.</p>
@@ -350,4 +391,4 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
       </article>;
     })}
   </section>;
-}
+});

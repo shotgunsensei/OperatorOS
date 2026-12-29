@@ -60,8 +60,16 @@ test('PulseDesk UI exposes real persisted workflows, privacy guidance, responsiv
   assert.match(workspace, /createServiceTicket/);
   assert.match(workspace, /addTicketReply/);
   assert.match(workspace, /addTicketInternalNote/);
-  assert.match(workspace, /addTicketTime/);
-  assert.match(workspace, /assignServiceTicket/);
+  // Actual time entry moved from the wrapper to the mounted private work-time desk.
+  const workTime = read('apps/web/src/components/module-shells/PulseDeskWorkTime.tsx');
+  assert.match(workspace, /canWrite&&detail\.capabilities\.canViewInternal&&!ticket\.archivedAt&&<PulseDeskWorkTime/);
+  assert.match(workTime, /const path='\/api\/modules\/pulsedesk\/tickets\/'\+encodeURIComponent\(ticket\.id\)\+'\/time-entries'/);
+  assert.match(workTime, /method:'POST'[\s\S]{0,450}expectedVersion:command\.expectedVersion,phiAcknowledged:true/);
+  assert.match(workTime, /'Idempotency-Key':command\.key/);
+  assert.match(workTime, /e\.userId!==user\.id[\s\S]{0,280}e\.minutes!==command\.minutes/);
+  assert.match(read('apps/api/src/routes/pulsedesk-service-desk-routes.ts'), /app\.post\('\/v1\/modules\/pulsedesk\/tickets\/:id\/time-entries', \{ preHandler: internalGuards \}, addTimeEntry\)/);
+  assert.match(workspace, /PulseDeskAssignmentDesk/);
+  assert.match(read('apps/web/src/components/module-shells/PulseDeskAssignmentDesk.tsx'), /assignServiceTicket/);
   assert.match(workspace, /transitionServiceTicket/);
   assert.match(workspace, /uploadTicketAttachment/);
   assert.match(auth, /\/modules\/pulsedesk\/tickets/);

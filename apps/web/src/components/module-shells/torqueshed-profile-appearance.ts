@@ -57,3 +57,12 @@ export function readFeaturedVehicle(storage:BrowserStorage,scope:string|null):st
 export function saveFeaturedVehicle(storage:BrowserStorage,scope:string|null,id:string|null):boolean{
   if(!scope||id!==null&&!validVehicleId(id))return false;try{storage.setItem(featuredKey(scope),id??'');return true;}catch{return false;}
 }
+
+// Each owned vehicle can have its own local editorial treatment; no native records or photos are cached.
+const vehicleCoverKey=(scope:string,id:string)=>scope+':vehicle-cover:v1:'+id;
+export function readVehicleCover(storage:BrowserStorage,scope:string|null,id:string):GarageAppearance|null{
+ if(!scope||!validVehicleId(id))return null;try{const raw=JSON.parse(storage.getItem(vehicleCoverKey(scope,id))??'null');if(!raw||!GARAGE_COVERS.some(c=>c.id===raw.coverId)||!GARAGE_STYLES.some(s=>s.name===raw.styleName))return null;return {coverId:raw.coverId,styleName:raw.styleName};}catch{return null;}
+}
+export function saveVehicleCover(storage:BrowserStorage,scope:string|null,id:string,appearance:GarageAppearance|null):boolean{
+ if(!scope||!validVehicleId(id)||appearance&&(!GARAGE_COVERS.some(c=>c.id===appearance.coverId)||!GARAGE_STYLES.some(s=>s.name===appearance.styleName)))return false;try{storage.setItem(vehicleCoverKey(scope,id),JSON.stringify(appearance));return true;}catch{return false;}
+}

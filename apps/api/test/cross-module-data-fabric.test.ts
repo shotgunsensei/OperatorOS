@@ -76,6 +76,7 @@ before(async () => {
   app = Fastify();
   await app.register(cookie,{ secret:'phase38-route-cookie-secret' });
   await registerCrossModuleDataFabricRoutes(app);
+  const {registerCallCommandTicketRoutingRoutes}=await import('../src/routes/callcommand-ticket-routing-routes.js');registerCallCommandTicketRoutingRoutes(app);
   const {registerPulseDeskServiceDeskRoutes}=await import('../src/routes/pulsedesk-service-desk-routes.js');await registerPulseDeskServiceDeskRoutes(app);
   const {registerNinjamationPhase36Routes}=await import('../src/routes/ninjamation-phase36-routes.js');
   const {reviewedPlatformCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
@@ -1934,11 +1935,16 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  assert.equal(unchanged.rows[0].summary,command.summary);assert.equal(unchanged.rows[0].version,command.expectedVersion+1);
  const techUnchanged=await db.execute(sql`SELECT title FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.equal(techUnchanged.rows[0].title,'Human technical follow-up');
  assert.equal((await get()).json().review.id,accepted.json().reviewId);
+ const nativePath='/v1/modules/callcommand-ai/product/ticket-routing/calls/'+callId+'/native-outcomes';
+ const linked=await get(owner,tenant,nativePath);assert.equal(linked.statusCode,200,linked.body);
+ assert.deepEqual(linked.json().results,[{kind:'techdeck_ticket',state:'linked',recordId:techId,path:'/modules/techdeck/tickets/'+techId},{kind:'pulsedesk_request',state:'linked',recordId:ticketId,path:'/modules/pulsedesk/tickets/'+ticketId}]);
+ assert.notEqual((await get(foreign,foreign.currentTenantId,nativePath)).statusCode,200);
  const linkedCount=await db.execute(sql`SELECT count(*)::int AS count FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id WHERE l.tenant_id=${tenant} AND src.resource_id=${callId} AND l.relationship='call_generated_ticket'`);
  assert.equal(linkedCount.rows[0].count,2);
  await db.execute(sql`UPDATE techdeck_tickets SET deleted_at=NOW() WHERE tenant_id=${tenant} AND id=${techId}`);
  await db.execute(sql`UPDATE callcommand_calls SET updated_at=NOW()+interval '4 seconds',analyzed_at=NOW()+interval '4 seconds' WHERE tenant_id=${tenant} AND id=${callId}`);
  const blocked=await nativeHandoff('callcommand.analysis_to_techdeck');assert.equal(blocked.run.status,'dead_letter');assert.equal(blocked.run.delivery_error_code,'FABRIC_DESTINATION_ARCHIVED');
+ const retired=await get(owner,tenant,nativePath);assert.equal(retired.statusCode,200,retired.body);assert.deepEqual(retired.json().results[0],{kind:'techdeck_ticket',state:'unavailable',recordId:null,path:null});
  const after=await get(owner,tenant,queuePath);assert.equal(after.statusCode,200,after.body);assert.ok(!after.json().entries.some((r:any)=>r.id===ticketId));
  const spoof=await db.execute(sql`INSERT INTO pulsedesk_requests(tenant_id,number,created_by_user_id,summary,description,category,priority,status,location_label) VALUES (${tenant},999999,${owner.id},'Spoofed label','Manual label only','administrative','normal','new','CallCommand intake') RETURNING id`);assert.equal((await get(owner,tenant,'/v1/modules/pulsedesk/tickets/'+spoof.rows[0].id+'/call-intake-review')).statusCode,404);const count=await db.execute(sql`SELECT count(*)::int AS count FROM pulsedesk_request_events WHERE tenant_id=${tenant} AND request_id=${ticketId} AND metadata->>'action'='callcommand_intake_reviewed'`);assert.equal(count.rows[0].count,1);
 });

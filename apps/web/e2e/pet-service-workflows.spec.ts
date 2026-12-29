@@ -139,6 +139,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const visit=rows.find(row=>row.id===body.data.visitId)!;
        Object.assign(saved.data,{originalDate:visit.data.date,originalTime:visit.data.startTime});
      }
+     if(body.kind==='group_class'&&body.data.timeZone==='UTC')saved.data.startsAtUtc=body.data.date+'T'+body.data.startTime+':00.000Z';
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
      }
@@ -4464,5 +4465,42 @@ test('mobile manager opens exact appointment no-send reminder review from agenda
  expect(writes).toEqual([{kind:'reminder_review',title:'No-send reminder review',data:{visitId:'one',templateId:'wording'}}]);
  expect(records.find(r=>r.id==='one')).toEqual(prior);expect(records.find(r=>r.id==='two')).toEqual(other);
  await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+test('mobile manager reserves and waitlists exact selected pet from current household profile',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-11',records=[row('house','household','Current household','active',{handoff:'Private notes'}),row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+ row('open','group_class','Open group class','open',{classLabel:'Open group class',date,startTime:'09:00',duration:45,capacity:2}),row('full','group_class','Full group class','open',{classLabel:'Full group class',date,startTime:'11:00',duration:30,capacity:1}),
+ row('existing','class_enrollment','Existing reservation','reserved',{classId:'full',petId:'birch'})];
+ const other=structuredClone(records[5]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profiles=page.getByRole('region',{name:'Households and pets'}),desk=page.getByRole('region',{name:'Group class desk'});
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const pinned=desk.getByRole('region',{name:'Class registration from exact pet profile'});await expect(pinned).toContainText('Moss');
+ await profiles.getByRole('button',{name:'Birch',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Birch'}).click();
+ await expect(desk).toContainText('Finish or clear the current class draft');await expect(pinned).toContainText('Moss');
+ const open=desk.getByRole('article',{name:'Open group class'});await open.getByRole('button',{name:'Show class roster'}).click();
+ const reserve=open.getByRole('form',{name:'Reserve class seat'});await expect(reserve.locator('input[name=pet]')).toHaveValue('moss');expect(writes).toEqual([]);
+ await reserve.getByRole('button',{name:'Reserve seat'}).click();await expect(desk).toContainText('Exact class reservation recorded');await expect(pinned).toHaveCount(0);
+ await profiles.getByRole('button',{name:'Moss',exact:true}).click();await profiles.getByRole('button',{name:'Register class for Moss'}).click();
+ const full=desk.getByRole('article',{name:'Full group class'});await full.getByRole('button',{name:'Show class roster'}).click();
+ await expect(full.getByRole('form',{name:'Reserve class seat'})).toHaveCount(0);const queue=full.getByRole('form',{name:'Join class waitlist'});await expect(queue.locator('input[name=pet]')).toHaveValue('moss');
+ await queue.getByRole('button',{name:'Add to waitlist'}).click();await expect(desk).toContainText('Exact class waitlist entry recorded');
+ expect(writes).toEqual([{kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:'open',petId:'moss'}},{kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:'full',petId:'moss'}}]);expect(records.find(r=>r.id==='existing')).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager schedules standalone zoned group class and records actual drop-in through native workflow',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const records=[row('house','household','Current household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('worker','worker_qualification','Morgan','qualified',{workerId:'manager',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const desk=page.getByRole('region',{name:'Group class desk'});await desk.getByRole('button',{name:'Schedule class'}).click();
+ const form=desk.getByRole('form',{name:'Schedule group class'});await form.getByLabel('Class name').fill('Standalone zoned lesson');await form.getByLabel('Class date').fill('2027-06-10');await form.getByLabel('Local class time').fill('11:45');await form.getByLabel('Class time zone (IANA)').fill('UTC');
+ await form.getByRole('button',{name:'Open class roster'}).click();
+ const roster=desk.getByRole('article',{name:'Standalone zoned lesson'});await expect(roster).toContainText('11:45 UTC');
+ const drop=roster.getByRole('form',{name:'Record same-day class drop-in'});await expect(drop).toBeVisible();
+ await drop.getByLabel('Drop-in pet').selectOption('pet');await drop.getByLabel('Qualified worker').selectOption('worker');await drop.getByRole('checkbox').check();await drop.getByRole('button',{name:'Record attendance'}).click();
+ await expect(roster).toContainText('Moss');await expect(roster).toContainText('Attended');
+ expect(writes).toHaveLength(2);expect(writes[0]).toMatchObject({kind:'group_class',data:{date:'2027-06-10',startTime:'11:45',timeZone:'UTC'}});expect(writes[1]).toMatchObject({kind:'class_drop_in',data:{petId:'pet',qualificationId:'worker',date:'2027-06-10'}});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

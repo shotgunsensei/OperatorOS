@@ -898,6 +898,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',move(companion),manager,{kind:'receive',quantity:10,revision:3,reason:'Later actual delivery'}),201);
     assert.deepEqual(check(await call('PUT',recountWrite,manager,recountInput),200),recordedRecount);
     assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    const followupPath=recountPath+'/followup',followupCommand=randomUUID(),followupWrite=followupPath+'/'+followupCommand;
+    assert.equal(check(await call('GET',followupPath,manager),200).state,'awaiting_recount_reference');check(await call('GET',followupPath,cashier),403);check(await call('GET',followupPath,outsider,undefined,outsider.currentTenantId),404);
+    const witness=check(await call('GET',followupPath+'?recountCommandId='+commandId,manager),200);assert.equal(witness.state,'reviewable');assert.deepEqual(witness.counts,recordedRecount.counts);check(await call('GET',followupPath+'?recountCommandId='+randomUUID(),manager),409);
+    const followupInput={recountCommandId:commandId,basis:witness.basis,outcome:'recipe_process_followup_required',reason:'Reviewed measured physical stock and missing original deduction',reviewed:true};
+    check(await call('PUT',followupWrite,cashier,followupInput),403);check(await call('PUT',followupWrite,manager,{...followupInput,basis:'0'.repeat(64)}),409);
+    const followup=check(await call('PUT',followupWrite,manager,followupInput),201);assert.deepEqual(followup.counts,recordedRecount.counts);assert.deepEqual(check(await call('PUT',followupWrite,manager,followupInput),200),followup);check(await call('PUT',followupPath+'/'+randomUUID(),manager,followupInput),409);assert.deepEqual(check(await call('GET',followupPath,manager),200).review,followup);
     assert.equal(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,10);
     assert.equal(check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt).status,'insufficient_stock');
     assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_sale_stock_components
@@ -2648,10 +2654,15 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const display=spot+'/pickup-display',code=check(await call('PUT',display+'/receipts/'+paid,cashier,{}),201).code;
       const command=randomUUID(),path=display+'/entries/'+code+'/reviewed-removal/'+command;
       const input={expectedActorId:cashier.id,expectedState:'ready',reason:'customer_no_show',confirmedNotHandedOff:true};
+      const verifyPath=path+'?'+new URLSearchParams({expectedActorId:cashier.id,expectedState:'ready'});
+      const notReady=check(await call('GET',verifyPath,cashier),200);assert.equal(notReady.state,'not_recorded');assert.equal(notReady.retryAllowed,false);assert.equal(notReady.receipt,null);
+      check(await call('GET',verifyPath,manager),404);check(await call('GET',verifyPath,coworker),404);
       check(await call('PUT',path,cashier,input),409);check(await call('PUT',path,coworker,{...input,expectedActorId:coworker.id}),404);
       for(const lane of ['hot','cold'])check(await call('PUT',spot+'/kitchen/'+lane+'/tickets/'+rd+'/'+ro+'/action',manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
       const before=check(await call('GET',display+'/board',cashier),200);assert.deepEqual(before.ready,[code]);
+      const readyToRetry=check(await call('GET',verifyPath,cashier),200);assert.equal(readyToRetry.state,'not_recorded');assert.equal(readyToRetry.retryAllowed,true);
       const saved=check(await call('PUT',path,cashier,input),201);assert.equal(saved.action,'dismissed');assert.equal(saved.input.reason,'customer_no_show');
+      const recovered=check(await call('GET',verifyPath,cashier),200);assert.equal(recovered.state,'recorded');assert.equal(recovered.retryAllowed,false);assert.deepEqual(recovered.receipt,saved);check(await call('GET',verifyPath,manager),404);
       assert.deepEqual(check(await call('PUT',path,cashier,input),200),saved);
       check(await call('PUT',path,cashier,{...input,reason:'customer_declined'}),409);
       check(await call('PUT',display+'/entries/'+code,cashier,{action:'collected',commandId:randomUUID()}),409);
@@ -3137,6 +3148,18 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',priceStation+'/price-revisions/'+randomUUID(),manager,input),409);
       assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
       check(await call('PUT',path,manager,{...input,changes:[{...changes[0],priceCents:changes[0].priceCents+1},changes[1]]}),409);
+    }
+
+    {
+      const stationId=randomUUID(),oldMenu=randomUUID(),newMenu=randomUUID(),stockId=randomUUID(),spot='/stations/'+stationId,stock=spot+'/stock',item=definition.items[0],variant=item.variants[0];
+      check(await call('PUT',spot,manager,{...setup,label:'Recipe carry-forward station'}),201);check(await call('PUT',spot+'/menus/'+oldMenu,manager,definition),201);
+      const ingredient=stock+'/ingredients/'+stockId;check(await call('PUT',ingredient,manager,{name:'Carry-forward ingredient',unit:'g',lowStockAt:5}),201);check(await call('PUT',ingredient+'/movements/'+randomUUID(),manager,{kind:'count',quantity:1000,revision:0,reason:'Actual counted fixture'}),201);
+      const oldPath=stock+'/menus/'+oldMenu+'/recipes',recipe={baseRecipeId:null,itemId:item.id,variantId:variant.id,batchYield:4,ingredients:[{ingredientId:stockId,quantity:100}]};const saved=check(await call('PUT',oldPath+'/'+randomUUID(),manager,recipe),201);
+      check(await call('PUT',spot+'/menus/'+newMenu,manager,{...definition,label:'Revised carry-forward edition'}),201);
+      const current=stock+'/menus/'+newMenu+'/recipes',query='?'+new URLSearchParams({itemId:item.id,variantId:variant.id});assert.equal(check(await call('GET',current+query,manager),200).recipes.length,0);
+      const endpoint=current+'/carry-forward'+query;check(await call('GET',endpoint,cashier),403);check(await call('GET',endpoint,outsider,undefined,outsider.currentTenantId),404);check(await call('GET',oldPath+'/carry-forward'+query,manager),409);
+      const options=check(await call('GET',endpoint,manager),200);assert.equal(options.menuId,newMenu);assert.equal(options.candidates.length,1);assert.equal(options.candidates[0].id,saved.id);assert.equal(options.candidates[0].batchYield,4);assert.equal(options.candidates[0].ingredients[0].quantity,25);assert.equal(options.candidates[0].sourceItemName,item.name);
+      const carried=check(await call('PUT',current+'/'+randomUUID(),manager,recipe),201);assert.equal(carried.menuId,newMenu);assert.equal(carried.revision,1);assert.equal(carried.ingredients[0].quantity,25);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements.length,1);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements[0].onHand,1000);
     }
 
   } finally {

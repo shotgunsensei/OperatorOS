@@ -1,5 +1,6 @@
 'use client';
 
+import BrandForgeOfferWorkbench from './BrandForgeOfferWorkbench';
 import BrandForgeTemplateWorkbench from './BrandForgeTemplateWorkbench';
 import React, { FormEvent, useState } from 'react';
 import {
@@ -181,7 +182,7 @@ export function BrandForgeCompletePanel({
   saving,
   mutate,
   canWrite,
-  canAdmin,tenantId,onTemplateChanged,
+  canAdmin,tenantId,onTemplateChanged,onOfferChanged,
 }: {
   tab: BrandForgeCompleteTab;
   data: Data;
@@ -189,9 +190,9 @@ export function BrandForgeCompletePanel({
   saving: boolean;
   mutate: Mutate;
   canWrite: boolean;
-  canAdmin: boolean;tenantId?:string;onTemplateChanged?:(row:Data)=>void;
+  canAdmin: boolean;tenantId?:string;onTemplateChanged?:(row:Data)=>void;onOfferChanged?:(row:Data)=>void;
 }) {
-  if (tab === 'offers') return <Offers data={data} saving={saving} mutate={mutate} canWrite={canWrite} />;
+  if (tab === 'offers') return <Offers data={data} saving={saving} mutate={mutate} canWrite={canWrite} tenantId={tenantId} onOfferChanged={onOfferChanged}/>;
   if (tab === 'strategy')
     return <Workflows data={data} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />;
   if (tab === 'templates') return <Templates data={data} saving={saving} mutate={mutate} canWrite={canWrite} tenantId={tenantId} onTemplateChanged={onTemplateChanged}/>;
@@ -202,7 +203,7 @@ export function BrandForgeCompletePanel({
   return <AdminProjection data={data} />;
 }
 
-function Offers({ data, saving, mutate, canWrite }: { data: Data; saving: boolean; mutate: Mutate; canWrite: boolean }) {
+function Offers({ data, saving, mutate, canWrite,tenantId,onOfferChanged }: { data: Data; saving: boolean; mutate: Mutate; canWrite: boolean;tenantId?:string;onOfferChanged?:(row:Data)=>void }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [cta, setCta] = useState('');
@@ -246,6 +247,7 @@ function Offers({ data, saving, mutate, canWrite }: { data: Data; saving: boolea
           Save offer
         </button>
       </form>
+      {tenantId&&<BrandForgeOfferWorkbench key={tenantId} tenantId={tenantId} rows={data.offers??[]} canWrite={canWrite} disabled={saving} onChanged={row=>onOfferChanged?.(row)}/>}
       <Grid>
         {data.offers?.length ? (
           data.offers.map((item: Data) => (

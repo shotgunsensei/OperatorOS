@@ -1,8 +1,9 @@
 'use client';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import StudyForgePlanPlanner from './StudyForgePlanPlanner';
 import {CalendarClock,CheckCircle2,BookOpen} from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
-type Session={id:string;tenantId?:string;planId:string;title:string;focus:string;position:number;scheduledFor?:string|null;estimatedMinutes:number;completedAt?:string|null;completedByUserId?:string|null;version:number};
+type Session={id:string;tenantId?:string;planId:string;title:string;focus:string;position:number;scheduledFor?:string|null;estimatedMinutes:number;completedAt?:string|null;completedByUserId?:string|null;activityCountedAt?:string|null;version:number};
 type Decision={id:string;version:number;completed:boolean};
 const root='/api/modules/studyforge-ai/study-sets/';
 const panel:CSSProperties={display:'grid',gridTemplateColumns:'minmax(0,1fr)',gap:12,minWidth:0,overflowWrap:'anywhere',padding:14,border:'1px solid #635abe',borderRadius:10,background:'#15142c',color:'#f5f3ff'};
@@ -15,7 +16,7 @@ export default function StudyForgePlanWorkday({setId,planId,title,sessions,tenan
  const ordered=[...current].sort((a,b)=>a.position-b.position),done=ordered.filter(s=>!!s.completedAt),remaining=ordered.filter(s=>!s.completedAt),focus=ordered.find(s=>s.id===selected)??remaining[0]??ordered[0];
  function retain(d:Decision|null){setPending(d);try{if(d)window.localStorage.setItem(key,JSON.stringify(d));else window.localStorage.removeItem(key);}catch{/* same-tab decision retained */}}
  useEffect(()=>{setCurrent(sessions);},[sessions]);
- useEffect(()=>{try{const saved=JSON.parse(window.localStorage.getItem(key)??'null');if(saved&&typeof saved.id==='string'&&Number.isSafeInteger(saved.version)&&saved.version>0&&typeof saved.completed==='boolean'&&sessions.some(s=>s.id===saved.id)){setPending(saved);setSelected(saved.id);}}catch{/* private browser continuity unavailable */}return()=>active.current?.abort();},[key]);
+ useEffect(()=>{try{const saved=JSON.parse(window.localStorage.getItem(key)??'null');if(canWrite&&saved&&typeof saved.id==='string'&&Number.isSafeInteger(saved.version)&&saved.version>0&&typeof saved.completed==='boolean'&&sessions.some(s=>s.id===saved.id)){setPending(saved);setSelected(saved.id);}}catch{/* private browser continuity unavailable */}return()=>active.current?.abort();},[key]);
  function matches(s:Session,d:Decision){return s?.tenantId===tenantId&&s.planId===planId&&s.id===d.id&&Number.isSafeInteger(s.version);}
  function decisionSaved(s:Session,d:Decision){return matches(s,d)&&s.version===d.version+1&&Boolean(s.completedAt)===d.completed&&(d.completed?s.completedByUserId===userId&&Number.isFinite(Date.parse(s.completedAt!)):s.completedByUserId===null);}
  function update(s:Session){setCurrent(prev=>prev.map(row=>row.id===s.id?s:row));}
@@ -50,6 +51,7 @@ export default function StudyForgePlanWorkday({setId,planId,title,sessions,tenan
    {focus.completedAt?<p><CheckCircle2 size={18}/> Recorded completion: {String(focus.completedAt).slice(0,10)}</p>:<p>Work through this exact focus before recording completion.</p>}
    {canWrite&&!pending&&<><label><input type="checkbox" checked={reviewed} disabled={busy||disabled} onChange={e=>setReviewed(e.currentTarget.checked)}/> {focus.completedAt?'I want to reopen this exact session for further study.':'I completed the work described in this exact session.'}</label><button style={button} disabled={busy||disabled||!reviewed} onClick={()=>operate({id:focus.id,version:focus.version,completed:!focus.completedAt},true)}>{focus.completedAt?'Reopen':'Complete'}</button></>}
   </article>}
+  {canWrite&&<StudyForgePlanPlanner tenantId={tenantId} setId={setId} planId={planId} sessions={current} disabled={busy||disabled||!!pending} canWrite={canWrite} onChanged={row=>{setCurrent(previous=>previous.some(s=>s.id===row.id)?previous.map(s=>s.id===row.id?row:s):[...previous,row]);setSelected(row.id);setReviewed(false);onSaved();}}/>}
   <nav aria-label="Saved study sessions" style={panel}><strong>Plan itinerary</strong>{ordered.map(s=><button key={s.id} style={{...button,textAlign:'left',borderColor:focus?.id===s.id?'#f5f3ff':'#635abe'}} aria-pressed={focus?.id===s.id} disabled={busy||!!pending} onClick={()=>{setSelected(s.id);setReviewed(false);setNotice('');}}>{s.completedAt?'✓':'○'} {s.position+1}. {s.title} / {s.estimatedMinutes} min</button>)}</nav>
  </section>;
 }

@@ -459,8 +459,28 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(publicationBypass.statusCode, 409, publicationBypass.body);
   assert.equal(publicationBypass.json().code, 'BRANDFORGE_PUBLICATION_CONFIRMATION_REQUIRED');
 
+  const calendarPath = `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}`;
+  const calendarOwner = headers(ownerA, ownerA.currentTenantId);
+  const calendarPlan = { expectedVersion: 1, title:'Revised launch email', description:'Review approved copy before sending externally.', channel:'Email', scheduledAt:'2026-08-16T15:00:00.000Z',status:'scheduled' };
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:headers(viewer,ownerA.currentTenantId),payload:calendarPlan})).statusCode,403);
+  const planEdit = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan});
+  assert.equal(planEdit.statusCode,200,planEdit.body);
+  assert.match(String(planEdit.headers['cache-control']),/no-store/);
+  assert.equal(planEdit.json().version,2);
+  assert.equal(planEdit.json().scheduledAt,calendarPlan.scheduledAt);
+  assert.equal(planEdit.json().description,calendarPlan.description);
+  assert.equal(planEdit.json().brandId,brandId);
+  assert.equal(planEdit.json().campaignId,campaignId);
+  assert.equal(planEdit.json().copyAssetId,copy.json().id);
+  assert.equal(planEdit.json().itemType,'email');
+  const planRead = await app.inject({method:'GET',url:calendarPath,headers:calendarOwner});
+  assert.equal(planRead.statusCode,200,planRead.body);
+  assert.match(String(planRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(planRead.json(),planEdit.json());
+  assert.equal((await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:calendarPlan})).statusCode,409);
   const publicationRequest = {
-    expectedVersion: 1,
+    expectedVersion: 2,
     externalPublicationConfirmed: true,
     externalReference: 'provider-post:launch-email-2026-08-15',
     idempotencyKey: 'brandforge-publication-email-0001',
@@ -474,6 +494,11 @@ test('BrandForgeOS persists the approved creative workflow and reports only reco
   assert.equal(published.statusCode, 200, published.body);
   assert.equal(published.json().calendarItem.status, 'published');
   assert.equal(published.json().externalPublication.performedByOperatorOS, false);
+  const immutablePlan = await app.inject({method:'PATCH',url:calendarPath,headers:calendarOwner,payload:{expectedVersion:3,title:'Attempt to overwrite published record'}});
+  assert.equal(immutablePlan.statusCode,409,immutablePlan.body);
+  assert.equal(immutablePlan.json().code,'BRANDFORGE_PUBLICATION_IMMUTABLE');
+  assert.equal((await app.inject({method:'GET',url:calendarPath,headers:calendarOwner})).json().title,calendarPlan.title);
+
   const publishedReplay = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/calendar-items/${calendar.json().id}/record-publication`,
@@ -567,6 +592,23 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   });
   assert.equal(offer.statusCode, 201, offer.body);
 
+  const offerPath='/v1/modules/brandforgeos/offers/'+offer.json().id;
+  const offerOwner=headers(ownerA,ownerA.currentTenantId);
+  const offerPositioning={expectedVersion:offer.json().version,name:offer.json().name,description:'Verified service benefit',priceLabel:'Starting at a quoted rate',offerType:'service',targetAudience:'Operations managers',callToAction:'Request scoped review',urgency:'Available during the review window',status:'draft'};
+  const positioned=await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning});
+  assert.equal(positioned.statusCode,200,positioned.body);
+  assert.equal(positioned.json().price_label,offerPositioning.priceLabel);
+  assert.equal(positioned.json().target_audience,offerPositioning.targetAudience);
+  assert.equal(positioned.json().call_to_action,offerPositioning.callToAction);
+  assert.equal(positioned.json().brand_id,brandId);
+  assert.equal(positioned.json().status,'draft');
+  const offerRead=await app.inject({method:'GET',url:offerPath,headers:offerOwner});
+  assert.equal(offerRead.statusCode,200,offerRead.body);assert.match(String(offerRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(offerRead.json(),positioned.json());
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:offerPositioning})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:offerPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:headers(viewer,ownerA.currentTenantId),payload:offerPositioning})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:offerPath+'/positioning',headers:offerOwner,payload:{...offerPositioning,expectedVersion:positioned.json().version,brandId:brandId}})).statusCode,400);
   const task = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/campaigns/${campaignId}/tasks`,

@@ -43,6 +43,8 @@ import {
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
+import TorqueShedCodeObservation from './TorqueShedCodeObservation';
+import TorqueShedMeasurementBay from './TorqueShedMeasurementBay';
 import TorqueShedDiagnosticCloseout from './TorqueShedDiagnosticCloseout';
 import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
@@ -1717,6 +1719,8 @@ function DiagnosticDetail({
         </Link>
       )}
       {!showAssist&&<TorqueShedDiagnosticCloseout key={diagnostic.id+':'+diagnostic.version} diagnostic={diagnostic} tenant={tenant} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
+      {!showAssist&&<TorqueShedCodeObservation key={diagnostic.id+':code-observation'} diagnostic={diagnostic} rows={Array.isArray(detail.codes)?detail.codes:[]} tenant={tenant} actor={actor} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
+      {!showAssist&&<TorqueShedMeasurementBay key={diagnostic.id+':measurement-bay'} diagnostic={diagnostic} tenant={tenant} actor={actor} rows={Array.isArray(detail.entries)?detail.entries:[]} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       <label style={label}>
         Workflow status
         <select

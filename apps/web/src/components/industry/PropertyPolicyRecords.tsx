@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyPolicyPreparationStart from './PropertyPolicyPreparationStart';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,matchesPolicyBatch,type PolicyVersionInput,type PolicyRequestInput,type PolicyBatchInput} from './property-policy-creation-receipt';
@@ -458,6 +459,7 @@ function Desk({tenantId}:{tenantId:string}){
       {overview.queueWithheld&&<p>At least one assigned request was withheld because its exact indexed source could not be verified.</p>}
       {overview.moreAssigned&&<p>Showing at most 100 assigned requests.</p>}
     </section>}
+    {overview&&<PropertyPolicyPreparationStart tenantId={tenantId} queue={overview.preparationQueue??[]} disabled={locked} onChanged={()=>void run(signal=>load(signal))}/>}
     {pendingClosure&&<section aria-label="Unconfirmed internal preparation cohort" style={card}><p>Retained original preparation decisions. Check without another closure or retry the exact group.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>closeCohort(pendingClosure,true)}>Check saved preparation cohort</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>closeCohort(pendingClosure)}>Retry exact preparation cohort</button></section>}
     {!pendingClosure&&closureSelection.length>0&&<form aria-label="Close separately prepared internal records" style={card} onSubmit={event=>{event.preventDefault();const fields=new FormData(event.currentTarget);if(closureSelection.length<2||fields.get('allPrepared')!=='on'||closureSelection.some(d=>fields.get('verified-'+d.request.id)!=='on'))return;
       closeCohort({eachPreparationConfirmed:true,entries:closureSelection.map(d=>({requestId:d.request.id,eventId:crypto.randomUUID(),expectedVersion:d.request.version,documentDigest:d.request.requestedDigest,note:String(fields.get('note-'+d.request.id)??'').trim(),responseRef:String(fields.get('ref-'+d.request.id)??'').trim()}))});}}>

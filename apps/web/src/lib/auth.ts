@@ -2021,7 +2021,7 @@ export const moduleShellApi = {
     addServiceRecord: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/vehicles/${encodeURIComponent(id)}/service-records`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
     listBuilds: (): Promise<{ builds: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/builds?limit=100') as Promise<any>,
     getBuild: (id: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}`) as Promise<any>,
-    updateBuild:(id:string,input:{expectedVersion:number;title:string;description:string;budgetMinor?:number|null})=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
+    updateBuild:(id:string,input:{expectedVersion:number;title?:string;description?:string;budgetMinor?:number|null;status?:string})=>apiFetch('/modules/torqueshed/builds/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
     createBuild: (input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch('/modules/torqueshed/builds', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     addBuildStage: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/builds/${encodeURIComponent(id)}/stages`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     updateBuildTask:(id:string,input:{expectedVersion:number;status?:string;title?:string;notes?:string;dueAt?:string|null;costMinor?:number|null;stageId?:string|null})=>apiFetch('/modules/torqueshed/build-tasks/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(input)}) as Promise<Record<string,any>>,
@@ -2036,6 +2036,7 @@ export const moduleShellApi = {
     getDiagnostic: (id: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/diagnostics/${encodeURIComponent(id)}`) as Promise<any>,
     createDiagnostic: (input: Record<string, unknown>): Promise<TorqueShedDiagnostic> => apiFetch('/modules/torqueshed/diagnostics', { method: 'POST', body: JSON.stringify(input) }) as Promise<TorqueShedDiagnostic>,
     updateDiagnostic: (id: string, input: Record<string, unknown>): Promise<TorqueShedDiagnostic> => apiFetch(`/modules/torqueshed/diagnostics/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<TorqueShedDiagnostic>,
+    observeTroubleCode:(id:string,source:string,command:string,input:import('../components/module-shells/TorqueShedCodeObservation').ObservationInput):Promise<import('../components/module-shells/TorqueShedCodeObservation').ObservationReceipt>=>apiFetch('/modules/torqueshed/diagnostics/'+encodeURIComponent(id)+'/trouble-codes/'+encodeURIComponent(source)+'/observations/'+encodeURIComponent(command),{method:'PUT',body:JSON.stringify(input)}) as Promise<import('../components/module-shells/TorqueShedCodeObservation').ObservationReceipt>,
     addTroubleCode: (id: string, input: Record<string, unknown>): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/diagnostics/${encodeURIComponent(id)}/trouble-codes`, { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     addDiagnosticEntry: (id: string, input: Record<string, unknown>, key: string): Promise<Record<string, any>> => apiFetch(`/modules/torqueshed/diagnostics/${encodeURIComponent(id)}/entries`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }) as Promise<any>,
     listTemplates: (): Promise<{ templates: Array<Record<string, any>> }> => apiFetch('/modules/torqueshed/diagnostic-templates') as Promise<any>,
@@ -3920,6 +3921,8 @@ export const foodRegisterApi = {
   },
   stockExceptionRecount:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
     foodRegisterFetch<FoodExceptionRecountPlan>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount','GET',undefined,signal),
+  stockExceptionFollowup:(tenant:string,station:string,receipt:string,recountCommandId?:string)=>foodRegisterFetch<import('../components/industry/FoodTruckExceptionFollowup').FollowupDesk>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/followup'+(recountCommandId?'?'+new URLSearchParams({recountCommandId}):'')),
+  saveStockExceptionFollowup:(tenant:string,station:string,receipt:string,commandId:string,input:import('../components/industry/FoodTruckExceptionFollowup').FollowupInput)=>foodRegisterFetch<import('../components/industry/FoodTruckExceptionFollowup').FollowupReceipt>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/followup/'+encodeURIComponent(commandId),'PUT',input),
   stockExceptionRecountReceipt:(tenant:string,station:string,receipt:string,command:string)=>
     foodRegisterFetch<FoodExceptionRecountReceipt>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/'+encodeURIComponent(command)),
   saveStockExceptionRecount:(tenant:string,station:string,receipt:string,command:string,input:FoodExceptionRecountInput)=>
@@ -3945,8 +3948,10 @@ export const foodRegisterApi = {
   recipes:(tenant:string,station:string,menu:string,itemId:string,variantId:string,after?:string)=>
     foodRegisterFetch<{recipes:FoodRecipe[];nextCursor:string|null}>(tenant,
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
+  recipeCarryForward:(tenant:string,station:string,menu:string,itemId:string,variantId:string)=>foodRegisterFetch<{stationId:string;menuId:string;itemId:string;variantId:string;candidates:(FoodRecipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string})[]}>(tenant,stockRecipes(station,menu)+'/carry-forward?'+new URLSearchParams({itemId,variantId})),
   publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
+  reviewedPickupRemoval:(tenant:string,station:string,code:string,commandId:string,input:Pick<import('./food-pickup-staff-queue').FoodPickupRemovalInput,'expectedActorId'|'expectedState'>)=>foodRegisterFetch<{tenantId:string;stationId:string;actorId:string;code:string;commandId:string;state:'recorded'|'not_recorded';retryAllowed:boolean;receipt:import('./food-pickup-staff-queue').FoodPickupRemovalReceipt|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId)+'?'+new URLSearchParams(input).toString(),'GET'),
   removeReviewedPickup:(tenant:string,station:string,code:string,commandId:string,input:import('./food-pickup-staff-queue').FoodPickupRemovalInput)=>
     foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupRemovalReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId),'PUT',input),
   pickupStaffQueue:(tenant:string,station:string,signal?:AbortSignal)=>

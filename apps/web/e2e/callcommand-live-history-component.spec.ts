@@ -196,10 +196,15 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  const desk=page.getByRole('region',{name:'Configure an existing business number'});
  await expect(desk).toContainText('Select a number before editing');
  const select=desk.getByLabel('Existing business number');await select.selectOption(lineB);
+ await expect(desk).toContainText('The receptionist is shared with 1 other saved business number.');
+ await expect(desk).toContainText('The ticket preference is shared with 1 other saved business number using the same workflow.');
+ await expect(desk.getByRole('button',{name:"Review this number's answering policy"})).toBeEnabled();
+ expect(reads).toHaveLength(0);
  await desk.getByRole('button',{name:'1. Set the answering defaults'}).click();
  await desk.getByLabel('Receptionist for this number').selectOption(pB);await desk.getByLabel('Workflow for this number').selectOption(fB);
  await desk.getByRole('button',{name:'Save selected phone line assignment'}).click();
  await expect(desk).toContainText('South Workflow - revision 4');
+ await expect(desk).not.toContainText('The ticket preference is shared with');
  await desk.getByRole('button',{name:'Review current receptionist behavior'}).click();
  const behavior=desk.getByRole('region',{name:'Current receptionist behavior'});await behavior.getByRole('button',{name:'Load current receptionist behavior'}).click();
  await expect(behavior.getByRole('list',{name:'Affected saved business lines'})).toContainText('South business');await behavior.getByLabel('Greeting callers hear').fill('New synthetic greeting');await behavior.getByLabel('Business name',{exact:true}).fill('South Services');await behavior.getByLabel('What should the receptionist help callers with?').fill('Record service requests');
@@ -222,9 +227,11 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await desk.getByRole('button',{name:'Use previous destination in this draft'}).click();
  expect(writes).toHaveLength(0);
  await expect(desk.getByLabel('Where should reviewed ticket requests go?')).toHaveValue('techdeck');
+ const continueButton=desk.getByRole('button',{name:'Continue with this saved destination to actual call readiness'});
+ await expect(continueButton).toHaveCount(0);
  await desk.getByRole('button',{name:'Save preferred ticket destination'}).click();
  await expect(desk).toContainText('Current saved destination: TechDeck support ticket');
- await desk.getByRole('button',{name:'3. Review actual calls and readiness'}).click();
+ await continueButton.click();
  await desk.getByText("Verify this number's route and last inbound call",{exact:true}).click();
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
  await expect(desk).toContainText('No real inbound provider call has been recorded');
