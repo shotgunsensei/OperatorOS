@@ -6,6 +6,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import ConsignorHistoryCrosswalk from './ConsignorHistoryCrosswalk';
 import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import {ConsignorPayoutEntry,ConsignorPayoutHistory} from './ConsignorPayoutPortal';
 import {ConsignorArchiveEntry,ConsignorArchiveHistory} from './ConsignorArchivePortal';
@@ -250,7 +251,7 @@ export default function ConsignorPortal(){
    </div><p>Authorization expires: {grant.expiresAt}</p></ConsignorSelfWithdrawal>
   </article>}
   <p style={{color:semantic.textMuted}}>This page refreshes current access while visible, clears on disconnection or organization change, and does not store the document offline.</p>
-  <ConsignorPayoutHistory/><ConsignorArchiveHistory/>
+  <ConsignorHistoryCrosswalk/><ConsignorPayoutHistory/><ConsignorArchiveHistory/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
 }
