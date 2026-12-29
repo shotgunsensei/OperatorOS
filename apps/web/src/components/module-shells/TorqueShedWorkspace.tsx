@@ -43,6 +43,7 @@ import {
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
+import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
 import TorqueShedVehicleLedger from './TorqueShedVehicleLedger';
@@ -190,7 +191,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       } catch (next) { failures.push(`${label}: ${formatTorqueShedError(next)}`); }
     };
     const tasks: Array<Promise<void>> = [];
-    const needsVehicles = ['dashboard', 'garage', 'service', 'diagnostics', 'live', 'credits'].includes(route.area);
+    const needsVehicles = ['dashboard', 'garage', 'service', 'diagnostics', 'builds', 'live', 'credits'].includes(route.area);
     const needsBuilds = ['dashboard', 'builds', 'journal', 'live'].includes(route.area);
     const needsDiagnostics = ['dashboard', 'diagnostics', 'live', 'credits'].includes(route.area) || route.kind === 'exports';
     if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), setDashboard));
@@ -869,7 +870,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
         </section>
       )}
 
-      {route.area === 'builds' && (
+      {route.kind==='build-detail'&&route.recordId&&profileScope&&user?.id&&(activeTenant?.id??user.currentTenantId)&&<TorqueShedBuildWorkbench key={profileScope+':'+route.recordId} buildId={route.recordId} tenant={(activeTenant?.id??user.currentTenantId)!} actor={user.id} canWrite={canWriteModule} hrefFor={hrefFor}/>}
+      {route.area === 'builds' && route.kind!=='build-detail' && (
         <section
           data-testid="torqueshed-builds"
           style={{
@@ -937,7 +939,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             </button>
           </form>
           <div style={{ display: 'grid', gap: space.md }}>
-            {builds.filter((row) => route.kind !== 'build-detail' || row.id === route.recordId).map((row) => (
+            {builds.map((row) => (
               <article key={row.id} style={{ ...cardStyle, borderLeft: '3px solid #f59e0b' }}>
                 <h3 style={{ margin: 0, color: semantic.text }}><Link href={hrefFor(`/builds/${row.id}`)} style={{ color: 'inherit' }}>{row.title}</Link></h3>
                 <p style={{ color: semantic.textMuted }}>
