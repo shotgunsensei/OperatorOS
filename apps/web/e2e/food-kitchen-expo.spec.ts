@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
+import {readFile} from 'node:fs/promises';
 const web=resolve(import.meta.dirname,'..'),origin='https://food-kitchen-expo.invalid';
 test('manager expo assembles exact paid hot/cold and counter items only after both native lanes are ready',async({browser,request})=>{
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -83,6 +84,21 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
       await prep.getByLabel('Prep lane').selectOption(f.station+':'+l);const queue=prep.getByRole('region',{name:(l==='hot'?'Hot':'Cold')+' prep queue'});
       await queue.getByRole('button',{name:'Mark ready'}).click();await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
     }
+    await prep.getByLabel('Prep lane').selectOption(f.station+':hot');
+    const hotQueue=prep.getByRole('region',{name:'Hot prep queue'});
+    await hotQueue.getByText('Kitchen prep work slip',{exact:true}).click();
+    const slip=hotQueue.getByRole('region',{name:'Kitchen prep slip '+order.slice(-6).toUpperCase()});
+    await slip.getByRole('button',{name:'Review exact current prep slip'}).click();
+    const preview=slip.frameLocator('iframe');
+    await expect(preview.locator('body')).toContainText('Taco combo');
+    await expect(preview.locator('body')).toContainText('Beans');
+    await expect(preview.locator('body')).toContainText('ALLERGY NOTE: Contains wheat');
+    await expect(preview.locator('body')).not.toContainText('Counter napkins');
+    const dl=prep.waitForEvent('download');await slip.getByRole('button',{name:'Download prep work slip'}).click();
+    const artifact=await dl;expect(artifact.suggestedFilename()).toBe('prep-hot-'+order.slice(-6).toUpperCase()+'-r0.html');
+    const copy=await readFile((await artifact.path())!,'utf8');
+    expect(copy).toContain('Staff work copy only.');expect(copy).toContain('Contains wheat');
+    await expect(card.getByRole('region',{name:'Hot prep'})).toContainText('Preparing');
     await ready('hot');await board.getByRole('button',{name:'Refresh expo orders'}).click();
     await expect(card.getByRole('region',{name:'Hot prep'})).toContainText('Ready');await expect(card.getByRole('region',{name:'Cold prep'})).toContainText('Preparing');
     await expect(card.getByRole('button',{name:'Review exact assembly'})).toHaveCount(0);
