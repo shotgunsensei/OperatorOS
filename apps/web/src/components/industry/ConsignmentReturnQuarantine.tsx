@@ -5,14 +5,15 @@ import {getActiveTenantId} from '@/lib/auth';
 import {recoverUnsavedCustodyDraft} from './consignment-custody-draft';
 type Placement={id:string;sequence:number;destination:string;previousBin:string|null;condition:string;movedOn:string;reference:string;recordedByCurrentManager:boolean};
 type Storage={canRecord:boolean;history:Placement[]};
-type Review={storage?:Storage;returnId:string;returnVersion:number;stockVersion:number;returnedOn:string;canRecord:boolean;
- handoff:{id:string;reference:string;handoffOn:string;recordedByCurrentManager:boolean}|null};
-type Attempt={tenantId:string;returnId:string;returnVersion:number;stockVersion:number;reference:FormDataEntryValue|null;handoffOn:FormDataEntryValue|null;reviewed:boolean;storageId?:string};
+type Review={storage?:Storage;physicalBasis?:{sku:string;consignorReference:string};returnId:string;returnVersion:number;stockVersion:number;returnedOn:string;canRecord:boolean;
+ handoff:{id:string;reference:string;handoffOn:string;recordedByCurrentManager:boolean;physicalTag?:string;consignorReference?:string}|null};
+type Attempt={tenantId:string;returnId:string;returnVersion:number;stockVersion:number;reference:FormDataEntryValue|null;handoffOn:FormDataEntryValue|null;reviewed:boolean;storageId?:string;physicalTag?:string;consignorReference?:string};
 const matchesBasis=(review:Review,attempt:Attempt)=>review.returnId===attempt.returnId&&
  review.returnVersion===attempt.returnVersion&&review.stockVersion===attempt.stockVersion&&review.storage?.history.at(-1)?.id===attempt.storageId;
 export function matchesOwnHandoff(review:Review,attempt:Attempt){
  return matchesBasis(review,attempt)&&review.canRecord===false&&review.handoff?.recordedByCurrentManager===true&&typeof review.handoff.id==='string'&&!!review.handoff.id&&
-   review.handoff.reference===attempt.reference&&review.handoff.handoffOn===attempt.handoffOn;
+   review.handoff.reference===attempt.reference&&review.handoff.handoffOn===attempt.handoffOn&&
+   (attempt.physicalTag===undefined||review.handoff.physicalTag===attempt.physicalTag&&review.handoff.consignorReference===attempt.consignorReference);
 }
 const pane={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:{tenantId:string;returnId:string;canEdit:boolean}){
@@ -24,13 +25,14 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
  useEffect(()=>()=>request.current?.abort(),[]);
  async function load(event?:FormEvent<HTMLFormElement>){
    event?.preventDefault();
-   if(request.current||storagePending||event&&(!state||!canEdit||!state.canRecord||state.handoff||recovery))return;
+   if(request.current||storagePending||event&&(!state||!canEdit||!state.canRecord||state.handoff||recovery||!state.physicalBasis))return;
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');setRecovered(false);setNotSaved(false);setRestored(null);
    const form=event?.currentTarget,fields=form?new FormData(form):null;
    // A previous review is not evidence that the current source still agrees.
    setState(null);
    const attempt=fields&&state?{tenantId,returnId,returnVersion:state.returnVersion,stockVersion:state.stockVersion,
-     reference:fields.get('reference'),handoffOn:fields.get('day'),reviewed:fields.get('reviewed')==='on',...(state.storage?.history.at(-1)?{storageId:state.storage.history.at(-1)!.id}:{})}:null;
+     reference:fields.get('reference'),handoffOn:fields.get('day'),physicalTag:String(fields.get('physicalTag')??'').trim(),consignorReference:String(fields.get('consignorReference')??'').trim(),reviewed:fields.get('reviewed')==='on',...(state.storage?.history.at(-1)?{storageId:state.storage.history.at(-1)!.id}:{})}:null;
+   if(attempt&&(attempt.physicalTag!==state?.physicalBasis?.sku||attempt.consignorReference!==state?.physicalBasis?.consignorReference)){setState(state);request.current=null;setBusy(false);setError('Scan the exact returned tag and match the original consignor reference before handoff.');return;}
    const url='/api/modules/consignment/industry-operations/return-quarantine/'+encodeURIComponent(returnId);
    const options:RequestInit={credentials:'same-origin',cache:'no-store',signal:ctl.signal,
      headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}};
@@ -62,7 +64,7 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
      if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before reviewing return custody evidence.');
      const response=await fetch(url,{...options,...(attempt?{method:'POST',body:JSON.stringify({
        returnVersion:attempt.returnVersion,stockVersion:attempt.stockVersion,
-       reference:attempt.reference,handoffOn:attempt.handoffOn,reviewed:attempt.reviewed,...(attempt.storageId?{storageId:attempt.storageId}:{}),
+       reference:attempt.reference,handoffOn:attempt.handoffOn,reviewed:attempt.reviewed,physicalTag:attempt.physicalTag,consignorReference:attempt.consignorReference,...(attempt.storageId?{storageId:attempt.storageId}:{}),
      })}:{})});
      if(attempt&&(response.status===408||response.status>=500)){await recover();return;}
      const result=await response.json().catch(()=>null);
@@ -94,9 +96,13 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
    {restored&&<p>Date and evidence reference restored. Check the witness box again only after reverifying.</p>}
    {recovered&&<p>The handoff was confirmed from the original saved receipt after the request was interrupted. No repeat submission was made.</p>}
    {state?.storage&&<QuarantineStorage tenantId={tenantId} basis={state} storage={state.storage} enabled={canEdit&&!recovery} onVerified={setState} onPending={setStoragePending}/>}
-   {state?.handoff?<p role="status">Physical handoff to original consignor recorded · {state.handoff.handoffOn} UTC · {state.handoff.reference}</p>:
+   {state?.handoff?<p role="status">Physical handoff to original consignor recorded · {state.handoff.handoffOn} UTC · {state.handoff.reference}{state.handoff.physicalTag&&<> · Physically matched tag {state.handoff.physicalTag} / consignor reference {state.handoff.consignorReference}</>}</p>:
     state&&!state.canRecord?<p>A different manager must verify the completed handoff.</p>:
+    state&&canEdit&&!storagePending&&!state.physicalBasis?<p role="alert">Original tag or consignor reference is unavailable. Do not hand back this return until verified.</p>:
     state&&canEdit&&!storagePending&&<form onSubmit={load} style={pane}>
+     <p>Original recorded tag: <strong>{state.physicalBasis?.sku}</strong>; consignor reference: <strong>{state.physicalBasis?.consignorReference}</strong>. Match the item and consignor evidence before handback.</p>
+     <label>Scan actual returned tag <input name="physicalTag" autoComplete="off" maxLength={48} required /></label>
+     <label>Verified original consignor reference <input name="consignorReference" autoComplete="off" maxLength={90} required /></label>
      <label>Actual handoff date (UTC) <input name="day" type="date" defaultValue={restored?.handoffOn??''} min={state.storage?.history.at(-1)?.movedOn??state.returnedOn} max={new Date().toISOString().slice(0,10)} required/></label>
      <label>Opaque custody evidence UUID <input name="reference" defaultValue={restored?.reference??''} autoComplete="off" required pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"/></label>
      <label><input type="checkbox" name="reviewed" required/> I witnessed handoff of this exact tagged item to the verified original consignor and checked the retained evidence. Do not enter names or contact details.</label>
