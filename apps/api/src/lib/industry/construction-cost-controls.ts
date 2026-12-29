@@ -157,9 +157,11 @@ function crewImpactReceipt(row:Row){
  return {id:row.id,recordedAt:row.createdAt.toISOString(),...p};
 }
 export function readApprovedCrewShiftReceipt(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);await accepted(tx,s);const rows=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2);if(rows.length>1)throw blocked('The approved crew shift receipt history is inconsistent.');return {receipt:rows[0]?crewImpactReceipt(rows[0]):null};});}
-export function applyApprovedCrewShift(s:Scope,id:string,c:CrewImpactSelection&{requestId:string;expectedReviewSha256:string;reason:string;confirmed:true}){return db.transaction(async tx=>{
- await lock(tx,s);await accepted(tx,s);
- const existing=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2),inputDigest=digest(c);
+type CrewApplyCommand=CrewImpactSelection&{requestId:string;expectedReviewSha256:string;reason:string;confirmed:true};
+export function applyApprovedCrewShift(s:Scope,id:string,c:CrewApplyCommand){return db.transaction(async tx=>{await lock(tx,s);return applyApprovedCrewShiftLocked(tx,s,id,c);});}
+async function applyApprovedCrewShiftLocked(tx:Tx,s:Scope,id:string,c:CrewApplyCommand,binding?:string){
+ await accepted(tx,s);
+ const existing=await tx.select().from(items).where(crewImpactScope(s,id)).limit(2),inputDigest=binding?digest({command:c,binding}):digest(c);
  if(existing.length){if(existing.length!==1||existing[0].createdByUserId!==s.actorId||existing[0].data.inputDigest!==inputDigest||existing[0].data.requestId!==c.requestId)throw blocked('This written approval already has an exact crew shift receipt.');return {receipt:crewImpactReceipt(existing[0]),replayed:true};}
  const review=await inspectApprovedCrewImpactLocked(tx,s,id,c);
  if(!review.canApply||review.reviewSha256!==c.expectedReviewSha256||!c.confirmed)throw blocked('The reviewed crew slot or written source changed, or the proposed window is not eligible. Recheck the exact comparison.');
@@ -170,7 +172,7 @@ export function applyApprovedCrewShift(s:Scope,id:string,c:CrewImpactSelection&{
   data:{...scopes(s),approvalId:id,requestId:c.requestId,inputDigest,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:crewImpactType,entityId:saved.id,action:'permit_approved_crew_shift',metadata:{projectId:s.projectId,approvalId:id,successorId:successor.id}});
  return {receipt:crewImpactReceipt(saved),replayed:false};
-});}
+}
 async function findChangePlan(tx:Tx,s:Scope,planId:string){
   const [plan]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),eq(items.id,planId),
     sql`${items.data}->>'estimateId'=${s.estimateId}`)).limit(1);
@@ -604,10 +606,10 @@ function turnoverReceipt(row:Row){
   return {id:row.id,requestId:String(row.data.requestId),recordedAt:row.createdAt.toISOString(),reason:String(row.data.reason),projectVersionAfter:Number(row.data.projectVersionAfter),facts,receiptSha256:String(row.data.receiptSha256)};
 }
 export async function inspectApprovedTurnover(s:Scope,approvalId:string){return db.transaction(async tx=>{await lock(tx,s);const source=await turnoverSource(tx,s,approvalId);return {current:source.current,review:source.review,receipt:source.receipt};});}
-export async function applyApprovedTurnover(s:Scope,approvalId:string,c:{requestId:string;expectedSha256:string;reason:string;confirmApply:true}){
-  return db.transaction(async tx=>{
-    await lock(tx,s);
-    const source=await turnoverSource(tx,s,approvalId),key=digest(c);
+type TurnoverApplyCommand={requestId:string;expectedSha256:string;reason:string;confirmApply:true};
+export async function applyApprovedTurnover(s:Scope,approvalId:string,c:TurnoverApplyCommand){return db.transaction(async tx=>{await lock(tx,s);return applyApprovedTurnoverLocked(tx,s,approvalId,c);});}
+async function applyApprovedTurnoverLocked(tx:Tx,s:Scope,approvalId:string,c:TurnoverApplyCommand,binding?:string){
+    const source=await turnoverSource(tx,s,approvalId),key=binding?digest({command:c,binding}):digest(c);
     if(source.receipt){const [row]=await tx.select().from(items).where(turnoverScope(s,approvalId)).limit(1);
       if(row?.createdByUserId===s.actorId&&row.data.commandHash===key)return {receipt:source.receipt,replayed:true};
       throw blocked('This written change has already been applied to the internal turnover target.');}
@@ -620,7 +622,6 @@ export async function applyApprovedTurnover(s:Scope,approvalId:string,c:{request
       data:{...scopes(s),approvalId,requestId:c.requestId,commandHash:key,facts:JSON.stringify(facts),reason:c.reason,projectVersionAfter:updated.version,receiptSha256}}).returning();
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:turnoverType,entityId:record.id,action:'permit_approved_turnover_date_applied',metadata:{projectId:s.projectId,estimateId:s.estimateId,approvalId,beforeDate:facts.project.targetDate,afterDate:facts.newTargetDate,projectVersion:updated.version}});
     return {receipt:turnoverReceipt(record),replayed:false};
-  });
 }
 
 type ActualLine={requestId:string;commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
@@ -675,4 +676,33 @@ export async function applyActualCostGroup(s:Scope,c:ActualGroup&{expectedSha256
   records.push(render(saved));
  }
  return {records,replayed:false};
+});}
+
+// Explicitly approved internal combined target/crew date revision. Existing written cost delta is never re-applied.
+const combinedScheduleType='construction_approved_combined_schedule_v1';
+const combinedRows=(s:Scope,id:string)=>and(base(s),eq(items.itemType,combinedScheduleType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'approvalId'=${id}`);
+async function combinedScheduleReview(tx:Tx,s:Scope,id:string,c:CrewImpactSelection){
+ const turnover=await turnoverSource(tx,s,id),crew=await inspectApprovedCrewImpactLocked(tx,s,id,c);
+ if(!turnover.review||turnover.receipt||crew.appliedReceipt)throw blocked('This approval already has an applied target or crew change. Use the existing individual history.');
+ if(turnover.review.approval.version!==c.approvalVersion||turnover.review.approval.scheduleDeltaDays!==crew.approval.deltaDays)throw blocked('Written day offsets no longer match.');
+ const [held]=await tx.select({id:items.id}).from(items).where(and(base(s),eq(items.itemType,'construction_resource_slot_v1'),eq(items.status,'held'),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${c.appointmentId}`)).limit(1);
+ const withinTarget=crew.proposed.endsAt.slice(0,10)<=turnover.review.newTargetDate;
+ const facts={turnover:turnover.review,crew,resourceHold:!!held,withinTarget,canApply:turnover.review.canApply&&crew.canApply&&!held&&withinTarget};
+ return {...facts,sha256:digest(facts)};
+}
+export async function reviewCombinedApprovedSchedule(s:Scope,id:string,c:CrewImpactSelection){return db.transaction(async tx=>{await lock(tx,s);return combinedScheduleReview(tx,s,id,c);});}
+function combinedScheduleReceipt(row:Row,s:Scope,id:string,binding?:string){const payload=row.data.payload;
+ if(row.createdByUserId!==s.actorId||row.data.approvalId!==id||(binding&&row.data.binding!==binding)||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==row.data.sha256)throw missing();let r;try{r=JSON.parse(payload);}catch{throw missing();}if(r.projectId!==s.projectId||r.estimateId!==s.estimateId||r.approvalId!==id||r.binding!==row.data.binding||r.costChanged!==false||r.authorityBooking!==false)throw missing();return {...r,id:row.id};}
+export async function readCombinedApprovedSchedule(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);await accepted(tx,s);const rows=await tx.select().from(items).where(combinedRows(s,id)).limit(2);if(rows.length!==1)throw missing();return {receipt:combinedScheduleReceipt(rows[0],s,id)};});}
+type CombinedScheduleCommand=CrewImpactSelection&{requestId:string;crewRequestId:string;targetRequestId:string;expectedSha256:string;reason:string;confirmedBoth:true};
+export async function applyCombinedApprovedSchedule(s:Scope,id:string,c:CombinedScheduleCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await accepted(tx,s);const binding=digest(c),prior=await tx.select().from(items).where(combinedRows(s,id)).limit(2);
+ if(prior.length){if(prior.length!==1)throw missing();return {receipt:combinedScheduleReceipt(prior[0],s,id,binding),replayed:true};}
+ if(new Set([c.requestId,c.crewRequestId,c.targetRequestId]).size!==3||!c.confirmedBoth)throw blocked('Confirm both exact native changes with distinct request identities.');
+ const review=await combinedScheduleReview(tx,s,id,{approvalVersion:c.approvalVersion,appointmentId:c.appointmentId,appointmentVersion:c.appointmentVersion});if(!review.canApply||review.sha256!==c.expectedSha256)throw blocked('Written approval, project target, appointment or availability changed. No changes applied.');
+ const crew=await applyApprovedCrewShiftLocked(tx,s,id,{approvalVersion:c.approvalVersion,appointmentId:c.appointmentId,appointmentVersion:c.appointmentVersion,requestId:c.crewRequestId,expectedReviewSha256:review.crew.reviewSha256,reason:c.reason,confirmed:true},binding);
+ const target=await applyApprovedTurnoverLocked(tx,s,id,{requestId:c.targetRequestId,expectedSha256:review.turnover.sha256,reason:c.reason,confirmApply:true},binding);
+ if(crew.replayed||target.replayed)throw blocked('A prior native receipt cannot be reused by another combined change.');
+ const receipt={...scopes(s),approvalId:id,requestId:c.requestId,binding,expectedSha256:c.expectedSha256,reason:c.reason,crew:crew.receipt,target:target.receipt,costChanged:false,authorityBooking:false},payload=JSON.stringify(receipt);
+ const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:combinedScheduleType,title:'Reviewed combined internal project target and crew window',status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),approvalId:id,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
 });}
