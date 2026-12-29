@@ -4444,3 +4444,25 @@ test('mobile manager starts exact verified staff request directly from current a
  await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('mobile manager opens exact appointment no-send reminder review from agenda',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const date='2027-06-10',records=[row('house','household','Current household','active',{handoff:'Private household note'}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+ row('one','service_booking','Current morning appointment','booked',{petId:'pet',date,startTime:'09:00',duration:30,staff:'Private worker',location:'Private address',instruction:'Private handoff'}),row('two','service_booking','Other afternoon appointment','booked',{petId:'pet',date,startTime:'15:00',duration:30}),
+ row('wording','reminder_template','Reminder wording','approved',{channel:'email',revision:1,body:'Reminder for {{pet}} on {{date}} at {{time}}.'}),row('preference','reminder_preference','Contact preference','recorded',{householdId:'house',channel:'email',preference:'allowed',source:'written_record',preferenceRevision:1})];
+ const prior=structuredClone(records[2]),other=structuredClone(records[3]);await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const agenda=page.getByRole('region',{name:'Visit agenda'});await page.getByLabel('Agenda date').fill(date);
+ await agenda.getByRole('article',{name:prior.title}).getByRole('button',{name:'Review no-send reminder for this visit'}).click();
+ const desk=page.getByLabel('Private reminder review'),form=desk.getByRole('form',{name:'Review an appointment reminder'});
+ await expect(form.getByRole('region',{name:'Reminder review from exact appointment'})).toContainText(prior.title);
+ await expect(form.getByLabel('Approved wording')).toBeFocused();await form.getByLabel('Approved wording').selectOption('wording');
+ await expect(form).toContainText('No message will be sent');expect(writes).toEqual([]);
+ await agenda.getByRole('article',{name:other.title}).getByRole('button',{name:'Review no-send reminder for this visit'}).click();
+ await expect(desk).toContainText('Finish or clear the open reminder review');await expect(form.getByLabel('Approved wording')).toHaveValue('wording');
+ await form.getByRole('button',{name:'Record no-send review'}).click();
+ const receipt=desk.getByRole('article',{name:'Reminder '+date+' 09:00'});await expect(receipt).toContainText('Reminder for Moss on '+date+' at 09:00.');
+ expect(writes).toEqual([{kind:'reminder_review',title:'No-send reminder review',data:{visitId:'one',templateId:'wording'}}]);
+ expect(records.find(r=>r.id==='one')).toEqual(prior);expect(records.find(r=>r.id==='two')).toEqual(other);
+ await expect(desk.getByText(/Private worker|Private handoff|Private address|Private household note/)).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
