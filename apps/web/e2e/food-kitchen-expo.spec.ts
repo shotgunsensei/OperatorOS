@@ -174,6 +174,22 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     expect(await call('GET',cashierCommand,undefined,f.session)).toEqual({status:200,wire:cashierRecorded.wire});
     expect(await call('PUT',cashierCommand,cashierInput,f.session)).toEqual({status:200,wire:cashierRecorded.wire});
     expect((await call('PUT',cashierPath+'/'+randomUUID(),cashierInput,f.session)).status).toBe(409);
+    const counterOrder=randomUUID(),counterPath=root+'/drawers/'+drawer+'/orders/'+counterOrder;
+    expect((await call('PUT',counterPath,{expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:[{itemId:'napkins',variantId:'regular',quantity:1,modifierIds:[]}]},f.session)).status).toBe(201);
+    const counterPaid=await call('POST',counterPath+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:200},f.session);expect(counterPaid.status).toBe(200);
+    const counterDeskPath=station+'/drawers/'+drawer+'/receipts/'+counterPaid.wire.receiptId+'/walk-up-handoff';
+    const counterDesk=await call('GET',counterDeskPath,undefined,f.session);expect(counterDesk.status).toBe(200);
+    expect(counterDesk.wire).toMatchObject({state:'counter-ready',assemblyId:null,orderId:counterOrder});
+    const counterInput={basis:counterDesk.wire.basis,assemblyId:null,expectedActorId:f.cashierId,observedHandoff:true};
+    expect((await call('PUT',cashierPath+'/'+randomUUID(),counterInput,f.session)).status).toBe(409);
+    const counterCmd=counterDeskPath+'/'+randomUUID(),counterHandoff=await call('PUT',counterCmd,counterInput,f.session);
+    expect(counterHandoff.status).toBe(201);expect(counterHandoff.wire).toMatchObject({assemblyId:null,orderId:counterOrder,receiptId:counterPaid.wire.receiptId});
+    expect(await call('GET',counterCmd,undefined,f.session)).toEqual({status:200,wire:counterHandoff.wire});
+    expect(await call('PUT',counterCmd,counterInput,f.session)).toEqual({status:200,wire:counterHandoff.wire});
+    expect((await call('PUT',counterDeskPath+'/'+randomUUID(),counterInput,f.session)).status).toBe(409);
+    expect((await call('GET',counterDeskPath,undefined,f.session)).wire.state).toBe('handed-off');
+    expect((await call('GET',expo)).wire.orders.some((o:{orderId:string})=>o.orderId===counterOrder)).toBe(false);
+
     // Crew physically completes two tickets in the same native lane before
     // the next expo: stale second revision rejects the entire ready batch.
     const nextA=randomUUID(),nextB=randomUUID();

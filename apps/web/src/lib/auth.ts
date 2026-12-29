@@ -3627,9 +3627,9 @@ export type FoodExpoLine={name:string;variantName:string;quantity:number;allergy
 export type FoodExpoAssembly={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;basis:string;actorId:string;assembledAt:string;
   lanes:{lane:FoodRegisterPrepLane;revision:number;readyAt:string}[]};
 export type FoodExpoBatchEntry={drawerId:string;orderId:string;commandId:string;basis:string;observed:true};
-export type FoodExpoWalkUpHandoff={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;assemblyId:string;basis:string;actorId:string;handedOffAt:string};
-export type FoodCashierWalkUpDesk={stationId:string;drawerId:string;receiptId:string;orderId:string;currentActorId:string;state:'handed-off'|'assembled'|'preparing'|'unavailable';basis:string|null;assemblyId:string|null;handedOffAt:string|null};
-export type FoodExpoWalkUpInput={basis:string;assemblyId:string;expectedActorId:string;observedHandoff:true};
+export type FoodExpoWalkUpHandoff={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;assemblyId:string|null;basis:string;actorId:string;handedOffAt:string};
+export type FoodCashierWalkUpDesk={stationId:string;drawerId:string;receiptId:string;orderId:string;currentActorId:string;state:'handed-off'|'assembled'|'counter-ready'|'preparing'|'unavailable';basis:string|null;assemblyId:string|null;handedOffAt:string|null};
+export type FoodExpoWalkUpInput={basis:string;assemblyId:string|null;expectedActorId:string;observedHandoff:true};
 export type FoodExpoOrder={stationId:string;drawerId:string;orderId:string;receiptId:string;paidAt:string;channel:string;basis:string|null;
   status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;packing?:FoodPackingState;walkUpHandoff:FoodExpoWalkUpHandoff|null;canWalkUpHandoff:boolean;
   lanes:{lane:FoodRegisterPrepLane;lines:FoodExpoLine[];revision:number|null;readyAt:string|null;state:'review-required'|'offline-review'|'preparing'|'ready'}[];counterItems:FoodExpoLine[]};

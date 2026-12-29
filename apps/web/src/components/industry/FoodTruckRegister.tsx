@@ -426,7 +426,7 @@ export function RegisterHistory({tenant,station,canManage,offlineActor,focusHist
             {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
           </>}
         </div>
-        {!closedReceipt&&original.channel==='walk-up'&&original.quote.lines.some(l=>l.prepLane==='hot'||l.prepLane==='cold')&&
+        {!closedReceipt&&original.channel==='walk-up'&&
           <FoodTruckCashierWalkUpHandoff key={'walk-up:'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} order={original.orderId} disabled={busy}/>}
         <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
@@ -1624,7 +1624,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           {customerStatusAvailable&&<FoodTruckCustomerPickupGrant key={'customer-status:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}</>}
       {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&receipt.quote.lines.some(l=>l.prepLane==='hot'||l.prepLane==='cold')&&
         <FoodTruckPackingInstructions key={'packing:'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} order={receipt.orderId} disabled={busy}/>}
-      {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&receipt.channel==='walk-up'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&receipt.quote.lines.some(l=>l.prepLane==='hot'||l.prepLane==='cold')&&
+      {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&receipt.channel==='walk-up'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&
         <FoodTruckCashierWalkUpHandoff key={'walk-up:'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} order={receipt.orderId} disabled={busy}/>}
       {receipt.quote.lines.map((line,i)=><div key={i}>
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
