@@ -61,6 +61,7 @@ import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import ConsignmentPrivateIntakePhoto from './ConsignmentPrivateIntakePhoto';
 import ConsignmentManualFloorRelease,{canReviewManualFloor} from './ConsignmentManualFloorRelease';
+import ConsignmentManualFloorPlacement,{canPlaceManualFloor} from './ConsignmentManualFloorPlacement';
 import ConsignmentManualFloorBatch from './ConsignmentManualFloorBatch';
 import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
@@ -727,6 +728,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
           {ops.canManage&&<ConsignmentPrivateIntakePhoto key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit}/>}
           {ops.canManage&&canCorrectReceivedCatalog(selectedItem)&&<ConsignmentReceivedCatalogCorrection key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit} onSaved={ops.reload}/>}
+          {ops.canManage&&canPlaceManualFloor(selectedItem)&&<ConsignmentManualFloorPlacement key={'direct-floor:'+tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
           {ops.canManage&&canReceiveIntoBin(selectedItem)&&<ConsignmentReceivingLocation key={tenantId+":"+selectedItem.id+":"+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
           {ops.canManage&&canReviewManualFloor(selectedItem)&&<ConsignmentManualFloorRelease key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
