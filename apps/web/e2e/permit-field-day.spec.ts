@@ -17,7 +17,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
    startsAt:'2027-01-01T09:30:00Z',endsAt:'2027-01-01T10:30:00Z',workNote:'Use the actual fitting.',canArrive:true};
  const warrantyPath=base+'/projects/job-w/warranty/claim-w/service-dispatch';
  let nativeVisit={id:warranty.visitId,status:'assigned',version:1,data:{projectId:warranty.projectId,claimId:warranty.claimId,assigneeId:'worker-a',startsAt:warranty.startsAt,endsAt:warranty.endsAt,workNote:warranty.workNote},canArrive:true,canSubmit:false,canAccept:false};
- const order={id:'scope-a',projectId:'job-c',projectTitle:'South site',title:'Roof direction',version:1,status:'issued',canRespond:true,due:'2027-01-03'};
+ let order={id:'scope-a',projectId:'job-c',projectTitle:'South site',title:'Roof direction',version:1,status:'issued',canRespond:true,due:'2027-01-03',edition:1,editionSha256:'c'.repeat(64),trade:'Roofing',workRole:'Installer',workArea:'South roof',scope:'Check actual roof edge clearance',clarificationAnswer:null as string|null,responseNote:null as string|null};
  const completedScope={...order,id:'scope-done',title:'Installed roof scope',version:2,status:'acknowledged',canRespond:false,editionSha256:'a'.repeat(64)};
  const scopePath=base+'/projects/job-c/subcontractor-work-orders/scope-done/work-completion';
  const scopeBasis={orderId:completedScope.id,orderVersion:completedScope.version,editionSha256:completedScope.editionSha256,assigneeId:'worker-a',startsAt:'2027-01-01T09:00:00Z',endsAt:'2027-01-01T10:00:00Z'};
@@ -61,6 +61,12 @@ test('390px personal field day prioritizes current native tasks and preserves ex
     if(r.method()==='POST'){const command=r.postDataJSON();expect(command).toMatchObject({action:'report',expectedBasisSha256:scopeHash,reference:'ROOF-PROOF',summary:'Installed the actual scoped material'});scopeHistory=[{...command,id:'saved-scope',basis:scopeBasis,basisSha256:scopeHash,recordedAt:'2027-01-01T10:00:00Z'}];return route.fulfill({headers,json:{receipt:scopeHistory[0]}});}
     return route.fulfill({headers,json:{orderId:completedScope.id,basis:scopeBasis,basisSha256:scopeHash,current:true,canReport:scopeHistory.length===0,canReview:false,history:scopeHistory}});
    }
+   if(u.pathname===base+'/my-subcontractor-work/batch'&&r.method()==='POST'){
+    const batch=r.postDataJSON();expect(batch.items).toHaveLength(1);
+    const q=batch.items[0];expect(q).toMatchObject({projectId:order.projectId,id:order.id,editionSha256:order.editionSha256,command:{expectedVersion:1,decision:'clarification_requested',note:'Actual edge clearance needs clarification'}});
+    order={...order,version:2,status:'clarification_requested',canRespond:false,responseNote:q.command.note};
+    return route.fulfill({headers,json:{receipt:{id:'worker-batch',requestId:batch.requestId,items:[{projectId:q.projectId,id:q.id,editionSha256:q.editionSha256,requestId:q.command.requestId,version:2,status:q.command.decision,note:q.command.note,responseReceiptId:'worker-receipt'}]}}});
+   }
    if(u.pathname===base+'/my-subcontractor-work')return route.fulfill({headers,json:{work:[order,completedScope],truncated:false,unverified:0}});
    return route.abort();
  });
@@ -88,7 +94,19 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await expect(punchDesk.getByText('Verified original receipt: SEAL-REF',{exact:false})).toBeVisible();
  await expect(punchDesk.getByRole('button',{name:'Review completed work'})).toHaveCount(0);expect(writes).toBe(3);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
- await page.getByRole('button',{name:'Respond to the exact scope edition: Roof direction'}).click();await expect(page.locator('#handoff')).toHaveText('scope:job-c:scope-a');
+ await page.getByRole('button',{name:'Respond to the exact scope edition: Roof direction'}).click();
+ const orderDesk=page.getByRole('region',{name:'My assigned subcontractor work'});
+ await orderDesk.getByRole('button',{name:'Load exact assigned work direction'}).click();
+ await expect(orderDesk.getByText('Check actual roof edge clearance',{exact:true})).toBeVisible();await expect(orderDesk.getByText('South site / Installed roof scope')).toHaveCount(0);
+ await orderDesk.getByLabel('Response for Roof direction').selectOption('clarification_requested');
+ await orderDesk.getByLabel('Response note for Roof direction').fill('Actual edge clearance needs clarification');
+ await expect(page.getByRole('button',{name:'Close exact completion work'})).toBeDisabled();
+ await orderDesk.getByLabel('I reviewed each selected actual scope and its individual response.').check();
+ await orderDesk.getByRole('button',{name:'Review this work direction response'}).click();
+ await orderDesk.getByRole('button',{name:'Record or recover exact work response'}).click();
+ await expect(orderDesk.getByRole('status')).toContainText('Confirmed 1 internal worker response.');
+ await expect(orderDesk.getByText('My prior response: Actual edge clearance needs clarification')).toBeVisible();
+ expect(writes).toBe(4);await page.getByRole('button',{name:'Close exact completion work'}).click();
  failCorrection=false;await page.getByRole('button',{name:'Load my field day'}).click();await page.getByRole('button',{name:'Record fresh repair evidence: Repair bracket'}).click();
  await page.getByRole('button',{name:'Load exact assigned correction'}).click();await page.getByRole('button',{name:'Record new actual repair reference: North site'}).click();
  await expect(page.getByRole('button',{name:'Close exact completion work'})).toBeDisabled();
@@ -96,9 +114,9 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByLabel('New actual repair reference').fill('BRACKET-REF');await page.getByLabel('Actual repair observation').fill('Actual bracket repaired');
  await page.getByLabel('I recorded this actual new repair observation and reference for this exact assigned inspection correction.').check();
  await page.getByRole('button',{name:'Record and submit actual repair reference'}).click();await expect(page.getByText('Actual new repair reference recorded and submitted for independent manager review.',{exact:false})).toBeVisible();
- await expect(page.getByText('Due 2027-01-02; submitted. Assignment: Repair the bracket')).toBeVisible();expect(writes).toBe(4);
+ await expect(page.getByText('Due 2027-01-02; submitted. Assignment: Repair the bracket')).toBeVisible();expect(writes).toBe(5);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
- await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(4);
+ await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(5);
  await expect(page.getByText('Other blocked repair hidden')).toHaveCount(0);
  await page.getByRole('button',{name:'Check my reported work blocker: My waiting repair'}).click();await expect(page.locator('#handoff')).toHaveText('punch:job-b:punch-blocked');
  await page.getByRole('button',{name:'Record actual arrival or handback: Warranty fitting'}).click();
@@ -107,7 +125,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await expect(page.getByText('Server-stamped arrival recorded.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Submit repair proof'})).toBeVisible();
  await expect(page.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
- expect(writes).toBe(5);
+ expect(writes).toBe(6);
  await page.getByRole('button',{name:'Close exact warranty visit'}).click();
  await page.getByRole('button',{name:'Report actual work or check completion handoff: Crew handoff'}).click();
  await page.getByText('Field-work completion handoff',{exact:true}).click();await page.getByRole('button',{name:'Load this handoff'}).click();
@@ -120,7 +138,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByLabel('Opaque proof reference').fill('ROOF-PROOF');await page.getByLabel('Actual completed scope summary').fill('Installed the actual scoped material');
  await page.getByLabel('I performed this scope and checked the exact reference.').check();await page.getByRole('button',{name:'Report actual scope completion'}).click();
  await expect(page.getByText('Exact scope completion receipt verified.',{exact:false})).toBeVisible();
- await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(6);
+ await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(7);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Open original warranty callback: Warranty fitting'}).click();
  await expect(page.locator('#handoff')).toHaveText('warranty:job-w:claim-w');
