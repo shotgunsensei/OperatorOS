@@ -392,8 +392,18 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   const workerDirected=check(await view(staff,staffReturned),200);assert.equal(workerDirected.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(workerDirected.direction.note,checkpointDirection.directionNote);assert.equal(workerDirected.task.canSubmit,true);
   assert.equal(check(await view(manager,staffReturned),200).canDirect,undefined);
   assert.ok(!check(await call(manager,'GET',checkpointDeskPath),200).ready.some((r:any)=>r.workId===staffReturned.work.id));
+  const employeeCheckpointDesk=internal+'/my-active-checkpoint-work';
+  const employeeDeskRow=check(await call(staff,'GET',employeeCheckpointDesk),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(employeeDeskRow.taskVersion,checkpointDirectionProof.taskVersion);assert.equal(employeeDeskRow.direction.note,checkpointDirection.directionNote);
+  assert.ok(!check(await call(other,'GET',employeeCheckpointDesk),200).ready.some((r:any)=>r.workId===staffReturned.work.id));
+  check(await call(portal,'GET',employeeCheckpointDesk),403);
+  const nextWorkerCheckpoint={...command(staffReturned,releaseBinding.taskId,'checkpoint',employeeDeskRow.taskVersion),checkpointState:'verification_pending',checkpointNote:'Replacement fitted; operational verification still pending.'};
+  const nextWorkerProof=check(await call(staff,'POST',staffReturned.url,nextWorkerCheckpoint),201).receipt;
+  const updatedEmployeeDesk=check(await call(staff,'GET',employeeCheckpointDesk),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(updatedEmployeeDesk.checkpoint.receiptId,nextWorkerProof.id);assert.equal(updatedEmployeeDesk.direction,undefined);
+
   check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,requestId:randomUUID(),taskVersion:checkpointDirectionProof.taskVersion}),409);
-  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',checkpointDirectionProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
+  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',nextWorkerProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
   check(await call(manager,'POST',staffReturned.url,releaseCommand),409);
   check(await call(portal,'POST',staffReturned.url,releaseCommand),403);
   check(await call(staff,'POST',staffReturned.url,{...releaseCommand,taskVersion:1}),409);

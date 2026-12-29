@@ -96,6 +96,19 @@ async function exactStaffCheckpoint(tx:Tx,tenant:string,task:Row,actual:Awaited<
  const e=receiptData.parse(record.data);if(e.actorMembershipId!==d.ownerMembershipId||!e.checkpointState||!e.checkpointNote)throw stale();
  return {receiptId:record.id,state:e.checkpointState,note:e.checkpointNote,recordedAt:e.recordedAt};
 }
+async function currentCheckpointWithDirection(tx:Tx,tenant:string,row:Row,actual:Awaited<ReturnType<typeof readSource>>){
+ let checkpoint=await exactStaffCheckpoint(tx,tenant,row,actual,row.version);
+ let direction:{receiptId:string;note:string;recordedAt:string}|undefined;
+ if(!checkpoint&&row.version>1){
+  const [record]=await tx.select().from(items).where(and(...scope(tenant,eventKind),sql`${items.data}->>'taskId'=${row.id}`,sql`${items.data}->>'action'='direction'`,
+   sql`${items.data}->>'taskVersion'=${String(row.version)}`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).limit(1);
+  if(record){const e=receiptData.parse(record.data);checkpoint=await exactStaffCheckpoint(tx,tenant,row,actual,row.version-1);
+   if(!checkpoint||e.checkpointReceiptId!==checkpoint.receiptId||!e.directionNote||e.workId!==actual.work.id||e.unitId!==actual.unit.id)throw stale();
+   direction={receiptId:record.id,note:e.directionNote,recordedAt:e.recordedAt};
+  }
+ }
+ return {checkpoint,direction};
+}
 function projection(row:Row,actor:Actor&{membershipId:string}){
  const result=receiptData.safeParse(row.data);if(!result.success||row.createdByUserId!==actor.userId||result.data.actorMembershipId!==actor.membershipId)throw missing();
  const {commandDigest:_digest,actorMembershipId:_membership,...receipt}=result.data;return {receipt:{id:row.id,...receipt}};
@@ -444,6 +457,22 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
  });
  // Actual manager direction work queue: only still-current unanswered
  // employee observations on their exact existing scheduled work.
+ app.get(base+'/my-active-checkpoint-work',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,'acknowledged'),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt)).limit(51);
+   const ready=[];
+   for(const task of candidates.slice(0,50)){
+    const d=taskData.parse(task.data);
+    try{const actual=await readSource(tx,a.tenantId,d.workId,d),v=taskView(task,a,d,actual);if(!v.canSubmit)continue;
+     const {checkpoint,direction}=await currentCheckpointWithDirection(tx,a.tenantId,task,actual);
+     ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,
+      unit:String(actual.unit.data.unitCode),property:String(actual.unit.data.propertyName),ownerName:'My assignment',scheduledDate:String(actual.work.data.scheduledDate),...(checkpoint?{checkpoint}:{}),...(direction?{direction}:{})});
+    }catch(e){if(!(e instanceof Refusal))throw e;}
+   }
+   return {tenantId:a.tenantId,ready,more:candidates.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
  app.get(base+'/staff-checkpoints-awaiting-response',opts,async(request,reply)=>{
   try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
@@ -616,19 +645,8 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
      if(e.workId!==workId||e.taskVersion!==row.version||e.nativeWorkVersion!==actual.work.version)throw stale();
      acceptance={receiptId:records[0].id,recordedAt:e.recordedAt};
     }
-    let checkpoint:Awaited<ReturnType<typeof exactStaffCheckpoint>>=null;
-    let direction:{receiptId:string;note:string;recordedAt:string}|undefined;
-    if(row&&view?.sourceCurrent&&row.status==='acknowledged'&&actual.work.status==='scheduled'){
-     checkpoint=await exactStaffCheckpoint(tx,a.tenantId,row,actual,row.version);
-     if(!checkpoint&&row.version>1){
-      const [record]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),sql`${items.data}->>'taskId'=${row.id}`,sql`${items.data}->>'action'='direction'`,
-        sql`${items.data}->>'taskVersion'=${String(row.version)}`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).limit(1);
-      if(record){const e=receiptData.parse(record.data);checkpoint=await exactStaffCheckpoint(tx,a.tenantId,row,actual,row.version-1);
-       if(!checkpoint||e.checkpointReceiptId!==checkpoint.receiptId||!e.directionNote||e.workId!==actual.work.id||e.unitId!==actual.unit.id)throw stale();
-       direction={receiptId:record.id,note:e.directionNote,recordedAt:e.recordedAt};
-      }
-     }
-    }
+    const {checkpoint,direction}=row&&view?.sourceCurrent&&row.status==='acknowledged'&&actual.work.status==='scheduled'?
+     await currentCheckpointWithDirection(tx,a.tenantId,row,actual):{checkpoint:null,direction:undefined};
     let staffRelease:{receiptId:string;reason:string;recordedAt:string}|undefined;
     if(a.manager&&!row&&actual.work.status==='scheduled'){
       const [released]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),sql`${items.data}->>'workId'=${workId}`,sql`${items.data}->>'action'='release'`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).orderBy(desc(items.createdAt)).limit(1);
