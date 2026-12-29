@@ -3,7 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import ConsignmentCreditReconciliation from './ConsignmentCreditReconciliation';
-import {exactCreditEntry,readCreditLedger,type CreditCommand,type CreditEntry as Entry,type CreditLedger as Ledger} from './consignment-credit-proof';
+import {exactCreditEntry,readCreditLedger,sameCreditLedger,type CreditCommand,type CreditEntry as Entry,type CreditLedger as Ledger} from './consignment-credit-proof';
 type Attempt={account:string;command:CreditCommand};
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
@@ -21,7 +21,7 @@ export default function ConsignmentStoreCredit({tenantId,canEdit}:{tenantId:stri
  function clearDraft(){
    setKind('issue');setReference('');setAmount('');setOriginalId('');setReviewed(false);
  }
- async function send(account:string,action:'open'|'write'|'check',intent?:Attempt){
+ async function send(account:string,action:'open'|'write'|'check',intent?:Attempt,originalLedger?:Ledger){
    if(request.current||(action!=='open'&&(!canEdit||!intent||intent.account!==account||selected!==account)))return;
    if(action==='write'&&intent)setAttempt(intent);
    setError('');setNotice('');
@@ -47,7 +47,7 @@ export default function ConsignmentStoreCredit({tenantId,canEdit}:{tenantId:stri
      const body=await result.json();
      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
      const next=readCreditLedger(body,account);
-     if(!next||(action==='write'&&(typeof body.replay!=='boolean'||!body.entry||!intent||!exactCreditEntry(next,intent.command,body.entry))))
+     if(!next||(action==='open'&&originalLedger&&!sameCreditLedger(next,originalLedger))||(action==='write'&&(typeof body.replay!=='boolean'||!body.entry||!intent||!exactCreditEntry(next,intent.command,body.entry))))
        throw new Error('Could not verify the exact credit account or saved entry.');
      if(action==='check'&&(!intent||!exactCreditEntry(next,intent.command)))
        throw new Error('The exact entry is not confirmed. Retry only the original request or hold for manager review.');
@@ -71,7 +71,7 @@ export default function ConsignmentStoreCredit({tenantId,canEdit}:{tenantId:stri
  const locked=pending||attempt!==null;
  return <section aria-label="Customer store credit" style={panel}>
    <h2>Customer store credit</h2><p>Internal records only. Use the exact assigned opaque paper or external account code. This tool does not issue a voucher, authorize a sale, move money, or change a consignor balance.</p>
-   <ConsignmentCreditReconciliation key={tenantId} tenantId={tenantId} locked={locked} onOpenAccount={account=>{if(locked)return;setCode(account);setLedger(null);setSelected('');clearDraft();void send(account,'open');}}/>
+   <ConsignmentCreditReconciliation key={tenantId} tenantId={tenantId} locked={locked} onOpenAccount={(account,original)=>{if(locked)return;setCode(account);setLedger(null);setSelected('');clearDraft();void send(account,'open',undefined,original);}}/>
    <form onSubmit={open} style={panel}>
      <label>Customer credit account code <input required pattern="CR-[0-9A-F]{16}" placeholder="CR-0123456789ABCDEF" autoComplete="off" value={code} disabled={locked} onChange={e=>{setCode(e.target.value);setLedger(null);setSelected('');clearDraft();setError('');setNotice('');}}/></label>
      <button style={buttonStyles.secondary} disabled={locked}>Open credit history</button>
