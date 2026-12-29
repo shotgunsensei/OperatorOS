@@ -16,6 +16,7 @@ import { buildTradeFlowKitWorkday } from '@/lib/core-suite-workday';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
 import TradeFlowKitNewJob from './TradeFlowKitNewJob';
+import TradeFlowKitDispatchDay from './TradeFlowKitDispatchDay';
 import TradeFlowKitDispatchDesk from './TradeFlowKitDispatchDesk';
 import TradeFlowKitCloseoutDesk from './TradeFlowKitCloseoutDesk';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -497,6 +498,7 @@ export default function TradeFlowKitOperations({
       )}
 
       {view === "dashboard" && !loading && !readError && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
+      {(view==='dashboard'||view==='jobs'&&!exactDetail)&&<TradeFlowKitDispatchDay key={tenantKey+':'+String(actorKey??'')} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
       {view !== "dashboard" && view !== "jobs" && !loading && !readError && operationTotals}
 
       <section className="tfk-accounting-exports" data-testid="tradeflowkit-accounting-exports" aria-labelledby="tradeflowkit-accounting-exports-title">
