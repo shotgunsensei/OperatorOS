@@ -83,8 +83,19 @@ test('signed assigned trainer records exact physical class arrival without chang
    const exact=left.entries.find((e:any)=>e.reservationId===seat.id);
    assert.ok(exact.departure.id);assert.equal(exact.arrival.id,departure.departureArrivalId);assert.equal(exact.canRecordDeparture,false);
    assert.deepEqual(check(await req('POST',arrival,trainer,departure),200),left);
+   const activityPath=endpoint+'/activity',start={...key,staffingId:claim.staffingId,commandId:randomUUID(),previousId:null,activity:'started',confirmed:true};
+   check(await req('POST',activityPath,manager,start),404);check(await req('POST',activityPath,other,start),404);
+   const started=check(await req('POST',activityPath,trainer,start),201);assert.equal(started.activityState,'running');
+   const pause={...start,commandId:randomUUID(),previousId:started.activityEvents[0].id,activity:'paused',reason:'rest_needed'};
+   check(await req('POST',activityPath,trainer,{...pause,previousId:randomUUID()}),409);
+   const paused=check(await req('POST',activityPath,trainer,pause),201);assert.equal(paused.activityState,'paused');
+   assert.deepEqual(check(await req('POST',activityPath,trainer,pause),200),paused);
+   const stopped=check(await req('POST',activityPath,trainer,{...start,commandId:randomUUID(),previousId:paused.activityEvents.at(-1).id,activity:'ended_early',reason:'operational_limit'}),201);
+   assert.equal(stopped.activityState,'ended_early');assert.deepEqual(stopped.availableActivity,[]);
+   check(await req('POST',activityPath,trainer,{...start,commandId:randomUUID(),previousId:stopped.activityEvents.at(-1).id,activity:'resumed'}),409);
+
    const managerView=check(await req('GET',path,manager),200);
-   assert.equal(managerView.entries.find((e:any)=>e.reservationId===seat.id).departure.id,exact.departure.id);
+   assert.equal(managerView.entries.find((e:any)=>e.reservationId===seat.id).departure.id,exact.departure.id);assert.equal(managerView.activityState,'ended_early');assert.deepEqual(managerView.availableActivity,[]);
    const [stillReserved]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,seat.id));assert.equal(stillReserved.status,'reserved');assert.equal(stillReserved.version,seat.version);assert.deepEqual(stillReserved.data,seat.data);
   }finally{Date.now=realNow;}
   assert.equal(check(await req('GET',ops),200).records.some((x:any)=>['private_class_reservation_arrival','private_class_reservation_departure'].includes(x.kind)),false);
