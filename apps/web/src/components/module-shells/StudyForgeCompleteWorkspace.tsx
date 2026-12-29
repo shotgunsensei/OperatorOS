@@ -5,6 +5,7 @@ import StudyForgeExamWorkday from './StudyForgeExamWorkday';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
+import StudyForgeRemediationProgress from './StudyForgeRemediationProgress';
 import StudyForgePlanWorkday from './StudyForgePlanWorkday';
 import StudyForgeRecallDesk from './StudyForgeRecallDesk';
 import StudyForgeFolderWorkbench from './StudyForgeFolderWorkbench';
@@ -318,7 +319,7 @@ function Overview({ set }: { set: Item }) {
 
 function Quiz({set,busy,act,canWrite,tenantId,userId}:{set:Item;busy:boolean;act:(action:()=>Promise<unknown>,options?:{reloadSelected?:string})=>Promise<void>;canWrite:boolean;tenantId:string;userId:string}) {
  return <div style={{display:'grid',gap:14,minWidth:0}}><StudyForgeQuizWorkbench key={tenantId+':'+userId+':'+set.id} setId={set.id} quizId={set.quizId} title={set.title} questions={set.questions} tenantId={tenantId} userId={userId} canWrite={canWrite} disabled={busy} onSaved={()=>{if(canWrite)void act(async()=>{},{reloadSelected:set.id});}}/>
- {!!set.attempts.length&&<div><h3>Attempt history</h3><p style={{color:semantic.textMuted}}>Open any saved attempt to review each selected answer against the recorded answer and source material.</p>{set.attempts.map((attempt:Item)=><AttemptReview key={attempt.id} attempt={attempt} questions={set.questions}/>)}</div>}</div>;
+ {!!set.attempts.length&&<div><h3>Attempt history</h3><p style={{color:semantic.textMuted}}>Open any saved attempt to review each selected answer against the recorded answer and source material.</p>{set.attempts.map((attempt:Item)=><div key={attempt.id}><AttemptReview attempt={attempt} questions={set.questions}/>{attempt.correctCount<attempt.totalCount&&<StudyForgeRemediationProgress tenantId={tenantId} setId={set.id} attemptId={attempt.id} disabled={busy}/>}</div>)}</div>}</div>;
 }
 
 function answerText(question: Item | undefined, index: unknown, fallback: string) {

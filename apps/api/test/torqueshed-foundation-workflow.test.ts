@@ -600,3 +600,27 @@ test('TorqueShed owner reschedules and cancels one unstarted service plan withou
   const actual=check(await inject('POST',path+'/service-records',ownerA,{title:'Planned with cost evidence',kind:'inspection',status:'planned',occurredAt:planDate,laborCostMinor:100}),201);check(await inject('PUT',path+'/service-records/'+actual.id+'/schedule/'+randomUUID(),ownerA,{...later,expectedVersion:actual.version}),409);
  }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_workshop_schedule_v1' AND id IN (${command},${cancelCommand})`);}
 });
+
+test('TorqueShed owner links exact completed service cost to one build and re-reviews corrected evidence without duplicate spend',async()=>{
+ const base='/v1/modules/torqueshed',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const vehicle=check(await inject('POST',base+'/vehicles',ownerA,{year:2000,make:'Synthetic',model:'Build costs',currentMileage:12000,visibility:'private'}),201);
+ const service=check(await inject('POST',base+'/vehicles/'+vehicle.id+'/service-records',ownerA,{title:'Actual installed assembly',kind:'repair',status:'completed',occurredAt:'2026-01-01T12:00:00.000Z',laborCostMinor:4000,partsCostMinor:6000,otherCostMinor:null}),201);
+ const first=check(await inject('POST',base+'/builds',ownerA,{title:'Private restoration',vehicleId:vehicle.id,budgetMinor:20000,visibility:'private'}),201);
+ const other=check(await inject('POST',base+'/builds',ownerA,{title:'Another private build',vehicleId:vehicle.id,budgetMinor:10000,visibility:'private'}),201);
+ const path=base+'/builds/'+first.id+'/service-cost-evidence',otherPath=base+'/builds/'+other.id+'/service-cost-evidence',command=randomUUID(),correctedCommand=randomUUID(),endpoint=path+'/'+command;
+ const input={expectedBuildVersion:first.version,serviceId:service.id,serviceVersion:service.version,reason:'Owner reviewed documented restoration work',reviewed:true};
+ try{
+  check(await inject('GET',path,member),404);check(await inject('PUT',endpoint,viewer,input),403);check(await inject('PUT',endpoint,ownerB,input),404);
+  const before=check(await inject('GET',path,ownerA),200);assert.equal(before.budgetMinor,20000);assert.equal(before.entries.length,0);assert.equal(before.candidates.length,1);assert.equal(before.candidates[0].otherCostMinor,null);
+  check(await inject('PUT',endpoint,ownerA,{...input,serviceVersion:service.version+1}),409);
+  const linked=check(await inject('PUT',endpoint,ownerA,input),201);assert.equal(linked.service.id,service.id);assert.equal(linked.service.partsCostMinor,6000);assert.equal(linked.service.otherCostMinor,null);assert.deepEqual(check(await inject('PUT',endpoint,ownerA,input),200),linked);
+  check(await inject('PUT',otherPath+'/'+randomUUID(),ownerA,{...input,expectedBuildVersion:other.version}),409);
+  const view=check(await inject('GET',path,ownerA),200);assert.equal(view.entries.length,1);assert.equal(view.entries[0].state,'current');assert.equal(view.candidates.length,0);assert.equal(check(await inject('GET',otherPath,ownerA),200).candidates.length,0);
+  const correction=check(await inject('PUT',base+'/vehicles/'+vehicle.id+'/service-records/'+service.id+'/cost-corrections/'+randomUUID(),ownerA,{expectedVersion:service.version,laborMinutes:null,laborCostMinor:4500,partsCostMinor:6000,otherCostMinor:0,reference:'SYNTHETIC-REV-2',reason:'Reviewed corrected workshop invoice',reviewed:true}),201);
+  const stale=check(await inject('GET',path,ownerA),200).entries[0];assert.equal(stale.state,'changed');assert.equal(stale.receipt.service.laborCostMinor,4000);assert.equal(stale.current.laborCostMinor,4500);
+  const revised=check(await inject('PUT',path+'/'+correctedCommand,ownerA,{...input,serviceVersion:correction.version,reason:'Owner reviewed corrected source invoice'}),201);assert.equal(revised.previousCommandId,command);assert.equal(revised.service.laborCostMinor,4500);assert.equal(revised.service.otherCostMinor,0);
+  const final=check(await inject('GET',path,ownerA),200);assert.equal(final.entries.length,1);assert.equal(final.entries[0].state,'current');assert.equal(final.entries[0].receipt.commandId,correctedCommand);assert.equal(final.budgetMinor,20000);
+  const actual=check(await inject('GET',base+'/vehicles/'+vehicle.id,ownerA),200);assert.equal(actual.vehicle.currentMileage,12000);assert.equal(actual.serviceRecords.length,1);assert.equal(actual.serviceRecords[0].laborCostMinor,4500);assert.equal(actual.serviceRecords[0].partsCostMinor,6000);
+  assert.equal(check(await inject('GET',base+'/builds/'+first.id,ownerA),200).build.version,first.version);
+ }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_build_service_cost_v1' AND id IN (${command},${correctedCommand})`);}
+});

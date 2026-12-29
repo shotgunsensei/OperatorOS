@@ -284,7 +284,10 @@ async function buildReportSnapshot(tenantId: string, jobId: string) {
   const laborRows = list(labor.rows);
   const partsPriceCents = partRows.reduce((sum, row) => sum + Number(row.totalPriceCents || 0), 0);
   const laborCents = laborRows.reduce((sum, row) => sum + Number(row.totalCents || 0), 0);
-  return {
+  // Hash the exact JSON representation that will be stored in PostgreSQL.
+  // The prior in-memory object included undefined redacted fields and Dates.
+  return JSON.parse(JSON.stringify({
+    fingerprintEncoding:'canonical-json-v1',
     schema: 'operatoros.snapproof.report.v2',
     generatedAt: new Date().toISOString(),
     job: {
@@ -303,7 +306,7 @@ async function buildReportSnapshot(tenantId: string, jobId: string) {
     evidence: list(evidence.rows),
     totals: { partsPriceCents, laborCents, totalCents: partsPriceCents + laborCents },
     branding: branding.rows[0] ? camel(branding.rows[0]) : {},
-  };
+  }));
 }
 
 function publicReportContent(value: unknown) {
@@ -1589,10 +1592,13 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           tenant(request),
           String((current.rows[0] as Row).case_id),
         );
-      const hash = sha256Json(content);
+      // A metadata-only edit preserves the existing content witness. Regeneration
+      // creates a new canonical JSON snapshot and a new fingerprint.
+      const hash = input.regenerate === true ? sha256Json(content) : String((current.rows[0] as Row).content_hash);
       const result = await db.execute(
-        sql`UPDATE snapproof_reports SET title=COALESCE(${text(input.title, 'title', 200)},title),report_type=COALESCE(${text(input.reportType, 'reportType', 40)},report_type),tone=COALESCE(${text(input.tone, 'tone', 32)},tone),content=${JSON.stringify(content)}::jsonb,content_hash=${hash},status='draft',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${reportId} AND status IN ('draft','rejected') RETURNING *`,
+        sql`UPDATE snapproof_reports SET title=COALESCE(${text(input.title, 'title', 200)},title),report_type=COALESCE(${text(input.reportType, 'reportType', 40)},report_type),tone=COALESCE(${text(input.tone, 'tone', 32)},tone),content=${JSON.stringify(content)}::jsonb,content_hash=${hash},status='draft',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${reportId} AND version=${(current.rows[0] as Row).version} AND status IN ('draft','rejected') RETURNING *`,
       );
+      if(!result.rows[0])return reply.code(409).send({error:'The saved draft changed; reload before editing.',code:'SNAPPROOF_REPORT_IMMUTABLE'});
       return { report: camel(result.rows[0]) };
     } catch (error) {
       return fail(reply, error);
@@ -1612,6 +1618,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           error: 'Approved report not found',
           code: 'SNAPPROOF_APPROVED_REPORT_NOT_FOUND',
         });
+      if(report.content?.fingerprintEncoding==='canonical-json-v1'&&sha256Json(report.content)!==report.content_hash)throw new InputError('Approved report snapshot integrity failed.','SNAPPROOF_REPORT_INTEGRITY_FAILED',409);
       const artifact = buildSnapProofExport(report, format);
       if (!validateSnapProofArtifact(format, artifact.content))
         throw new InputError(
@@ -1670,9 +1677,10 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         throw new InputError('Select exact approved report and stored artifact editions.');
       const version=Number(q.expectedVersion),selection=[{id:q.pdfId,hash:q.pdfHash,format:'pdf' as const,name:'approved-report.pdf'},...(withDocx?[{id:q.docxId,hash:q.docxHash,format:'docx' as const,name:'approved-report-editable.docx'}]:[])];
       const packageData=await db.transaction(async tx=>{
-        const reportResult=await tx.execute(sql`SELECT r.id,r.case_id,r.version,r.content_hash,r.title FROM snapproof_reports r JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id AND c.deleted_at IS NULL WHERE r.tenant_id=${tenant(request)} AND r.id=${reportId} AND r.version=${version} AND r.status='approved' AND r.content_hash=${q.expectedContentHash} LIMIT 1`);
+        const reportResult=await tx.execute(sql`SELECT r.id,r.case_id,r.version,r.content_hash,r.title,r.content FROM snapproof_reports r JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id AND c.deleted_at IS NULL WHERE r.tenant_id=${tenant(request)} AND r.id=${reportId} AND r.version=${version} AND r.status='approved' AND r.content_hash=${q.expectedContentHash} LIMIT 1`);
         const report=reportResult.rows[0] as Row|undefined;
         if(!report)throw new InputError('Exact approved report not found.','SNAPPROOF_APPROVED_REPORT_NOT_FOUND',404);
+        if(report.content?.fingerprintEncoding==='canonical-json-v1'&&sha256Json(report.content)!==report.content_hash)throw new InputError('Approved report snapshot integrity failed.','SNAPPROOF_REPORT_INTEGRITY_FAILED',409);
         const entries:{name:string;content:Buffer}[]=[],files:{name:string;format:string;exportId:string;sha256:string;bytes:number}[]=[];
         for(const selected of selection){
           const result=await tx.execute(sql`SELECT id,format,export_hash,content_type,byte_length,content FROM snapproof_exports WHERE tenant_id=${tenant(request)} AND case_id=${report.case_id} AND report_id=${reportId} AND id=${selected.id} AND format=${selected.format} AND export_hash=${selected.hash} AND provenance->>'reportContentHash'=${report.content_hash} AND content IS NOT NULL AND byte_length BETWEEN 1 AND 8388608 AND octet_length(content)=byte_length LIMIT 1`);

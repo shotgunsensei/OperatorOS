@@ -9,6 +9,7 @@ import cookie from '@fastify/cookie';
 import Fastify from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
+import {sha256Json} from '../src/lib/snapproofos.js';
 import { modules, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import {
   cleanupModule,
@@ -788,6 +789,7 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
   assert.equal(generated.statusCode, 201, generated.body);
   const reportId = generated.json().report.id;
   const snapshot = generated.json().report.content;
+  assert.equal(snapshot.fingerprintEncoding,'canonical-json-v1');assert.equal(sha256Json(snapshot),generated.json().report.contentHash);
   assert.equal(snapshot.totals.totalCents, 30000);
   assert.equal(snapshot.branding.companyName, 'Example Field Operations');
   assert.equal(snapshot.notes.length, 1);
@@ -799,13 +801,16 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     payload: {expectedVersion:generated.json().report.version,expectedContentHash:generated.json().report.contentHash,requestId:randomUUID()},
   });
   assert.equal(reportSubmit.statusCode, 200, reportSubmit.body);
-  const reportApprove = await app.inject({
-    method: 'POST',
-    url: `/v1/modules/snapproofos/reports/${reportId}/decision`,
-    headers: headers(ownerA, ownerA.currentTenantId),
-    payload: { expectedVersion: reportSubmit.json().version, decision: 'approve' },
-  });
-  assert.equal(reportApprove.statusCode, 200, reportApprove.body);
+  const reviewQueue=await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(reviewQueue.statusCode,200,reviewQueue.body);assert.equal(reviewQueue.headers['cache-control'],'private, no-store');const queued=reviewQueue.json().work.find((r:any)=>r.id===reportId);assert.equal(queued.caseId,jobId);assert.equal(queued.caseVersion,proofApprove.json().version);assert.equal(queued.contentHash,reportSubmit.json().contentHash);assert.equal(queued.proofStatus,'approved');assert.equal(queued.content,undefined);
+  assert.equal((await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(viewer,ownerA.currentTenantId)})).statusCode,403);assert.ok(!(await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerB,ownerB.currentTenantId)})).json().work.some((r:any)=>r.id===reportId));
+  const decisionPath=`/v1/modules/snapproofos/reports/${reportId}/decision`,decisionCommand={expectedVersion:reportSubmit.json().version,expectedCaseVersion:queued.caseVersion,expectedContentHash:queued.contentHash,requestId:randomUUID(),decision:'approve',reason:'Actual synthetic report review.'};
+  const decide=(payload:Record<string,unknown>,who=ownerA,org=ownerA.currentTenantId)=>app.inject({method:'POST',url:decisionPath,headers:headers(who,org),payload});
+  assert.equal((await decide({...decisionCommand,expectedCaseVersion:queued.caseVersion+1})).statusCode,409);assert.equal((await decide({...decisionCommand,expectedContentHash:'0'.repeat(64)})).statusCode,409);assert.equal((await decide(decisionCommand,viewer)).statusCode,403);assert.equal((await decide(decisionCommand,ownerB,ownerB.currentTenantId)).statusCode,409);
+  await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify({...snapshot,generatedAt:'2000-01-01T00:00:00.000Z'})}::jsonb WHERE tenant_id=${ownerA.currentTenantId} AND id=${reportId}`);assert.equal((await decide(decisionCommand)).statusCode,409);await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify(snapshot)}::jsonb WHERE tenant_id=${ownerA.currentTenantId} AND id=${reportId}`);
+  const reportApprove=await decide(decisionCommand);assert.equal(reportApprove.statusCode,200,reportApprove.body);const decisionReceipt=reportApprove.json().decisionReceipt;assert.equal(decisionReceipt.requestId,decisionCommand.requestId);assert.equal(decisionReceipt.reportId,reportId);assert.equal(decisionReceipt.caseVersion,queued.caseVersion);assert.equal(decisionReceipt.contentHash,queued.contentHash);assert.equal(decisionReceipt.snapshotSha256,queued.contentHash);assert.equal(decisionReceipt.status,'approved');assert.match(decisionReceipt.custodyEventHash,/^[a-f0-9]{64}$/);
+  const originalDecision=await app.inject({method:'GET',url:`/v1/modules/snapproofos/reports/${reportId}/decision-receipts/${decisionCommand.requestId}`,headers:headers(ownerA,ownerA.currentTenantId)});assert.equal(originalDecision.statusCode,200,originalDecision.body);assert.deepEqual(originalDecision.json().decisionReceipt,decisionReceipt);const replayDecision=await decide(decisionCommand);assert.equal(replayDecision.statusCode,200);assert.equal(replayDecision.json().replayed,true);assert.deepEqual(replayDecision.json().decisionReceipt,decisionReceipt);assert.equal((await decide({...decisionCommand,reason:'Changed review note'})).statusCode,409);
+  const custodyDecision=await db.execute(sql`SELECT id,event_hash,payload FROM snapproof_custody_events WHERE tenant_id=${ownerA.currentTenantId} AND case_id=${jobId} AND event_type='report_approved' AND payload->>'requestId'=${decisionCommand.requestId}`);assert.equal(custodyDecision.rows.length,1);assert.equal(custodyDecision.rows[0].id,decisionReceipt.custodyEventId);assert.equal(custodyDecision.rows[0].event_hash,decisionReceipt.custodyEventHash);
+  const afterReview=await app.inject({method:'GET',url:'/v1/modules/snapproofos/report-review-work',headers:headers(ownerA,ownerA.currentTenantId)});assert.ok(!afterReview.json().work.some((r:any)=>r.id===reportId));
   const immutable = await app.inject({
     method: 'PATCH',
     url: `/v1/modules/snapproofos/reports/${reportId}`,
@@ -813,6 +818,14 @@ test('Phase 32 persists the customer to approved branded export and revocable sh
     payload: { title: 'Rewrite approved history' },
   });
   assert.equal(immutable.statusCode, 409, immutable.body);
+
+  // A historical synthetic snapshot can have the old pre-serialization
+  // fingerprint. Preserve that recorded value, while witnessing actual JSON.
+  const historical=await app.inject({method:'POST',url:'/v1/modules/snapproofos/reports/generate',headers:headers(ownerA,ownerA.currentTenantId),payload:{jobId,title:'Historical synthetic report',reportType:'full_report',tone:'client_friendly'}});assert.equal(historical.statusCode,201,historical.body);const historyReport=historical.json().report,legacyContent={...historyReport.content};delete legacyContent.fingerprintEncoding;const legacyHash='e'.repeat(64);
+  await db.execute(sql`UPDATE snapproof_reports SET content=${JSON.stringify(legacyContent)}::jsonb,content_hash=${legacyHash} WHERE tenant_id=${ownerA.currentTenantId} AND id=${historyReport.id}`);
+  const legacyMeta=await app.inject({method:'PATCH',url:`/v1/modules/snapproofos/reports/${historyReport.id}`,headers:headers(ownerA,ownerA.currentTenantId),payload:{title:'Historical synthetic report renamed'}});assert.equal(legacyMeta.statusCode,200,legacyMeta.body);assert.equal(legacyMeta.json().report.contentHash,legacyHash);
+  const legacySubmit=await app.inject({method:'POST',url:`/v1/modules/snapproofos/reports/${historyReport.id}/submit`,headers:headers(ownerA,ownerA.currentTenantId),payload:{expectedVersion:legacyMeta.json().report.version,expectedContentHash:legacyHash,requestId:randomUUID()}});assert.equal(legacySubmit.statusCode,200,legacySubmit.body);
+  const legacyReview=await app.inject({method:'POST',url:`/v1/modules/snapproofos/reports/${historyReport.id}/decision`,headers:headers(ownerA,ownerA.currentTenantId),payload:{expectedVersion:legacySubmit.json().version,expectedCaseVersion:queued.caseVersion,expectedContentHash:legacyHash,requestId:randomUUID(),decision:'reject',reason:'Historical synthetic source returned.'}});assert.equal(legacyReview.statusCode,200,legacyReview.body);assert.equal(legacyReview.json().contentHash,legacyHash);assert.equal(legacyReview.json().decisionReceipt.contentHash,legacyHash);assert.equal(legacyReview.json().decisionReceipt.snapshotSha256,sha256Json(legacyContent));assert.notEqual(legacyReview.json().decisionReceipt.snapshotSha256,legacyHash);
 
   const viewerExport = await app.inject({
     method: 'POST',

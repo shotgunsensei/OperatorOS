@@ -48,6 +48,7 @@ let app: ReturnType<typeof Fastify>;
 let owner: User;
 let moduleRow: typeof modules.$inferSelect;
 let createdModule = false;
+let createdTechdeckModuleId:string|undefined;
 let profileId = '';
 let flowId = '';
 let consentChannelId = '';
@@ -113,7 +114,7 @@ async function cleanupTenant(tenantId: string) {
     await tx.execute(sql.raw(`SET LOCAL operatoros.allow_callcommand_usage_delete='on'`));
     await tx.execute(sql`UPDATE callcommand_calls SET capacity_lease_id=NULL WHERE tenant_id=${tenantId}`);
     for (const table of [
-      'callcommand_usage_events', 'callcommand_transfer_logs', 'callcommand_reports', 'callcommand_flow_traces',
+      'module_workflow_items','techdeck_tickets','techdeck_ticket_sequences','callcommand_usage_events', 'callcommand_transfer_logs', 'callcommand_reports', 'callcommand_flow_traces',
       'callcommand_tickets', 'callcommand_leads', 'callcommand_tasks', 'callcommand_action_runs',
       'callcommand_ingestion_events', 'callcommand_live_sessions', 'callcommand_lane_leases',
       'callcommand_events', 'callcommand_followups', 'callcommand_calls', 'callcommand_consents',
@@ -264,6 +265,7 @@ after(async () => {
   if (owner) await db.delete(tenantModules).where(eq(tenantModules.tenantId, owner.currentTenantId));
   if (owner) await cleanupUser(owner.id);
   if (createdModule && moduleRow) await cleanupModule(moduleRow.id);
+  if(createdTechdeckModuleId)await cleanupModule(createdTechdeckModuleId);
 });
 
 test('consent-required eligible Realtime call gathers consent before SIP and DTMF consent creates tenant evidence before handoff', async () => {
@@ -421,8 +423,29 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   const stale=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:'2000-01-01T00:00:00.000Z',confirmed:true,outcome:'no-further-action'});assert.equal(stale.statusCode,409);
   const released=await action({action:'release',taskId:callerTask.id,expectedUpdatedAt:claimed.updatedAt,confirmed:true});assert.equal(released.statusCode,200,released.body);assert.equal(released.json().tasks[0].unassigned,true);
   const reclaimed=await action({...claim,expectedUpdatedAt:released.json().tasks[0].updatedAt});assert.equal(reclaimed.statusCode,200,reclaimed.body);
-  const completed=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,confirmed:true,outcome:'operator-reported-handled'});
-  assert.equal(completed.statusCode,200,completed.body);assert.equal(completed.json().tasks[0].status,'completed');assert.equal(completed.json().tasks[0].outcome,'operator-reported-handled');
+  // The signed caller opt-in can become exactly one reviewed native request
+  // without inventing an analyzed call or identifying the caller.
+  const [existingTechdeck]=await db.select().from(modules).where(eq(modules.slug,'techdeck')).limit(1);
+  const techdeck=existingTechdeck??await createTestModule('techdeck');
+  if(!existingTechdeck)createdTechdeckModuleId=techdeck.id;
+  await db.insert(tenantModules).values({tenantId:owner.currentTenantId,moduleId:techdeck.id,status:'enabled',source:'admin',allowAllMembers:true});
+  await db.execute(sql`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,status,title,data)
+   VALUES(${owner.currentTenantId},${owner.id},'callcommand-ticket-routing-private','ticket_route_v1','recorded','Preferred reviewed ticket route',
+    ${JSON.stringify({flowId,flowVersion:1,destination:'techdeck',email:null,endpointId:null,endpointVersion:null})}::jsonb)`);
+  const review=await app.inject({method:'GET',url:callerPath,headers});assert.equal(review.statusCode,200,review.body);
+  const view=review.json();assert.equal(view.nativeRoute.destination,'techdeck');
+  const handoff={action:'route-native',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,expectedSourceVersion:view.sourceVersion,destination:'techdeck',routeDigest:view.nativeRoute.digest,confirmed:true,operationsOnlyApproved:false};
+  const wrongRoute=await action({...handoff,destination:'pulsedesk'});assert.equal(wrongRoute.statusCode,409,wrongRoute.body);
+  const old=await action({...handoff,routeDigest:'a'.repeat(64)});assert.equal(old.statusCode,409,old.body);
+  const raced=await Promise.all([action(handoff),action(handoff)]);assert.deepEqual(raced.map(r=>r.statusCode).sort(),[200,409]);
+  const completed=raced.find(r=>r.statusCode===200)!;const result=completed.json().tasks[0];
+  assert.equal(result.status,'completed');assert.equal(result.outcome,'native-request-created');
+  assert.equal(result.nativeReceipt.destination,'techdeck');assert.match(result.nativeReceipt.path,/^\/modules\/techdeck\/tickets\/[a-f0-9-]{36}$/);
+  const ticketId=result.nativeReceipt.path.split('/').at(-1);
+  const ticket=(await db.execute(sql`SELECT title,description FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0];
+  assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/No caller identity/);
+  assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
+  const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
   assert.equal(await countCallback(),1);
   const read=await app.inject({method:'GET',url:followupPath,headers});
   assert.equal(read.statusCode,200,read.body);const source=read.json();

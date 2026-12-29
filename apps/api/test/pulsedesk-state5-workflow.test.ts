@@ -608,6 +608,28 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const exactRevision=check(await inject('GET',path+'/by-key?key='+encodeURIComponent(revisionKey),member),200);assert.deepEqual(exactRevision.respondTo,revision.respondTo);
  const finalView=check(await inject('GET',ackPath,ownerA),200);assert.equal(finalView.handoff.messageId,revised.message.id);assert.equal(finalView.canAcknowledge,true);assert.equal(finalView.receipt,null);
  assert.deepEqual(check(await inject('GET',ackPath+'?commandId='+unclear.commandId,ownerA),200).receipt,clarification);
+ const followKey='pulsedesk:handoff-outcome:'+randomUUID(),followHead={'idempotency-key':followKey};
+ const finalAck={...cmd,commandId:randomUUID(),messageId:finalView.handoff.messageId,sourceDigest:finalView.handoff.sourceDigest};
+ const follow=(acknowledgementId:string)=>({...input,body:'Internal handoff follow-through\n\nOutcome: blocked\n\nObserved work: Local inspection attempted; equipment access unavailable.',expectedVersion:routed.version,handoffOutcome:{acknowledgementId,messageId:finalAck.messageId,sourceDigest:finalAck.sourceDigest,outcome:'blocked'}});
+ check(await inject('POST',path,ownerA,follow(clarification.id),followHead),409);
+ const finalReceipt=check(await inject('POST',ackPath,ownerA,finalAck),200).receipt;
+ const action=follow(finalReceipt.id);
+ const {handoffOutcome:missingLink,...unlinked}=action;check(await inject('POST',path,ownerA,unlinked,followHead),422);
+ check(await inject('POST',path,ownerA,{...action,handoffOutcome:{...action.handoffOutcome,messageId:newView.handoff.messageId}},followHead),409);
+ check(await inject('POST',path,ownerA,{...action,handoffOutcome:{...action.handoffOutcome,sourceDigest:'a'.repeat(64)}},followHead),409);
+ assert.equal(check(await inject('GET',ackPath,ownerA),200).canRecordOutcome,true);
+ check(await inject('POST',path,member,action,followHead),409);
+ check(await inject('POST',path,viewer,action,followHead),403);
+ check(await inject('POST',path,ownerB,action,followHead),404);
+ check(await inject('POST',path,ownerA,{...action,expectedVersion:routed.version+1},followHead),409);
+ const outcomeAttempts=await Promise.all([inject('POST',path,ownerA,action,followHead),inject('POST',path,ownerA,action,followHead)]);
+ assert.deepEqual(outcomeAttempts.map(r=>r.statusCode).sort(),[200,201]);
+ const outcome=outcomeAttempts[0].json().message;assert.equal(outcome.visibility,'internal');assert.equal(outcomeAttempts[1].json().message.id,outcome.id);assert.equal(outcomeAttempts[0].json().notification,null);
+ const exactOutcome=check(await inject('GET',path+'/by-key?key='+encodeURIComponent(followKey),ownerA),200);assert.deepEqual(exactOutcome.handoffOutcome,action.handoffOutcome);
+ check(await inject('GET',path+'/by-key?key='+encodeURIComponent(followKey),member),404);
+ check(await inject('POST',path,ownerA,action,{'idempotency-key':'pulsedesk:handoff-outcome:'+randomUUID()}),409);
+ check(await inject('POST',path,ownerA,{...action,body:action.body+' Modified'},followHead),409);
+ const done=check(await inject('GET',ackPath,ownerA),200);assert.equal(done.canRecordOutcome,false);assert.equal(done.outcome.messageId,outcome.id);assert.equal(done.outcome.outcome,'blocked');
  const [afterRevision]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(afterRevision.version,routed.version);assert.equal(afterRevision.status,routed.status);assert.equal(afterRevision.assignedToUserId,ownerA.id);
 
  const afterRequester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(afterRequester.messages.length,0);assert.ok(afterRequester.events.every((e:any)=>e.visibility==='requester'));assert.doesNotMatch(JSON.stringify(afterRequester.events),/exact_handoff_acknowledgement|Source|Next shift check/);

@@ -1,0 +1,35 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,hash=/^[a-f0-9]{64}$/;
+const panel={display:'grid',gap:10,border:'1px solid var(--tfk-border,#8795a8)',borderRadius:10,padding:12,minWidth:0,overflowWrap:'anywhere' as const};
+const money=(c:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
+type Quote={id:string;version?:number;number:number|null;totalCents:number};
+type Review={jobId:string;jobVersion:number;customerId:string;customerName:string;completionReceiptId:string;quoteId:string;quoteVersion:number;quoteNumber:number|null;acceptedAt:string;lineItems:{description:string;quantity:number;unitPriceCents:number}[];subtotalCents:number;taxRateBps:number;taxCents:number;discountCents:number;totalCents:number;notes:string|null;digest:string};
+type Marker={requestId:string;quoteId:string;digest:string};
+export default function TradeFlowKitOfficeDraftReview({tenantId,jobId,jobVersion,customerId,completionReceiptId,quotes,blocked,canWrite,routePrefix,onSaved}:{tenantId:string;jobId:string;jobVersion:number;customerId:string;completionReceiptId:string;quotes:Quote[];blocked:boolean;canWrite:boolean;routePrefix:string;onSaved:()=>void}){
+ const key='tfk-office-draft:'+tenantId+':'+jobId;
+ const [selected,setSelected]=useState(''),[review,setReview]=useState<Review|null>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[marker,setMarker]=useState<Marker|null>(null),[receipt,setReceipt]=useState<{invoiceId:string;totalCents:number}|null>(null);const run=useRef<AbortController|null>(null);
+ const active=()=>getActiveTenantId()===tenantId,path='/api/modules/tradeflowkit/jobs/'+encodeURIComponent(jobId)+'/revenue-desk/accepted-quote-review';
+ useEffect(()=>{try{const m=JSON.parse(sessionStorage.getItem(key)??'null');if(m&&uuid.test(m.requestId)&&uuid.test(m.quoteId)&&hash.test(m.digest))setMarker(m);}catch{}return()=>run.current?.abort();},[key]);
+ async function request(mode:'review'|'save'|'recover'){
+  if(run.current||!active()||!canWrite||mode==='review'&&(!selected||blocked||marker)||mode==='save'&&(!review||!checked||blocked||marker)||mode==='recover'&&!marker)return;
+  let m=marker;
+  if(mode==='save'){m={requestId:crypto.randomUUID(),quoteId:review!.quoteId,digest:review!.digest};try{sessionStorage.setItem(key,JSON.stringify(m));}catch{setError('Cannot retain the original request for safe recovery. No draft was submitted.');return;}setMarker(m);}
+  const ctl=new AbortController();run.current=ctl;setBusy(true);setError('');
+  try{
+   const res=await fetch(path+(mode==='review'?'?quoteId='+encodeURIComponent(selected):mode==='recover'?'?requestId='+encodeURIComponent(m!.requestId):''),{method:mode==='save'?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},signal:ctl.signal,...(mode==='save'?{body:JSON.stringify({...m,reviewed:true})}:{})}),r=await res.json();
+   if(ctl.signal.aborted||!active())return;
+   if(mode==='review'){
+    const q=quotes.find(q=>q.id===selected);
+    if(!res.ok||!q||r.jobId!==jobId||r.jobVersion!==jobVersion||r.customerId!==customerId||r.completionReceiptId!==completionReceiptId||r.quoteId!==q.id||r.quoteVersion!==q.version||r.totalCents!==q.totalCents||!hash.test(r.digest)||!Array.isArray(r.lineItems)||!r.lineItems.length||!r.lineItems.every((l:Review['lineItems'][number])=>typeof l.description==='string'&&Number.isSafeInteger(l.quantity)&&Number.isSafeInteger(l.unitPriceCents))||r.lineItems.reduce((sum:number,l:Review['lineItems'][number])=>sum+l.quantity*l.unitPriceCents,0)!==r.subtotalCents||r.subtotalCents+r.taxCents-r.discountCents!==r.totalCents)throw Error('Exact field completion and accepted quote no longer agree. Refresh job records.');
+    setReview(r);setChecked(false);return;
+   }
+   if(mode==='save'&&res.status===409&&r.code==='FIELD_INVOICE_REVIEW_CHANGED'){sessionStorage.removeItem(key);setMarker(null);setReview(null);setChecked(false);throw Error(r.error);}
+   if(!res.ok||r.requestId!==m!.requestId||r.quoteId!==m!.quoteId||r.digest!==m!.digest||r.jobId!==jobId||r.jobVersion!==jobVersion||r.customerId!==customerId||r.completionReceiptId!==completionReceiptId||r.status!=='draft'||r.invoiceVersion!==1||!uuid.test(r.invoiceId)||!uuid.test(r.receiptId)||!Number.isSafeInteger(r.totalCents)||review&&r.totalCents!==review.totalCents)throw Error('Original draft not confirmed. Check the original request; do not submit another.');
+   sessionStorage.removeItem(key);setMarker(null);setReview(null);setChecked(false);setReceipt({invoiceId:r.invoiceId,totalCents:r.totalCents});onSaved();
+  }catch(e){if(!ctl.signal.aborted&&active()){setError(e instanceof Error?e.message:'Could not confirm office review.');if(mode==='review')setReview(null);}}finally{if(run.current===ctl){run.current=null;if(!ctl.signal.aborted)setBusy(false);}}
+ }
+ if(!canWrite)return null;
+ return <section style={panel} aria-label="Verified office invoice draft"><strong>Prepare unsent invoice from accepted scope</strong><small>Review the actual accepted quote and the exact native field completion. No additional fees, customer communication, job-status change, payment or posting.</small>{receipt&&<p role="status">Draft receipt confirmed · {money(receipt.totalCents)}. <a href={routePrefix+'/invoices/'+encodeURIComponent(receipt.invoiceId)}>Open unsent draft invoice</a></p>}{marker?<button type="button" disabled={busy} onClick={()=>void request('recover')}>Recover original office invoice draft</button>:!blocked&&!receipt&&<><label>Accepted quote<select value={selected} disabled={busy} onChange={e=>{setSelected(e.target.value);setReview(null);setChecked(false);}}><option value="">Select exact accepted quote</option>{quotes.map(q=><option key={q.id} value={q.id}>#{q.number??'—'} · {money(q.totalCents)}</option>)}</select></label><button type="button" disabled={busy||!selected} onClick={()=>void request('review')}>Review accepted quote and field completion</button>{review&&<div style={panel}><strong>{review.customerName} · quote #{review.quoteNumber??'—'}</strong>{review.lineItems.map((l,i)=><div key={i}>{l.description}<br/><small>{l.quantity} × {money(l.unitPriceCents)} · {money(l.quantity*l.unitPriceCents)}</small></div>)}<span>Subtotal {money(review.subtotalCents)} · accepted tax {money(review.taxCents)} · discount {money(review.discountCents)}</span><strong>Exact accepted total {money(review.totalCents)}</strong>{review.notes&&<p>{review.notes}</p>}<label><input type="checkbox" checked={checked} disabled={busy} onChange={e=>setChecked(e.target.checked)}/> I reviewed the exact customer's accepted scope, amounts and field completion; prepare only an unsent draft.</label><button type="button" disabled={busy||!checked} onClick={()=>void request('save')}>Create reviewed unsent invoice draft</button></div>}</>}{error&&<p role="alert">{error}</p>}</section>;
+}

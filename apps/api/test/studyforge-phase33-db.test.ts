@@ -333,6 +333,28 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   const afterPractice=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(afterPractice.rows[0].study_seconds),Number(daily.rows[0].study_seconds)+35*60);assert.equal(Number(afterPractice.rows[0].sessions_completed),4);
   assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:{...revisedPersonal,expectedVersion:3}})).statusCode,409);
+  const progressUrl=remediationUrl+'/progress';
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:own})).json().state,'practice-not-completed');
+  const remediationCompletion=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${readPractice.json().sessionId}/complete`;
+  const recordedPractice=await app.inject({method:'PATCH',url:remediationCompletion,headers:own,payload:{completed:true,expectedVersion:1}});
+  assert.equal(recordedPractice.statusCode,200,recordedPractice.body);
+  const awaiting=await app.inject({method:'GET',url:progressUrl,headers:own});assert.equal(awaiting.statusCode,200,awaiting.body);assert.equal(awaiting.json().state,'awaiting-reassessment');
+  const laterAnswers=quizReceipt.json().attempt.reviewJson.map((r:any)=>({questionId:r.questionId,selectedIndex:r.correctIndex}));
+  const subsequent=await app.inject({method:'POST',url:`/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts`,headers:own,payload:{answers:laterAnswers,idempotencyKey:'phase33-reassessment-0001'}});
+  assert.equal(subsequent.statusCode,201,subsequent.body);
+  const activityBeforeComparison=await db.execute(sql`SELECT study_seconds,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  const progress=await app.inject({method:'GET',url:progressUrl,headers:own});assert.equal(progress.statusCode,200,progress.body);
+  const comparison=progress.json();assert.equal(comparison.state,'reassessment-recorded');
+  assert.equal(comparison.assessments[0].attemptId,subsequent.json().attempt.id);
+  assert.equal(comparison.assessments[0].scorePercent,100);assert.equal(comparison.assessments[0].recoveredQuestionNumbers.length,comparison.originalMissedCount);assert.deepEqual(comparison.assessments[0].remainingQuestionNumbers,[]);
+  assert.equal(comparison.originalScorePercent,quizReceipt.json().attempt.scorePercent);
+  assert.deepEqual((await app.inject({method:'GET',url:receiptUrl,headers:own})).json().attempt,quizReceipt.json().attempt);
+  const activityAfterComparison=await db.execute(sql`SELECT study_seconds,quiz_attempts,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.deepEqual(activityAfterComparison.rows,activityBeforeComparison.rows);
+  assert.equal((await app.inject({method:'PATCH',url:remediationCompletion,headers:own,payload:{completed:false,expectedVersion:2}})).statusCode,200);
+  assert.equal((await app.inject({method:'GET',url:progressUrl,headers:own})).json().state,'practice-not-completed');
+
 
 
 });
