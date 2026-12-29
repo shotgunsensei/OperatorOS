@@ -614,6 +614,7 @@ try {
       'e2e/permit-recorded-visit-focus.spec.ts',
       'e2e/permit-inspection-windows.spec.ts',
       'e2e/consignment-physical-handback.spec.ts',
+      'e2e/consignment-withdraw-to-pickup-bin.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
       'e2e/property-private-cases.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
@@ -685,6 +686,7 @@ try {
         'mobile manager handles actual access blocker from workday, then opens exact native scheduling form without changing appointment',
         'mobile assigned worker records actual arrival directly in workday through the native visit transition',
         'mobile worker finishes observed activity then opens actual completion without submitting or discarding report',
+        'mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',
       ];
       const receiptReportPath = join(BUILD_ROOT, 'receipt-component-results.json');
       rmSync(receiptReportPath, { force: true });
