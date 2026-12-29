@@ -755,10 +755,37 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const liveHistory=(request.query as {history?:string})?.history==='live';
     const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT c.id FROM callcommand_calls c WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}))`:sql``;
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
-      db.execute(sql`SELECT ch.*,CASE WHEN ch.product_mode='general' AND ch.routing_mode<>'msp' THEN EXISTS(SELECT 1 FROM module_workflow_items cfg
-        WHERE cfg.tenant_id=ch.tenant_id AND cfg.module_slug='callcommand-security-confirmation-private' AND cfg.item_type='security_confirmation_config_v1'
-        AND cfg.deleted_at IS NULL AND cfg.data->>'channelId'=ch.id AND cfg.data->>'enabled'='true') ELSE FALSE END AS caller_confirmation_enabled
-        FROM callcommand_channels ch WHERE ch.tenant_id=${tenantId} AND ch.deleted_at IS NULL ORDER BY ch.updated_at DESC`),
+      db.execute(sql`SELECT ch.*,COALESCE(policy.any_enabled,false) AS caller_confirmation_enabled,
+        f.active_version AS routing_flow_version,
+        CASE WHEN ch.product_mode<>'general' OR ch.routing_mode='msp' THEN NULL
+          WHEN f.id IS NULL THEN 'no-published-flow'
+          WHEN preference.records=0 THEN 'unconfigured'
+          WHEN preference.records<>1 OR NOT preference.recorded THEN 'review-required'
+          WHEN preference.destination NOT IN ('none','techdeck','tradeflowkit','pulsedesk','email','webhook') OR preference.destination IS NULL THEN 'review-required'
+          WHEN preference.destination='none' THEN 'manual' ELSE 'saved-preference' END AS ticket_preference_state,
+        CASE WHEN ch.product_mode='general' AND ch.routing_mode<>'msp' AND preference.records=1 AND preference.recorded
+          AND preference.destination IN ('none','techdeck','tradeflowkit','pulsedesk','email','webhook')
+          THEN preference.destination ELSE NULL END AS ticket_preference,
+        CASE WHEN ch.product_mode<>'general' OR ch.routing_mode='msp' THEN NULL WHEN policy.records=0 THEN 'not-configured'
+          WHEN policy.records<>1 OR NOT policy.recorded OR NOT policy.valid_enabled THEN 'review-required'
+          WHEN policy.any_enabled IS FALSE THEN 'disabled'
+          WHEN f.id IS NULL OR policy.flow_id IS DISTINCT FROM f.id OR policy.flow_version IS DISTINCT FROM f.active_version::text THEN 'workflow-changed'
+          WHEN NOT EXISTS (SELECT 1 FROM module_workflow_items a WHERE a.tenant_id=ch.tenant_id AND a.module_slug='callcommand-security-confirmation-private'
+            AND a.item_type='security_confirmation_association_v1' AND a.status='active' AND a.deleted_at IS NULL)
+          THEN 'enabled-no-active-codes' ELSE 'enabled' END AS caller_confirmation_state
+        FROM callcommand_channels ch
+        LEFT JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+          AND f.product_mode='general' AND f.status='active' AND f.deleted_at IS NULL AND f.active_version>0
+          AND EXISTS(SELECT 1 FROM callcommand_flow_versions fv WHERE fv.tenant_id=f.tenant_id AND fv.flow_id=f.id AND fv.version=f.active_version)
+        LEFT JOIN LATERAL (SELECT count(*)::int AS records,bool_and(i.status='recorded') AS recorded,max(i.data->>'destination') AS destination
+          FROM module_workflow_items i WHERE i.tenant_id=ch.tenant_id AND i.module_slug='callcommand-ticket-routing-private' AND i.item_type='ticket_route_v1'
+          AND i.deleted_at IS NULL AND i.data->>'flowId'=f.id AND i.data->>'flowVersion'=f.active_version::text) preference ON TRUE
+        LEFT JOIN LATERAL (SELECT count(*)::int AS records,bool_and(i.status='recorded') AS recorded,
+          bool_or(i.data->>'enabled'='true') AS any_enabled,bool_and((jsonb_typeof(i.data->'enabled')='boolean') IS TRUE) AS valid_enabled,max(i.data->>'flowId') AS flow_id,max(i.data->>'flowVersion') AS flow_version
+          FROM module_workflow_items i WHERE ch.product_mode='general' AND ch.routing_mode<>'msp' AND i.tenant_id=ch.tenant_id
+          AND i.module_slug='callcommand-security-confirmation-private' AND i.item_type='security_confirmation_config_v1'
+          AND i.deleted_at IS NULL AND i.data->>'channelId'=ch.id) policy ON TRUE
+        WHERE ch.tenant_id=${tenantId} AND ch.deleted_at IS NULL ORDER BY ch.updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_profiles WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT t.*,v.status AS challenge_status,v.destination_fingerprint AS challenge_fingerprint,
         v.expires_at AS challenge_expires_at,v.attempt_count AS challenge_attempt_count

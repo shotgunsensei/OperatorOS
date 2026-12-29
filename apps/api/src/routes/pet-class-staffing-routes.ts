@@ -269,8 +269,8 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
     });
   }
   // Physical arrival is independent of attended/no-show disposition or seat issuance.
-  const checkInKind='industry_v1:private_class_reservation_arrival';
-  const checkInCommand=z.object({classId:id,classVersion:version,staffingId:id,reservationId:id,reservationVersion:version,confirmed:z.literal(true)}).strict();
+  const checkInKind='industry_v1:private_class_reservation_arrival',departureKind='industry_v1:private_class_reservation_departure';
+  const checkInCommand=z.object({classId:id,classVersion:version,staffingId:id,reservationId:id,reservationVersion:version,departureArrivalId:id.optional(),confirmed:z.literal(true)}).strict();
   const arrivalCohortKind='industry_v1:private_class_arrival_cohort';
   const cohortCommand=z.object({classId:id,classVersion:version,staffingId:id,commandId:id,selection:z.array(z.object({reservationId:id,reservationVersion:version}).strict()).min(2).max(12),confirmed:z.literal(true)}).strict().refine(p=>new Set(p.selection.map(x=>x.reservationId)).size===p.selection.length);
   async function checkIn(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof checkInCommand>|z.infer<typeof cohortCommand>,recover=false){
@@ -302,9 +302,12 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       const witness=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,checkInKind),sql`${rows.data}->>'classId'=${cls.id}`)).limit(41).for('share');
       if(witness.length>40||witness.some(x=>x.deletedAt||x.status!=='recorded'||x.version!==1||x.data.classVersion!==cls.version||!id.safeParse(x.data.reservationId).success||typeof x.data.recordedAt!=='string'||!Number.isFinite(Date.parse(x.data.recordedAt))||!claims.some(y=>y.id===x.data.staffingId&&y.data.workerId===x.createdByUserId)||!id.safeParse(x.data.membershipId).success))return {status:409,body:stale};
       const keys=witness.map(x=>String(x.data.reservationId)+':'+String(x.data.reservationVersion));if(new Set(keys).size!==keys.length)return {status:409,body:stale};
+      const departures=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,departureKind),sql`${rows.data}->>'classId'=${cls.id}`)).limit(41).for('share');
+      if(departures.length>40||new Set(departures.map(x=>x.data.arrivalId)).size!==departures.length||departures.some(x=>{const a=witness.find(w=>w.id===x.data.arrivalId);return !a||x.deletedAt||x.version!==1||x.status!=='recorded'||x.createdByUserId!==a.createdByUserId||x.data.classVersion!==cls.version||x.data.reservationId!==a.data.reservationId||x.data.reservationVersion!==a.data.reservationVersion||x.data.staffingId!==a.data.staffingId||x.data.membershipId!==a.data.membershipId||typeof x.data.recordedAt!=='string'||!Number.isFinite(Date.parse(x.data.recordedAt))||Date.parse(x.data.recordedAt)<Math.max(slot.start,Date.parse(String(a.data.recordedAt)))||Date.parse(x.data.recordedAt)>=slot.end;}))return {status:409,body:stale};
       const view=()=>({tenantId:t,classId:cls.id,classVersion:cls.version,staffingId:claim.id,withinCheckInWindow:within,trainerAcknowledged:response?.decision==='acknowledged',entries:readiness.entries.map(e=>{
         const prior=witness.find(x=>x.data.reservationId===e.reservationId&&x.data.reservationVersion===e.reservationVersion);
-        return {...e,arrival:prior?{id:prior.id,recordedAt:String(prior.data.recordedAt)}:null,canRecord:actor===worker&&within&&response?.decision==='acknowledged'&&e.verdict==='checks_passed'&&!prior};
+        const departure=departures.find(x=>x.data.arrivalId===prior?.id);
+        return {...e,...(departure?{departure:{id:departure.id,recordedAt:String(departure.data.recordedAt)}}:{}),canRecordDeparture:actor===worker&&now>=slot.start&&now<slot.end&&response?.decision==='acknowledged'&&!!prior&&prior.createdByUserId===actor&&prior.data.staffingId===claim.id&&prior.data.membershipId===member&&!departure,arrival:prior?{id:prior.id,recordedAt:String(prior.data.recordedAt)}:null,canRecord:actor===worker&&within&&response?.decision==='acknowledged'&&e.verdict==='checks_passed'&&!prior};
       })});
       if('selection' in input){
         if(input.staffingId!==claim.id)return {status:409,body:stale};
@@ -332,6 +335,15 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       if('reservationId' in input){
         if(input.staffingId!==claim.id)return {status:409,body:stale};
         const e=view().entries.find(x=>x.reservationId===input.reservationId&&x.reservationVersion===input.reservationVersion);if(!e)return {status:409,body:stale};
+        if(input.departureArrivalId){
+          if(e.arrival?.id!==input.departureArrivalId)return {status:409,body:stale};
+          const original=witness.find(x=>x.id===input.departureArrivalId);
+          if(!original||original.createdByUserId!==actor||original.data.staffingId!==claim.id||original.data.membershipId!==member)return {status:409,body:stale};
+          if(e.departure)return {status:200,body:view()};
+          if(!e.canRecordDeparture||departures.length>=40)return {status:409,body:stale};
+          const [saved]=await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:departureKind,status:'recorded',title:'Internal early class departure observed',createdByUserId:actor,data:{classId:cls.id,classVersion:cls.version,staffingId:claim.id,membershipId:member,reservationId:e.reservationId,reservationVersion:e.reservationVersion,arrivalId:original.id,recordedAt:new Date(now).toISOString()}}).returning();
+          if(!saved)throw conflict('Could not retain observed departure.');departures.push(saved);return {status:201,body:view()};
+        }
         if(e.arrival){const old=witness.find(x=>x.id===e.arrival!.id);if(old?.createdByUserId!==actor||old.data.staffingId!==claim.id||old.data.membershipId!==member)return {status:409,body:stale};return {status:200,body:view()};}
         if(!e.canRecord||witness.length>=40)return {status:409,body:stale};
         const [saved]=await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:checkInKind,status:'recorded',title:'Internal class arrival observed',createdByUserId:actor,data:{classId:cls.id,classVersion:cls.version,staffingId:claim.id,membershipId:member,reservationId:e.reservationId,reservationVersion:e.reservationVersion,recordedAt:new Date(now).toISOString()}}).returning();

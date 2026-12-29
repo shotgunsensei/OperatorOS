@@ -73,8 +73,9 @@ function verifiedReport(value:unknown,start:string,end:string):value is StockRep
   return sellThrough?.sold===totals.verifiedSold&&sellThrough.intake===totals.cohortIntake;
 }
 
-export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown}:{tenantId:string;consignors:IndustryRecord[];
-  onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean}){
+export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown,onReviewMarkdownBatch}:{tenantId:string;consignors:IndustryRecord[];
+  onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean;onReviewMarkdownBatch?:(pins:AgedMarkdownPin[])=>boolean}){
+  const [batchIds,setBatchIds]=useState<string[]>([]);
   const [report,setReport]=useState<StockReport|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -90,7 +91,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const recent=new Date(Date.now()-29*86_400_000).toISOString().slice(0,10);
   useEffect(()=>()=>request.current?.abort(),[]);
   async function load(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');setCohortOutcome(null);
+    event.preventDefault();setBatchIds([]);setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');setCohortOutcome(null);
     request.current?.abort();
     const ctl=new AbortController();
     request.current=ctl;
@@ -135,6 +136,25 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
         exact.sku!==target.sku||exact.title!==target.title||!onReviewMarkdown({id:target.id,version:target.version,sku:target.sku,title:target.title}))throw Error();
     }catch{if(!ctl.signal.aborted)setError('This floor item changed or could not be verified. Rerun the report and refresh inventory before opening it.');}
     finally{if(!ctl.signal.aborted)setBusy(false);}
+  }
+  async function reviewMarkdownBatch(){
+    if(!report||!onReviewMarkdownBatch||busy||getActiveTenantId()!==tenantId||batchIds.length<2||batchIds.length>8)return;
+    const selected=report.lines.filter(r=>batchIds.includes(r.id));
+    if(selected.length!==batchIds.length||selected.some(r=>!isAgedFloor(r)||!r.sku))return;
+    request.current?.abort();const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
+    try{
+      const {start,end}=report.range,q=new URLSearchParams({from:start,through:end});
+      const res=await fetch('/api/modules/consignment/industry-operations/stock-report?'+q,{credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal});
+      if(!res.ok)throw Error();const fresh:unknown=await res.json();
+      if(ctl.signal.aborted)return;
+      if(getActiveTenantId()!==tenantId||!verifiedReport(fresh,start,end))throw Error();
+      const pins=selected.map(row=>{
+        const exact=fresh.lines.filter(r=>r.id===row.id),tagMatches=fresh.lines.filter(r=>r.sku?.trim().toUpperCase()===row.sku!.trim().toUpperCase());
+        if(exact.length!==1||tagMatches.length!==1||!isAgedFloor(exact[0])||exact[0].version!==row.version||exact[0].sku!==row.sku||exact[0].title!==row.title)throw Error();
+        return {id:row.id,version:row.version,sku:row.sku!,title:row.title};
+      });
+      if(!onReviewMarkdownBatch(pins))throw Error();
+    }catch{if(!ctl.signal.aborted)setError('One or more selected aged items changed. Rerun the report and refresh stock before reviewing a batch. Nothing was scheduled.');}finally{if(!ctl.signal.aborted)setBusy(false);}
   }
   async function exportExact(){
     if(!report?.proofDigest||! /^[a-f0-9]{64}$/.test(report.proofDigest)||busy||getActiveTenantId()!==tenantId)return;
@@ -227,7 +247,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
         </select></label>
         {bin!=='all'&&<small>Matches the current or last recorded bin in this snapshot. Report totals are unchanged.</small>}
         <label>Find source by item, tag, bin or ID <input type="search" value={lookup} disabled={busy} onChange={event=>{setLookup(event.target.value);setPage(0);}}/></label>
-        {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}
+        {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}{onReviewMarkdownBatch&&(filter==='Floor items 60+ days'||batchIds.length>0)&&<section style={panel} aria-label="Aged markdown batch selection"><strong>{batchIds.length} / 8 aged tags selected</strong><p>Choose two to eight actual aged floor items from the current report. Selections remain visible across pages; original source is freshly checked before opening the native markdown batch.</p>{report.lines.filter(r=>batchIds.includes(r.id)).map(r=><small key={r.id}>{r.sku} · {r.title} · {r.ageDays} days</small>)}<button type="button" style={buttonStyles.primary} disabled={busy||batchIds.length<2} onClick={()=>void reviewMarkdownBatch()}>Review selected aged items as markdown batch</button><button type="button" disabled={busy||!batchIds.length} style={buttonStyles.secondary} onClick={()=>setBatchIds([])}>Clear aged item selection</button></section>}
         {!sources.length&&<p>No source records match this view.</p>}
         {sources.slice(page*25,(page+1)*25).map(row=><details key={row.id} style={{overflowWrap:'anywhere'}}>
           <summary>{row.sku??'No tag'} · {row.title} · {row.outcome}</summary>
@@ -238,7 +258,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
           {row.checkoutReceiptId&&<p>Linked checkout {row.checkoutReceiptId} · Recorded external reference {row.tenderReference}</p>}
           {row.refundReference&&<p>Recorded refund reference: {row.refundReference}</p>}
           {row.evidence&&<p>{row.evidence}</p>}
-          {filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdown&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void reviewMarkdown(row)}>Review this exact floor item for markdown</button>}
+          {filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdownBatch&&<label><input type="checkbox" disabled={busy||!isAgedFloor(row)||!batchIds.includes(row.id)&&batchIds.length>=8} checked={batchIds.includes(row.id)} onChange={e=>setBatchIds(old=>e.target.checked?[...old,row.id]:old.filter(id=>id!==row.id))}/> Select exact aged tag {row.sku} for batch</label>}{filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdown&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void reviewMarkdown(row)}>Review this exact floor item for markdown</button>}
         </details>)}
         {sources.length>25&&<div>
           <button type="button" style={buttonStyles.secondary} disabled={page===0} onClick={()=>setPage(n=>n-1)}>Previous sources</button>{' '}

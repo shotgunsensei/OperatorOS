@@ -9,7 +9,7 @@ import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabil
 import {packingInput,readPacking,recordPacking,PackingError} from '../lib/industry/food-kitchen-packing.js';
 import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import {assembleFoodExpo,assembleFoodExpoBatch,recordExpoWalkUpHandoff,readExpoWalkUpHandoff,expoWalkUpInput,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
+import {assembleFoodExpo,assembleFoodExpoBatch,recordExpoWalkUpHandoff,readExpoWalkUpHandoff,expoWalkUpInput,readCashierWalkUpHandoff,readCashierWalkUpReceipt,recordCashierWalkUpHandoff,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
@@ -266,6 +266,26 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     }catch(error){return errorResponse(request,reply,error);}
   });
   const packingPath=stationPath.extend({drawerId:identifier,receiptId:identifier});
+  const cashierWalkUpScope=(request:FastifyRequest,p:z.infer<typeof packingPath>)=>{
+    const {tenantContext,user}=context(request);
+    return {tenant:tenantContext.tenantId,actor:user.id,station:p.stationId,drawer:p.drawerId,receipt:p.receiptId};
+  };
+  const cashierWalkupRoot=root+'/:stationId/drawers/:drawerId/receipts/:receiptId/walk-up-handoff';
+  app.get(cashierWalkupRoot,write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await readCashierWalkUpHandoff(cashierWalkUpScope(request,p.data));}catch(error){return expoFailure(request,reply,error);}
+  });
+  app.get(cashierWalkupRoot+'/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await readCashierWalkUpReceipt(cashierWalkUpScope(request,p.data),p.data.commandId);}catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(cashierWalkupRoot+'/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params),b=expoWalkUpInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const r=await recordCashierWalkUpHandoff(cashierWalkUpScope(request,p.data),p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return expoFailure(request,reply,error);}
+  });
   app.get(root+'/:stationId/drawers/:drawerId/receipts/:receiptId/packing',write,async(request,reply)=>{
     if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'PACKING_NOT_FOUND',error:'This paid order is not available for packing.'});
     const p=packingPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);

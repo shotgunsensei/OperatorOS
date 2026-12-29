@@ -15,17 +15,35 @@ const same=(a:Change[],b:Change[])=>a.length===b.length&&a.every((r,i)=>r.itemId
 export default function FoodTruckQuickPriceRevision({tenant,station,refresh}:{tenant:string;station:string;refresh:()=>void}){
  const [menu,setMenu]=useState<FoodRegisterMenu|null>(null),[draft,setDraft]=useState<Record<string,string>>({}),[query,setQuery]=useState(''),[confirmed,setConfirmed]=useState(false);
  const [pending,setPending]=useState<Marker|null>(null),[ready,setReady]=useState(false),[blocked,setBlocked]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ const [bulkSelected,setBulkSelected]=useState<string[]>([]),[bulkDirection,setBulkDirection]=useState<'increase'|'decrease'>('increase'),[bulkPercent,setBulkPercent]=useState(''),[bulkReview,setBulkReview]=useState('');
  const lock=useRef(false),key='food-quick-price:'+JSON.stringify([tenant,station]),current=()=>getActiveTenantId()===tenant;
  useEffect(()=>{try{const raw=sessionStorage.getItem(key);if(raw){const m=JSON.parse(raw) as Marker;
    if(!valid(m.id)||!valid(m.input?.baseMenuId)||m.input.reviewed!==true||!Array.isArray(m.input.changes)||m.input.changes.length<1||m.input.changes.length>30)throw Error();setPending(m);}
   }catch{setBlocked(true);}finally{setReady(true);}},[key]);
  async function load(){
-  if(lock.current||pending||blocked||!ready||!current())return;lock.current=true;setBusy(true);setMenu(null);setDraft({});setConfirmed(false);setNotice('');
+  if(lock.current||pending||blocked||!ready||!current())return;lock.current=true;setBusy(true);setMenu(null);setDraft({});setConfirmed(false);setBulkSelected([]);setBulkPercent('');setBulkReview('');setNotice('');
   try{const m=await api.menu(tenant,station);if(!current()||!('stationId' in m)||m.stationId!==station||!valid(m.id))throw Error();setMenu(m);}
   catch{setNotice('Could not verify this station’s current menu. No price was changed.');}
   finally{lock.current=false;setBusy(false);}
  }
  const rows=menu?.definition.items.flatMap(i=>i.variants.map(v=>({itemId:i.id,variantId:v.id,item:i.name,variant:v.name,previousCents:v.priceCents})))??[];
+ const percentPattern=/^\d{1,3}(?:\.\d{1,2})?$/.test(bulkPercent),bps=percentPattern?cents(bulkPercent):null;
+ const bulkValidPercent=bps!==null&&bps>=1&&bps<=(bulkDirection==='increase'?10000:9999);
+ const bulkRows=rows.filter(r=>bulkSelected.includes(keyOf(r.itemId,r.variantId)));
+ const bulkProposals=bulkRows.map(r=>{
+   // Integer basis-point arithmetic; round half-up once to a cent for each exact current variant.
+   const n=bulkValidPercent?Math.floor((r.previousCents*(10000+(bulkDirection==='increase'?bps!:-bps!))+5000)/10000):null;
+   return {...r,id:keyOf(r.itemId,r.variantId),proposed:n};
+ });
+ const bulkBasis=JSON.stringify([menu?.id,bulkDirection,bps,bulkProposals]);
+ const bulkValid=bulkValidPercent&&bulkRows.length===bulkSelected.length&&bulkRows.length>=2&&bulkRows.length<=30&&
+  bulkProposals.every(r=>!(r.id in draft)&&r.proposed!==null&&Number.isSafeInteger(r.proposed)&&r.proposed>=1&&r.proposed<=999999999&&r.proposed!==r.previousCents);
+ function applyBulk(){
+  if(!menu||!bulkValid||bulkReview!==bulkBasis||busy||blocked||pending||lock.current||!current())return;
+  setDraft(old=>({...old,...Object.fromEntries(bulkProposals.map(r=>[r.id,(r.proposed!/100).toFixed(2)]))}));
+  setConfirmed(false);setBulkSelected([]);setBulkReview('');setBulkPercent('');
+  setNotice('Reviewed variant prices staged. Nothing was published. Review the exact new menu prices before publishing.');
+ }
  const changes:Change[]=rows.flatMap(r=>{
   const value=draft[keyOf(r.itemId,r.variantId)],priceCents=value===undefined?null:cents(value);
   return priceCents!==null&&priceCents>0&&priceCents<=999999999&&priceCents!==r.previousCents?[{itemId:r.itemId,variantId:r.variantId,previousCents:r.previousCents,priceCents}]:[];
@@ -54,7 +72,21 @@ export default function FoodTruckQuickPriceRevision({tenant,station,refresh}:{te
    {notice&&<p role="status">{notice}</p>}{blocked&&<p role="alert">Price revision recovery storage is unavailable. Reconcile the current menu before another price revision.</p>}
    {pending?<button type="button" style={button} disabled={busy||blocked} onClick={()=>void persist(pending)}>Retry original menu price revision</button>:<>
     <button type="button" style={button} disabled={!ready||busy||blocked} onClick={()=>void load()}>{menu?'Reload current prices':'Load current selling prices'}</button>
-    {menu&&<><label>Find item or variant<input type="search" value={query} style={field} onChange={e=>setQuery(e.target.value)}/></label>
+    {menu&&<><details><summary>Calculate a reviewed price change across variants</summary><section aria-label="Plan percentage price changes" style={panel}>
+      <p>Choose exact current variants and apply a uniform percentage increase or decrease to their current selling prices. Existing manually edited draft rows cannot be overwritten. Every resulting price is rounded once to the nearest cent and must be reviewed before native menu publication.</p>
+      <label>Percentage change direction<select value={bulkDirection} disabled={busy||blocked} style={field} onChange={e=>{setBulkDirection(e.target.value as 'increase'|'decrease');setBulkReview('');}}><option value="increase">Increase price</option><option value="decrease">Decrease price</option></select></label>
+      <label>Percentage amount<input style={field} inputMode="decimal" maxLength={6} value={bulkPercent} disabled={busy||blocked} onChange={e=>{setBulkPercent(e.target.value);setBulkReview('');}}/></label>
+      <div role="group" aria-label="Quick percentage amounts" style={{display:'flex',gap:6,flexWrap:'wrap'}}>{[5,10,15,20,25].map(p=> <button type="button" key={p} style={button} disabled={busy||blocked} aria-pressed={bulkPercent===String(p)} onClick={()=>{setBulkPercent(String(p));setBulkReview('');}}>{p}%</button>)}</div>
+      <fieldset style={{minWidth:0}}><legend>Choose exact variants ({bulkSelected.length}/30)</legend>{rows.map(r=>{
+        const id=keyOf(r.itemId,r.variantId),chosen=bulkSelected.includes(id);return <label style={{display:'block',minHeight:44}} key={id}><input type="checkbox" checked={chosen}
+         disabled={busy||blocked||(!chosen&&(id in draft||bulkSelected.length>=30))} onChange={e=>{const yes=e.target.checked;setBulkSelected(old=>yes?[...old,id]:old.filter(k=>k!==id));setBulkReview('');}}/> Plan price for {r.item} / {r.variant} · {usd(r.previousCents)}{id in draft?' (already edited)':''}</label>;
+      })}</fieldset>
+      {bulkProposals.length>0&&<ul>{bulkProposals.map(r=><li key={r.id}>{r.item} / {r.variant}: {usd(r.previousCents)} → {r.proposed===null?'Enter a valid percentage':usd(r.proposed)}</li>)}</ul>}
+      {bulkSelected.length>0&&!bulkValid&&<p role="status">Choose two to thirty unedited variants and a positive valid percentage. A no-change, zero, invalid or out-of-range proposal cannot be staged.</p>}
+      <label><input type="checkbox" checked={bulkReview===bulkBasis} disabled={busy||blocked||!bulkValid} onChange={e=>setBulkReview(e.target.checked?bulkBasis:'')}/> I reviewed every exact proposed variant price.</label>
+      <button type="button" style={button} disabled={busy||blocked||!bulkValid||bulkReview!==bulkBasis} onClick={applyBulk}>Stage reviewed percentage prices</button>
+      <button type="button" style={button} disabled={busy||blocked||!bulkSelected.length} onClick={()=>{setBulkSelected([]);setBulkReview('');}}>Clear selected percentage variants</button>
+    </section></details><label>Find item or variant<input type="search" value={query} style={field} onChange={e=>setQuery(e.target.value)}/></label>
      {rows.filter(r=>(r.item+' '+r.variant).toLowerCase().includes(query.trim().toLowerCase())||keyOf(r.itemId,r.variantId) in draft).map(r=>{
       const id=keyOf(r.itemId,r.variantId);return <label key={id} style={{display:'grid',gap:4}}>{r.item} / {r.variant} — current {usd(r.previousCents)}
        <input aria-label={'New price '+r.item+' '+r.variant} inputMode="decimal" style={field} value={draft[id]??(r.previousCents/100).toFixed(2)} disabled={busy||blocked}

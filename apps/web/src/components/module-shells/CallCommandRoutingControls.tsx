@@ -9,6 +9,15 @@ type Row=Record<string,any>;
 const panel={...cardStyle,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere' as const};
 const field={width:'100%',minHeight:44,boxSizing:'border-box' as const,background:'#061117',color:semantic.text,border:'1px solid #39716d',borderRadius:8,padding:9};
 const button={minHeight:44,background:'#102630',color:semantic.text,border:'1px solid #39716d',borderRadius:8,padding:'8px 12px',cursor:'pointer',whiteSpace:'normal' as const};
+const savedTicketLabels:Record<string,string>={none:'Manual review',techdeck:'TechDeck support',tradeflowkit:'TradeFlowKit service',pulsedesk:'PulseDesk operations',email:'External intake email',webhook:'External signed HTTPS API'};
+const savedCallerLabels:Record<string,string>={'not-configured':'Not configured',disabled:'Disabled',enabled:'Enabled — codes or guest','enabled-no-active-codes':'Enabled — no active codes','workflow-changed':'Workflow changed — caller review required','review-required':'Caller policy review required'};
+export function lineRoutingSummary(line:Row|undefined,flow:Row|undefined){
+ const exact=!!line&&!!flow&&flow.id===line.activeFlowId&&flow.status==='active'&&Number.isSafeInteger(flow.activeVersion)&&flow.activeVersion===line.routingFlowVersion;
+ const state=line?.ticketPreferenceState,preference=line?.ticketPreference,caller=line?.callerConfirmationState;
+ const destination=exact?(state==='unconfigured'?'No saved preference':state==='manual'&&preference==='none'?'Manual review':state==='saved-preference'&&typeof preference==='string'&&Object.hasOwn(savedTicketLabels,preference)&&preference!=='none'?savedTicketLabels[preference]:state==='review-required'?'Preference requires review':'Current preference not verified'):flow?'Refresh saved preference':'No published assignment';
+ const callerStatus=exact&&typeof caller==='string'&&Object.hasOwn(savedCallerLabels,caller)?savedCallerLabels[caller]:flow?'Current caller policy not verified':'Select a published workflow first';
+ return {destination,callerStatus,callerNeedsReview:exact&&['workflow-changed','review-required','enabled-no-active-codes'].includes(caller),destinationNeedsReview:exact&&['unconfigured','review-required'].includes(state)};
+}
 export function assignableLine(line:Row){return line.status!=='archived'&&line.lifecycleState!=='RELEASED'&&line.lifecycleState!=='RELEASE_PENDING'&&line.routingMode!=='msp';}
 export function lineLabel(line:Row){return `${line.name??line.friendlyName??'Business number'} (${line.phoneMasked??'Number hidden'})`;}
 export function assignedLines(lines:Row[],id:string,kind:'profile'|'flow'){

@@ -73,7 +73,21 @@ test('signed assigned trainer records exact physical class arrival without chang
   check(await req('POST',cohortPath+'/recover',other,cohort),404);
   assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE|householdId|membershipId|workerId|qualificationId/);
   for(const s of [secondSeat,thirdSeat]){const [retained]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,s.id));assert.equal(retained.status,'reserved');assert.equal(retained.version,s.version);assert.deepEqual(retained.data,s.data);}
-  assert.equal(check(await req('GET',ops),200).records.some((x:any)=>x.kind==='private_class_reservation_arrival'),false);
+  const departure={...command,departureArrivalId:arrived.entries[0].arrival.id};
+  try{
+   Date.now=()=>future.getTime()+60_000;
+   check(await req('POST',arrival,manager,departure),404);
+   check(await req('POST',arrival,other,departure),404);
+   check(await req('POST',arrival,trainer,{...departure,departureArrivalId:randomUUID()}),409);
+   const left=check(await req('POST',arrival,trainer,departure),201);
+   const exact=left.entries.find((e:any)=>e.reservationId===seat.id);
+   assert.ok(exact.departure.id);assert.equal(exact.arrival.id,departure.departureArrivalId);assert.equal(exact.canRecordDeparture,false);
+   assert.deepEqual(check(await req('POST',arrival,trainer,departure),200),left);
+   const managerView=check(await req('GET',path,manager),200);
+   assert.equal(managerView.entries.find((e:any)=>e.reservationId===seat.id).departure.id,exact.departure.id);
+   const [stillReserved]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,seat.id));assert.equal(stillReserved.status,'reserved');assert.equal(stillReserved.version,seat.version);assert.deepEqual(stillReserved.data,seat.data);
+  }finally{Date.now=realNow;}
+  assert.equal(check(await req('GET',ops),200).records.some((x:any)=>['private_class_reservation_arrival','private_class_reservation_departure'].includes(x.kind)),false);
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));}
   for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);

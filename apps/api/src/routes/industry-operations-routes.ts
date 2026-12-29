@@ -1,3 +1,4 @@
+import {registerPetWorkerHoursReplacement} from './pet-worker-hours-replacement-routes.js';
 import {registerPetArrivalCancellation} from './pet-arrival-cancellation-routes.js';
 import {registerPetPracticeProposal} from './pet-practice-proposal-routes.js';
 import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
@@ -511,6 +512,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetVisitTimeDispute(app,path+'/visit-time-dispute',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetWorkerHoursReplacement(app,path+'/worker-hours-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'worker_availability',kinds.worker_availability,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetRenewalScheduleReplacement(app,path+'/renewal-schedule-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

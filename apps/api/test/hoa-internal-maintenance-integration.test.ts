@@ -176,14 +176,26 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
   }
   // Native acceptance cohort: explicit per-order evidence and independent manager.
-  const submittedBulk=[],staffInputs=[];
+  const submittedBulk=[],staffInputs=[],staffAckInputs=[];
   for(const b of [bulkOne,bulkTwo]){
    const boundNow=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
    const current=update(b,{nativeWorkVersion:boundNow.workVersion,nativeStatus:'scheduled'});
-   check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'acknowledge',1)),201);
+   staffAckInputs.push({...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:1,requestId:randomUUID()});
    const resolution='Synthetic cohort completion '+b.work.id;
    staffInputs.push({current,entry:{...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:2,requestId:randomUUID(),resolution}});
   }
+  const myBound=check(await call(staff,'GET',internal+'/my-bound-work'),200).ready;
+  assert.ok(staffAckInputs.every(x=>myBound.some((r:any)=>r.workId===x.workId&&r.taskId===x.taskId)));
+  assert.equal(check(await call(other,'GET',internal+'/my-bound-work'),200).ready.length,0);
+  check(await call(portal,'GET',internal+'/my-bound-work'),403);
+  const staffAckPayload={entries:staffAckInputs,reviewedScheduleConfirmed:true};
+  check(await call(other,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),404);
+  check(await call(staff,'POST',internal+'/acknowledge-staff-batch',{...staffAckPayload,entries:[staffAckInputs[0],{...staffAckInputs[1],taskVersion:2}]}),409);
+  for(const x of staffInputs)assert.equal(check(await view(staff,x.current),200).task.canAcknowledge,true);
+  const staffAckResults=check(await call(staff,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),201).receipts;
+  for(const x of staffAckInputs){const ack=staffAckResults.find((r:any)=>r.workId===x.workId);
+   assert.equal(ack.nativeWorkVersion,x.workVersion);assert.equal(ack.taskVersion,2);
+   assert.deepEqual(check(await call(staff,'GET',internal+'/'+x.workId+'/receipt/'+x.requestId),200).receipt,ack);}
   const myReady=check(await call(staff,'GET',internal+'/my-ready-work'),200).ready;
   assert.ok(staffInputs.every(x=>myReady.some((r:any)=>r.workId===x.entry.workId&&r.taskId===x.entry.taskId)));
   assert.equal(check(await call(other,'GET',internal+'/my-ready-work'),200).ready.length,0);
@@ -294,11 +306,42 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   const movedSubmit=check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'submit',4,'Fictional completed rescheduled work.')),201).receipt;shifted=update(shifted,movedSubmit);
   check(await call(manager,'POST',shifted.url,{...command(shifted,shiftBinding.taskId,'reschedule',5),previousScheduledDate:tomorrow,newScheduledDate:today}),409);
   check(await call(reviewer,'POST',shifted.url,command(shifted,shiftBinding.taskId,'accept',5)),201);
+  const rescheduleCohortInputs=[];
+  for(const label of ['One','Two']){
+   let visit=await make('Synthetic interrupted visit '+label);
+   const binding=check(await call(manager,'POST',visit.url,bind(visit)),201).receipt;visit=update(visit,binding);
+   const ack=check(await call(staff,'POST',visit.url,command(visit,binding.taskId,'acknowledge',1)),201).receipt;
+   rescheduleCohortInputs.push({visit,ack,entry:{...visit.source,workId:visit.work.id,taskId:binding.taskId,taskVersion:ack.taskVersion,previousScheduledDate:today,requestId:randomUUID()}});
+  }
+  check(await call(staff,'GET',internal+'/reschedulable-staff-work'),404);
+  const rescheduleEligible=check(await call(manager,'GET',internal+'/reschedulable-staff-work'),200).ready;
+  assert.ok(rescheduleCohortInputs.every(x=>rescheduleEligible.some((r:any)=>r.workId===x.entry.workId)));
+  const rescheduleCohortPayload={entries:rescheduleCohortInputs.map(x=>x.entry),newScheduledDate:tomorrow,reviewedSchedulesConfirmed:true};
+  check(await call(staff,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),404);
+  check(await call(manager,'POST',internal+'/reschedule-staff-batch',{...rescheduleCohortPayload,entries:[rescheduleCohortPayload.entries[0],{...rescheduleCohortPayload.entries[1],previousScheduledDate:tomorrow}]}),409);
+  for(const x of rescheduleCohortInputs)assert.equal(check(await view(staff,x.visit),200).task.canSubmit,true);
+  const movedCohort=check(await call(manager,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),201).receipts;
+  for(const x of rescheduleCohortInputs){
+   const result=movedCohort.find((r:any)=>r.workId===x.entry.workId);assert.equal(result.newScheduledDate,tomorrow);
+   const updated=update(x.visit,result);assert.equal(check(await view(staff,updated),200).task.canAcknowledge,true);
+   const [currentVisit]=await db.select().from(items).where(eq(items.id,x.entry.workId));assert.equal(currentVisit.data.dueDate,today);assert.equal(currentVisit.data.scheduledDate,tomorrow);
+   assert.deepEqual(check(await call(manager,'GET',x.visit.url+'/receipt/'+x.entry.requestId),200).receipt,result);
+   assert.deepEqual(check(await call(staff,'GET',x.visit.url+'/receipt/'+x.ack.requestId),200).receipt,x.ack);
+  }
   let staffReturned=await make('Synthetic incomplete work returned by assigned staff');
   const releaseBinding=check(await call(manager,'POST',staffReturned.url,bind(staffReturned)),201).receipt;staffReturned=update(staffReturned,releaseBinding);
   const releaseAck=check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'acknowledge',1)),201).receipt;
   assert.equal(check(await view(staff,staffReturned),200).task.canRelease,true);
-  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',releaseAck.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
+  const staffCheckpointCommand={...command(staffReturned,releaseBinding.taskId,'checkpoint',releaseAck.taskVersion),checkpointState:'parts_needed',checkpointNote:'Replacement component needed before work can continue.'};
+  check(await call(manager,'POST',staffReturned.url,staffCheckpointCommand),409);
+  check(await call(portal,'POST',staffReturned.url,staffCheckpointCommand),403);
+  check(await call(staff,'POST',staffReturned.url,{...staffCheckpointCommand,taskVersion:1}),409);
+  const staffCheckpointProof=check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),201).receipt;
+  assert.equal(staffCheckpointProof.nativeWorkVersion,staffReturned.work.version);
+  assert.equal(staffCheckpointProof.taskStatus,'acknowledged');
+  assert.deepEqual(check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),200).receipt,staffCheckpointProof);
+  assert.equal(check(await view(manager,staffReturned),200).checkpoint.state,'parts_needed');
+  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',staffCheckpointProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
   check(await call(manager,'POST',staffReturned.url,releaseCommand),409);
   check(await call(portal,'POST',staffReturned.url,releaseCommand),403);
   check(await call(staff,'POST',staffReturned.url,{...releaseCommand,taskVersion:1}),409);
@@ -308,9 +351,10 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(releaseProof.action,'release');assert.equal(releaseProof.taskStatus,'withdrawn');assert.equal(releaseProof.nativeStatus,'scheduled');assert.equal(releaseProof.nativeWorkVersion,staffReturned.work.version);assert.equal(releaseProof.releaseReason,releaseCommand.releaseReason);
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseCommand.requestId),200).receipt,releaseProof);
   assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseAck.requestId),200).receipt,releaseAck);
+  assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+staffCheckpointCommand.requestId),200).receipt,staffCheckpointProof);
   check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'submit',releaseProof.taskVersion,'Cannot submit after returning incomplete work.')),409);
   const releasedNative=(await list()).find((r:any)=>r.id===staffReturned.work.id);assert.equal(releasedNative.version,staffReturned.work.version);assert.equal(releasedNative.status,'scheduled');assert.equal(releasedNative.data.scheduledDate,today);assert.equal(releasedNative.data.resolution,null);
-  const managerReleased=check(await view(manager,staffReturned),200);assert.equal(managerReleased.canBind,true);assert.equal(managerReleased.task,null);assert.equal(managerReleased.staffRelease.reason,releaseCommand.releaseReason);
+  const managerReleased=check(await view(manager,staffReturned),200);assert.equal(managerReleased.canBind,true);assert.equal(managerReleased.task,null);assert.equal(managerReleased.checkpoint,undefined);assert.equal(managerReleased.staffRelease.reason,releaseCommand.releaseReason);
   const releaseQueue=internal+'/released-staff-work';
   check(await call(staff,'GET',releaseQueue),404);
   const queuedRelease=check(await call(manager,'GET',releaseQueue),200).released.find((r:any)=>r.workId===staffReturned.work.id);

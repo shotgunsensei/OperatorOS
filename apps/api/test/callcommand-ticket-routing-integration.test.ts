@@ -699,6 +699,13 @@ test('signed preferred published workflow route and reviewed external ticket que
   const nativeTargetSaved=await call('GET',copyNativeTargetPath,200);assert.equal(nativeTargetSaved.configuration.revision,1);assert.equal(nativeTargetSaved.configuration.destination,'techdeck');assert.equal(nativeTargetSaved.configuration.email,null);assert.equal(nativeTargetSaved.configuration.endpointId,null);
   assert.deepEqual((await call('GET',nativeFlowRoute,200)).configuration,previousExternal.configuration);
   await call('POST',copyNativePath,409,copyNativeCommand);
+  const lineRoutingSnapshot=await call('GET','/workspace?history=live',200);
+  const copiedTargetLine=lineRoutingSnapshot.channels.find((r:any)=>r.id===emptyLine),originalExternalLine=lineRoutingSnapshot.channels.find((r:any)=>r.id===separateFlowLine.id);
+  assert.equal(copiedTargetLine.routingFlowVersion,1);assert.equal(copiedTargetLine.ticketPreferenceState,'saved-preference');assert.equal(copiedTargetLine.ticketPreference,'techdeck');
+  assert.equal(originalExternalLine.ticketPreferenceState,'saved-preference');assert.equal(originalExternalLine.ticketPreference,'email');
+  assert.doesNotMatch(JSON.stringify(originalExternalLine),/original@example\.invalid|endpointId|codeDigest/);
+  const foreignLineView=await call('GET','/workspace?history=live',200,undefined,foreign,foreign.currentTenantId);assert.ok(!foreignLineView.channels.some((r:any)=>r.id===emptyLine||r.id===separateFlowLine.id));
+
 
 
 

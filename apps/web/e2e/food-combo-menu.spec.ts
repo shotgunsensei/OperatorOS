@@ -183,6 +183,28 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     }
     const withdrawnOrder=await cashier.evaluate(async({tenant,url,menu})=>{const payload={expectedMenuId:menu,channel:'walk-up',note:'',tipCents:0,lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]};const result=await fetch(url.replace(/[^/]+$/,crypto.randomUUID()),{method:'PUT',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(payload)});return result.status;},{tenant:fixture.tenant,url:new URL(response.url()).pathname,menu:revised.id});
     expect(withdrawnOrder).toBe(400);
+    const pricing=manager.getByRole('region',{name:'Quick menu price changes'});
+    await manager.getByText('Quick menu price changes',{exact:true}).first().click();
+    await pricing.getByRole('button',{name:'Load current selling prices'}).click();
+    await pricing.getByText('Calculate a reviewed price change across variants',{exact:true}).click();
+    const percentage=pricing.getByRole('region',{name:'Plan percentage price changes'});
+    await percentage.getByLabel('Percentage change direction').selectOption('decrease');
+    await percentage.getByRole('button',{name:'10%',exact:true}).click();
+    await percentage.getByRole('checkbox',{name:/Plan price for Lunch special \/ Combo/}).check();
+    await percentage.getByRole('checkbox',{name:/Plan price for Synthetic tea \/ Regular/}).check();
+    await expect(percentage.getByText('Lunch special / Combo: $8.00 → $7.20')).toBeVisible();
+    await expect(percentage.getByRole('button',{name:'Stage reviewed percentage prices'})).toBeDisabled();
+    await percentage.getByRole('checkbox',{name:'I reviewed every exact proposed variant price.'}).check();
+    await percentage.getByRole('button',{name:'Stage reviewed percentage prices'}).click();
+    await expect(pricing.getByLabel('New price Lunch special Combo')).toHaveValue('7.20');
+    await expect(pricing.getByLabel('New price Synthetic tea Regular')).toHaveValue('1.80');
+    await expect(pricing.getByRole('button',{name:'Publish reviewed price revision'})).toBeDisabled();
+    await pricing.getByRole('checkbox',{name:/I reviewed every new price/}).check();
+    await pricing.getByRole('button',{name:'Publish reviewed price revision'}).click();
+    await expect(pricing.getByText(/New menu edition published: 2 variant price changes/)).toBeVisible();
+    const currentPrices=await manager.evaluate(async({tenant,station})=>(await fetch('/api/modules/food-truck-ops/register/stations/'+station+'/menus/active',{headers:{'X-Tenant-Id':tenant}})).json(),{tenant:fixture.tenant,station:fixture.station}) as Menu;
+    expect(currentPrices.definition.items.find(i=>i.name==='Lunch special')!.variants[0].priceCents).toBe(720);
+    expect(currentPrices.definition.items.find(i=>i.name==='Synthetic tea')!.variants[0].priceCents).toBe(180);
 
     await expect(cashier.getByRole('heading',{name:'Balance due $16.47'})).toBeVisible();
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
