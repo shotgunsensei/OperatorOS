@@ -59,6 +59,9 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const [stopView,setStopView] = useState<'active'|'blocked'|'history'|'missingActuals'>('active');
 
   const [addPrep, setAddPrep] = useState(false);
+  const [prepTemplate,setPrepTemplate]=useState<{source:Row;destination:string}|null>(null);
+  const [prepTemplateId,setPrepTemplateId]=useState('');
+  const [prepError,setPrepError]=useState('');
   const [editingStop, setEditingStop] = useState(false);
   const stops = records.filter(row => row.kind === 'service_event').sort((a, b) => (str(a, 'date') + str(a, 'startTime')).localeCompare(str(b, 'date') + str(b, 'startTime')));
   const active = stops.filter(row => row.status !== 'closed' && row.status !== 'cancelled');
@@ -88,6 +91,11 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const prepared = prep.filter(item => item.status === 'ready').length;
   const blocked = prep.filter(item => item.status === 'blocked').length;
   const allowPrep = selected?.status === 'planned' || selected?.status === 'prepping';
+  const priorStops=new Map(stops.filter(row=>selected&&row.id!==selected.id&&row.status!=='cancelled'&&str(row,'date')<str(selected,'date')&&
+    str(row,'location').trim().toLocaleLowerCase()===str(selected,'location').trim().toLocaleLowerCase()).map(row=>[row.id,row]));
+  const priorPrep=records.filter(row=>row.kind==='prep_item'&&priorStops.has(str(row,'eventId')));
+  const template=prepTemplate&&selected&&prepTemplate.destination===selected.id?prepTemplate.source:null;
+
 
   function exportRunSheet() {
     if (!selected) return;
@@ -140,12 +148,21 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const [edit, setEdit] = useState('');
   async function addPrepItem(event: FormEvent<HTMLFormElement>) {
     const f = stop(event);
-    if (!selected) return;
+    if(!selected||!allowPrep||!ready||!canWrite||store.refreshRequired)return;
+    setPrepError('');
+    const title=text(f,'item'),data={eventId:selected.id,quantity:Number(text(f,'quantity')),unit:text(f,'unit'),assignedTo:text(f,'assignedTo'),handoff:text(f,'handoff')};
+    if(template){
+      if(f.get('reviewed')!=='on'||!priorPrep.some(row=>row.id===template.id&&row.version===template.version)){
+        setPrepError('Original prep task changed. Choose the current source and review again.');return;
+      }
+      if(prep.some(row=>row.title.trim().toLocaleLowerCase()===title.toLocaleLowerCase()&&str(row,'unit')===data.unit)){
+        setPrepError('This stop already has a prep task with that name and unit. Review the existing task before adding a second.');return;
+      }
+    }
     try {
-      await store.create({ kind: 'prep_item', title: text(f, 'item'), status: 'pending', data: {
-        eventId: selected.id, quantity: Number(text(f, 'quantity')), unit: text(f, 'unit'), assignedTo: text(f, 'assignedTo'), handoff: text(f, 'handoff'),
-      } });
-      setAddPrep(false);
+      await store.create({kind:'prep_item',title,status:'pending',data},row=>row.kind==='prep_item'&&row.status==='pending'&&row.title===title&&
+        Object.entries(data).every(([key,value])=>row.data[key]===value));
+      setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');
     } catch { /* Keep form open. */ }
   }
   async function progress(status: string) {
@@ -248,11 +265,11 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           <label style={css.label}>Show stops<select style={css.input} value={view} onChange={event => {
             const next=event.target.value;
             setStopView(next==='history'||next==='blocked'||next==='missingActuals'?next:'active');
-            setAddPrep(false); setEdit(''); setEditingStop(false);
+            setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');setPrepError(''); setEdit(''); setEditingStop(false);
           }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option>{store.canManage&&<option value="missingActuals">Closed stops needing actuals</option>}</select></label>
         </header>
         {!loading && visible.length === 0 && <p style={css.small}>{view==='history' ? 'No service stops recorded.' : view==='missingActuals' ? 'No closed stops are missing manager actuals.' : view==='blocked' ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
-        {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false); setEdit(''); setEditingStop(false); }}>
+        {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');setPrepError(''); setEdit(''); setEditingStop(false); }}>
           <strong>{row.title}</strong><span>{str(row, 'date')} · {str(row, 'startTime')} local · {eventName[row.status]}</span>
           <span style={css.small}>{str(row, 'location')}</span>
           {store.canManage&&needsActuals(row)&&<span style={css.chip}>{actualsByStop.has(row.id)?'Manager actuals incomplete':'Manager actuals missing'}</span>}
@@ -290,17 +307,30 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           <span style={css.chip}>{prepared}/{prep.length} ready</span>
           <button type="button" style={buttonStyles.secondary} onClick={exportRunSheet}>Download run sheet</button>
           {blocked > 0 && <strong role="status">{blocked} blocked</strong>}
-          {canWrite && allowPrep && <button type="button" style={buttonStyles.secondary} aria-expanded={addPrep} onClick={() => setAddPrep(v => !v)} disabled={!ready}>{addPrep ? 'Hide prep form' : 'Add prep item'}</button>}
+          {canWrite && allowPrep && <button type="button" style={buttonStyles.secondary} aria-expanded={addPrep} onClick={() => {setPrepTemplate(null);setPrepError('');setAddPrep(v => !v);}} disabled={!ready}>{addPrep ? 'Hide prep form' : 'Add prep item'}</button>}
         </div>
-        {canWrite && allowPrep && addPrep && <form aria-label="Add prep item" style={css.row} onSubmit={addPrepItem}>
+        {canWrite&&allowPrep&&!addPrep&&priorPrep.length>0&&<section style={css.row} aria-label="Reuse prior stop prep">
+          <h4 style={{margin:0}}>Reuse a prep task from this venue</h4>
+          <p style={css.small}>Copy only the planned task name, quantity and unit. Assign today’s crew and check the quantity before saving a new pending task.</p>
+          <Field label="Prior prep task"><select style={css.input} value={prepTemplateId} onChange={event=>setPrepTemplateId(event.target.value)}>
+            <option value="">Choose a prior task</option>{priorPrep.map(row=><option key={row.id} value={row.id}>{row.title} · {str(row,'quantity')} {str(row,'unit')} · {str(priorStops.get(str(row,'eventId'))!,'date')}</option>)}
+          </select></Field>
+          <button type="button" style={deskButton} disabled={!ready||store.refreshRequired||!priorPrep.some(row=>row.id===prepTemplateId)} onClick={()=>{
+            const source=priorPrep.find(row=>row.id===prepTemplateId);
+            if(source&&selected){setPrepTemplate({source,destination:selected.id});setPrepError('');setAddPrep(true);}
+          }}>Use prior task as draft</button>
+        </section>}
+        {canWrite && allowPrep && addPrep && <form key={template?.id??'manual-prep'} aria-label="Add prep item" style={css.row} onSubmit={addPrepItem}>
+          {prepError&&<p role="alert">{prepError}</p>}{template&&<p>Draft from {template.title}. Old owner, notes and readiness are not copied.</p>}
           <div style={css.fields}>
-            <Field label="Item or task"><input name="item" minLength={2} maxLength={160} required style={css.input} /></Field>
-            <Field label="Prep quantity"><input name="quantity" type="number" min={1} max={1000000} step={1} required style={css.input} /></Field>
-            <Field label="Unit"><input name="unit" required maxLength={32} style={css.input} placeholder="portions, tubs, cases" /></Field>
+            <Field label="Item or task"><input name="item" minLength={2} maxLength={160} required style={css.input} defaultValue={template?.title??''} /></Field>
+            <Field label="Prep quantity"><input name="quantity" type="number" min={1} max={1000000} step={1} required style={css.input} defaultValue={template?str(template,'quantity'):''} /></Field>
+            <Field label="Unit"><input name="unit" required maxLength={32} style={css.input} defaultValue={template?str(template,'unit'):''} placeholder="portions, tubs, cases" /></Field>
             <Field label="Crew owner"><input name="assignedTo" required maxLength={100} style={css.input} /></Field>
           </div>
           <Field label="Handoff (optional)"><textarea name="handoff" maxLength={700} style={css.input} /></Field>
-          <div><button style={buttonStyles.primary} disabled={!ready}>Save prep item</button></div>
+          {template&&<label><input type="checkbox" name="reviewed" required/> I reviewed the current task quantity and crew assignment.</label>}
+          <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Save prep item</button></div>
         </form>}
         {prep.length === 0 && <p style={css.small}>No prep lines yet. Add at least one before opening service.</p>}
         {prep.map(row => <article key={row.id} style={css.row}>
