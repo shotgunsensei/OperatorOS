@@ -13,7 +13,7 @@ type Archive={shiftOn:string;closedOn:string;receiptDigest:string;receiptCount:n
 type Journal={closeId:string;closeVersion:number;shiftOn:string;closedOn:string;receiptDigest:string;journalDigest:string;
   totals:{saleBasisCents:number;externalTaxCents:number;cashTenderCents:number;itemCount:number;receiptCount:number;
     openingCents:number;expectedCents:number;countedCents:number;varianceCents:number}};
-type Props={tenantId:string;closeId:string;closeVersion:number;archive:Archive};
+type Props={tenantId:string;closeId:string;closeVersion:number;archive:Archive;expectedDayJournal?:{journalDigest:string;totals:Journal["totals"]}};
 
 function matches(p:Props,v:Journal){
   const a=p.archive,t=v?.totals;
@@ -22,7 +22,8 @@ function matches(p:Props,v:Journal){
     &&cents(t.saleBasisCents)&&cents(t.externalTaxCents)&&cents(t.itemCount)&&t.itemCount<=a.receiptCount*8
     &&t.saleBasisCents+t.externalTaxCents===t.cashTenderCents&&t.cashTenderCents===a.recordedCashCents
     &&t.receiptCount===a.receiptCount&&t.openingCents===a.openingCents&&t.expectedCents===a.expectedCents
-    &&t.countedCents===a.countedCents&&t.varianceCents===a.varianceCents;
+    &&t.countedCents===a.countedCents&&t.varianceCents===a.varianceCents
+    &&(!p.expectedDayJournal||(v.journalDigest===p.expectedDayJournal.journalDigest&&Object.entries(p.expectedDayJournal.totals).every(([k,n])=>t[k as keyof Journal["totals"]]===n)));
 }
 export default function ConsignmentCashJournal(props:Props){
   const {tenantId,closeId,closeVersion,archive}=props;
