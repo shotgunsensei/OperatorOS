@@ -151,6 +151,30 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.deepEqual([current.current.revision,current.current.status,current.current.reviewerId,current.current.decisionHash],[2,'unassigned',null,null]);
     assert.equal(current.history.find((row:{revision:number})=>row.revision===1).decisionHash,decisionHash);
     assert.equal((await call('GET',declinedPath,alternate)).json().current.summary,undefined);
+    const unavailablePath='/'+randomUUID();
+    assert.equal((await call('PUT',unavailablePath+'/drafts/'+randomUUID(),manager,body)).statusCode,201);
+    assert.equal((await call('PUT',unavailablePath+'/revisions/1/assign',manager,{reviewerId:alternate.id})).statusCode,200);
+    const before=(await call('GET',unavailablePath,manager)).json();
+    assert.equal(before.canReplaceUnavailable,false);
+    const replacement={requestId:randomUUID(),digest:before.current.digest,replacementId:reviewer.id,reason:'Reviewer no longer holds the authorized officer role.',unchangedEvidenceConfirmed:true};
+    const replacePath=unavailablePath+'/revisions/1/replace-unavailable';
+    assert.equal((await call('PUT',replacePath,manager,replacement)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,alternate.id]);
+    assert.equal((await call('GET',unavailablePath,manager)).json().canReplaceUnavailable,true);
+    assert.equal((await call('PUT',replacePath,reviewer,replacement)).statusCode,404);
+    assert.equal((await call('PUT',replacePath,manager,{...replacement,digest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',replacePath,manager,{...replacement,replacementId:resident.id})).statusCode,409);
+    const replacements=await Promise.all([1,2].map(()=>call('PUT',replacePath,manager,replacement)));
+    assert.deepEqual(replacements.map(r=>r.statusCode).sort(),[200,201],replacements.map(r=>r.body).join('\n'));
+    assert.deepEqual(replacements[0].json(),replacements[1].json());
+    const newPacket=replacements[0].json();assert.equal(newPacket.revision,2);assert.equal(newPacket.reviewerId,reviewer.id);assert.equal(newPacket.summary,before.current.summary);assert.notEqual(newPacket.digest,before.current.digest);
+    assert.equal((await call('PUT',replacePath,manager,{...replacement,reason:'Different reason for this exact request.'})).statusCode,409);
+    const original=(await databasePool.query('SELECT reviewer_id,recused_at,summary FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND revision=1',[tenant,unavailablePath.slice(1)])).rows[0];
+    assert.equal(original.reviewer_id,alternate.id);assert.equal(original.recused_at,null);assert.equal(original.summary,before.current.summary);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,alternate.id]);
+    assert.equal((await call('GET',unavailablePath,alternate)).json().current.summary,undefined);
+    assert.equal((await call('PUT',unavailablePath+'/revisions/1/decide',alternate,{digest:before.current.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Old version cannot be decided.'})).statusCode,409);
+    assert.equal((await call('GET',unavailablePath,reviewer)).json().canDecide,true);
   } finally {
     await app?.close();
     if(tenants.length){

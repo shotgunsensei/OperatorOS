@@ -11,10 +11,10 @@ const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Choice={id:string;name:string};
 type Outcome='recommended'|'not_recommended'|'more_information';
 type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided';
-  summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
-type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
-  history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null}>};
-type Pending={caseId:string;path:string;body:unknown;action:'draft'|'resubmit'|'assign'|'recuse'|'decide'};
+  reviewerId?:string|null;summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
+type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canReplaceUnavailable?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
+  history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null;reviewerId?:string|null;amendmentReason?:string|null;recusedAt?:string|null}>};
+type Pending={caseId:string;path:string;body:unknown;action:'draft'|'resubmit'|'assign'|'recuse'|'decide'|'replace-unavailable'};
 const outcomes={recommended:'Recommended internally',not_recommended:'Not recommended internally',more_information:'More information requested'};
 const statuses={unassigned:'Awaiting reviewer',assigned:'Assigned',recused:'Reviewer recused',decided:'Internal decision recorded'};
 const errors:Record<number,string>={400:'Check the required request fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -89,13 +89,14 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
       const safe={id:receipt.id,unitId:receipt.unitId,title:receipt.title,revision:receipt.revision,status:receipt.status};
       setQueue(rows=>rows.some(row=>row.id===receipt.id)?rows.map(row=>row.id===receipt.id?safe:row):[safe,...rows].slice(0,100));
       setNotice(({draft:'Frozen request version saved.',assign:'Reviewer assigned privately.',recuse:'Recusal recorded. Packet review access removed.',
-        decide:'Exact internal decision recorded.',resubmit:'Revised proposal saved for a new review. The previous decision is unchanged.'})[draft.action]);
+        decide:'Exact internal decision recorded.','replace-unavailable':'Unchanged evidence assigned to an independent replacement in a new revision. Original packet preserved.',resubmit:'Revised proposal saved for a new review. The previous decision is unchanged.'})[draft.action]);
       await read(draft.caseId,signal);
     });
   }
   const current=details?.current;
   const resubmit=Boolean(current?.decisionHash&&details?.canResubmit);
   const earlier=(details?.history??[]).filter(row=>row.revision<(current?.revision??0)&&row.outcome&&row.decisionHash);
+  const earlierRouting=(details?.history??[]).filter(row=>row.revision<(current?.revision??0)&&row.reviewerId&&!row.outcome);
   const locked=busy||Boolean(retry);
   function draft(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current)return;
@@ -118,6 +119,11 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
     const body=action==='assign'?{reviewerId:String(data.get('reviewer')??'')}:action==='recuse'?{reason}:
       {digest:current.digest,internalOnlyConfirmed:true,outcome:String(data.get('outcome')??''),reason};
     save({caseId:current.id,path:ref(current.id)+'/revisions/'+current.revision+'/'+action,action,body});
+  }
+  function replaceUnavailable(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.digest||!details?.canReplaceUnavailable||pending.current)return;
+    const data=new FormData(event.currentTarget);if(data.get('unchanged')!=='on')return;
+    save({caseId:current.id,path:ref(current.id)+'/revisions/'+current.revision+'/replace-unavailable',action:'replace-unavailable',body:{requestId:crypto.randomUUID(),digest:current.digest,replacementId:String(data.get('replacement')??''),reason:String(data.get('reason')??'').trim(),unchangedEvidenceConfirmed:true}});
   }
   return <section aria-label="Private architectural review" style={card}>
     <h2 style={{margin:0}}>Architectural requests</h2>
@@ -162,12 +168,19 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
           Version {row.revision} · {row.outcome?outcomes[row.outcome]:''} · {row.decisionReason}<br/>Decision receipt: {row.decisionHash}
         </li>)}</ol>
       </details>}
+      {!!earlierRouting.length&&<details><summary>Earlier reviewer routing</summary><ol>{earlierRouting.map(row=><li key={row.revision}>Version {row.revision} · {row.recusedAt?'Reviewer recused':'Assigned previously'} · {options?.reviewers.find(person=>person.id===row.reviewerId)?.name??'Prior reviewer'}{row.amendmentReason?' · '+row.amendmentReason:''}</li>)}</ol></details>}
       {details?.canAssign&&<form style={field} onSubmit={event=>command(event,'assign')}>
         <label style={field}>Designated reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
           <option value="">Select an independent manager</option>{options?.reviewers.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}
         </select></label>
         <small>Unit owners, residents and recused reviewers are rejected by the server.</small>
         <button style={buttonStyles.secondary} disabled={locked}>Assign reviewer</button>
+      </form>}
+      {details?.canReplaceUnavailable&&<form style={card} onSubmit={replaceUnavailable}>
+        <h4 style={{margin:0}}>Replace unavailable reviewer</h4><p>The original assigned reviewer is no longer eligible. Freeze the same proposal in a new review version, without recording a recusal or changing the proposal.</p>
+        <label style={field}>Replacement independent reviewer<select name="replacement" required defaultValue="" disabled={locked}><option value="">Select an eligible reviewer</option>{options?.reviewers.filter(p=>p.id!==current.reviewerId).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label style={field}>Replacement reason<textarea name="reason" rows={3} required minLength={8} maxLength={260} disabled={locked}/></label>
+        <label><input type="checkbox" name="unchanged" required disabled={locked}/> Preserve the unchanged packet in a new version for independent review.</label><button style={buttonStyles.primary} disabled={locked}>Assign unchanged packet to replacement</button>
       </form>}
       {details?.canRecuse&&<form style={field} onSubmit={event=>command(event,'recuse')}>
         <label style={field}>Recusal reason<textarea name="reason" rows={2} required minLength={5} maxLength={300} disabled={locked}/></label>

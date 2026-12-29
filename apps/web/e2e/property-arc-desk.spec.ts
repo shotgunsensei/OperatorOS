@@ -182,3 +182,17 @@ test('390px author resubmits an exact declined ARC version and retains its decis
   expect(attempts).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px author replaces unavailable architectural reviewer without altering the frozen proposal',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const unit={id:randomUUID(),name:'Synthetic unit'},old={id:randomUUID(),name:'Previous reviewer'},next={id:randomUUID(),name:'Current independent reviewer'},id=randomUUID();
+ const initial={id,unitId:unit.id,title:'Synthetic patio request',revision:1,status:'assigned',reviewerId:old.id,summary:'Original fictional proposal remains unchanged.',digest:'a'.repeat(64)};let current:Record<string,unknown>=initial,writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit],reviewers:[next]}};
+  if(path==='')return {status:200,body:{requests:[current]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{current,canEdit:true,canReplaceUnavailable:current.revision===1,canAssign:false,canDecide:false,canRecuse:false,history:current.revision===2?[initial]:[]}};
+  if(path==='/'+id+'/revisions/1/replace-unavailable'&&method==='PUT'){
+   expect(body).toMatchObject({digest:initial.digest,replacementId:next.id,reason:'Previous officer is no longer eligible.',unchangedEvidenceConfirmed:true});expect((body as any).requestId).toMatch(/^[a-f0-9-]{36}$/);writes++;current={...initial,revision:2,reviewerId:next.id,digest:'b'.repeat(64)};return {status:201,body:current};}
+  return {status:404};});
+ await openFixture(page);await page.getByRole('combobox',{name:'Open request',exact:true}).selectOption(id);await page.getByLabel('Replacement independent reviewer').selectOption(next.id);await page.getByLabel('Replacement reason').fill('Previous officer is no longer eligible.');await page.getByText('Preserve the unchanged packet in a new version for independent review.').click();await page.getByRole('button',{name:'Assign unchanged packet to replacement'}).click();await expect(page.getByText('Unchanged evidence assigned to an independent replacement in a new revision. Original packet preserved.')).toBeVisible();await expect(page.getByText(initial.summary)).toBeVisible();await expect(page.getByRole('button',{name:'Assign unchanged packet to replacement'})).toHaveCount(0);await page.getByText('Earlier reviewer routing').click();await expect(page.getByText(/Version 1.*Assigned previously/)).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
