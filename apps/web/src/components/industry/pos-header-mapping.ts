@@ -1,8 +1,9 @@
 import {HEADER,MAX_BYTES,MAX_ROWS} from './pos-reconciliation';
 export type PosHeaderMap={profile:'item_detail'|'item_lines';transaction:number|null;line:number|null;sku:number|null;
   date:number|null;amount:number|null;tax:number|null;quantity:number|null;event:number|null;
-  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
-type Source={headers:string[];records:string[][]};
+  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol'|'integer_cents';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
+type Delimiter=','|'\t'|';';
+type Source={headers:string[];records:string[][];delimiter:Delimiter};
 const maxColumns=100;
 const key=/^[A-Za-z0-9._-]{1,64}$/;
 const blocked=/(?:customer|client|e-?mail|phone|address|staff|employee|card|pan\b|bank|account|customer\s*name|notes?|description|item name|product name)/i;
@@ -10,8 +11,15 @@ export function eligiblePosHeader(v:string){
   return v.length>0&&v.length<=100&&!blocked.test(v)&&!/[\x00-\x1f\x7f@]/.test(v);
 }
 export function inspectMappedPos(bytes:Uint8Array):Source{
-  if(!bytes.length||bytes.length>MAX_BYTES)throw Error('Choose a nonempty UTF-8 CSV no larger than 1,000,000 bytes.');
+  if(!bytes.length||bytes.length>MAX_BYTES)throw Error('Choose a nonempty UTF-8 delimited register export no larger than 1,000,000 bytes.');
   const csv=new TextDecoder('utf-8',{fatal:true}).decode(bytes),records:string[][]=[];
+  // Detect only from the original header record, never from transaction values.
+  // A valid mapping needs at least seven distinct columns. Two candidate
+  // delimiters are ambiguous, even if one happens to occur more often.
+  const candidates:Delimiter[]=[',','\t',';'];const counts:Record<Delimiter,number>={',':0,'\t':0,';':0};let quoted=false;
+  for(let i=0;i<csv.length;i++){const c=csv[i];if(c==='"'){if(quoted&&csv[i+1]==='"'){i++;continue;}quoted=!quoted;continue;}if(c==='\r'||c==='\n'){if(quoted)throw Error('Multiline source fields are unsupported. Original row numbers cannot be remapped safely.');break;}if(!quoted&&candidates.includes(c as Delimiter))counts[c as Delimiter]++;}
+  const eligible=candidates.filter(c=>counts[c]>=6);if(eligible.length>1)throw Error('Ambiguous register export delimiter. Export one comma, tab or semicolon separated file with distinct headers.');
+  const delimiter=eligible[0]??',';
   let row:string[]=[],field='',mode=0,open=false;
   const endField=()=>{row.push(field);field='';mode=0;if(row.length>maxColumns)throw Error('This mapping supports at most 100 source columns.');};
   const endRow=()=>{endField();records.push(row);row=[];open=false;
@@ -24,7 +32,7 @@ export function inspectMappedPos(bytes:Uint8Array):Source{
       else field+=c;
       continue;
     }
-    if(c===','){endField();continue;}
+    if(c===delimiter){endField();continue;}
     if(c==='\r'||c==='\n'){if(c==='\r'&&csv[i+1]==='\n')i++;endRow();continue;}
     if(mode===2)throw Error('Unexpected data after a CSV quote.');
     if(c==='"'){if(field)throw Error('Unexpected quote in the source CSV.');mode=1;}else field+=c;
@@ -34,7 +42,7 @@ export function inspectMappedPos(bytes:Uint8Array):Source{
   const headers=records.shift();
   if(!headers||!records.length)throw Error('The source needs a header and one or more data rows.');
   if(new Set(headers.map(h=>h.trim().toLowerCase())).size!==headers.length)throw Error('Duplicate or ambiguous source header names are unsupported.');
-  return {headers,records};
+  return {headers,records,delimiter};
 }
 const hints={transaction:['transaction id','transaction reference','order id','receipt number','source_id'],
   line:['line id','line item id','lineitem id','line identifier','line_id'],sku:['sku','lineitem sku','item sku','stock sku'],
@@ -65,6 +73,7 @@ function utc(value:string,format:PosHeaderMap['dateFormat']){
   return Number.isFinite(+d)?d.toISOString().slice(0,10):null;
 }
 function amount(value:string,format:PosHeaderMap['moneyFormat']){
+  if(format==='integer_cents'){if(!/^\d{1,9}$/.test(value))return null;const n=Number(value);return n<=100_000_000?n:null;}
   const v=format==='usd_symbol'?(value.startsWith('$')?value.slice(1):''):value;
   if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;
   const [a,b='']=v.split('.'),n=Number(a)*100+Number(b.padEnd(2,'0'));
@@ -135,7 +144,7 @@ async function sha(value:string){
 export async function buildMappedPosCommitment(source:Source,map:PosHeaderMap,mapped:ReturnType<typeof normalizeMappedPos>){
   // Field names, choices and any unmapped content stay local; the server
   // receives only commitments and the existing redacted review classifications.
-  const mappingSha256=await sha(JSON.stringify({headers:source.headers,map}));
+  const mappingSha256=await sha(JSON.stringify({headers:source.headers,map,...(source.delimiter!==','?{delimiter:source.delimiter}:{})}));
   const rowHashes=await Promise.all(mapped.normalized.map((row,i)=>sha(JSON.stringify([mappingSha256,i+2,mapped.picked[i],row]))));
   const normalizedRowsSha256=await sha(JSON.stringify(rowHashes));
   return {mappingSha256,normalizedRowsSha256,rowHashes};
@@ -152,7 +161,7 @@ const fieldKeys=[...templateFields].sort().join(',');
 function templateShape(raw:unknown):PosMappingTemplate {
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==templateKeys)throw Error('Choose a supported register mapping template.');
  const t=raw as PosMappingTemplate;
- if(t.format!=='consignment-pos-mapping-v1'||!['item_detail','item_lines'].includes(t.profile)||!['utc_date','offset'].includes(t.dateFormat)||!['decimal','usd_symbol'].includes(t.moneyFormat)||!['gross','net'].includes(t.amountBasis)||typeof t.saleEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.saleEvent)||!t.saleEvent.trim()||t.refundEvent!==null&&(t.profile!=='item_lines'||typeof t.refundEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.refundEvent)||!t.refundEvent.trim()||t.refundEvent===t.saleEvent)||!t.columns||typeof t.columns!=='object'||Array.isArray(t.columns)||Object.keys(t.columns).sort().join(',')!==fieldKeys)throw Error('Mapping template contains an unsupported profile or format.');
+ if(t.format!=='consignment-pos-mapping-v1'||!['item_detail','item_lines'].includes(t.profile)||!['utc_date','offset'].includes(t.dateFormat)||!['decimal','usd_symbol','integer_cents'].includes(t.moneyFormat)||!['gross','net'].includes(t.amountBasis)||typeof t.saleEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.saleEvent)||!t.saleEvent.trim()||t.refundEvent!==null&&(t.profile!=='item_lines'||typeof t.refundEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.refundEvent)||!t.refundEvent.trim()||t.refundEvent===t.saleEvent)||!t.columns||typeof t.columns!=='object'||Array.isArray(t.columns)||Object.keys(t.columns).sort().join(',')!==fieldKeys)throw Error('Mapping template contains an unsupported profile or format.');
  const required=new Set<TemplateField>(['transaction','sku','date','amount','tax','quantity','event',...(t.profile==='item_lines'?['line' as const]:[]),...(t.refundEvent?['originalTransaction' as const,'originalLine' as const]:[])]);
  const names:string[]=[];
  for(const k of templateFields){const v=t.columns[k];if(required.has(k)){if(typeof v!=='string'||!eligiblePosHeader(v))throw Error('A required selected header is absent or unsupported.');names.push(v.trim().toLowerCase());}else if(v!==null)throw Error('Mapping template contains an unexpected column.');}

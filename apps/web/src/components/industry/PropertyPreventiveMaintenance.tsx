@@ -12,7 +12,7 @@ import {preventiveRoute,samePreventiveRoute,printPreventiveRoute} from './proper
 
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 type Timing='blocked'|'overdue'|'due'|'upcoming';
-type Plan={id:string;unitId:string|null;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string;nextDue:string;timing?:Timing};
+type Plan={id:string;unitId:string|null;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string;nextDue:string;timing?:Timing;superseded?:true};
 type Check={dueOn:string;completedAt:string;observation:string};
 type Queue={workOrderPilotAvailable?:true;plans:Plan[];units:Array<{id:string;name:string}>};
 type Create={unitId:string;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string};
@@ -237,7 +237,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       <h3 style={{margin:0,overflowWrap:'anywhere'}}>{plan.assetLabel}</h3>
       <p style={{margin:0,...wrap}}>{plan.unitId&&unitNames.get(plan.unitId)||'Unit unavailable in this queue'}</p>
       <p style={wrap}>{plan.checkScope}</p>
-      <p><strong>{timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
+      <p><strong>{plan.superseded?'Historical replaced schedule':timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
       <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)} onClick={()=>showHistory(plan.id)}>View completed inspections</button>
       {history?.planId===plan.id&&<section aria-label="Completed inspection archive">
         {!history.checks.length?<p>No completed inspections.</p>:<ul>{history.checks.map(check=><li key={check.dueOn} style={wrap}>
@@ -254,7 +254,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       {queue?.workOrderPilotAvailable===true&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
           onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
-        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder} onInspectionRecorded={linkedInspectionRecorded}/>}
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder} onInspectionRecorded={linkedInspectionRecorded} onPlanReplaced={refresh}/>}
       </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}

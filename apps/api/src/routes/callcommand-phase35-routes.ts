@@ -280,6 +280,8 @@ async function buildCapacityOverflowTwiml(tenantId: string, policy: string): Pro
       WHERE s.tenant_id=${tenantId} AND s.overflow_policy='forward'
         AND t.kind='external' AND t.status='active' AND t.verified_at IS NOT NULL
         AND t.phone_e164 IS NOT NULL AND t.deleted_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM callcommand_channels ch WHERE ch.tenant_id=t.tenant_id
+          AND ch.phone_e164=t.phone_e164 AND ch.deleted_at IS NULL AND ch.status<>'archived' AND ch.lifecycle_state<>'RELEASED')
       LIMIT 1
     `);
     const phone = String((target.rows[0] as Row | undefined)?.phone_e164 ?? '');

@@ -73,3 +73,16 @@ test('reviewed register mapping is reusable on reordered exact headers without c
  assert.throws(()=>readPosMappingTemplate(JSON.stringify({...template,rows:['private']})),/supported register mapping/);
  const changed=inspectMappedPos(raw(sample.replace(',1,Payment',',2,Payment')));assert.match(normalizeMappedPos(changed,applyPosMappingTemplate(changed,template)).rowRefusals[0]??'',/Quantity is not exactly one/);
 });
+
+
+test('tab and semicolon register exports normalize exact original rows, retain dialect commitment, withhold ambiguous or malformed records',async()=>{
+ const original=inspectMappedPos(raw(sample)),old=await buildMappedPosCommitment(original,map,normalizeMappedPos(original,map)),template=createPosMappingTemplate(original,map);
+ for(const separator of ['\t',';']){const alternative=sample.split('\n').map(row=>row.split(',').join(separator)).join('\r\n'),parsed=inspectMappedPos(raw('\uFEFF'+alternative));assert.equal(parsed.delimiter,separator);const restored=applyPosMappingTemplate(parsed,template),mapped=normalizeMappedPos(parsed,restored),proof=await buildMappedPosCommitment(parsed,restored,mapped);assert.equal(previewPos(mapped.bytes,['SKU-A']).saleBasisCents,2003);assert.equal(previewPos(mapped.bytes,['SKU-A']).lines[0].line,2);assert.notEqual(proof.mappingSha256,old.mappingSha256);assert.notEqual(proof.rowHashes[0],old.rowHashes[0]);assert.doesNotMatch(new TextDecoder().decode(mapped.bytes),/Private Person/);const malformed=inspectMappedPos(raw(alternative+separator+'unexpected field'));assert.match(normalizeMappedPos(malformed,restored).rowRefusals[0]??'',/Column count/);}
+ const quoted=inspectMappedPos(raw(head.split(',').map(x=>'"'+x+'"').join(';')+'\nTX-A;SKU-A;2026-11-30T19:00:00-05:00;$20.03;$1.25;1;Payment;"Test, Private; Person"'));assert.equal(previewPos(normalizeMappedPos(quoted,map).bytes,['SKU-A']).saleBasisCents,2003);assert.throws(()=>inspectMappedPos(raw(head+';a;b;c;d;e;f\n'+sample.split('\n')[1])),/Ambiguous register export delimiter/);
+ assert.equal(old.mappingSha256,Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw(JSON.stringify({headers:original.headers,map})))),b=>b.toString(16).padStart(2,'0')).join(''));
+});
+
+
+test('explicit integer-cent register columns preserve exact cents, never infer a unit or accept signed/decimal inputs',()=>{
+ const input=sample.replace('$20.03','2003').replace('$1.25','125'),source=inspectMappedPos(raw(input)),centMap={...map,moneyFormat:'integer_cents' as const},template=createPosMappingTemplate(source,centMap);assert.equal(readPosMappingTemplate(JSON.stringify(template)).moneyFormat,'integer_cents');const normalized=normalizeMappedPos(source,applyPosMappingTemplate(source,template));assert.equal(previewPos(normalized.bytes,['SKU-A']).saleBasisCents,2003);assert.equal(previewPos(normalizeMappedPos(source,map).bytes,['SKU-A']).saleBasisCents,0);for(const invalid of ['-2003','20.03','$2003','1,003','100000001']){const data=inspectMappedPos(raw(input.replace('2003','"'+invalid+'"')));assert.equal(previewPos(normalizeMappedPos(data,centMap).bytes,['SKU-A']).saleBasisCents,0);}
+});

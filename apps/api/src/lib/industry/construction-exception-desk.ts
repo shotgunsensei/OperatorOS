@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {db} from '../../db.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 export type PermitExceptionKind='correction'|'warranty'|'crew'|'permit'|'inspection'|'project';
 type Scope={tenantId:string;actorId:string;manager:boolean};
@@ -202,4 +203,55 @@ export async function finishExceptionFollowthrough(s:Scope,id:string,c:FollowFin
  if(row.status!=='open'||row.version!==c.expectedVersion)return {state:'changed'} as const;
  const now=new Date(),[saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:c.outcome}}).where(and(followScope(s),eq(items.id,id),eq(items.version,row.version),eq(items.status,'open'))).returning();
  return saved?{state:'saved',task:followView(saved,s)} as const:{state:'changed'} as const;
+});}
+
+// An owner may explicitly offer current internal work to another existing manager.
+// Ownership stays with the offerer until acceptance; no source, grant or external action changes.
+type HandoffOffer={requestId:string;expectedVersion:number;reason:string};
+type HandoffAccept={requestId:string;expectedVersion:number;offerId:string};
+async function currentHandoffManager(tx:Tx,s:Scope){
+ if(!s.manager)return false;
+ const members=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+  WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member')
+  AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(members.rows.length!==1)return false;
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+ WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug='permit-warranty' FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,'permit-warranty',{requireTenantGrants:true});
+ return access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(members.rows[0].role));
+}
+const handoffType='construction_exception_handoff_v1';
+const handoffRows=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,handoffType),isNull(items.deletedAt));
+function activeOffer(row:typeof items.$inferSelect){return row.status==='open'&&row.data.handoffOfferVersion===row.version&&typeof row.data.handoffOfferId==='string';}
+async function handoffSource(tx:Tx,s:Scope,row:typeof items.$inferSelect){
+ const source=(await listPermitExceptions(s,{asOf:String(row.data.asOf),kind:row.data.kind as PermitExceptionKind,exactId:String(row.data.sourceId)},tx)).rows[0];
+ return source&&source.jobId===row.data.jobId&&source.version===row.data.version&&source.due===row.data.due?source:null;
+}
+export async function offerExceptionHandoff(s:Scope,id:string,c:HandoffOffer){return db.transaction(async tx=>{
+ await followLock(tx,s);if(!await currentHandoffManager(tx,s))return {state:'missing'} as const;
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(handoffRows(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||prior.data.action!=='offer'||prior.data.expectedVersion!==c.expectedVersion||prior.data.reason!==c.reason)return {state:'changed'} as const;
+ return {state:'saved',receipt:revisionView(prior)} as const;}
+ if(row.status!=='open'||row.version!==c.expectedVersion||activeOffer(row)||!await handoffSource(tx,s,row))return {state:'changed'} as const;
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:handoffType,status:'recorded',title:'Internal manager handoff offer',createdByUserId:s.actorId,data:{...c,actorId:s.actorId,taskId:id,sourceId:row.data.sourceId,jobId:row.data.jobId,action:'offer',version:row.version+1}}).returning();
+ const [saved]=await tx.update(items).set({version:row.version+1,updatedAt:new Date(),data:{...row.data,handoffOfferId:receipt.id,handoffOfferVersion:row.version+1,handoffOfferReason:c.reason}}).where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ if(!saved)throw Error('Current internal action changed during handoff offer.');return {state:'saved',receipt:revisionView(receipt)} as const;
+});}
+export async function acceptExceptionHandoff(s:Scope,id:string,c:HandoffAccept){return db.transaction(async tx=>{
+ await followLock(tx,s);if(!await currentHandoffManager(tx,s))return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(handoffRows(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||prior.data.action!=='accept'||prior.data.expectedVersion!==c.expectedVersion||prior.data.offerId!==c.offerId)return {state:'changed'} as const;
+ return {state:'saved',receipt:revisionView(prior)} as const;}
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId===s.actorId)return {state:'missing'} as const;
+ if(!activeOffer(row)||row.version!==c.expectedVersion||row.data.handoffOfferId!==c.offerId||!await handoffSource(tx,s,row))return {state:'changed'} as const;
+ const [offer]=await tx.select().from(items).where(and(handoffRows(s),eq(items.id,c.offerId))).limit(1);
+ if(!offer||offer.createdByUserId!==row.createdByUserId||offer.data.taskId!==id||offer.data.action!=='offer'||offer.data.version!==row.version)return {state:'changed'} as const;
+ const current=followCurrent(row),now=new Date();
+ const [next]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:followType,status:'open',title:'Internal exception follow-through',createdByUserId:s.actorId,data:{sourceId:row.data.sourceId,jobId:row.data.jobId,kind:row.data.kind,version:row.data.version,due:row.data.due,asOf:row.data.asOf,followDue:current.followDue,note:current.note,sourceTitle:row.data.sourceTitle,jobTitle:row.data.jobTitle,sourceStatus:row.data.sourceStatus,handoffFromId:id,handoffAcceptedOfferId:c.offerId}}).returning();
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:handoffType,status:'recorded',title:'Internal manager handoff acceptance',createdByUserId:s.actorId,data:{...c,actorId:s.actorId,taskId:id,sourceId:row.data.sourceId,jobId:row.data.jobId,action:'accept',version:row.version+1,successorId:next.id,followDue:current.followDue,note:current.note}}).returning();
+ const [saved]=await tx.update(items).set({status:'released',version:row.version+1,updatedAt:now,data:{...row.data,handoffSuccessorId:next.id,handoffAcceptanceId:receipt.id,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:'Accepted by another existing manager; internal action continued in successor.'}}).where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ if(!saved)throw Error('Current internal action changed during handoff acceptance.');return {state:'saved',receipt:revisionView(receipt)} as const;
 });}

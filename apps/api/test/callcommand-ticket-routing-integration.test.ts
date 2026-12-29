@@ -188,6 +188,32 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',retirement,409,{digest:blockedTarget.digest,confirmed:true});
   const altTarget=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
     VALUES (${tenant},${owner.id},'Second verified help','external','+15550007788',NOW(),'active') RETURNING id`)).rows[0].id);
+  // Organization busy fallback is independently reviewable without activating
+  // Realtime or modifying lane settings, and may use only an exact verified
+  // external destination that does not loop back into our own numbers.
+  await db.execute(sql`INSERT INTO callcommand_tenant_runtime_settings(tenant_id,overflow_policy,default_lease_seconds,maximum_lease_seconds,realtime_enabled)
+    VALUES (${tenant},'refuse',120,600,false) ON CONFLICT(tenant_id) DO UPDATE SET overflow_policy='refuse',overflow_forward_target_id=NULL,default_lease_seconds=120,maximum_lease_seconds=600,realtime_enabled=false`);
+  const busyPath=route+'/busy-policy';
+  const loopTarget=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
+    VALUES (${tenant},${owner.id},'Synthetic loop target','external','+15550007731',NOW(),'active') RETURNING id`)).rows[0].id);
+  await call('GET',busyPath,403,undefined,staff);
+  const beforeBusy=await call('GET',busyPath,200);assert.equal(beforeBusy.policy,'refuse');assert.equal(beforeBusy.eligible,true);
+  assert.deepEqual(beforeBusy.affectedLines.map((r:any)=>r.id),[channel]);
+  assert.ok(beforeBusy.verifiedTargets.some((r:any)=>r.id===altTarget));assert.ok(!beforeBusy.verifiedTargets.some((r:any)=>r.id===loopTarget));
+  assert.doesNotMatch(JSON.stringify(beforeBusy),/15550007731|15550007788/);
+  const busyChange={digest:beforeBusy.digest,policy:'forward',targetId:altTarget,confirmed:true};
+  await call('PATCH',busyPath,403,busyChange,staff);await call('PATCH',busyPath,409,busyChange,foreign,foreign.currentTenantId);
+  await call('PATCH',busyPath,400,{...busyChange,policy:'voicemail'});await call('PATCH',busyPath,409,{...busyChange,targetId:loopTarget});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',busyPath,409,busyChange);await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const changedBusy=await call('PATCH',busyPath,200,busyChange);assert.equal(changedBusy.policy,'forward');assert.equal(changedBusy.targetId,altTarget);
+  assert.equal(changedBusy.runtimeVersion,beforeBusy.runtimeVersion+1);await call('PATCH',busyPath,409,busyChange);
+  const blockedBusyTarget=await call('GET',route+'/transfer-targets/'+altTarget+'/retirement',200);assert.equal(blockedBusyTarget.eligible,false);assert.ok(blockedBusyTarget.reasons.some((r:string)=>r.includes('saved routing')));
+  const refusedBusy=await call('PATCH',busyPath,200,{digest:changedBusy.digest,policy:'refuse',targetId:null,confirmed:true});
+  assert.equal(refusedBusy.policy,'refuse');assert.equal(refusedBusy.targetId,null);
+  const runtime=(await db.execute(sql`SELECT default_lease_seconds,maximum_lease_seconds,realtime_enabled FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenant}`)).rows[0];
+  assert.deepEqual(runtime,{default_lease_seconds:120,maximum_lease_seconds:600,realtime_enabled:false});
+  await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${loopTarget}`);
   const reviewTarget=await call('GET',retirement,200);assert.equal(reviewTarget.eligible,true);
   await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
   await call('POST',retirement,409,{digest:reviewTarget.digest,confirmed:true});
@@ -412,5 +438,5 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',nativeFlowRoute,200)).configuration.email,'original@example.invalid');
   const otherFlow=(await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`)).rows[0];assert.equal(otherFlow.active_flow_id,dedicated.workflow.id);
 
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });

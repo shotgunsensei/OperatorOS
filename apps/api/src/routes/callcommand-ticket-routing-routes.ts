@@ -60,6 +60,63 @@ function parsePreview(raw:unknown,confirm:boolean){if(!exact(raw,confirm?['text'
 function historic(row:Row|undefined,actor:string,id:string){if(!row||row.status!=='recorded'||row.createdByUserId!==actor||row.data.callId!==id||!uuid(row.data.deliveryId)||!external(row.data.destination)||typeof row.data.previewDigest!=='string'||!['queued','suppressed'].includes(String(row.data.outcome)))return null;return {receiptId:row.id,callId:id,deliveryId:row.data.deliveryId,destination:row.data.destination,outcome:row.data.outcome,previewDigest:row.data.previewDigest};}
 export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){const read=[requireTenantModuleAccess(slug)],admin=[...read,requireTenantModuleWriteAccess,requireTenantAdmin];
 
+ // Separate the organization overflow policy from live activation and leases.
+ // This editor supports only the existing refusal and verified human forwarding
+ // behavior; it never starts a call or enables recording/queuing.
+ async function busyPolicyReview(tx:Tx,tenant:string,write=false){
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-activation:'+tenant},0))`);
+  if(write)await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
+  const settings=(await tx.execute(sql`SELECT overflow_policy,overflow_forward_target_id,version FROM callcommand_tenant_runtime_settings
+    WHERE tenant_id=${tenant} ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+  const limit=100;
+  const lines=(await tx.execute(sql`SELECT id,name,version,product_mode,routing_mode,phone_e164 FROM callcommand_channels
+    WHERE tenant_id=${tenant} AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED'
+    ORDER BY id LIMIT ${limit+1} ${write?sql`FOR UPDATE`:sql``}`)).rows;
+  const targets=(await tx.execute(sql`SELECT id,label,updated_at,verified_at,phone_e164 FROM callcommand_transfer_targets
+    WHERE tenant_id=${tenant} AND kind='external' AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL
+    ORDER BY id LIMIT ${limit+1} ${write?sql`FOR UPDATE`:sql``}`)).rows;
+  if(lines.length>limit||targets.length>limit||lines.some(l=>!uuid(l.id)||!version(l.version)))return null;
+  const safeTargets=targets.filter(t=>uuid(t.id)&&/^\+[1-9]\d{7,14}$/.test(String(t.phone_e164))&&!lines.some(l=>l.phone_e164===t.phone_e164));
+  const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND provider='twilio'
+    AND status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+  const reasons:string[]=[];
+  if(!lines.length)reasons.push('Save a business phone number first.');
+  if(lines.some(l=>l.product_mode!=='general'||l.routing_mode==='msp'))reasons.push('A specialized phone service shares this organization. Its separate routing controls are required.');
+  if(open.rows.length)reasons.push('An unfinished live call exists. Review again once calls have ended.');
+  const policy=String(settings?.overflow_policy??'refuse'),targetId=settings?.overflow_forward_target_id??null;
+  if(!['refuse','forward','queue','voicemail'].includes(policy)||(settings&&!version(settings.version)))return null;
+  const basis={policy,targetId,runtimeVersion:settings?Number(settings.version):0,affectedLines:lines.map(l=>({id:String(l.id),name:String(l.name),version:Number(l.version)})),
+    verifiedTargets:safeTargets.map(t=>({id:String(t.id),label:String(t.label)})),reasons,eligible:reasons.length===0};
+  return {...basis,digest:digest([tenant,basis,targets.map(t=>[t.id,t.updated_at,t.verified_at,digest(t.phone_e164)]),lines.map(l=>[l.id,digest(l.phone_e164),l.product_mode,l.routing_mode])])};
+ }
+ app.get(root+'/busy-policy',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant}=authority(req);
+  try{const result=await withCallCommandRoutingLock(tenant,tx=>busyPolicyReview(tx,tenant));return result??reply.code(409).send({error:'Exact busy policy review unavailable.'});}
+  catch{return reply.code(409).send({error:'Another routing update is in progress. Refresh before reviewing.'});}
+ });
+ app.patch(root+'/busy-policy',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req),raw=req.body;
+  if(!exact(raw,['digest','policy','targetId','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !(raw.policy==='refuse'&&raw.targetId===null||raw.policy==='forward'&&uuid(raw.targetId)))return reply.code(400).send({error:'Review the organization busy fallback and exact verified human destination.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await busyPolicyReview(tx,tenant,true);
+    if(!before?.eligible||before.digest!==raw.digest||raw.policy==='forward'&&!before.verifiedTargets.some(t=>t.id===raw.targetId)||
+      raw.policy===before.policy&&raw.targetId===before.targetId)return null;
+    if(before.runtimeVersion===0){
+      const inserted=await tx.execute(sql`INSERT INTO callcommand_tenant_runtime_settings(tenant_id,overflow_policy,overflow_forward_target_id)
+        VALUES (${tenant},${raw.policy},${raw.targetId}) ON CONFLICT (tenant_id) DO NOTHING RETURNING version`);
+      if(!inserted.rows.length)return null;
+    }else{
+      const updated=await tx.execute(sql`UPDATE callcommand_tenant_runtime_settings SET overflow_policy=${raw.policy},overflow_forward_target_id=${raw.targetId},
+        version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND version=${before.runtimeVersion} RETURNING version`);
+      if(!updated.rows.length)return null;
+    }
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.busy_policy.updated',entityType:'tenant_runtime_settings',entityId:tenant,
+      metadata:{priorPolicy:before.policy,policy:raw.policy,targetId:raw.targetId,affectedLineCount:before.affectedLines.length}});
+    return busyPolicyReview(tx,tenant);
+  });return saved??reply.code(409).send({error:'Busy policy, destination or routing changed, or an unfinished call prevents the edit. Reload the current review.'});}
+  catch{return reply.code(409).send({error:'Busy policy update unconfirmed. Reload current saved policy.'});}
+ });
  // Recover an accidentally archived basic follow-up workflow as a new draft.
  // Never reactivate an old revision or copy its prior routing/security policy,
  // provider settings, external delivery destination or automation.

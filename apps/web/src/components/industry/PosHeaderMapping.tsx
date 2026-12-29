@@ -28,7 +28,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
     if(!file){setBusy(false);return;}
     setBusy(true);
     try{
-      if(file.size<1||file.size>MAX_BYTES)throw Error('Choose a nonempty UTF-8 CSV no larger than 1 MB.');
+      if(file.size<1||file.size>MAX_BYTES)throw Error('Choose a nonempty UTF-8 register export no larger than 1 MB.');
       const bytes=await file.arrayBuffer(),parsed=inspectMappedPos(new Uint8Array(bytes)),proof=await sourceHash(bytes);
       if(active===revision.current){setSource(parsed);setHash(proof);setMapping(suggestPosHeaderMap(parsed,profile));}
     }catch(err){if(active===revision.current)setError(err instanceof Error?err.message:'This source file could not be read.');}
@@ -50,7 +50,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
       if(file.size<1||file.size>16384)throw Error('Choose a mapping JSON up to 16 KB.');
       const template=readPosMappingTemplate(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())),next=applyPosMappingTemplate(source,template);
       if(revision.current!==active)return;
-      setProfile(next.profile);setMapping(next);setNotice('Exact selected headers matched this CSV. Confirm the new export’s actual units, event values, dates and amounts before preview.');
+      setProfile(next.profile);setMapping(next);setNotice('Exact selected headers matched this register export. Confirm the new export’s actual units, event values, dates and amounts before preview.');
     }catch(err){if(revision.current===active)setError(err instanceof Error?err.message:'Mapping template does not match this export.');}
     finally{if(revision.current===active)setBusy(false);}
   }
@@ -66,15 +66,15 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
   }
   return <details style={{...pane,overflowWrap:'anywhere'}}>
     <summary>Map headers from another register</summary>
-    <p>Read a one-item-per-row sales export on this device. Nothing posts. Multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals. Refunds require a distinct event and exact original transaction and line references.</p>
+    <p>Read a comma, tab or semicolon separated UTF-8 one-item-per-row register export on this device. Nothing posts. Multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals. Refunds require a distinct event and exact original transaction and line references.</p>
     <label>Sales export profile <select disabled={busy||disabled} value={profile} onChange={e=>{
       const next=e.target.value as PosHeaderMap['profile'];setProfile(next);setNotice('');setError('');if(source){setMapping(suggestPosHeaderMap(source,next));setVerified(false);onReset();}
     }}>
       <option value="item_detail">Item detail, transaction + SKU only (Square-style)</option>
       <option value="item_lines">Item detail with a unique source line reference</option>
     </select></label>
-    <label>Mapped register CSV <input type="file" accept=".csv,text/csv" disabled={busy||disabled} onChange={e=>void open(e.target.files?.[0])}/></label>
-    {source&&mapping&&<div style={pane}><strong>Repeat register exports</strong><small>Reuse a selected-column mapping from a prior export, including reordered columns. This does not trust the new file or copy any previous rows. A missing or renamed selected column requires manual review.</small><label>Apply saved mapping JSON<input type="file" accept="application/json,.json" disabled={busy||disabled} onChange={e=>{const file=e.target.files?.[0];e.target.value='';void importMapping(file);}}/></label><button type="button" style={buttonStyles.secondary} disabled={busy||disabled||!verified} onClick={exportMapping}>Download reviewed column mapping</button></div>}
+    <label>Mapped register CSV <input type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" disabled={busy||disabled} onChange={e=>void open(e.target.files?.[0])}/></label>
+    {source&&mapping&&<div style={pane}><span role="status">Detected original separator: {source.delimiter===','?'Comma (CSV)':source.delimiter==='\t'?'Tab (TSV)':'Semicolon (CSV)'}. Review the exact selected columns below.</span><strong>Repeat register exports</strong><small>Reuse a selected-column mapping from a prior export, including reordered columns. This does not trust the new file or copy any previous rows. A missing or renamed selected column requires manual review.</small><label>Apply saved mapping JSON<input type="file" accept="application/json,.json" disabled={busy||disabled} onChange={e=>{const file=e.target.files?.[0];e.target.value='';void importMapping(file);}}/></label><button type="button" style={buttonStyles.secondary} disabled={busy||disabled||!verified} onClick={exportMapping}>Download reviewed column mapping</button></div>}
     {source&&mapping&&<form style={pane} aria-label="Confirm register column mapping" onSubmit={preview}>
       {fields.filter(([field])=>field!=='line'||profile==='item_lines').map(([field,label])=><label key={field}>{label}
         <select style={{maxWidth:'100%'}} value={mapping[field]??''} disabled={busy||disabled} required
@@ -92,7 +92,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
       </select></label>
       <label>Source amount format <select value={mapping.moneyFormat} disabled={busy||disabled}
         onChange={e=>change({moneyFormat:e.target.value as PosHeaderMap['moneyFormat']})}>
-        <option value="decimal">Unsigned decimal USD (20.01)</option><option value="usd_symbol">Dollar-prefixed USD ($20.01)</option>
+        <option value="decimal">Unsigned decimal USD (20.01)</option><option value="usd_symbol">Dollar-prefixed USD ($20.01)</option><option value="integer_cents">Explicit unsigned integer cents (2001 = $20.01)</option>
       </select></label>
       <label>Selected line amount includes tax? <select value={mapping.amountBasis} disabled={busy||disabled}
         onChange={e=>change({amountBasis:e.target.value as PosHeaderMap['amountBasis']})}>
