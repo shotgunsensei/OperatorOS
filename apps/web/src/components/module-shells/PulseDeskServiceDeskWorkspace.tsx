@@ -24,6 +24,7 @@ import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import PulseDeskCallIntakeReview from './PulseDeskCallIntakeReview';
+import {PulseDeskBulkAssignment} from './PulseDeskBulkAssignment';
 import {PulseDeskAssignmentDesk} from './PulseDeskAssignmentDesk';
 import {PulseDeskWorkTime} from './PulseDeskWorkTime';
 import {PulseDeskKnowledgeOutcome} from './PulseDeskKnowledgeOutcome';
@@ -487,6 +488,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
             {filters.workScope&&<p className="pds-route-context">{filters.workScope==='mine-open'?'Open requests assigned to your signed-in account.':'Open requests without an assigned operator.'} Resolved, closed and archived requests are excluded.</p>}
             <div className="pds-filters"><Search size={15} /><input aria-label="Search requests" maxLength={100} value={filters.search} onChange={event => changeQueueFilter('search', event.target.value)} placeholder="Search summary or location" /><select aria-label="Filter requests by status" value={filters.status} onChange={event => changeQueueFilter('status', event.target.value)}><option value="">All statuses</option>{configuration?.defaults.statuses.map(value => <option key={value}>{value}</option>)}</select><select aria-label="Filter requests by priority" value={filters.priority} onChange={event => changeQueueFilter('priority', event.target.value)}><option value="">All priorities</option>{configuration?.defaults.priorities.map(value => <option key={value}>{value}</option>)}</select></div>
             {canManageModule && <div className="pds-bulk"><button type="button" className="pds-secondary" onClick={() => void bulkAction('status', 'triage')}><Filter size={13} /> Move selected to triage</button><button type="button" className="pds-danger" onClick={() => void bulkAction('archive')}><Archive size={13} /> Archive selected</button></div>}
+            {canWriteModule&&canManageModule&&<PulseDeskBulkAssignment key={tenantKey+':bulk-route'} tenantKey={tenantKey} tickets={tickets} selected={selected} configuration={configuration} assignees={assignees} busy={Boolean(busy)} onSaved={()=>{setSelected(new Set());void loadAll();if(detail&&lifetime.current.selectedId===detail.ticket.id)void loadTicket(detail.ticket.id);}}/>}
             <div className="pds-list">{tickets.length ? tickets.map(ticket => <article key={ticket.id} className={`pds-ticket${detail?.ticket.id === ticket.id ? ' selected' : ''}`}>
               {canManageModule && <input type="checkbox" checked={selected.has(ticket.id)} onChange={() => setSelected(current => { const next = new Set(current); next.has(ticket.id) ? next.delete(ticket.id) : next.add(ticket.id); return next; })} aria-label={`Select ${ticket.humanId}`} />}
               <button type="button" onClick={() => void loadTicket(ticket.id)}><span><strong>{ticket.humanId}</strong> {ticket.summary}</span><small>{ticket.status.replaceAll('_', ' ')} · {ticket.priority} · SLA {ticket.sla.state.replaceAll('_', ' ')}</small></button>
