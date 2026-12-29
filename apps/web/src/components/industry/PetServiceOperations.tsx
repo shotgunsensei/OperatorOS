@@ -1,4 +1,5 @@
 'use client';
+import {PetWorkerQualificationRenewal} from './PetWorkerQualificationRenewal';
 import {PetServiceEligibilityHold} from './PetServiceEligibilityHold';
 
 import {PetOwnerReportRelease,PetReportFollowupQueue} from './PetOwnerReports';
@@ -300,6 +301,7 @@ function PetWorkerRoster({tenantId, store, ready, canWrite}: {
     {qualifications.map(row=><article key={row.id} style={css.appointment}>
       <strong>{row.title} · {row.status==='qualified'?'Qualified':'Revoked'}</strong>
       <span>{s(row,'effectiveFrom')} through {s(row,'validThrough')}</span>
+      {canWrite&&row.status==='qualified'&&<PetWorkerQualificationRenewal record={row} store={store} ready={ready&&!saving&&!store.refreshRequired&&!store.error}/>}
       {canWrite&&row.status==='qualified'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
         onClick={()=>{if(window.confirm('Revoke this worker’s qualification? Their assigned visits will need review.'))void store.update(row,{status:'revoked'}).catch(()=>{});}}>Revoke qualification</button></div>}
     </article>)}

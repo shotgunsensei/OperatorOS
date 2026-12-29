@@ -1,3 +1,4 @@
+import {registerPetWorkerQualificationRenewal} from './pet-worker-qualification-renewal-routes.js';
 import {registerPetCoverageBackupCohort} from './pet-coverage-backup-cohort-routes.js';
 import {registerPetCoverageCohort} from './pet-coverage-cohort-routes.js';
 import {registerPetWorkerHoursReplacement} from './pet-worker-hours-replacement-routes.js';
@@ -489,6 +490,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetVisitTimeDispute(app,path+'/visit-time-dispute',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetWorkerQualificationRenewal(app,path+'/worker-qualification-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,kind,next,current)=>{try{await enforce(tx,tenantId,slug,kind,kinds[kind],next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWorkerHoursReplacement(app,path+'/worker-hours-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'worker_availability',kinds.worker_availability,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});

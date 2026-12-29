@@ -104,6 +104,15 @@ test('signed Pet manager queues only verified current coverage gaps in native di
     const assigned=check(await req('POST',reassignPath,manager,backupCommand),200).receipt;
     assert.equal(assigned.entries.length,2);assert.deepEqual(check(await req('POST',reassignPath,manager,backupCommand),200).receipt,assigned);
     for(const original of [first,second]){const [updated]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(updated.version,original.version+1);assert.equal(updated.data.workerQualificationId,backup.id);assert.equal(updated.data.startTime,original.data.startTime);assert.equal(updated.data.petId,original.data.petId);assert.equal(updated.status,'booked');}
+    const renewalWorker=await post('worker_qualification','Renewal account',{workerId:otherWorker.id,effectiveFrom:date,validThrough:date});
+    const renewalVisit=await post('service_booking','Future ordinary appointment',{petId:pet.id,date,startTime:'13:00',duration:30,staff:otherWorker.name,location:'PRIVATE home location',instruction:'',followUp:'',workerQualificationId:renewalWorker.id});
+    const renewEndpoint=ops+'/worker-qualification-renewal',renewal={qualificationId:renewalWorker.id,qualificationVersion:renewalWorker.version,commandId:'827c1131-1cb7-46d0-be56-6f3b1969e8ac',effectiveFrom:new Date().toISOString().slice(0,10),validThrough:'2027-06-11',selection:[{visitId:renewalVisit.id,visitVersion:renewalVisit.version}],confirmed:true};
+    check(await req('POST',renewEndpoint,otherWorker,renewal),404);
+    check(await req('POST',renewEndpoint,manager,{...renewal,selection:[]}),409);
+    const [intact]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,renewalWorker.id));assert.equal(intact.status,'qualified');assert.equal(intact.version,renewalWorker.version);
+    const renewed=check(await req('POST',renewEndpoint,manager,renewal),200).receipt;assert.deepEqual(check(await req('POST',renewEndpoint,manager,renewal),200).receipt,renewed);
+    const [sameWorkerVisit]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,renewalVisit.id));assert.equal(sameWorkerVisit.version,renewalVisit.version+1);assert.equal(sameWorkerVisit.data.workerQualificationId,renewed.replacementId);assert.equal(sameWorkerVisit.data.startTime,renewalVisit.data.startTime);assert.equal(sameWorkerVisit.data.staff,renewalVisit.data.staff);
+
 
 
   }finally{
