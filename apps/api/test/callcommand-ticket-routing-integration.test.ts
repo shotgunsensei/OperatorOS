@@ -265,6 +265,22 @@ test('signed preferred published workflow route and reviewed external ticket que
 
   const retirement=route+'/transfer-targets/'+target+'/retirement';
   await call('GET',retirement,403,undefined,staff);await call('GET',retirement,404,undefined,foreign,foreign.currentTenantId);
+  await db.execute(sql`UPDATE callcommand_channels SET forward_phone_e164='+15550007789' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const dormant=await call('GET',policy,200);assert.equal(dormant.directForward.configured,true);assert.equal(dormant.directForward.canClear,true);assert.equal(dormant.directForward.targetLabel,'Synthetic verified help');assert.doesNotMatch(JSON.stringify(dormant),/15550007789/);
+  const directReferences=await call('GET',retirement,200);assert.deepEqual(directReferences.directForwardReferences.map((r:any)=>[r.id,r.used]),[[channel,false]]);
+  const clearPath=route+'/lines/'+channel+'/unused-forward-destination',clearBody={digest:dormant.digest,confirmed:true};
+  await call('PATCH',clearPath,403,clearBody,staff);await call('PATCH',clearPath,409,clearBody,foreign,foreign.currentTenantId);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',clearPath,409,clearBody);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='forward' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const used=await call('GET',policy,200);assert.equal(used.directForward.canClear,false);await call('PATCH',clearPath,409,{digest:used.digest,confirmed:true});
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='ai_intake' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const reviewedDormant=await call('GET',policy,200);
+  const cleared=await call('PATCH',clearPath,200,{digest:reviewedDormant.digest,confirmed:true});assert.equal(cleared.directForward.configured,false);assert.equal(cleared.lineVersion,reviewedDormant.lineVersion+1);assert.equal(cleared.liveBehavior,reviewedDormant.liveBehavior);assert.equal(cleared.afterHoursBehavior,reviewedDormant.afterHoursBehavior);
+  assert.equal((await db.execute(sql`SELECT forward_phone_e164 FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].forward_phone_e164,null);
+  await call('PATCH',clearPath,409,{digest:reviewedDormant.digest,confirmed:true});
+  assert.deepEqual((await call('GET',retirement,200)).directForwardReferences,[]);
   const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));
   assert.doesNotMatch(JSON.stringify(blockedTarget),/15550007789/);
   await call('POST',retirement,409,{digest:blockedTarget.digest,confirmed:true});
