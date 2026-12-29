@@ -364,7 +364,10 @@ function ticketCreateInput(body: Record<string, unknown>) {
 
 async function createTicket(request: FastifyRequest, reply: FastifyReply) {
   try {
-    const input = ticketCreateInput(pulseDeskObject(request.body));
+    const body=pulseDeskObject(request.body);
+    const input = ticketCreateInput(body);
+    const assetVersion=body.expectedAssetVersion===undefined?null:versionValue(body.expectedAssetVersion);
+    if(assetVersion!==null&&!input.assetId)throw new PulseDeskServiceDeskError('Choose the exact current equipment','PULSEDESK_FIELD_REQUIRED','assetId',400);
     const tenantId = tenant(request);
     const actorId = user(request);
     await assertOperationalReferences({ tenantId, organizationId: input.directoryOrganizationId, siteId: input.directorySiteId, contactId: input.requesterContactId, departmentId: input.departmentId, assetId: input.assetId, queueId: input.queueId, teamId: input.teamId, slaPolicyId: input.slaPolicyId });
@@ -372,6 +375,10 @@ async function createTicket(request: FastifyRequest, reply: FastifyReply) {
     const now = new Date();
     const targets = policy ? calculatePulseDeskSlaTargets(now, policy.responseMinutes, policy.resolutionMinutes) : { responseDueAt: null, resolutionDueAt: null };
     const ticket = await db.transaction(async (tx) => {
+      if(assetVersion!==null&&input.assetId){
+        const [asset]=await tx.select().from(pulsedeskAssets).where(and(eq(pulsedeskAssets.tenantId,tenantId),eq(pulsedeskAssets.id,input.assetId),isNull(pulsedeskAssets.archivedAt))).limit(1).for('share');
+        if(!asset||asset.status==='retired'||asset.version!==assetVersion||asset.directoryOrganizationId!==input.directoryOrganizationId||asset.directorySiteId!==input.directorySiteId||asset.departmentId!==input.departmentId||asset.locationLabel!==input.locationLabel)throw new PulseDeskServiceDeskError('Equipment changed or routing differs; review current equipment before creating the issue','PULSEDESK_VERSION_CONFLICT','expectedAssetVersion',409);
+      }
       const [allocation] = await tx.insert(pulsedeskRequestSequences).values({ tenantId, lastNumber: 1 })
         .onConflictDoUpdate({ target: pulsedeskRequestSequences.tenantId, set: { lastNumber: sql`${pulsedeskRequestSequences.lastNumber} + 1`, updatedAt: now } })
         .returning({ number: pulsedeskRequestSequences.lastNumber });
