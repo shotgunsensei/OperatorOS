@@ -328,7 +328,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING')
      LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
    if(!line||!version(line.version))return null;
-   const profile=line.profile_id?(await tx.execute(sql`SELECT id,name,version FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${line.profile_id}
+   const profile=line.profile_id?(await tx.execute(sql`SELECT id,name,version,fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${line.profile_id}
      AND product_mode='general' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows[0]:null;
    const workflow=line.active_flow_id?(await tx.execute(sql`SELECT id,name,active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${line.active_flow_id}
      AND product_mode='general' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows[0]:null;
@@ -336,7 +336,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    const basis={lineId:id,lineName:String(line.name),lineVersion:Number(line.version),profile:profile?{id:String(profile.id),name:String(profile.name),version:Number(profile.version)}:null,
      workflow:workflow?{id:String(workflow.id),name:String(workflow.name),version:Number(workflow.active_version)}:null,liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),status:String(line.status),
      lifecycleState:String(line.lifecycle_state),recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true};
-   return {...basis,digest:digest(basis)};
+   return {...basis,digest:digest(basis),profileFallback:profile?String(profile.fallback_behavior):null};
  }
  app.get(root+'/lines/:id/starter',{preHandler:admin},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line unavailable.'});
@@ -346,23 +346,26 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  app.post(root+'/lines/:id/starter',{preHandler:admin,bodyLimit:4096},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
    const text=(v:unknown,max:number,min=0):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
-   if(!uuid(params.id)||!exact(raw,['digest','requestId','businessName','greeting','confirmed'])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||!text(raw.businessName,120)||!text(raw.greeting,1000))return reply.code(400).send({error:'Review this exact saved line and starter receptionist.'});
+   if(!uuid(params.id)||!raw||typeof raw!=='object'||!exact(raw,['digest','requestId','businessName','greeting','confirmed',...(Object.hasOwn(raw,'fallbackBehavior')?['fallbackBehavior']:[])])||raw.confirmed!==true||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||!text(raw.businessName,120)||!text(raw.greeting,1000)||Object.hasOwn(raw,'fallbackBehavior')&&(typeof raw.fallbackBehavior!=='string'||!['callback','end_call'].includes(raw.fallbackBehavior)))return reply.code(400).send({error:'Review this exact saved line and starter receptionist.'});
    try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
      const current=await starterView(tx,tenant,params.id,true);if(!current)return null;
      const commandHash=digest(raw),prior=await tx.select().from(items).where(and(...scope(tenant,starterKind),sql`${items.data}->>'requestId'=${raw.requestId}`)).limit(2);
      if(prior.length){
        if(prior.length!==1||prior[0].createdByUserId!==actor||prior[0].data.lineId!==params.id||prior[0].data.commandHash!==commandHash||prior[0].data.savedDigest!==current.digest)return null;
        return current;
      }
-     if(current.digest!==raw.digest||current.profile&&current.workflow||current.profile&&(raw.businessName!==''||raw.greeting!=='')||!current.profile&&(!text(raw.businessName,120,1)||!text(raw.greeting,1000,1)))return null;
-     const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id} AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);if(open.rows[0])return null;
+     if(current.digest!==raw.digest||current.profile&&current.workflow||current.profile&&(raw.businessName!==''||raw.greeting!==''||Object.hasOwn(raw,'fallbackBehavior'))||!current.profile&&(!text(raw.businessName,120,1)||!text(raw.greeting,1000,1)))return null;
+     const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio'
+       AND (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')) LIMIT 1`);if(open.rows[0])return null;
+     const fallback=raw.fallbackBehavior==='end_call'?'end_call':'callback';
      let profileId=current.profile?.id,flowId=current.workflow?.id;
      if(!profileId){
        const made=await tx.execute(sql`INSERT INTO callcommand_profiles(tenant_id,created_by_user_id,name,mode,greeting,intake_fields,status,script,tone,
          escalation_rules,product_mode,is_default,business_name,voice_id,personality,agent_purpose,business_description,business_hours_config,primary_language,
          fallback_behavior,recording_policy,transcription_policy,retention_days)
          VALUES (${tenant},${actor},${String(raw.businessName).slice(0,100)+' receptionist'},'receptionist',${raw.greeting},'[]'::jsonb,'active','','professional','[]'::jsonb,
-           'general',FALSE,${raw.businessName},'alloy','professional','Answer calls, collect caller details and route requests safely.','','{"always":true}'::jsonb,'en-US','voicemail','consent_required','consent_required',30) RETURNING id`);
+           'general',FALSE,${raw.businessName},'alloy','professional','Answer calls, collect caller details and route requests safely.','','{"always":true}'::jsonb,'en-US',${fallback},'consent_required','consent_required',30) RETURNING id`);
        profileId=String(made.rows[0].id);
      }
      if(!flowId){
@@ -376,7 +379,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      const changed=await tx.execute(sql`UPDATE callcommand_channels SET profile_id=${profileId},active_flow_id=${flowId},version=version+1,updated_at=NOW()
        WHERE tenant_id=${tenant} AND id=${params.id} AND version=${current.lineVersion} RETURNING id`);
      if(!changed.rows[0])throw Error('Exact line changed.');
-     const saved=await starterView(tx,tenant,params.id);if(!saved||saved.profile?.id!==profileId||saved.workflow?.id!==flowId||saved.lineVersion!==current.lineVersion+1)throw Error('Exact starter readback unavailable.');
+     const saved=await starterView(tx,tenant,params.id);if(!saved||saved.profile?.id!==profileId||saved.workflow?.id!==flowId||saved.lineVersion!==current.lineVersion+1||saved.profileFallback!==(current.profile?current.profileFallback:fallback))throw Error('Exact starter readback unavailable.');
      await tx.insert(items).values({tenantId:tenant,moduleSlug:lane,itemType:starterKind,title:'Reviewed saved line starter',status:'recorded',createdByUserId:actor,data:{lineId:params.id,requestId:String(raw.requestId),commandHash,savedDigest:saved.digest}});
      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.starter.saved',entityType:'channel',entityId:params.id,metadata:{lineVersion:saved.lineVersion,createdProfile:!current.profile,createdWorkflow:!current.workflow}});
      return saved;

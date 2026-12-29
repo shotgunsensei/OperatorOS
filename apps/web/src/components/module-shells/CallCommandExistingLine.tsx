@@ -115,10 +115,10 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
   </section>;
 }
 
-type StarterView={lineId:string;lineName:string;lineVersion:number;profile:{id:string;name:string;version:number}|null;workflow:{id:string;name:string;version:number}|null;liveBehavior:string;afterHoursBehavior:string;status:string;lifecycleState:string;recordingEnabled:boolean;recordingConsentRequired:boolean;digest:string};
-type StarterCommand={digest:string;requestId:string;businessName:string;greeting:string;confirmed:true};
+type StarterView={lineId:string;lineName:string;lineVersion:number;profile:{id:string;name:string;version:number}|null;profileFallback:string|null;workflow:{id:string;name:string;version:number}|null;liveBehavior:string;afterHoursBehavior:string;status:string;lifecycleState:string;recordingEnabled:boolean;recordingConsentRequired:boolean;digest:string};
+type StarterCommand={digest:string;requestId:string;businessName:string;greeting:string;fallbackBehavior?:'callback'|'end_call';confirmed:true};
 function StarterDefaults({tenant,line,disabled,onRefresh}:{tenant:string;line:Row;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
- const [view,setView]=useState<StarterView|null>(null),[business,setBusiness]=useState(''),[greeting,setGreeting]=useState('Thank you for calling. How may I help you today?'),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<StarterCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [view,setView]=useState<StarterView|null>(null),[business,setBusiness]=useState(''),[greeting,setGreeting]=useState('Thank you for calling. How may I help you today?'),[fallback,setFallback]=useState<'callback'|'end_call'>('callback'),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<StarterCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
  const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/starter';
  async function act(command?:StarterCommand){if(active.current||disabled||getActiveTenantId()!==tenant)return;
@@ -129,7 +129,7 @@ function StarterDefaults({tenant,line,disabled,onRefresh}:{tenant:string;line:Ro
    const v=data as StarterView;
    if(v.lineId!==line.id||v.lineVersion!==Number(line.version)+(command?1:0)||!/^[0-9a-f]{64}$/.test(v.digest)||
      command&&(!view||!v.profile?.id||!v.workflow?.id||view.profile&&v.profile.id!==view.profile.id||view.workflow&&v.workflow.id!==view.workflow.id||
-       v.status!==view.status||v.lifecycleState!==view.lifecycleState||v.liveBehavior!==view.liveBehavior||v.afterHoursBehavior!==view.afterHoursBehavior||v.recordingEnabled!==view.recordingEnabled||v.recordingConsentRequired!==view.recordingConsentRequired)||
+       v.status!==view.status||v.lifecycleState!==view.lifecycleState||v.liveBehavior!==view.liveBehavior||v.afterHoursBehavior!==view.afterHoursBehavior||v.recordingEnabled!==view.recordingEnabled||v.recordingConsentRequired!==view.recordingConsentRequired||v.profileFallback!==(view.profile?view.profileFallback:command.fallbackBehavior??'callback'))||
      !command&&((v.profile?.id??null)!==(line.profileId??null)||(v.workflow?.id??null)!==(line.activeFlowId??null)))throw Error('Exact saved assignment unconfirmed. Reload current defaults.');
    setView(v);setPending(null);setConfirmed(false);if(command){setNote('Saved missing defaults on this number. No number activation or provider change. Review the ticket destination next.');await onRefresh?.();}
   }catch(e){if(!controller.signal.aborted)setNote(e instanceof Error?e.message:'Starter save unconfirmed.');}
@@ -138,11 +138,12 @@ function StarterDefaults({tenant,line,disabled,onRefresh}:{tenant:string;line:Ro
  return <section aria-label="Set up missing defaults on this saved number" style={{display:'grid',gap:8,minWidth:0,border:'1px solid #39716d',borderRadius:8,padding:10}}>
  <strong>Start with a simple business receptionist</strong><p style={{margin:0}}>Create only the missing assigned receptionist or published internal follow-up workflow. Existing assigned settings, call history, recording choices and provider configuration are retained.</p>
  <button type="button" style={button} disabled={busy||disabled||!!pending} onClick={()=>void act()}>Review missing saved defaults</button>
- {view&&!pending&&(!view.profile||!view.workflow)&&<><p>Receptionist: {view.profile?view.profile.name+' (keep)':'Create for this number'}. Workflow: {view.workflow?view.workflow.name+' (keep)':'Create basic internal follow-up'}. No external ticket route is assumed.</p>
+ {view&&!pending&&(!view.profile||!view.workflow)&&<><p>Receptionist: {view.profile?view.profile.name+' (keep)':'Create for this number'}. Workflow: {view.workflow?view.workflow.name+' (keep)':'Create basic internal follow-up'}. No external ticket route is assumed.{view.profile?' The saved receptionist behavior is retained.':''}</p>
  {!view.profile&&<><label>Your public business name<input style={field} maxLength={120} value={business} disabled={busy||disabled} onChange={e=>{setBusiness(e.target.value);setConfirmed(false);}}/></label>
- <label>Greeting for this new receptionist<input style={field} maxLength={1000} value={greeting} disabled={busy||disabled} onChange={e=>{setGreeting(e.target.value);setConfirmed(false);}}/></label></>}
+ <label>Greeting for this new receptionist<input style={field} maxLength={1000} value={greeting} disabled={busy||disabled} onChange={e=>{setGreeting(e.target.value);setConfirmed(false);}}/></label>
+ <label>When the receptionist cannot help<select aria-label="When the receptionist cannot help" style={field} value={fallback} disabled={busy||disabled} onChange={e=>{setFallback(e.target.value==='end_call'?'end_call':'callback');setConfirmed(false);}}><option value="callback">Offer caller-requested internal follow-up</option><option value="end_call">Politely end the call</option></select></label><small>No automatic callback, number transfer or recording is enabled by this starter. Other modes can be reviewed through the assigned receptionist settings.</small></>}
  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact number and want to create and assign only these missing defaults.</label>
- <button type="button" style={button} disabled={busy||disabled||!confirmed||!view.profile&&(!business.trim()||!greeting.trim())} onClick={()=>{const c={digest:view.digest,requestId:crypto.randomUUID(),businessName:view.profile?'':business.trim(),greeting:view.profile?'':greeting.trim(),confirmed:true as const};setPending(c);void act(c);}}>Create and assign missing defaults</button></>}
+ <button type="button" style={button} disabled={busy||disabled||!confirmed||!view.profile&&(!business.trim()||!greeting.trim())} onClick={()=>{const c={digest:view.digest,requestId:crypto.randomUUID(),businessName:view.profile?'':business.trim(),greeting:view.profile?'':greeting.trim(),...(view.profile?{}:{fallbackBehavior:fallback}),confirmed:true as const};setPending(c);void act(c);}}>Create and assign missing defaults</button></>}
  {pending&&<><button type="button" style={button} disabled={busy||disabled} onClick={()=>void act(pending)}>Retry exact starter configuration</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setView(null);void onRefresh?.();}}>Close uncertain save and refresh</button></>}
  {note&&<p role="status">{note}</p>}</section>;
 }

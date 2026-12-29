@@ -339,6 +339,24 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT', spot, manager, { ...setup, cashierId: outsider.id }), 404);
     const configured = check(await call('PUT', spot, manager, setup), 201);
     assert.deepEqual(configured, { id: s, ...setup });
+    // Manager planning is durable and cashier-readable, but never a physical opening.
+    {
+      const plan=spot+'/opening-float-plan',cmd=plan+'/'+randomUUID();
+      const draft={expectedActorId:manager.id,expectedRevision:0,counts:[0,0,1,2,4,0,20,0,0,8,0,0,0],reviewed:true};
+      assert.deepEqual(check(await call('GET',plan,cashier),200),{stationId:s,currentActorId:cashier.id,revision:0,counts:null,configured:false,canManage:false});
+      check(await call('PUT',cmd,cashier,draft),403);
+      check(await call('GET',plan,coworker),404);
+      check(await call('GET',plan,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('PUT',cmd,manager,{...draft,counts:[1]}),400);
+      const saved=check(await call('PUT',cmd,manager,draft),201);
+      assert.deepEqual(saved.input,draft);
+      assert.deepEqual(check(await call('PUT',cmd,manager,draft),200),saved);
+      check(await call('PUT',plan+'/'+randomUUID(),manager,draft),409);
+      assert.deepEqual(check(await call('GET',plan,cashier),200).counts,draft.counts);
+      const current=check(await call('GET','/stations',cashier),200).stations.find((r:any)=>r.id===s);
+      assert.equal(current.activeDrawer,null);
+    }
+
     await(async()=>{
       const handoff=catPath+'/quotes/'+approval.requestId+'/prep-handoffs',path=handoff+'/1/'+randomUUID();
       const input={stationId:s,reviewRevision:1,readyUnits:3,shortfall:0,reference:'SYN-PREP-021',internalOnly:true};

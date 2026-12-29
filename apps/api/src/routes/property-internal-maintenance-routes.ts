@@ -137,14 +137,14 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
   const selected=[];
   for(const o of p.orders){
    const actual=await readSource(tx,a.tenantId,o.workId,o);
-   if(actual.work.status==='assigned'){
+   if(['reported','assigned'].includes(actual.work.status)){
     const now=await tx.execute<{today:string}>(sql`select ((now() at time zone 'UTC')::date)::text as today`);
-    if(!o.newScheduledDate||o.newScheduledDate<now.rows[0].today||actual.work.data.scheduledDate!==null)throw stale();
+    if(!o.newScheduledDate||o.newScheduledDate<now.rows[0].today||actual.work.data.scheduledDate!==null||actual.work.status==='reported'&&actual.work.data.assignee!==null)throw stale();
    }else if(actual.work.status!=='scheduled'||o.newScheduledDate!==undefined)throw stale();
    await assertNoActiveInternalMaintenance(tx,a.tenantId,o.workId,()=>stale());
    selected.push({workId:o.workId,workVersion:o.workVersion,unitId:o.unitId,unitVersion:o.unitVersion,title:actual.work.title,
     property:String(actual.unit.data.propertyName),unit:String(actual.unit.data.unitCode),scheduledDate:o.newScheduledDate??String(actual.work.data.scheduledDate),priority:String(actual.work.data.priority),currentAssignee:String(actual.work.data.assignee??''),
-    ...(o.newScheduledDate?{newScheduledDate:o.newScheduledDate,previousStatus:'assigned',dueDate:String(actual.work.data.dueDate)}:{})});
+    ...(o.newScheduledDate?{newScheduledDate:o.newScheduledDate,previousStatus:actual.work.status,dueDate:String(actual.work.data.dueDate)}:{})});
   }
   const facts={tenantId:a.tenantId,ownerUserId:who.id,ownerMembershipId:who.membershipId,ownerName:who.name,selected};
   return {facts,owner:who,digest:batchHash(facts)};
@@ -170,14 +170,17 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     const assigned=[];
     for(const o of p.orders){
      const {work}=await readSource(tx,a.tenantId,o.workId,o);
-     const native=await nativeUpdate(tx,a,work,'scheduled',{assignee:reviewed.owner.name.slice(0,120),...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{})});
+     // A newly reported order makes both existing native transitions, never a
+     // synthetic jump from reported directly to scheduled.
+     const assignedWork=work.status==='reported'?await nativeUpdate(tx,a,work,'assigned',{assignee:reviewed.owner.name.slice(0,120)}):work;
+     const native=await nativeUpdate(tx,a,assignedWork,'scheduled',{assignee:reviewed.owner.name.slice(0,120),...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{})});
      const data=taskData.parse({unitId:o.unitId,unitVersion:o.unitVersion,workVersion:native.version,workId:o.workId,ownerUserId:reviewed.owner.id,ownerMembershipId:reviewed.owner.membershipId});
      const [task]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:taskKind,title:'Verified internal maintenance assignment',status:'bound',data,createdByUserId:a.userId}).returning();
      const individual={action:'bind' as const,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,requestId:randomUUID(),confirmed:true,ownerUserId:reviewed.owner.id,ownerMembershipId:reviewed.owner.membershipId,internalStaffOnlyConfirmed:true};
      const receipt=receiptData.parse({workId:o.workId,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,requestId:individual.requestId,
       taskId:task.id,taskVersion:task.version,actorMembershipId:a.membershipId,action:'bind',taskStatus:task.status,nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(individual),recordedAt:new Date().toISOString()});
      const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
-     assigned.push({workId:o.workId,unitId:o.unitId,workVersion:native.version,taskId:task.id,taskVersion:task.version,receiptId:event.id,...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{})});
+     assigned.push({workId:o.workId,unitId:o.unitId,workVersion:native.version,taskId:task.id,taskVersion:task.version,receiptId:event.id,...(o.newScheduledDate?{scheduledDate:o.newScheduledDate}:{}),...(work.status==='reported'?{previousStatus:'reported'}:{})});
     }
     const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:bulkKind,title:'Reviewed internal maintenance workload assignment',status:'recorded',createdByUserId:a.userId,
      data:{requestId,actorMembershipId:a.membershipId,ownerUserId:reviewed.owner.id,commandDigest,assigned:JSON.stringify(assigned),receiptDigest:batchHash(assigned)}}).returning();

@@ -4,6 +4,7 @@ import {quickPickPreview} from './food-quick-pick-preview';
 import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import FoodTruckPreparedChange from './FoodTruckPreparedChange';
 import FoodTruckCashInputPresets from './FoodTruckCashInputPresets';
+import FoodTruckOpeningFloatPlan from './FoodTruckOpeningFloatPlan';
 import {quickCashTenders,cashTenderEstimate,validCashPresets} from './food-quick-cash-tender';
 import FoodTruckCashSplitPlan from './FoodTruckCashSplitPlan';
 import {advanceCashSplitPlan,cashSplitMatches,type CashSplitPlan} from './food-cash-split-plan';
@@ -214,6 +215,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       {!controlsBlocked&&<FoodTruckStationIdentity key={'identity:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {!controlsBlocked&&<FoodTruckCashInputPresets key={'cash-presets:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+      {!controlsBlocked&&<FoodTruckOpeningFloatPlan key={'float-plan:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} manage/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
@@ -604,6 +606,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
     {menuState&&<div><p role="status">{menuState}</p><button style={button} onClick={()=>{
       setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
     }}>Refresh menu</button></div>}
+    {!drawer&&!marker&&!sealedHere&&!openMarker&&<FoodTruckOpeningFloatPlan key={'opening-guide:'+tenant+':'+station.id} tenant={tenant} station={station.id} manage={false} disabled={opening}/>}
     {!drawer&&!marker&&!sealedHere&&<form aria-label="Start a physically counted cash drawer" style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
       {openMarker&&<p role="status">Original opening {usd(openMarker.floatCents)} is still unconfirmed. Retry only this original request; do not move the cash again.</p>}
       {!openMarker&&<CashDenominationCounter touchCount purpose="opening" key={tenant+':'+station.id+':opening'} maximumCents={999_999_999} disabled={opening} onUse={setOpeningCash}/>}

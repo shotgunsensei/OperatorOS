@@ -31,9 +31,9 @@ async function native(tx:Tx,tenant:string,kind:string,rowId:string){
  const [row]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:'+kind),eq(items.id,rowId))).limit(1).for('share');
  if(!row)throw missing();return row;
 }
-async function assigned(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
+async function assigned(tx:Tx,a:Actor,p:z.infer<typeof visitKey>,arrived=false){
  const visit=await native(tx,a.tenantId,'service_booking',p.visitId);
- if(visit.version!==p.visitVersion||visit.status!=='booked'||visit.data.serviceType!=='training'||!date(visit.data.date)||!id.safeParse(visit.data.petId).success||!id.safeParse(visit.data.workerQualificationId).success)throw missing();
+ if(visit.version!==p.visitVersion||visit.status!==(arrived?'arrived':'booked')||visit.data.serviceType!=='training'||!date(visit.data.date)||!id.safeParse(visit.data.petId).success||!id.safeParse(visit.data.workerQualificationId).success)throw missing();
  const pet=await native(tx,a.tenantId,'pet_profile',String(visit.data.petId));
  if(pet.status!=='active'||!id.safeParse(pet.data.householdId).success)throw missing();
  const house=await native(tx,a.tenantId,'household',String(pet.data.householdId));
@@ -41,7 +41,7 @@ async function assigned(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
  const worker=qualification.data.workerId;
  const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`);
  const today=clock.rows[0]?.today;
- if(house.status!=='active'||!date(today)||visit.data.date<today||qualification.status!=='qualified'||!id.safeParse(worker).success||
+ if(arrived&&(!instant(visit.data.actualArrivedAt)||visit.data.actualArrivalWorkerId!==worker||visit.version<2)||house.status!=='active'||!date(today)||visit.data.date<today||qualification.status!=='qualified'||!id.safeParse(worker).success||
   !date(qualification.data.effectiveFrom)||!date(qualification.data.validThrough)||qualification.data.effectiveFrom>today||qualification.data.validThrough<visit.data.date||
   !await activePetWorker(tx,a.tenantId,{id:String(worker)}))throw missing();
  await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${a.tenantId} and a.user_id=${String(worker)} and mod.slug=${slug} for share of a`);
@@ -50,7 +50,7 @@ async function assigned(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
  const proof=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${a.tenantId} and m.user_id=${String(worker)} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
  if(proof.rows.length!==1||access.viaPlatformRole||!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw missing();
  if(a.manager)await verifyCurrentManager(tx,a.tenantId,a.userId);else if(a.userId!==worker)throw missing();
- return {visit,pet,house,qualification,worker:String(worker),membershipId:proof.rows[0].id};
+ return {visit:arrived?{...visit,status:'booked',version:visit.version-1}:visit,pet,house,qualification,worker:String(worker),membershipId:proof.rows[0].id};
 }
 async function latest(tx:Tx,tenant:string,visitId:string){
  const rows=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,kind),sql`${items.data}->>'visitId'=${visitId}`)).limit(51).for('share');
@@ -103,6 +103,18 @@ function saved(row:Item){
  if(d.sourceDigest!==hash(['training-followup-v1',row.tenantId,d.worker,d.membershipId,d.qualificationId,d.qualificationVersion,content])||content.visitId!==parsed.visitId||content.visitVersion!==parsed.visitVersion||content.goalId!==parsed.goalId||content.goalVersion!==parsed.goalVersion||
    content.action!==parsed.action||(content.homework?.id??null)!==parsed.homeworkId||(content.homework?.version??null)!==parsed.homeworkVersion)throw changed();
  return {parsed,content,sourceDigest:String(d.sourceDigest),reviewDigest:String(d.reviewDigest),requestId:String(d.requestId),recordedAt:String(d.recordedAt),revision:Number(d.revision)};
+}
+// Reopen only the exact originally approved and acknowledged plan after native
+// check-in. The source digest is rebuilt with the original booked revision;
+// check-in advances exactly once. No plan, goal or completion is mutated.
+export async function currentArrivedTrainingPlan(tx:Tx,tenantId:string,userId:string,visitId:string,visitVersion:number){
+ const a={tenantId,userId,manager:false},ctx=await assigned(tx,a,{visitId,visitVersion},true);
+ const plan=await latest(tx,tenantId,visitId);if(!plan)return null;
+ const s=saved(plan),fresh=await build(tx,a,s.parsed,ctx),arrivedAt=String(ctx.visit.data.actualArrivedAt);
+ if(s.parsed.visitVersion+1!==visitVersion||s.sourceDigest!==fresh.sourceDigest||plan.data.worker!==ctx.worker||plan.data.membershipId!==ctx.membershipId||plan.data.qualificationId!==ctx.qualification.id||plan.data.qualificationVersion!==ctx.qualification.version||plan.createdByUserId===ctx.worker||s.recordedAt>arrivedAt)throw changed();
+ const ack=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ackKind),sql`${items.data}->>'planId'=${plan.id}`)).limit(2).for('share'),r=ack[0];
+ if(ack.length!==1||r.deletedAt||r.version!==1||r.status!=='acknowledged'||r.createdByUserId!==ctx.worker||r.data.reviewDigest!==s.reviewDigest||r.data.membershipId!==ctx.membershipId||!instant(r.data.acknowledgedAt)||r.data.acknowledgedAt<s.recordedAt||r.data.acknowledgedAt>arrivedAt)throw changed();
+ return {planId:plan.id,goalId:s.content.goalId,goalVersion:s.content.goalVersion,label:s.content.goalLabel,action:s.content.action,homework:s.content.homework?{label:s.content.homework.label,edition:s.content.homework.edition,instructions:s.content.homework.instructions}:null};
 }
 export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
  const options={preHandler:guards,bodyLimit:8192,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};

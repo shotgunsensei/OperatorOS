@@ -94,6 +94,17 @@ test('signed current Pet goal progress becomes a reviewed next training plan and
   const subsequent=await book(nextDay,'13:00'),subsequentSource={...baselineSource,visitId:subsequent.id,visitVersion:subsequent.version};
   const staleBaseline=check(await call('POST',endpoint+'/preview',manager,subsequentSource),200);
   const initialArrived=await patch(baselineVisit,'arrived',undefined,worker);
+  const timeline=ops+'/active-care-timeline',arrivedKey={visitId:initialArrived.id,visitVersion:initialArrived.version},timelineURL=timeline+'?'+new URLSearchParams({visitId:initialArrived.id,visitVersion:String(initialArrived.version)});
+  const planned=check(await call('GET',timelineURL,worker),200).training.planned;assert.equal(planned.planId,baselineReceipt.planId);assert.equal(planned.goalId,baselineGoal.id);
+  check(await call('GET',timelineURL,other),404);
+  const started=check(await call('POST',timeline,worker,{...arrivedKey,commandId:randomUUID(),previousId:null,milestone:'activity_started',confirmed:true}),200);
+  const observed={...arrivedKey,commandId:randomUUID(),previousId:started.events[0].id,milestone:'training_trial_met',goal:{goalId:baselineGoal.id,goalVersion:baselineGoal.version},planId:planned.planId,confirmed:true};
+  check(await call('POST',timeline,worker,{...observed,planId:randomUUID()}),409);
+  const firstTrial=check(await call('POST',timeline,worker,observed),200);assert.equal(firstTrial.events[1].planId,planned.planId);assert.equal(firstTrial.training.attempts,1);
+  assert.deepEqual(check(await call('POST',timeline,worker,observed),200),firstTrial);
+  let last=firstTrial;for(const result of ['training_trial_not_met','training_trial_met','training_trial_not_met'])last=check(await call('POST',timeline,worker,{...observed,commandId:randomUUID(),previousId:last.events.at(-1).id,milestone:result}),200);
+  assert.equal(last.training.attempts,4);assert.equal(last.training.successes,2);
+
   const initialDone=await patch(initialArrived,'completed',{...initialArrived.data,followUp:'PRIVATE follow-up',careOutcome:'as_planned',ownerSummary:'PRIVATE owner report',trainingGoalId:baselineGoal.id,observedAttempts:4,observedSuccesses:2,shareProgress:false},worker);
   const initialKey={visitId:initialDone.id,visitVersion:initialDone.version},initialOutcome=endpoint+'/outcome?'+new URLSearchParams({visitId:initialDone.id,visitVersion:String(initialDone.version)});
   const result=check(await call('GET',initialOutcome,worker),200);assert.equal(result.previousAttempts,0);assert.equal(result.previousSuccesses,0);assert.deepEqual(result.measurement,{attempts:4,successes:2});
