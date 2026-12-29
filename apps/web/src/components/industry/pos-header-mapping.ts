@@ -140,3 +140,45 @@ export async function buildMappedPosCommitment(source:Source,map:PosHeaderMap,ma
   const normalizedRowsSha256=await sha(JSON.stringify(rowHashes));
   return {mappingSha256,normalizedRowsSha256,rowHashes};
 }
+
+// Portable mapping definition for repeat exports; only specifically selected
+// header names and explicit format choices, never rows, values, file names,
+// source IDs, commitments or a claim that the next file has been reviewed.
+const templateFields=['transaction','line','sku','date','amount','tax','quantity','event','originalTransaction','originalLine'] as const;
+type TemplateField=typeof templateFields[number];
+export type PosMappingTemplate={format:'consignment-pos-mapping-v1';profile:PosHeaderMap['profile'];columns:Record<TemplateField,string|null>;dateFormat:PosHeaderMap['dateFormat'];moneyFormat:PosHeaderMap['moneyFormat'];amountBasis:PosHeaderMap['amountBasis'];saleEvent:string;refundEvent:string|null};
+const templateKeys=['format','profile','columns','dateFormat','moneyFormat','amountBasis','saleEvent','refundEvent'].sort().join(',');
+const fieldKeys=[...templateFields].sort().join(',');
+function templateShape(raw:unknown):PosMappingTemplate {
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!==templateKeys)throw Error('Choose a supported register mapping template.');
+ const t=raw as PosMappingTemplate;
+ if(t.format!=='consignment-pos-mapping-v1'||!['item_detail','item_lines'].includes(t.profile)||!['utc_date','offset'].includes(t.dateFormat)||!['decimal','usd_symbol'].includes(t.moneyFormat)||!['gross','net'].includes(t.amountBasis)||typeof t.saleEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.saleEvent)||!t.saleEvent.trim()||t.refundEvent!==null&&(t.profile!=='item_lines'||typeof t.refundEvent!=='string'||!/^[A-Za-z0-9 _-]{1,32}$/.test(t.refundEvent)||!t.refundEvent.trim()||t.refundEvent===t.saleEvent)||!t.columns||typeof t.columns!=='object'||Array.isArray(t.columns)||Object.keys(t.columns).sort().join(',')!==fieldKeys)throw Error('Mapping template contains an unsupported profile or format.');
+ const required=new Set<TemplateField>(['transaction','sku','date','amount','tax','quantity','event',...(t.profile==='item_lines'?['line' as const]:[]),...(t.refundEvent?['originalTransaction' as const,'originalLine' as const]:[])]);
+ const names:string[]=[];
+ for(const k of templateFields){const v=t.columns[k];if(required.has(k)){if(typeof v!=='string'||!eligiblePosHeader(v))throw Error('A required selected header is absent or unsupported.');names.push(v.trim().toLowerCase());}else if(v!==null)throw Error('Mapping template contains an unexpected column.');}
+ if(new Set(names).size!==names.length)throw Error('Mapping template contains duplicate source identities.');
+ return t;
+}
+export function createPosMappingTemplate(source:Source,map:PosHeaderMap):PosMappingTemplate {
+ // Use the same native parser as fresh review before a template can be saved.
+ normalizeMappedPos(source,map);
+ const required=new Set<TemplateField>(['transaction','sku','date','amount','tax','quantity','event',...(map.profile==='item_lines'?['line' as const]:[]),...(map.refundEvent?['originalTransaction' as const,'originalLine' as const]:[])]);
+ const columns=Object.fromEntries(templateFields.map(k=>[k,required.has(k)?source.headers[map[k] as number]:null])) as PosMappingTemplate['columns'];
+ return templateShape({format:'consignment-pos-mapping-v1',profile:map.profile,columns,dateFormat:map.dateFormat,moneyFormat:map.moneyFormat,amountBasis:map.amountBasis,saleEvent:map.saleEvent,refundEvent:map.refundEvent||null});
+}
+export function readPosMappingTemplate(text:string):PosMappingTemplate {
+ if(text.length<1||text.length>16_384)throw Error('Choose a nonempty register mapping JSON no larger than 16 KB.');
+ try{return templateShape(JSON.parse(text));}catch(e){throw Error(e instanceof Error&&!(e instanceof SyntaxError)?e.message:'Invalid register mapping JSON.');}
+}
+export function applyPosMappingTemplate(source:Source,raw:PosMappingTemplate):PosHeaderMap {
+ const t=templateShape(raw),selected=Object.fromEntries(templateFields.map(k=>{
+  const h=t.columns[k];if(h===null)return [k,null];
+  // Exact labels only. Accept reordered columns but never fuzzy-match or
+  // substitute a different financial field.
+  const matches=source.headers.flatMap((name,index)=>name===h&&eligiblePosHeader(name)?[index]:[]);
+  if(matches.length!==1)throw Error('Exact selected header missing or ambiguous: '+h+'. Review the new file manually.');
+  return [k,matches[0]];
+ })) as Record<TemplateField,number|null>;
+ const map:PosHeaderMap={profile:t.profile,...selected,dateFormat:t.dateFormat,moneyFormat:t.moneyFormat,amountBasis:t.amountBasis,saleEvent:t.saleEvent,...(t.refundEvent?{refundEvent:t.refundEvent}:{})};
+ normalizeMappedPos(source,map);return map;
+}

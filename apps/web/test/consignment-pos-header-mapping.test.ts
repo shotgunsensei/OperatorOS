@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectMappedPos,normalizeMappedPos,buildMappedPosCommitment,type PosHeaderMap} from '../src/components/industry/pos-header-mapping.ts';
+import {createPosMappingTemplate,readPosMappingTemplate,applyPosMappingTemplate,inspectMappedPos,normalizeMappedPos,buildMappedPosCommitment,type PosHeaderMap} from '../src/components/industry/pos-header-mapping.ts';
 import {CONSIGNMENT_MAPPED_POS_MAPPING,decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import {evidenceReceiptData,previewPos} from '../src/components/industry/pos-reconciliation.ts';
 const raw=(data:string)=>new TextEncoder().encode(data);
@@ -58,4 +58,18 @@ test('native immutable evidence keeps the profile and commitments, not file cont
  const two=inspectMappedPos(raw(explicitHeader+'\n'+sample.split('\n')[1]+',LINE-A\n'+
   sample.split('\n')[1].replace('19:00:00-05:00','19:01:00-05:00')+',LINE-A'));
  assert.equal(previewPos(normalizeMappedPos(two,explicit).bytes,['SKU-A']).conflict,2);
+});
+
+test('reviewed register mapping is reusable on reordered exact headers without copying any original rows or allowing changed financial columns',async()=>{
+ const original=inspectMappedPos(raw(sample)),template=createPosMappingTemplate(original,map),json=JSON.stringify(template);
+ assert.doesNotMatch(json,/Test Private Person|Customer Name|TX-A|SKU-A|20\.03/);
+ const reordered=inspectMappedPos(raw('SKU,Transaction ID,UTC timestamp,Tax,Net Sales,Quantity,Event Type,Customer Name\nSKU-B,TX-B,2026-12-01T19:00:00-05:00,$2.00,$30.00,1,Payment,Other Private Person'));
+ const restored=applyPosMappingTemplate(reordered,readPosMappingTemplate(json)),normalized=normalizeMappedPos(reordered,restored);
+ assert.equal(restored.sku,0);assert.equal(restored.amount,4);assert.equal(previewPos(normalized.bytes,['SKU-B']).saleBasisCents,3000);
+ const proof=await buildMappedPosCommitment(reordered,restored,normalized),old=await buildMappedPosCommitment(original,map,normalizeMappedPos(original,map));assert.notEqual(proof.mappingSha256,old.mappingSha256);assert.notEqual(proof.normalizedRowsSha256,old.normalizedRowsSha256);
+ assert.throws(()=>applyPosMappingTemplate(inspectMappedPos(raw(sample.replace('Net Sales','Order Total'))),template),/Exact selected header missing/);
+ assert.throws(()=>readPosMappingTemplate(JSON.stringify({...template,columns:{...template.columns,amount:'Customer Name'}})),/unsupported/);
+ assert.throws(()=>readPosMappingTemplate(JSON.stringify({...template,columns:{...template.columns,amount:template.columns.tax}})),/duplicate/);
+ assert.throws(()=>readPosMappingTemplate(JSON.stringify({...template,rows:['private']})),/supported register mapping/);
+ const changed=inspectMappedPos(raw(sample.replace(',1,Payment',',2,Payment')));assert.match(normalizeMappedPos(changed,applyPosMappingTemplate(changed,template)).rowRefusals[0]??'',/Quantity is not exactly one/);
 });
