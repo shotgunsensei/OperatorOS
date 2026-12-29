@@ -814,6 +814,37 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  type RecordedQuizAnswer={questionId:string;correct:boolean;correctIndex:number;selectedIndex:number};
+  function recordedQuizAnswers(attempt:Row,conflict:()=>InputError):RecordedQuizAnswer[]{
+    const reviewed=attempt.review_json;
+    if(!Array.isArray(reviewed)||reviewed.length<1||reviewed.length>50||reviewed.length!==Number(attempt.total_count)||
+      new Set(reviewed.map(row=>row?.questionId)).size!==reviewed.length||reviewed.some(row=>!row||typeof row.questionId!=='string'||typeof row.correct!=='boolean'||
+      !Number.isSafeInteger(row.correctIndex)||!Number.isSafeInteger(row.selectedIndex)||row.correct!==(row.correctIndex===row.selectedIndex))||
+      reviewed.filter(row=>row.correct).length!==Number(attempt.correct_count))throw conflict();
+    return reviewed;
+  }
+  async function remediationBasis(tx:Executor,tenantId:string,userId:string,setId:string,attemptId:string,set:Row,conflict:()=>InputError){
+    const attempts=await tx.execute(sql`SELECT id,quiz_id,correct_count,total_count,review_json,completed_at FROM studyforge_quiz_attempts
+      WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND id=${attemptId} FOR SHARE`);
+    const attempt=attempts.rows[0] as Row|undefined;
+    if(!attempt)throw new InputError('Quiz attempt receipt not found','STUDYFORGE_QUIZ_RECEIPT_NOT_FOUND',404);
+    const reviewed=recordedQuizAnswers(attempt,conflict);
+    const missed=reviewed.filter(row=>row.correct===false);
+    if(!missed.length)throw conflict();
+    const questions=(await tx.execute(sql`SELECT id,position,question,correct_index FROM studyforge_questions
+      WHERE tenant_id=${tenantId} AND quiz_id=${set.quiz_id} AND deleted_at IS NULL AND updated_at<=${attempt.completed_at}
+      ORDER BY position FOR SHARE`)).rows as Row[];
+    if(reviewed.some(row=>!questions.some(q=>q.id===row.questionId&&Number(q.correct_index)===row.correctIndex)))throw conflict();
+    const missedQuestions=questions.filter(q=>missed.some(row=>row.questionId===q.id));
+    const indices=missedQuestions.map(q=>Number(q.position)+1);
+    const title='Review missed quiz questions ('+missed.length+')';
+    const sample=missedQuestions.slice(0,8).map(q=>'Question '+(Number(q.position)+1)+': '+String(q.question).slice(0,150)).join('\n');
+    const focus='Recall and explain the missed questions from the saved quiz without looking at the solution. Original question numbers: '+indices.join(', ')+'.\n'+sample+(missed.length>8?'\nReview the remaining listed question numbers in the saved attempt.':'');
+    const minutes=Math.max(15,Math.min(90,missed.length*5));
+    const key=createHash('sha256').update(JSON.stringify(['studyforge-quiz-remediation-v1',tenantId,userId,setId,attemptId])).digest('hex');
+    const sessionId=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+    return {reviewed,missed,questions,title,focus,minutes,sessionId};
+  }
   // Turn actual missed questions from one exact stored quiz attempt into a
   // native unperformed plan session, without scoring or provider calls again.
   async function quizRemediation(request:FastifyRequest,reply:FastifyReply,write:boolean){
@@ -827,29 +858,7 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       const result=await db.transaction(async tx=>{
         const set=await loadStudySet(tenantId,userId,setId,tx,true);
         if(set.status!=='active')throw conflict();
-        const attempts=await tx.execute(sql`SELECT id,quiz_id,correct_count,total_count,review_json,completed_at FROM studyforge_quiz_attempts
-          WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND id=${attemptId} FOR SHARE`);
-        const attempt=attempts.rows[0] as Row|undefined;
-        if(!attempt)throw new InputError('Quiz attempt receipt not found','STUDYFORGE_QUIZ_RECEIPT_NOT_FOUND',404);
-        const reviewed=attempt.review_json;
-        if(!Array.isArray(reviewed)||reviewed.length<1||reviewed.length>50||reviewed.length!==Number(attempt.total_count)||
-          new Set(reviewed.map(row=>row?.questionId)).size!==reviewed.length||reviewed.some(row=>!row||typeof row.correct!=='boolean'||
-          !Number.isSafeInteger(row.correctIndex)||!Number.isSafeInteger(row.selectedIndex)||row.correct!==(row.correctIndex===row.selectedIndex))||
-          reviewed.filter(row=>row.correct).length!==Number(attempt.correct_count))throw conflict();
-        const missed=reviewed.filter(row=>row.correct===false);
-        if(!missed.length)throw conflict();
-        const questions=(await tx.execute(sql`SELECT id,position,question,correct_index FROM studyforge_questions
-          WHERE tenant_id=${tenantId} AND quiz_id=${set.quiz_id} AND deleted_at IS NULL AND updated_at<=${attempt.completed_at}
-          ORDER BY position FOR SHARE`)).rows as Row[];
-        if(reviewed.some(row=>!questions.some(q=>q.id===row.questionId&&Number(q.correct_index)===row.correctIndex)))throw conflict();
-        const missedQuestions=questions.filter(q=>missed.some(row=>row.questionId===q.id));
-        const indices=missedQuestions.map(q=>Number(q.position)+1);
-        const title='Review missed quiz questions ('+missed.length+')';
-        const sample=missedQuestions.slice(0,8).map(q=>'Question '+(Number(q.position)+1)+': '+String(q.question).slice(0,150)).join('\n');
-        const focus='Recall and explain the missed questions from the saved quiz without looking at the solution. Original question numbers: '+indices.join(', ')+'.\n'+sample+(missed.length>8?'\nReview the remaining listed question numbers in the saved attempt.':'');
-        const minutes=Math.max(15,Math.min(90,missed.length*5));
-        const key=createHash('sha256').update(JSON.stringify(['studyforge-quiz-remediation-v1',tenantId,userId,setId,attemptId])).digest('hex');
-        const sessionId=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        const {missed,title,focus,minutes,sessionId}=await remediationBasis(tx,tenantId,userId,setId,attemptId,set,conflict);
         const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
         if(!plan.rows[0])throw conflict();
         let session=(await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`)).rows[0] as Row|undefined;
@@ -870,6 +879,44 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
   }
   app.get(`${base}/study-sets/:setId/quiz-attempts/:attemptId/remediation`,{preHandler:readGuards},(request,reply)=>quizRemediation(request,reply,false));
   app.put(`${base}/study-sets/:setId/quiz-attempts/:attemptId/remediation`,{preHandler:writeGuards},(request,reply)=>quizRemediation(request,reply,true));
+
+  // Durable reassessment history is derived from two independently saved native
+  // scores and an actually completed original practice session; no regrading,
+  // score mutation or extra usage event occurs here.
+  app.get(`${base}/study-sets/:setId/quiz-attempts/:attemptId/remediation/progress`,{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),attemptId=identifier(request,'attemptId');
+      const conflict=()=>new InputError('Exact original or reassessment evidence is unavailable','STUDYFORGE_REASSESSMENT_CONFLICT',409);
+      return await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        const {reviewed,missed,questions,title,focus,sessionId}=await remediationBasis(tx,tenantId,userId,setId,attemptId,set,conflict);
+        const original=(await tx.execute(sql`SELECT completed_at,score_percent FROM studyforge_quiz_attempts WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND id=${attemptId} FOR SHARE`)).rows[0] as Row;
+        const practice=(await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR SHARE`)).rows[0] as Row|undefined;
+        const base={studySetId:setId,attemptId,sessionId,originalScorePercent:Number(original.score_percent),originalMissedCount:missed.length};
+        if(!practice)return {...base,state:'practice-not-planned',practiceCompletedAt:null,assessments:[],more:false};
+        if(practice.title!==title||practice.focus!==focus)throw conflict();
+        if(!practice.completed_at||!practice.activity_counted_at||practice.completed_by_user_id!==userId)
+          return {...base,state:'practice-not-completed',practiceCompletedAt:null,assessments:[],more:false};
+        if(new Date(practice.completed_at)<=new Date(original.completed_at))throw conflict();
+        const candidates=(await tx.execute(sql`SELECT id,correct_count,total_count,score_percent,review_json,completed_at FROM studyforge_quiz_attempts
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND id<>${attemptId}
+            AND completed_at>${practice.completed_at} ORDER BY completed_at DESC,id LIMIT 21 FOR SHARE`)).rows as Row[];
+        const assessments=[];
+        for(const candidate of candidates.slice(0,20)){
+          const later=recordedQuizAnswers(candidate,conflict);
+          if(later.length!==reviewed.length||reviewed.some(answer=>!later.some(assessment=>assessment.questionId===answer.questionId&&assessment.correctIndex===answer.correctIndex)))throw conflict();
+          const newlyCorrect=missed.filter(answer=>later.some(r=>r.questionId===answer.questionId&&r.correct)).map(answer=>answer.questionId);
+          const stillMissed=missed.filter(answer=>!newlyCorrect.includes(answer.questionId)).map(answer=>answer.questionId);
+          const regressed=reviewed.filter(answer=>answer.correct&&later.some(r=>r.questionId===answer.questionId&&!r.correct)).map(answer=>answer.questionId);
+          const numbers=(ids:string[])=>questions.filter(q=>ids.includes(String(q.id))).map(q=>Number(q.position)+1);
+          assessments.push({attemptId:candidate.id,completedAt:candidate.completed_at,scorePercent:Number(candidate.score_percent),
+            recoveredQuestionNumbers:numbers(newlyCorrect),remainingQuestionNumbers:numbers(stillMissed),newlyMissedQuestionNumbers:numbers(regressed)});
+        }
+        return {...base,state:assessments.length?'reassessment-recorded':'awaiting-reassessment',practiceCompletedAt:practice.completed_at,assessments,more:candidates.length>20};
+      });
+    }catch(error){return failure(reply,error);}
+  });
 
   app.get(`${base}/study-sets/:id/quiz-attempts/receipt`, { preHandler: readGuards }, async (request, reply) => {
     try {
