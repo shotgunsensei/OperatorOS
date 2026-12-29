@@ -386,7 +386,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
     {canManage&&<FoodTruckKitchenDelayBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} disabled={!!pending||busy||storageBlocked||readyBatchBlocked||offline||!currentView||state!=='active'} isCurrent={isCurrent} onRecorded={()=>go(null,false,true)}/>}
-    <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} canStart={state==='active'&&currentView&&!pending&&!busy&&!storageBlocked}
+    <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={(state==='active'||state==='ready')&&currentView?visibleTickets:[]} mode={state==='ready'?'recall':'ready'} canStart={(state==='active'||state==='ready')&&currentView&&!pending&&!busy&&!storageBlocked}
       canRetry={!pending&&!busy&&!storageBlocked&&!offline} isCurrent={isCurrent} onBlocked={setReadyBatchBlocked} onMarker={onBatchMarker} onRecorded={()=>go(null)}/>
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <h4 tabIndex={-1} ref={node=>{
@@ -406,10 +406,10 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={exactIdentity(ticket)}
+      {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={'delay:'+exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} canManage={canManage} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
-      {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+      {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={'expedite:'+exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
