@@ -7,7 +7,7 @@ import { MySubstitutionOffers,MyReplacementRequest } from './ChurchSubstitutionO
 import ChurchSelfAvailability from './ChurchSelfAvailability';
 import ChurchVolunteerPrivateCalendar from './ChurchVolunteerPrivateCalendar';
 import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
-import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand} from './church-volunteer-response-reference';
+import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand,readVolunteerBatchReference,saveVolunteerBatchReference,clearVolunteerBatchReference,exactVolunteerBatchReceipt,type VolunteerBatchCommand} from './church-volunteer-response-reference';
 import {assignmentDates,assignmentMatches,exactReviewAssignment} from './church-volunteer-date-review';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
@@ -263,6 +263,9 @@ export default function ChurchVolunteerSelf() {
   const [assignmentLocation,setAssignmentLocation]=useState('');
   const [assignmentDate,setAssignmentDate]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
+  const [batchPending,setBatchPending]=useState<VolunteerBatchCommand|null>(null),[batchUnavailable,setBatchUnavailable]=useState(false),[batchNotVerified,setBatchNotVerified]=useState(false);
+  const [batchChoices,setBatchChoices]=useState<Record<string,Response>>({}),[batchOpen,setBatchOpen]=useState(false),[batchReviewed,setBatchReviewed]=useState(false);
+  function restoreBatch(tenant:string){try{const saved=readVolunteerBatchReference(tenant);setBatchPending(saved);setBatchUnavailable(false);return !!saved;}catch{setBatchUnavailable(true);return true;}}
   const [recovery,setRecovery]=useState<Pending|null>(null),[recoveryUnavailable,setRecoveryUnavailable]=useState(false),[notVerified,setNotVerified]=useState(false);
   const [reviewRow,setReviewRow]=useState<Assignment|null>(null);
   const reviewRef=useRef<HTMLElement>(null);
@@ -281,11 +284,11 @@ export default function ChurchVolunteerSelf() {
     catch{setRecovery(command);return false;}
   }
   useEffect(()=>{
-    const tenant=getActiveTenantId();if(tenant&&restoreReference(tenant))setScope(tenant);
+    const tenant=getActiveTenantId();if(tenant){const original=restoreReference(tenant),batch=restoreBatch(tenant);if(original||batch)setScope(tenant);}
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setBrief(null);setAssignments(null);setScope('');setPending(null);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);setResult('');setError('Organization changed. Load assignments again.');
-      setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
+      setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');setBatchPending(null);setBatchUnavailable(false);setBatchNotVerified(false);setBatchChoices({});setBatchReviewed(false);setBatchOpen(false);
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -303,7 +306,7 @@ export default function ChurchVolunteerSelf() {
     const tenant=getActiveTenantId();
     if(!tenant)throw new Error('Sign in and select your organization first.');
     if(scope&&scope!==tenant){setResult('');setPending(null);setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');}
-    setScope(tenant);if(!pending||scope!==tenant)restoreReference(tenant,scope!==tenant||!recovery);
+    setScope(tenant);if(!pending||scope!==tenant)restoreReference(tenant,scope!==tenant||!recovery);restoreBatch(tenant);setBatchChoices({});setBatchReviewed(false);setBatchOpen(false);
     const result=await request<{assignments:Assignment[]}>(tenant,'');
     if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
     setAssignments(result.assignments);
@@ -426,12 +429,25 @@ export default function ChurchVolunteerSelf() {
     catch{setRecoveryUnavailable(true);setError('Could not clear the local response reference.');}
   }
   function startReview(row:Assignment,response:Response,trigger:HTMLButtonElement){
-    if(busy.current||pending||recovery||recoveryUnavailable||getActiveTenantId()!==scope)return;
+    if(busy.current||pending||recovery||recoveryUnavailable||batchPending||batchUnavailable||batchOpen||getActiveTenantId()!==scope)return;
     setResult('');setError('');setBrief(null);setBriefChecked(false);
     reviewTrigger.current=trigger;setReviewRow(row);
     setPending({coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response,requestId:crypto.randomUUID()});
   }
-  const responseLocked=!!pending||!!recovery||recoveryUnavailable;
+  async function finishBatch(command:VolunteerBatchCommand,recoverOnly=false){
+    if(getActiveTenantId()!==scope||!scope)return;
+    if(!recoverOnly){try{saveVolunteerBatchReference(scope,command);setBatchPending(command);}catch{setBatchUnavailable(true);throw Error('Could not preserve the original batch reference. No response was sent.');}}
+    let value:unknown;try{value=await request<unknown>(scope,recoverOnly?'/batch-response-receipts/'+encodeURIComponent(command.batchId):'/respond-batch',recoverOnly?undefined:command);}catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status))setBatchNotVerified(true);throw e;}
+    const verified=exactVolunteerBatchReceipt(value,command);if(!verified)throw Error('The exact batch could not be verified. Check its original saved result before acting again.');
+    clearVolunteerBatchReference(scope,command);setBatchPending(null);setBatchNotVerified(false);setBatchOpen(false);setBatchChoices({});setBatchReviewed(false);
+    setResult('Original batch recorded: '+command.responses.filter(r=>r.response==='accept').length+' accepted, '+command.responses.filter(r=>r.response==='decline').length+' declined. Historical response receipt '+verified.receiptId+'.');
+    try{await reload();}catch{setAssignments(null);throw Error('The original batch was verified, but current assignments could not be refreshed.');}
+  }
+  function submitBatch(){if(!batchReviewed||batchPending||batchUnavailable||recovery||pending||!assignments)return;
+    const responses=assignments.filter(r=>batchChoices[r.coverageId]).map(r=>({coverageId:r.coverageId,coverageVersion:r.coverageVersion,serviceVersion:r.serviceVersion,response:batchChoices[r.coverageId],requestId:crypto.randomUUID()}));
+    if(responses.length<2||responses.length>12||responses.length!==Object.keys(batchChoices).length)return;
+    void run(()=>finishBatch({batchId:crypto.randomUUID(),confirmed:true,responses}));}
+  const responseLocked=!!pending||!!recovery||recoveryUnavailable||!!batchPending||batchUnavailable||batchOpen;
   const locations=[...new Set((assignments??[]).map(row=>row.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const dates=assignmentDates(assignments??[]);
   const visibleAssignments=assignments?.filter(row=>assignmentMatches(row,assignmentView,assignmentLocation,assignmentDate));
@@ -471,6 +487,8 @@ export default function ChurchVolunteerSelf() {
       {(notVerified||recoveryUnavailable)&&<button type="button" style={{minHeight:44}} disabled={working||!assignments} onClick={discardLocalReference}>Clear local response reference after checking schedule</button>}
     </section>}
 
+    {(batchPending||batchUnavailable)&&<section aria-label="Original batch recovery" style={{padding:12,border:'1px solid currentColor',marginBlock:8}}><h2>Original response batch awaiting verification</h2><p>Check the original saved result only. No assignment response is automatically sent again.</p>{batchPending&&<button type="button" disabled={working} onClick={()=>void run(()=>finishBatch(batchPending,true))}>Check original saved batch</button>}{batchUnavailable&&<p>The local batch reference could not be read. Review your schedule and ask the coordinator to verify before taking another response action.</p>}{batchPending&&batchNotVerified&&<button type="button" disabled={working||!assignments} onClick={()=>{if(!scope||getActiveTenantId()!==scope||!window.confirm('Have you reloaded and reviewed the current assignments? This clears only the original local batch reference, not the saved staffing records.'))return;try{clearVolunteerBatchReference(scope,batchPending);setBatchPending(null);setBatchNotVerified(false);setBatchOpen(false);}catch{setBatchUnavailable(true);}}}>Clear local batch reference after reviewing schedule</button>}</section>}
+    {assignments&&assignments.length>=2&&!pending&&!recovery&&!recoveryUnavailable&&!batchPending&&!batchUnavailable&&<section aria-label="Review multiple assignments" style={{padding:12,border:'1px solid currentColor',marginBlock:8}}><button type="button" disabled={working} onClick={()=>{setBatchOpen(!batchOpen);setBatchChoices({});setBatchReviewed(false);}}>{batchOpen?'Cancel multiple assignment review':'Review several assignments together'}</button>{batchOpen&&<><p>Choose a response separately for each exact assignment. Leave others unchanged. All selected responses commit together only if every current scheduling check passes.</p>{assignments.map(row=><fieldset key={row.coverageId} disabled={working} style={{minWidth:0}}><legend>{row.service}: {row.role}</legend><p>{row.date} at {row.time} / {row.location}</p><label>Response for {row.role}<select value={batchChoices[row.coverageId]??''} disabled={!batchChoices[row.coverageId]&&Object.keys(batchChoices).length>=12} onChange={e=>{const choice=e.target.value;setBatchChoices(prev=>{const next={...prev};if(choice==='accept'||choice==='decline')next[row.coverageId]=choice;else delete next[row.coverageId];return next;});setBatchReviewed(false);}}><option value="">Leave unchanged</option>{row.status==='assigned'&&<option value="accept">Accept</option>}<option value="decline">Decline and reopen role</option></select></label></fieldset>)}<label><input type="checkbox" checked={batchReviewed} disabled={working||Object.keys(batchChoices).length<2} onChange={e=>setBatchReviewed(e.target.checked)}/> I reviewed each selected assignment date, location and response. Declines release the selected roles.</label><button type="button" disabled={working||!batchReviewed||Object.keys(batchChoices).length<2} onClick={submitBatch}>Save selected assignment responses</button></>}</section>}
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
     {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation||assignmentDate)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
       <legend>Find my assignments</legend>
@@ -517,8 +535,8 @@ export default function ChurchVolunteerSelf() {
         {brief.acknowledgment&&<RolePreparationDesk key={scope+':'+brief.briefId} tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion} briefId={brief.briefId} managerView={false} disabled={working||responseLocked}/>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
-      <button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
-      <MyReplacementRequest key={row.coverageId+":"+row.coverageVersion} assignment={row} disabled={working||!!pending}/>
+      <button type="button" disabled={working||responseLocked} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
+      <MyReplacementRequest key={row.coverageId+":"+row.coverageVersion} assignment={row} disabled={working||responseLocked}/>
       {responseReview(row)}
     </article>)}
     {pending&&reviewRow&&!visibleAssignments?.some(row=>exactReviewAssignment(row,pending))&&responseReview(reviewRow)}
