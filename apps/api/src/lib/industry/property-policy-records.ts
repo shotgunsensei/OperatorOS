@@ -31,6 +31,9 @@ function transferId(tenant:string,id:string,key:string){
 }
 type ReplaceSource={expectedVersion:number;documentDigest:string;latestRevision:number;latestDigest:string;reason:string;closedEventId?:string};
 function replacementId(tenant:string,id:string,key:string){const h=createHash('sha256').update(JSON.stringify(['hoa-policy-request-replacement-v1',tenant,id,key])).digest('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-8${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;}
+const preparationTargetKind='private_hoa_policy_preparation_target_v1';
+type PreparationTargetInput={expectedVersion:number;documentDigest:string;expectedSequence:number;dueOn:string;reason:string};
+type PreparationTarget={requestId:string;requestVersion:number;documentDigest:string;requesterId:string;officerId:string;sequence:number;dueOn:string;reason:string;eventId:string;recordedAt:string;commandDigest:string};
 type Event={event_id:string;to_state:Move;expected_version:number;actor_id:string|null;note:string;response_ref:string|null;occurred_at:Date};
 const reqFields='request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose,state,version,opened_at';
 const versionFields='revision,version_id,source_ref,note,created_at';
@@ -198,6 +201,21 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
     if(!original||digest(d,original)!==r.requested_digest)throw conflict();
     return {d,original};
   }
+  async function preparationTargets(db:Query,tenant:string,requests:Req[]){
+    const active=requests.filter(r=>r.state==='open'||r.state==='working');
+    const targets=new Map<string,PreparationTarget>();
+    if(!active.length)return targets;
+    const records=await db.query<{data:PreparationTarget}>(`SELECT DISTINCT ON (data->>'requestId') data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND status='recorded' AND deleted_at IS NULL
+       AND data->>'requestId'=ANY($3::text[]) ORDER BY data->>'requestId',(data->>'sequence')::integer DESC`,[tenant,preparationTargetKind,active.map(r=>r.request_id)]);
+    for(const {data:t} of records.rows){
+      const r=active.find(x=>x.request_id===t.requestId);
+      if(!r||t.documentDigest!==r.requested_digest||t.requesterId!==r.requester_id||t.officerId!==r.officer_id||!Number.isInteger(t.sequence)||t.sequence<1||!/^\d{4}-\d{2}-\d{2}$/.test(t.dueOn))throw conflict();
+      targets.set(r.request_id,t);
+    }
+    return targets;
+  }
+  function targetView(t:PreparationTarget){return {sequence:t.sequence,dueOn:t.dueOn};}
   function canWithdraw(r:Req,actor:PropertyActor){
     return r.requester_id===actor.userId&&(r.state==='open'||r.state==='working');
   }
@@ -293,6 +311,26 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
     recoverRequestSource(actor:PropertyActor,id:string,key:string,input:ReplaceSource){return managed(actor,db=>replaceSource(db,actor,id,key,input,true));},
     transferRequest(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,false));},
     recoverTransfer(actor:PropertyActor,id:string,key:string,input:Transfer){return managed(actor,db=>transfer(db,actor,id,key,input,true));},
+    setPreparationTarget(actor:PropertyActor,id:string,eventId:string,input:PreparationTargetInput){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id,'write');if(!r||r.requester_id!==actor.userId||!r.officer_id)throw missing();
+        await verifiedRequestSource(db,actor.tenantId,r);
+        const membership=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!membership)throw missing();
+        const h=createHash('sha256').update(JSON.stringify([preparationTargetKind,actor.tenantId,actor.userId,membership.id,id,eventId])).digest('hex'),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+        const commandDigest=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+        const prior=(await db.query<{data:PreparationTarget;created_by_user_id:string;version:number}>(`SELECT data,created_by_user_id,version FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,[marker,actor.tenantId,preparationTargetKind])).rows[0];
+        const receipt=(t:PreparationTarget)=>({requestId:id,eventId:t.eventId,requestVersion:t.requestVersion,documentDigest:t.documentDigest,sequence:t.sequence,dueOn:t.dueOn,reason:t.reason,recordedAt:t.recordedAt});
+        if(prior){if(prior.created_by_user_id!==actor.userId||prior.version!==1||prior.data.commandDigest!==commandDigest||prior.data.requestId!==id||prior.data.eventId!==eventId)throw conflict();return {created:false,receipt:receipt(prior.data)};}
+        if(!canWithdraw(r,actor)||r.version!==input.expectedVersion||r.requested_digest!==input.documentDigest||!await officer(db,actor.tenantId,r.officer_id))throw conflict();
+        const old=(await preparationTargets(db,actor.tenantId,[r])).get(id);
+        if((old?.sequence??0)!==input.expectedSequence||old?.dueOn===input.dueOn)throw conflict();
+        const today=(await db.query<{today:string}>("SELECT ((now() at time zone 'UTC')::date)::text AS today")).rows[0].today;
+        if(input.dueOn<today)throw conflict();
+        const data:PreparationTarget={requestId:id,requestVersion:r.version,documentDigest:r.requested_digest,requesterId:actor.userId,officerId:r.officer_id,sequence:input.expectedSequence+1,dueOn:input.dueOn,reason:input.reason,eventId,recordedAt:new Date().toISOString(),commandDigest};
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Private internal preparation target','recorded',$5::jsonb)`,[marker,actor.tenantId,actor.userId,preparationTargetKind,JSON.stringify(data)]);
+        return {created:true,receipt:receipt(data)};
+      });
+    },
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
         const isOfficer=await officer(db,actor.tenantId,actor.userId);
@@ -318,11 +356,12 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           ORDER BY (r.state='working') DESC,r.opened_at,r.request_id LIMIT 101
         `,[actor.tenantId,actor.userId])).rows:[];
         const bounded=assigned.slice(0,100);
+        const targets=await preparationTargets(db,actor.tenantId,[...requests.rows,...bounded]);
         const preparationQueue=bounded.filter(row=>digest(row,row)===row.requested_digest).map(row=>({
           id:row.request_id,documentId:row.document_id,title:row.title,requestedRevision:row.requested_revision,
           requestedDigest:row.requested_digest,state:row.state,version:row.version,
-          superseded:row.latest_revision>row.requested_revision,
-        }));
+          superseded:row.latest_revision>row.requested_revision,...(targets.has(row.request_id)?{preparationTarget:targetView(targets.get(row.request_id)!)}:{}),
+        })).sort((a,b)=>(a.preparationTarget?.dueOn??'9999-12-31').localeCompare(b.preparationTarget?.dueOn??'9999-12-31'));
         const officers=await db.query<{id:string;name:string}>(`
           SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
           WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active' AND u.id<>$2
@@ -330,7 +369,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId,actor.userId]);
         return {documents:index.rows.map(d=>({...documentView(d,d),canSupersede:d.created_by===actor.userId})),
-          requests:requests.rows.map(r=>({...requestView(r),canWithdraw:canWithdraw(r,actor)})),officers:officers.rows,preparationQueue,
+          requests:requests.rows.map(r=>({...requestView(r),canWithdraw:canWithdraw(r,actor),...(targets.has(r.request_id)?{preparationTarget:targetView(targets.get(r.request_id)!)}:{})})),officers:officers.rows,preparationQueue,
           queueWithheld:bounded.length-preparationQueue.length>0,moreAssigned:assigned.length>100};
       });
     },
@@ -521,7 +560,9 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         `,[actor.tenantId,id]);
         const {d,original}=await verifiedRequestSource(db,actor.tenantId,r);
         const latest=await version(db,actor.tenantId,r.document_id);
+        const target=(await preparationTargets(db,actor.tenantId,[r])).get(id);
         return {request:requestView(r),document:documentView(d,original),events:events.rows.map(eventView),
+          ...(target?{preparationTarget:targetView(target)}:{}),
           requestedVersionSuperseded:Boolean(latest&&latest.revision>original.revision),
           canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
           canWithdraw:canWithdraw(r,actor),

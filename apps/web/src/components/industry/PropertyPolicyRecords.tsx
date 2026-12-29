@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyPolicyIndexIntake from './PropertyPolicyIndexIntake';
 import PropertyPolicyEditionBatch from './PropertyPolicyEditionBatch';
 import PropertyPolicyPreparationStart from './PropertyPolicyPreparationStart';
+import PropertyPolicyPreparationTarget from './PropertyPolicyPreparationTarget';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,matchesPolicyBatch,type PolicyVersionInput,type PolicyRequestInput,type PolicyBatchInput} from './property-policy-creation-receipt';
@@ -13,9 +14,10 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Doc={id:string;title:string;revision:number;sourceRef:string;note:string;digest:string;canSupersede?:boolean};
 type State='open'|'working'|'closed'|'withdrawn';
-type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number;canWithdraw?:boolean};
-type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean};
-type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;canRecallPrepared?:true;canDownloadRecallReceipt?:true;transferCurrentOfficerId?:string|null;replacementSource?:Doc;
+type Target={sequence:number;dueOn:string};
+type Entry={id:string;preparationTarget?:Target;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number;canWithdraw?:boolean};
+type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean;preparationTarget?:Target};
+type Detail={request:Entry;preparationTarget?:Target;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;canRecallPrepared?:true;canDownloadRecallReceipt?:true;transferCurrentOfficerId?:string|null;replacementSource?:Doc;
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
 type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>;
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
@@ -477,7 +479,7 @@ function Desk({tenantId}:{tenantId:string}){
       {(['working','open'] as const).map(state=>{
         const rows=overview.preparationQueue?.filter(row=>row.state===state)??[];
         return rows.length>0&&<div key={state}><h4>{state==='working'?'Continue preparation':'Ready to prepare'}</h4>
-          <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · Requested version {row.requestedRevision}{row.superseded?' (superseded)':''}
+          <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · Requested version {row.requestedRevision}{row.superseded?' (superseded)':''}{row.preparationTarget?' · internal target '+row.preparationTarget.dueOn:''}
            <div><button style={buttonStyles.secondary} type="button" disabled={locked}
             onClick={()=>openAssigned(row)}>Open assigned request: {row.title}</button>
             {row.state==='working'&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!closureSelection.some(d=>d.request.id===row.id)&&closureSelection.length>=5)} onClick={()=>reviewClosure(row)}>{closureSelection.some(d=>d.request.id===row.id)?'Remove from preparation cohort':'Review for preparation cohort'}: {row.title}</button>}</div>
@@ -548,6 +550,9 @@ function Desk({tenantId}:{tenantId:string}){
     {detail&&<section aria-label="Internal request timeline" tabIndex={-1} ref={detailAnchor} style={card}>
       <h3 style={wrap}>{detail.document.title} · Requested version {detail.request.requestedRevision}</h3>
       <p>Status: {statuses[detail.request.state]}</p>
+      {detail.preparationTarget&&<p>Internal preparation target: {detail.preparationTarget.dueOn} (not a release or legal deadline)</p>}
+      {detail.canWithdraw&&<PropertyPolicyPreparationTarget key={detail.request.id+':'+detail.request.version+':'+(detail.preparationTarget?.sequence??0)} tenantId={tenantId} source={detail.request} target={detail.preparationTarget} disabled={locked} onChanged={()=>void run(async signal=>{const current=await request<Detail>(tenantId,'/requests/'+detail.request.id,signal);if(!signal.aborted)setDetail(current);await load(signal);})}/>}
+
       {detail.requestedVersionSuperseded&&<p>The current index has a newer version. This request stays on its exact original version.</p>}
       <p style={wrap}>Original source reference: {detail.document.sourceRef}</p><p style={wrap}>{detail.request.purpose}</p>
       {!!detail.events.length&&<ol style={{paddingInlineStart:20}}>{detail.events.map(event=><li style={wrap} key={event.id}>

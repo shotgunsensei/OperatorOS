@@ -106,6 +106,15 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual((await call('GET','',manager)).json().preparationQueue,[]);
     assert.deepEqual((await call('GET','',outsider,undefined,outsider.currentTenantId)).json().preparationQueue,[]);
     const state=(id:string,key:string,actor:FixtureUser,detail:Record<string,unknown>)=>call('PUT',req(id)+'/events/'+key,actor,detail);
+    const targetPath=req(firstRequest)+'/preparation-targets/'+randomUUID(),targetDate=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const targetInput={expectedVersion:1,documentDigest:open.digest,expectedSequence:0,dueOn:targetDate,reason:'Internal preparation needed for the next work session.',internalTargetConfirmed:true};
+    assert.equal((await call('PUT',targetPath,reviewer,targetInput)).statusCode,404);
+    assert.equal((await call('PUT',targetPath,manager,{...targetInput,documentDigest:'0'.repeat(64)})).statusCode,409);
+    const targetProof=await call('PUT',targetPath,manager,targetInput);assert.equal(targetProof.statusCode,201,targetProof.body);
+    assert.equal(targetProof.json().sequence,1);assert.deepEqual((await call('PUT',targetPath,manager,targetInput)).json(),targetProof.json());
+    assert.equal((await call('GET',req(firstRequest),reviewer)).json().preparationTarget.dueOn,targetDate);
+    assert.equal((await call('GET','',reviewer)).json().preparationQueue[0].preparationTarget.dueOn,targetDate);
+    assert.equal((await call('PUT',req(firstRequest)+'/preparation-targets/'+randomUUID(),manager,{...targetInput,dueOn:new Date(Date.now()+172800000).toISOString().slice(0,10)})).statusCode,409);
     const start={expectedVersion:1,state:'working',note:'Began internal preparation.',responseRef:null};
     const startKey=randomUUID();
     assert.equal((await state(firstRequest,startKey,manager,start)).statusCode,409);
@@ -113,6 +122,9 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(started.statusCode,201,started.body);
     assert.deepEqual((await state(firstRequest,startKey,reviewer,start)).json(),started.json());
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue.map((row:{state:string;version:number})=>[row.state,row.version]),[['working',2]]);
+    const revisedTargetPath=req(firstRequest)+'/preparation-targets/'+randomUUID(),revisedTarget={...targetInput,expectedVersion:2,expectedSequence:1,dueOn:new Date(Date.now()+172800000).toISOString().slice(0,10),reason:'Revised internal work session after preparation started.'};
+    const revisedTargetProof=await call('PUT',revisedTargetPath,manager,revisedTarget);assert.equal(revisedTargetProof.statusCode,201,revisedTargetProof.body);
+    assert.equal(revisedTargetProof.json().sequence,2);assert.equal((await call('GET',req(firstRequest),reviewer)).json().preparationTarget.dueOn,revisedTarget.dueOn);
     const withdraw={expectedVersion:2,state:'withdrawn',note:'Internal follow-up is no longer needed.',responseRef:null};
     assert.equal((await state(firstRequest,randomUUID(),reviewer,withdraw)).statusCode,409);
     assert.equal((await state(firstRequest,randomUUID(),manager,{...withdraw,expectedVersion:1})).statusCode,409);
@@ -125,7 +137,8 @@ test('HOA private policy index supersedes versions and distinct people control r
     const ownerHistory=await call('GET',req(firstRequest),manager);
     assert.equal(ownerHistory.statusCode,200,ownerHistory.body);
     assert.deepEqual(ownerHistory.json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
-    assert.equal(ownerHistory.json().canWithdraw,false);
+    assert.equal(ownerHistory.json().canWithdraw,false);assert.equal(ownerHistory.json().preparationTarget,undefined);
+    assert.deepEqual((await call('PUT',targetPath,manager,targetInput)).json(),targetProof.json());
     const revoked=await call('GET',req(firstRequest),reviewer);
     assert.equal(revoked.statusCode,404,revoked.body);
     assert.doesNotMatch(revoked.body,/historical synthetic reference|Began internal preparation|Internal follow-up/);
