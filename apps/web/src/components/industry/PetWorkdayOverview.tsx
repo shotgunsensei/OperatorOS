@@ -3,10 +3,11 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {exactOpenCoverageIncident} from './PetVisitDispatch';
 import {PetMyClassAssignments} from './PetMyClassAssignments';
 import type {IndustryRecord} from './useIndustryRecords';
 type Row=IndustryRecord;
-export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling'|'timeline'|'dispatch-delay';
+export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling'|'timeline'|'dispatch-delay'|'dispatch-review';
 export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userId:string,manager:boolean){
  const qualifications=new Map(records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification').map(q=>[q.id,q]));
  return records.filter(r=>r.tenantId===tenantId&&r.kind==='service_booking'&&r.data.date===date&&['booked','arrived','completed'].includes(r.status)).filter(r=>{
@@ -79,6 +80,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
       {checked?.[r.id]?.handoff&&<span>Handoff: {checked[r.id].handoff==='read'?'acknowledged':checked[r.id].handoff==='pending'?'not acknowledged':'not verified'}</span>}
       {checked?.[r.id]?.training&&<span>Training plan: {({acknowledged:'acknowledged',pending:'awaiting acknowledgement',returned:'returned for manager review',none:'none recorded',unknown:'not verified'} as const)[checked[r.id].training!]}</span>}
       {checked?.[r.id]?.arrival&&<span>Access exception: {({clear:'none recorded',manager_review:'manager review pending',worker_confirmation:'worker confirmation pending',scheduling_review:'scheduling review pending',resolved:'worker confirmed access',unknown:'not verified'} as const)[checked[r.id].arrival!]}</span>}
+      {manager&&exactOpenCoverageIncident(records,{tenantId,visitId:r.id,visitVersion:r.version,date:String(r.data.date),time:String(r.data.startTime)})&&<><strong>Current exact dispatch incident needs manager action</strong>{open(r,'dispatch-review','Resolve current dispatch incident')}</>}
       {typeof r.data.workerQualificationId==='string'&&open(r,'arrival','Open pre-service access action')}
       {records.some(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&q.status==='qualified'&&q.id===r.data.workerQualificationId&&q.data.workerId===user.id)&&open(r,'dispatch-delay','Report delay to dispatch')}
       {canRecordWorkdayArrival(r,records,tenantId,user.id)&&<>{arrival?.id===r.id&&arrival.version===r.version&&arrival.scope===scope?

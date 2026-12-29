@@ -37,7 +37,7 @@ import {PetStaffRequestIntake} from './PetStaffRequestIntake';
 import {PetOwnerTimingDesk} from './PetOwnerTiming';
 import {PetNewVisitDesk,saveReviewedNewVisit,type NewVisitDraft} from './PetNewVisitRequest';
 import {PetWorkerDispatch} from './PetWorkerDispatch';
-import { PetDispatchFromVisit, PetVisitDispatch, type PetDispatchHandle } from './PetVisitDispatch';
+import { PetDispatchFromVisit, PetVisitDispatch, exactDispatchReassignedVisit, type PetDispatchHandle } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
 import { PetClassSeries } from './PetClassSeries';
@@ -432,6 +432,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if(!canWrite||!user||!ready||store.refreshRequired||store.error||editingVisible||getActiveTenantId()!==tenantId)return;
     const match=petWorkdayVisits(store.records,tenantId,day,user.id,store.canManage).find(v=>v.id===row.id&&v.version===row.version&&v.status===row.status);
     if(!match)return;
+    if(action==='dispatch-review'){
+      if(store.canManage&&!adding&&!guide&&!editingProfile&&match.status==='booked')dispatchDesk.current?.reviewCoverageIncident({tenantId,visitId:match.id,visitVersion:match.version,date:String(match.data.date),time:String(match.data.startTime)});
+      return;
+    }
     setDay(String(match.data.date));setAgendaRange('day');setAgendaMode('ordinary');setShowRecorded(match.status==='completed');setAgendaStaff('');setAgendaSearch('');setAgendaPet('');
     // Opening a completion form never performs a check-in or completion and
     // cannot discard an existing unsaved draft. For managers reviewing another
@@ -1087,7 +1091,13 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
-      <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite} visitNavigationReady={!editingVisible&&!adding&&!guide&&!editingProfile} onOpenVisit={incident=>{
+        if(!store.canManage||!canWrite||!ready||editingVisible||adding||guide||editingProfile||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
+        const exact=store.records.find(r=>r.id===incident.id&&r.tenantId===tenantId&&r.kind==='visit_dispatch'&&r.version===incident.version);
+        const target=exact&&exactDispatchReassignedVisit(exact,store.records);if(!target)return;
+        setDay(String(target.data.date));setAgendaRange('day');setAgendaMode('ordinary');setShowRecorded(false);setAgendaStaff('');setAgendaSearch('');setAgendaPet('');
+        setWorkdayTarget({tenantId,id:target.id,version:target.version,action:'visit'});
+      }}/>
       {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetWorkerReassignment key={'worker-reassignment:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} packages={packages} reload={store.reload}/>}
