@@ -898,6 +898,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',move(companion),manager,{kind:'receive',quantity:10,revision:3,reason:'Later actual delivery'}),201);
     assert.deepEqual(check(await call('PUT',recountWrite,manager,recountInput),200),recordedRecount);
     assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    const followupPath=recountPath+'/followup',followupCommand=randomUUID(),followupWrite=followupPath+'/'+followupCommand;
+    assert.equal(check(await call('GET',followupPath,manager),200).state,'awaiting_recount_reference');check(await call('GET',followupPath,cashier),403);check(await call('GET',followupPath,outsider,undefined,outsider.currentTenantId),404);
+    const witness=check(await call('GET',followupPath+'?recountCommandId='+commandId,manager),200);assert.equal(witness.state,'reviewable');assert.deepEqual(witness.counts,recordedRecount.counts);check(await call('GET',followupPath+'?recountCommandId='+randomUUID(),manager),409);
+    const followupInput={recountCommandId:commandId,basis:witness.basis,outcome:'recipe_process_followup_required',reason:'Reviewed measured physical stock and missing original deduction',reviewed:true};
+    check(await call('PUT',followupWrite,cashier,followupInput),403);check(await call('PUT',followupWrite,manager,{...followupInput,basis:'0'.repeat(64)}),409);
+    const followup=check(await call('PUT',followupWrite,manager,followupInput),201);assert.deepEqual(followup.counts,recordedRecount.counts);assert.deepEqual(check(await call('PUT',followupWrite,manager,followupInput),200),followup);check(await call('PUT',followupPath+'/'+randomUUID(),manager,followupInput),409);assert.deepEqual(check(await call('GET',followupPath,manager),200).review,followup);
     assert.equal(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,10);
     assert.equal(check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt).status,'insufficient_stock');
     assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_sale_stock_components
