@@ -80,7 +80,11 @@ test('independent manager receives multiple catering lines atomically on phone a
     await dispatch.getByLabel('Dispatch receiving station').selectOption(f.station);
     for(const line of [1,2]){
       await dispatch.getByLabel('Include line '+line+' in final dispatch').check();
-      await dispatch.getByLabel('Actually dispatched portions for line '+line).fill(line===1?'6':'4');
+      await dispatch.getByRole('button',{name:'Go to next uncounted dispatch line'}).click();
+      await expect(dispatch.getByLabel('Actually dispatched portions for line '+line)).toBeFocused();
+      if(line===1){await dispatch.getByRole('button',{name:'Counted all 7 dispatched for line 1'}).click();await dispatch.getByRole('button',{name:'Subtract one observed portion from line 1'}).click();}
+      else {await expect(dispatch.getByRole('button',{name:'Add five observed portions to line 2'})).toBeDisabled();await dispatch.getByRole('button',{name:'Counted all 4 dispatched for line 2'}).click();}
+      await expect(dispatch.getByLabel('Actually dispatched portions for line '+line)).toHaveValue(line===1?'6':'4');
     }
     await dispatch.getByLabel('Retained portions reason for line 1').fill(proposed.lines[0].reason);
     await dispatch.getByLabel('Internal dispatch or crew reference').fill(proposed.reference);
