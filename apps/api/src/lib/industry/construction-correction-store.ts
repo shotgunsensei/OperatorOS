@@ -548,11 +548,11 @@ function returnView(r:Row){
 
 const capturedCorrectionType='construction_correction_reference_submission_v1';
 type CapturedCorrection={requestId:string;expectedVersion:number;inspectionId:string;failureId:string;title:string;category:'photo_reference'|'report_reference'|'correction';observed:string;reference:string;observation:string};
-export async function captureAndSubmitCorrection(s:Scope,id:string,c:CapturedCorrection){return db.transaction(async tx=>{
- await lockCorrectionTenant(tx,s);
+export async function captureAndSubmitCorrection(s:Scope,id:string,c:CapturedCorrection){return db.transaction(async tx=>{await lockCorrectionTenant(tx,s);return captureCorrectionLocked(tx,s,id,c);});}
+async function captureCorrectionLocked(tx:Tx,s:Scope,id:string,c:CapturedCorrection,groupBinding?:string){
  const [row]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
  if(!row||row.data.assigneeId!==s.actorId)throw missing();
- const commandHash=hash(JSON.stringify(c)),captureScope=and(scoped(s),eq(items.itemType,capturedCorrectionType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'correctionId'=${id}`);
+ const commandHash=hash(JSON.stringify(groupBinding?{command:c,groupBinding}:c)),captureScope=and(scoped(s),eq(items.itemType,capturedCorrectionType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'correctionId'=${id}`);
  const [prior]=await tx.select().from(items).where(and(captureScope,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
  function receipt(saved:Row){const {payload,sha256}=saved.data;
   if(saved.createdByUserId!==s.actorId||typeof payload!=='string'||hash(payload)!==sha256||saved.data.commandHash!==commandHash)throw blocked('The original reference submission could not be verified.');
@@ -572,4 +572,22 @@ export async function captureAndSubmitCorrection(s:Scope,id:string,c:CapturedCor
  const facts={...c,projectId:s.projectId,correctionId:id,actorId:s.actorId,evidenceId:e.id,evidenceVersion:e.version,version:updated.version,status:'submitted'};
  const payload=JSON.stringify(facts),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:capturedCorrectionType,status:'recorded',title:'Actual reference captured and submitted',createdByUserId:s.actorId,data:{projectId:s.projectId,correctionId:id,requestId:c.requestId,commandHash,payload,sha256:hash(payload)}}).returning();
  return {receipt:receipt(saved),replayed:false};
+}
+
+// Assigned technician records distinct real opaque repair references across jobs in one native operation.
+const correctionCaptureGroupType='construction_correction_capture_group_v1';
+type CaptureGroup={requestId:string;items:{projectId:string;id:string;capture:CapturedCorrection}[]};
+const captureGroupRows=(s:Scope,requestId:string)=>and(scoped(s),eq(items.itemType,correctionCaptureGroupType),sql`${items.data}->>'requestId'=${requestId}`);
+async function requireCaptureWorker(tx:Tx,s:Scope){const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');if(!member||member.role==='viewer')throw missing();const a=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!['user','manager'].includes(a.accessLevel))throw missing();}
+async function captureGroupReceipt(tx:Tx,row:Row,s:Scope,requestId:string,binding?:string){const p=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof p!=='string'||hash(p)!==row.data.sha256)throw missing();let r;try{r=JSON.parse(p);}catch{throw missing();}if(r.requestId!==requestId||r.binding!==row.data.binding||!Array.isArray(r.items)||r.items.length<2||r.items.length>12)throw missing();
+ for(const item of r.items){const scope={...s,projectId:item.projectId};const [current]=await tx.select({id:items.id}).from(items).where(and(correctionScope(scope),eq(items.id,item.correctionId),sql`${items.data}->>'assigneeId'=${s.actorId}`)).limit(1);if(!current)throw missing();}
+ return {...r,id:row.id};}
+export async function readCorrectionCaptureGroup(tenantId:string,actorId:string,requestId:string){const s={tenantId,actorId,manager:false,projectId:''};return db.transaction(async tx=>{await lockCorrectionTenant(tx,s);await requireCaptureWorker(tx,s);const rows=await tx.select().from(items).where(captureGroupRows(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:await captureGroupReceipt(tx,rows[0],s,requestId)};});}
+export async function captureAndSubmitCorrectionGroup(tenantId:string,actorId:string,input:CaptureGroup){const s={tenantId,actorId,manager:false,projectId:''};return db.transaction(async tx=>{
+ await lockCorrectionTenant(tx,s);await requireCaptureWorker(tx,s);const binding=hash(JSON.stringify(input)),prior=await tx.select().from(items).where(captureGroupRows(s,input.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw missing();return {receipt:await captureGroupReceipt(tx,prior[0],s,input.requestId,binding),replayed:true};}
+ if(input.items.length<2||input.items.length>12||new Set(input.items.map(x=>x.id)).size!==input.items.length||new Set(input.items.map(x=>x.capture.requestId)).size!==input.items.length||new Set(input.items.map(x=>x.capture.inspectionId+':'+x.capture.reference.trim().toLowerCase())).size!==input.items.length)throw blocked('Choose two to twelve distinct actual assigned repairs and current reference identities.');
+ const results=[];for(const x of input.items){const scope={...s,projectId:x.projectId},r=await captureCorrectionLocked(tx,scope,x.id,x.capture,binding);if(r.replayed)throw blocked('An existing reference request cannot be reused by another group.');results.push(r.receipt);}
+ const receipt={requestId:input.requestId,binding,items:results},payload=JSON.stringify(receipt);
+ const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:correctionCaptureGroupType,title:'Actual assigned correction reference group',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding,payload,sha256:hash(payload)}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
 });}
