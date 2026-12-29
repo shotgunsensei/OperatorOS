@@ -85,6 +85,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
         {records.filter(row=>row.kind==='church_small_group_member'&&row.data.groupId===group.id&&row.status==='assigned').map(row=>
           <p key={row.id}>{people.find(person=>person.id===row.data.volunteerId)?.title??'Adult roster entry'}{' '}
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'removed'}))}>Remove from group</button></p>)}
+        <ChurchRecurringGroupMeetings group={group} disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
         <h5>Saved group meetings</h5>
         <ul aria-label="Saved group meetings">{records.filter(row=>row.kind==='church_group_meeting'&&row.tenantId===group.tenantId&&
           row.data.groupId===group.id&&(row.status==='planned'||row.status==='closed'||row.status==='cancelled')).sort((a,b)=>
@@ -99,6 +100,29 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
       </>}
     </article>)}
   </details>;
+}
+type SeriesPlan={groupId:string;groupVersion:number;title:string;startDate:string;time:string;count:number;interval:number};
+type SeriesOccurrence={date:string;time:string;issue:string|null};
+function ChurchRecurringGroupMeetings({group,disabled,onChanged}:{group:IndustryRecord;disabled:boolean;onChanged:()=>void}){
+ const [review,setReview]=useState<{plan:SeriesPlan;occurrences:SeriesOccurrence[]}|null>(null),[chosen,setChosen]=useState<string[]>([]);
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[pending,setPending]=useState<(SeriesPlan&{requestId:string;dates:string[];confirmed:true})|null>(null);
+ const lock=useRef(false);
+ async function call<T>(path:string,body:unknown):Promise<T>{
+   if(getActiveTenantId()!==group.tenantId)throw Error('Organization changed.');
+   const response=await fetch('/api/modules/church-ops/industry-operations/small-group-schedule-changes/manager/series/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':group.tenantId,'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(getActiveTenantId()!==group.tenantId||!response.headers.get('cache-control')?.includes('no-store'))throw Error('Could not verify this organization response.');
+   const result=await response.json();if(!response.ok)throw new Failure(response.status,result.error??'Schedule action unconfirmed.');return result as T;
+ }
+ async function run(work:()=>Promise<void>){if(disabled||lock.current)return;lock.current=true;setBusy(true);setNotice('');try{await work();}catch(e){setNotice(e instanceof Error?e.message:'Schedule action unconfirmed.');}finally{lock.current=false;setBusy(false);}}
+ function prepare(e:FormEvent<HTMLFormElement>){e.preventDefault();const f=new FormData(e.currentTarget),plan={groupId:group.id,groupVersion:group.version,title:String(f.get('title')).trim(),startDate:String(f.get('date')),time:String(f.get('time')),count:Number(f.get('count')),interval:Number(f.get('interval'))};setReview(null);setChosen([]);
+   void run(async()=>{const v=await call<{groupId:string;groupVersion:number;occurrences:SeriesOccurrence[]}>('review',plan);if(v.groupId!==plan.groupId||v.groupVersion!==plan.groupVersion||!Array.isArray(v.occurrences)||v.occurrences.length!==plan.count||v.occurrences.some((o,i)=>o.date!==new Date(Date.parse(plan.startDate+'T00:00:00Z')+i*plan.interval*7*86400000).toISOString().slice(0,10)||o.time!==plan.time))throw Error('The reviewed occurrence dates could not be verified.');setReview({plan,occurrences:v.occurrences});setChosen(v.occurrences.filter(o=>!o.issue).map(o=>o.date));});}
+ function confirm(){const command=pending??(review&&review.plan.groupVersion===group.version&&chosen.length>=2?{...review.plan,requestId:crypto.randomUUID(),dates:chosen,confirmed:true as const}:null);if(!command)return;
+   setPending(command);void run(async()=>{try{const r=await call<{requestId:string;groupId:string;meetings:{id:string;date:string;time:string;version:number}[]}>('confirm',command);if(r.requestId!==command.requestId||r.groupId!==command.groupId||!Array.isArray(r.meetings)||r.meetings.length!==command.dates.length||new Set(r.meetings.map(m=>m.id)).size!==command.dates.length||[...command.dates].sort().some((date,i)=>r.meetings[i]?.date!==date||r.meetings[i]?.time!==command.time||r.meetings[i]?.version!==1||!r.meetings[i]?.id))throw Error('Original series outcome unconfirmed. Retry only the same request.');setPending(null);setReview(null);setChosen([]);setNotice('Scheduled '+r.meetings.length+' separate native group meetings.');onChanged();}catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setReview(null);}throw e;}});
+ }
+ return <details><summary>Schedule recurring group meetings</summary><p>Choose 2-12 local dates, then review each occurrence before creating separate planned meetings. No time zone or notification is inferred.</p>
+ <form aria-label="Recurring group meeting plan" onSubmit={prepare} style={{display:'grid',gap:8,maxWidth:420}}><fieldset disabled={disabled||busy||!!pending} style={{display:'grid',gap:8,minWidth:0}}><label>Series title <input name="title" required maxLength={160}/></label><label>First date <input name="date" type="date" required/></label><label>Local time <input name="time" type="time" required/></label><label>Occurrences <input name="count" type="number" min={2} max={12} defaultValue={4} required/></label><label>Every <select name="interval" defaultValue="1">{[1,2,3,4].map(n=><option key={n} value={n}>{n} week{n===1?'':'s'}</option>)}</select></label><button type="submit">Review recurring meetings</button></fieldset></form>
+ {review&&!pending&&<section aria-label="Reviewed meeting occurrences"><h5>{review.plan.title}</h5>{review.occurrences.map(o=><label key={o.date} style={{display:'block',minHeight:44}}><input type="checkbox" checked={chosen.includes(o.date)} disabled={disabled||busy||!!o.issue} onChange={e=>setChosen(prev=>e.target.checked?[...prev,o.date]:prev.filter(date=>date!==o.date))}/>{o.date} at {o.time} - {o.issue??'Available'}</label>)}<button type="button" disabled={disabled||busy||chosen.length<2||review.plan.groupVersion!==group.version} onClick={confirm}>Create {chosen.length} selected group meetings</button></section>}
+ {pending&&<button type="button" disabled={disabled||busy} onClick={confirm}>Check or retry exact meeting series</button>}{notice&&<p role="status">{notice}</p>}</details>;
 }
 type EligibleRelease={id:string;version:number;name:string;approvedRequestId:string;approvedRequestVersion:number};
 type RosterReleaseSnapshot={groupId:string;groupVersion:number;eligible:EligibleRelease[]};
