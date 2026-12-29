@@ -380,6 +380,55 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    });return reply.code(201).send(result);
   }catch(e){return fail(reply,e);}
  });
+ const shiftEntry=source.extend({workId:id,taskId:id,taskVersion:ver,previousScheduledDate:staffWorkday,requestId:id}).strict();
+ const shiftInput=z.object({entries:z.array(shiftEntry).min(2).max(10),newScheduledDate:staffWorkday,reviewedSchedulesConfirmed:z.literal(true)}).strict();
+ app.get(base+'/reschedulable-staff-work',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),inArray(items.status,['bound','acknowledged']))).orderBy(desc(items.updatedAt)).limit(51);
+   const ready=[];
+   for(const task of candidates.slice(0,50)){
+    const d=taskData.parse(task.data);
+    try{const actual=await readSource(tx,a.tenantId,d.workId,d),owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});
+     if(owner.membershipId!==d.ownerMembershipId||actual.work.status!=='scheduled'||!staffWorkday.safeParse(actual.work.data.scheduledDate).success)continue;
+     ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,
+      unit:String(actual.unit.data.unitCode),property:String(actual.unit.data.propertyName),ownerName:owner.name,previousScheduledDate:String(actual.work.data.scheduledDate),dueDate:String(actual.work.data.dueDate)});
+    }catch(e){if(!(e instanceof Refusal))throw e;}
+   }
+   return {tenantId:a.tenantId,ready,more:candidates.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/reschedule-staff-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=shiftInput.parse(request.body),entries=[...p.entries].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(new Set(entries.map(e=>e.workId)).size!==entries.length||new Set(entries.map(e=>e.requestId)).size!==entries.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+    const today=(await tx.execute<{today:string}>(sql`select ((now() at time zone 'UTC')::date)::text as today`)).rows[0].today;
+    if(p.newScheduledDate<today)throw stale();
+    const prepared=[];
+    for(const e of entries){
+     const actual=await readSource(tx,a.tenantId,e.workId,e),task=await activeTask(tx,a.tenantId,e.workId);
+     if(!task||task.id!==e.taskId||task.version!==e.taskVersion)throw stale();
+     const d=taskData.parse(task.data),v=taskView(task,a,e,actual);
+     if(!v.sourceCurrent||actual.work.status!=='scheduled'||!['bound','acknowledged'].includes(task.status)||actual.work.data.scheduledDate!==e.previousScheduledDate||e.previousScheduledDate===p.newScheduledDate)throw stale();
+     const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
+     if((await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${e.requestId}`)).limit(1)).length)throw stale();
+     prepared.push({e,actual,task,d});
+    }
+    const receipts=[];
+    for(const {e,actual,task,d} of prepared){
+     const native=await nativeUpdate(tx,a,actual.work,'scheduled',{scheduledDate:p.newScheduledDate});
+     const [saved]=await tx.update(items).set({status:'bound',data:{...d,unitVersion:e.unitVersion,workVersion:native.version},version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,e.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const one={action:'reschedule',unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,taskId:e.taskId,taskVersion:e.taskVersion,requestId:e.requestId,confirmed:true,previousScheduledDate:e.previousScheduledDate,newScheduledDate:p.newScheduledDate};
+     const receipt=receiptData.parse({workId:e.workId,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,requestId:e.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'reschedule',taskStatus:'bound',nativeWorkVersion:native.version,nativeStatus:'scheduled',commandDigest:digest(one),recordedAt:new Date().toISOString(),previousScheduledDate:e.previousScheduledDate,newScheduledDate:p.newScheduledDate});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     receipts.push(projection(event,a).receipt);
+    }
+    return {receipts};
+   });return reply.code(201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
  app.get(base+'/released-staff-work',opts,async(request,reply)=>{
   try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
    const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);

@@ -306,6 +306,28 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   const movedSubmit=check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'submit',4,'Fictional completed rescheduled work.')),201).receipt;shifted=update(shifted,movedSubmit);
   check(await call(manager,'POST',shifted.url,{...command(shifted,shiftBinding.taskId,'reschedule',5),previousScheduledDate:tomorrow,newScheduledDate:today}),409);
   check(await call(reviewer,'POST',shifted.url,command(shifted,shiftBinding.taskId,'accept',5)),201);
+  const rescheduleCohortInputs=[];
+  for(const label of ['One','Two']){
+   let visit=await make('Synthetic interrupted visit '+label);
+   const binding=check(await call(manager,'POST',visit.url,bind(visit)),201).receipt;visit=update(visit,binding);
+   const ack=check(await call(staff,'POST',visit.url,command(visit,binding.taskId,'acknowledge',1)),201).receipt;
+   rescheduleCohortInputs.push({visit,ack,entry:{...visit.source,workId:visit.work.id,taskId:binding.taskId,taskVersion:ack.taskVersion,previousScheduledDate:today,requestId:randomUUID()}});
+  }
+  check(await call(staff,'GET',internal+'/reschedulable-staff-work'),404);
+  const rescheduleEligible=check(await call(manager,'GET',internal+'/reschedulable-staff-work'),200).ready;
+  assert.ok(rescheduleCohortInputs.every(x=>rescheduleEligible.some((r:any)=>r.workId===x.entry.workId)));
+  const rescheduleCohortPayload={entries:rescheduleCohortInputs.map(x=>x.entry),newScheduledDate:tomorrow,reviewedSchedulesConfirmed:true};
+  check(await call(staff,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),404);
+  check(await call(manager,'POST',internal+'/reschedule-staff-batch',{...rescheduleCohortPayload,entries:[rescheduleCohortPayload.entries[0],{...rescheduleCohortPayload.entries[1],previousScheduledDate:tomorrow}]}),409);
+  for(const x of rescheduleCohortInputs)assert.equal(check(await view(staff,x.visit),200).task.canSubmit,true);
+  const movedCohort=check(await call(manager,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),201).receipts;
+  for(const x of rescheduleCohortInputs){
+   const result=movedCohort.find((r:any)=>r.workId===x.entry.workId);assert.equal(result.newScheduledDate,tomorrow);
+   const updated=update(x.visit,result);assert.equal(check(await view(staff,updated),200).task.canAcknowledge,true);
+   const [currentVisit]=await db.select().from(items).where(eq(items.id,x.entry.workId));assert.equal(currentVisit.data.dueDate,today);assert.equal(currentVisit.data.scheduledDate,tomorrow);
+   assert.deepEqual(check(await call(manager,'GET',x.visit.url+'/receipt/'+x.entry.requestId),200).receipt,result);
+   assert.deepEqual(check(await call(staff,'GET',x.visit.url+'/receipt/'+x.ack.requestId),200).receipt,x.ack);
+  }
   let staffReturned=await make('Synthetic incomplete work returned by assigned staff');
   const releaseBinding=check(await call(manager,'POST',staffReturned.url,bind(staffReturned)),201).receipt;staffReturned=update(staffReturned,releaseBinding);
   const releaseAck=check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'acknowledge',1)),201).receipt;
