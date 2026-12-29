@@ -136,7 +136,7 @@ function Desk({tenantId}:{tenantId:string}){
         disabled={singleLocked} onChange={event=>{setRequestDay(event.target.value);setSnapshot(null);setReceipt(null);}}/></label>
       <button disabled={singleLocked} style={buttonStyles.secondary}>Load ownership timeline</button>
     </form>}
-    {unitId&&directory?.units.some(unit=>unit.id===unitId)&&<PropertyOccupancyDesk key={unitId} tenantId={tenantId} unitId={unitId} principals={directory.principals} disabled={singleLocked}/>}
+    {unitId&&directory?.units.some(unit=>unit.id===unitId)&&<PropertyOccupancyDesk key={unitId} tenantId={tenantId} unitId={unitId} principals={directory.principals} units={directory.units} disabled={singleLocked}/>}
     {unitId&&directory?.units.some(unit=>unit.id===unitId)&&<PropertyUnitTimeZoneEntry tenantId={tenantId} unitId={unitId}/>}
     {receipt&&<section aria-label="Transfer receipt" style={card} role="status">
       <h3 style={{margin:0}}>Transfer recorded</h3>

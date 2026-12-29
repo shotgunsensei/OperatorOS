@@ -3,6 +3,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const type='construction_warranty_service_v1';
@@ -83,10 +84,11 @@ export async function listWarrantyService(s:Scope){
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
     if(rows.length>50)throw blocked('This warranty claim has reached the service review limit.');
     const controls=s.manager?await holds(tx,s):[];
-    return rows.map(r=>{
+    return Promise.all(rows.map(async r=>{
       const active=r.status==='handed_back'?currentHoldRow(controls,r):undefined;
-      return view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId);
-    });
+      const returned=r.data.proofReturnId?await proofReturnHistory(tx,s,r):[];
+      return {...view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId),...(returned.length?{proofReturns:returned.map(h=>({id:h.id,proofReference:h.proofReference,repairSummary:h.repairSummary,proofSubmittedAt:h.proofSubmittedAt,reason:h.reason,recordedAt:h.recordedAt,returnedVersion:h.returnedVersion}))}: {})};
+    }));
   });
 }
 // Personal field service is restricted to the actual current worker, including manager accounts with their own visit.
@@ -117,7 +119,7 @@ export async function listMyWarrantyService(tenantId:string,actorId:string){
     const own=view(row,s);
     work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,claimId:s.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,visitId:row.id,visitVersion:row.version,status:row.status,
      startsAt:row.data.startsAt,endsAt:row.data.endsAt,workNote:row.data.workNote,canAcknowledgeDispatch:own.canAcknowledgeDispatch,dispatchAcknowledgedAt:row.data.dispatchAcknowledgedAt??null,canArrive:own.canArrive&&start-2*3600000<=Date.now(),
-     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit});
+     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit,...(row.status==='arrived'&&row.data.proofReturnId?{proofRecheckReason:String(row.data.proofReturnReason??'')}: {})});
    }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
   }
   return {work,truncated:rows.rows.length>100,unverified};
@@ -263,6 +265,13 @@ async function updateWarrantyServiceLocked(tx:Tx,s:Scope,id:string,c:Update){
     }else if(c.action==='submit_proof'){
       if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can submit repair evidence.');
       if(row.status!=='arrived'||data.arrivedBy!==s.actorId)throw blocked('Record this visit’s actual arrival before submitting service proof.');
+      if(data.proofReturnId){
+        await exactWarrantyProofActor(tx,s,s.actorId,false);
+        const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+        const history=await proofReturnHistory(tx,s,row),last=history.at(-1);
+        if(!last||last.id!==data.proofReturnId||latest?.id!==row.id||!['reported','scheduled'].includes(source.status)||last.returnedVersion!==row.version||
+          history.some(h=>normalizeProofReference(h.proofReference)===normalizeProofReference(c.proofReference)))throw blocked('Review the exact returned repair and submit a distinct actual corrected proof reference. The original proof remains in history.');
+      }
       Object.assign(data,{repairSummary:c.repairSummary,proofReference:c.proofReference,proofSubmittedBy:s.actorId,proofSubmittedAt:time.toISOString()});
     }else{
       if(row.status!=='proof_submitted'||!data.proofReference||!data.proofSubmittedAt)throw blocked('The technician must submit service proof before acceptance.');
@@ -651,3 +660,40 @@ export async function applyDailyWarrantyResponses(tenantId:string,actorId:string
   const [row]=await tx.insert(items).values({tenantId, moduleSlug:slug,itemType:responseGroupType,title:'Independent actual warranty repair responses',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding,payload,sha256:resolutionFingerprint(payload)}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
  });
 }
+
+// An internal manager may return inadequate repair documentation without
+// fabricating a homeowner decline or creating a duplicate service visit.
+const proofReturnType='construction_warranty_repair_proof_return_v1';
+const returnId=z.string().uuid(),returnVersion=z.number().int().positive();
+export const warrantyProofReturnCommand=z.object({requestId:returnId,expectedVisitVersion:returnVersion,expectedClaimVersion:returnVersion,expectedProofReference:z.string().trim().min(2).max(240),expectedRepairSummary:z.string().trim().min(1).max(750),expectedProofSubmittedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),reason:z.string().trim().min(6).max(400),confirmedInternalReturn:z.literal(true)}).strict();
+type ProofReturnCommand=z.infer<typeof warrantyProofReturnCommand>;
+const proofReturnRows=(s:Scope,id:string)=>and(rootScope(s),eq(items.itemType,proofReturnType),sql`${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'claimId'=${s.claimId} AND ${items.data}->>'visitId'=${id}`);
+const normalizeProofReference=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+async function exactWarrantyProofActor(tx:Tx,s:Scope,actorId:string,manager:boolean){
+ const [m]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+ if(!m||m.role==='viewer')throw missing();await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const a=await resolveTenantModuleAccess(actorId,s.tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!['user','manager'].includes(a.accessLevel)||manager&&a.accessLevel!=='manager'&&!['owner','admin'].includes(m.role))throw missing();
+}
+const proofReturnPayload=z.object({projectId:returnId,claimId:returnId,visitId:returnId,actorId:returnId,workerId:returnId,requestId:returnId,claimVersion:returnVersion,previousVersion:returnVersion,returnedVersion:returnVersion,arrivalAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),proofSubmittedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),proofReference:z.string().min(2).max(240),repairSummary:z.string().min(1).max(750),reason:z.string().min(6).max(400),previousReturnId:returnId.nullable(),recordedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),status:z.literal('arrived')}).strict();
+function proofReturnReceipt(row:Row,s:Scope,id:string){const raw=row.data.payload;if(typeof raw!=='string'||resolutionFingerprint(raw)!==row.data.sha256||row.status!=='recorded'||row.version!==1)throw blocked('The repair return history could not be verified.');let payload;try{payload=JSON.parse(raw);}catch{throw blocked('The repair return history could not be verified.');}
+ const p=proofReturnPayload.safeParse(payload);if(!p.success||p.data.projectId!==s.projectId||p.data.claimId!==s.claimId||p.data.visitId!==id||p.data.actorId!==row.createdByUserId||p.data.actorId===p.data.workerId||p.data.requestId!==row.data.requestId||p.data.returnedVersion!==p.data.previousVersion+1||p.data.proofSubmittedAt<p.data.arrivalAt||p.data.recordedAt<p.data.proofSubmittedAt)throw blocked('The repair return history could not be verified.');return {id:row.id,...p.data};}
+async function proofReturnHistory(tx:Tx,s:Scope,row:Row){const rows=await tx.select().from(items).where(proofReturnRows(s,row.id)).limit(11);if(rows.length>10)throw blocked('This visit exceeds its repair return history limit.');const ordered=rows.map(r=>proofReturnReceipt(r,s,row.id)).sort((a,b)=>a.returnedVersion-b.returnedVersion);
+ if(new Set(ordered.map(r=>r.requestId)).size!==ordered.length||new Set(ordered.map(r=>normalizeProofReference(r.proofReference))).size!==ordered.length||ordered.some((r,i)=>r.workerId!==row.data.assigneeId||r.arrivalAt!==row.data.arrivedAt||r.returnedVersion>row.version||r.previousReturnId!==(i?ordered[i-1].id:null)||i>0&&r.previousVersion<=ordered[i-1].returnedVersion)||(row.data.proofReturnId??null)!==(ordered.at(-1)?.id??null))throw blocked('The repair return history could not be verified.');
+ return ordered;
+}
+export async function readWarrantyProofReturn(s:Scope,id:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);await claim(tx,s);const row=await visit(tx,s,id),history=await proofReturnHistory(tx,s,row),receipt=history.find(e=>e.requestId===requestId&&e.actorId===s.actorId);if(!receipt)throw missing();return {receipt};
+});}
+export async function returnWarrantyProof(s:Scope,id:string,c:ProofReturnCommand){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);
+ const source=await claim(tx,s),row=await visit(tx,s,id),workerId=String(row.data.assigneeId);if(workerId===s.actorId)throw new WarrantyServiceError(403,'An independent manager returns the exact repair proof.');
+ const commandSha256=resolutionFingerprint(JSON.stringify(c)),history=await proofReturnHistory(tx,s,row),prior=history.find(e=>e.requestId===c.requestId);
+ if(prior){const [stored]=await tx.select().from(items).where(and(proofReturnRows(s,id),eq(items.id,prior.id))).limit(1);if(!stored||prior.actorId!==s.actorId||stored.data.commandSha256!==commandSha256)throw blocked('This proof return request is already used.');return {receipt:prior,replayed:true};}
+ await exactWarrantyProofActor(tx,s,workerId,false);
+ const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+ if(latest?.id!==row.id||source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||row.status!=='proof_submitted'||row.version!==c.expectedVisitVersion||row.data.proofSubmittedBy!==workerId||row.data.arrivedBy!==workerId||typeof row.data.arrivedAt!=='string'||!Number.isFinite(utcInstant(row.data.arrivedAt))||row.data.proofReference!==c.expectedProofReference||row.data.repairSummary!==c.expectedRepairSummary||row.data.proofSubmittedAt!==c.expectedProofSubmittedAt||history.length>=10||['acceptedBy','acceptedAt','ackReference','ackDate','declinedBy','declinedAt','successorId'].some(k=>row.data[k]!=null))throw blocked('The exact open callback or technician repair proof changed. Review the current proof.');
+ const now=new Date(),payload={projectId:s.projectId,claimId:s.claimId,visitId:id,actorId:s.actorId,workerId,requestId:c.requestId,claimVersion:source.version,previousVersion:row.version,returnedVersion:row.version+1,arrivalAt:row.data.arrivedAt,proofSubmittedAt:c.expectedProofSubmittedAt,proofReference:c.expectedProofReference,repairSummary:c.expectedRepairSummary,reason:c.reason,previousReturnId:history.at(-1)?.id??null,recordedAt:now.toISOString(),status:'arrived' as const};
+ const raw=JSON.stringify(payload),[receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:proofReturnType,title:'Internal repair documentation returned for correction',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,commandSha256,payload:raw,sha256:resolutionFingerprint(raw)}}).returning();
+ const [saved]=await tx.update(items).set({status:'arrived',version:row.version+1,updatedAt:now,data:{...row.data,repairSummary:null,proofReference:null,proofSubmittedBy:null,proofSubmittedAt:null,proofReturnId:receipt.id,proofReturnReason:c.reason,proofReturnedAt:now.toISOString()}}).where(and(visitScope(s),eq(items.id,id),eq(items.status,'proof_submitted'),eq(items.version,row.version))).returning();
+ if(!saved)throw blocked('This exact submitted proof changed.');await audit(tx,s,saved,'repair_proof_returned');return {receipt:proofReturnReceipt(receipt,s,id),replayed:false};
+});}

@@ -262,13 +262,13 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  // Only an actual tenant administrator may choose or replace its reviewer.
  const dispatchGuard={...opts,preHandler:[...opts.preHandler,requireTenantAdmin]};
  const dispatchParams=z.object({id,taskId:id}).strict();
- const dispatchInput=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),assigneeId:id,reason:z.enum(['initial-dispatch','operator-unavailable','responsibility-changed']),confirmed:z.literal(true)}).strict();
- async function callerDispatch(tx:Tx,a:Actor,callId:string,taskId:string,write=false,assigneeId?:string){
+ const dispatchInput=z.object({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),assigneeId:id.nullable(),reason:z.enum(['initial-dispatch','operator-unavailable','responsibility-changed']),confirmed:z.literal(true)}).strict();
+ async function callerDispatch(tx:Tx,a:Actor,callId:string,taskId:string,write=false,assigneeId?:string|null){
   if(!a.tenantManager)throw missing();
   const current=await recorded(tx,a,callId),row=(await callerTasks(tx,a,callId)).find(r=>r.id===taskId);
   if(!row||!['open','in_progress'].includes(String(row.status))||row.status==='open'&&row.assigned_user_id!==null||row.status==='in_progress'&&!row.assigned_user_id)throw stale();
   const bound=100;
-  const members=(await tx.execute<{id:string;name:string}>(sql`SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+  const members=(await tx.execute<{id:string;name:string;role:string}>(sql`SELECT u.id,u.name,m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
    WHERE m.tenant_id=${a.tenantId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL
    ORDER BY u.id LIMIT ${bound+1} ${write?sql`FOR SHARE OF m,u`:sql``}`)).rows;
   if(members.length>bound)throw new Refusal(409,'This organization has too many operators for one bounded dispatch review.');
@@ -276,9 +276,16 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    await tx.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules mod ON mod.id=tm.module_id WHERE tm.tenant_id=${a.tenantId} AND mod.slug=${slug} FOR SHARE OF tm`);
    await tx.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules mod ON mod.id=g.module_id WHERE g.tenant_id=${a.tenantId} AND g.user_id=${assigneeId} AND mod.slug=${slug} FOR SHARE OF g`);
   }
+  const currentRoute=await nativeRoute(tx,a,callId);
   const decisions=await Promise.all(members.map(async member=>({member,access:await resolveTenantModuleAccess(member.id,a.tenantId,slug,{requireTenantGrants:true})})));
-  const candidates=decisions.filter(x=>x.access.hasAccess&&!x.access.viaPlatformRole&&['user','manager'].includes(x.access.accessLevel)).map(x=>({id:x.member.id,name:x.member.name}));
-  const basis={callId,taskId,sourceVersion:current.sourceVersion,taskVersion:iso(row.updated_at),status:String(row.status),currentAssigneeId:row.assigned_user_id?String(row.assigned_user_id):null,candidates};
+  const eligible=decisions.filter(x=>x.access.hasAccess&&!x.access.viaPlatformRole&&['user','manager'].includes(x.access.accessLevel));
+  const candidates=await Promise.all(eligible.map(async ({member})=>{
+    const access=currentRoute?await resolveTenantModuleAccess(member.id,a.tenantId,currentRoute.destination,{requireTenantGrants:true}):null;
+    const canRoute=access?access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(member.role)):null;
+    return {id:member.id,name:member.name,canRouteCurrentDestination:canRoute};
+  }));
+  const basis={callId,taskId,sourceVersion:current.sourceVersion,taskVersion:iso(row.updated_at),status:String(row.status),currentAssigneeId:row.assigned_user_id?String(row.assigned_user_id):null,
+    nativeDestination:currentRoute?.destination??null,routeDigest:currentRoute?.digest??null,candidates};
   return {row,basis,reviewDigest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,basis])).digest('hex')};
  }
  app.get(base+'/:id/caller-requests/:taskId/assignment',dispatchGuard,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
@@ -289,16 +296,17 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req),p=dispatchParams.parse(req.params),input=dispatchInput.parse(req.body);
   return await transaction(a,p.id,async tx=>{
    const v=await callerDispatch(tx,a,p.id,p.taskId,true,input.assigneeId),previous=v.basis.currentAssigneeId;
-   if(v.reviewDigest!==input.reviewDigest||previous===input.assigneeId||!v.basis.candidates.some(m=>m.id===input.assigneeId)||
+   if(v.reviewDigest!==input.reviewDigest||previous===input.assigneeId||input.assigneeId!==null&&!v.basis.candidates.some(m=>m.id===input.assigneeId)||
       (previous===null)!==(input.reason==='initial-dispatch'))throw stale();
-   const result=await tx.execute(sql`UPDATE callcommand_tasks SET assigned_user_id=${input.assigneeId},status='in_progress',updated_at=NOW()
+   const nextStatus=input.assigneeId===null?'open':'in_progress';
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET assigned_user_id=${input.assigneeId},status=${nextStatus},updated_at=NOW()
      WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${v.basis.status} AND assigned_user_id IS NOT DISTINCT FROM ${previous} RETURNING id`);
    if(result.rows.length!==1)throw stale();
-   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.dispatched',entityType:'task',entityId:p.taskId,
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:input.assigneeId===null?'callcommand.caller_request.manager_returned_to_queue':'callcommand.caller_request.dispatched',entityType:'task',entityId:p.taskId,
     metadata:{moduleSlug:slug,callId:p.id,priorAssignee:previous,assignedUserId:input.assigneeId,reason:input.reason}});
    const saved=(await callerTasks(tx,a,p.id)).find(r=>r.id===p.taskId);
-   if(!saved||saved.assigned_user_id!==input.assigneeId||saved.status!=='in_progress')throw stale();
-   return {callId:p.id,taskId:p.taskId,assignedUserId:input.assigneeId,status:'in_progress',updatedAt:iso(saved.updated_at)};
+   if(!saved||saved.assigned_user_id!==input.assigneeId||saved.status!==nextStatus)throw stale();
+   return {callId:p.id,taskId:p.taskId,assignedUserId:input.assigneeId,status:nextStatus,updatedAt:iso(saved.updated_at)};
   });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{

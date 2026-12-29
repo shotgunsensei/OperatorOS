@@ -3,10 +3,10 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
-type Work={projectId:string;projectTitle:string;claimId:string;claimTitle:string;claimVersion:number;claimStatus:string;visitId:string;visitVersion:number;status:string;startsAt:string;endsAt:string;workNote:string;canAcknowledgeDispatch?:boolean;dispatchAcknowledgedAt?:string|null;canArrive:boolean;canReportMissedWindow:boolean;canHandBack:boolean;canSubmit:boolean};
+type Work={projectId:string;projectTitle:string;claimId:string;claimTitle:string;claimVersion:number;claimStatus:string;visitId:string;visitVersion:number;status:string;startsAt:string;endsAt:string;workNote:string;canAcknowledgeDispatch?:boolean;dispatchAcknowledgedAt?:string|null;canArrive:boolean;canReportMissedWindow:boolean;canHandBack:boolean;canSubmit:boolean;proofRecheckReason?:string};
 const stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const stamp=(v:string)=>new Date(v).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
-const stage=(w:Work)=>w.canSubmit?'Record actual repair proof':w.canReportMissedWindow?'Check missed window or actual late arrival':w.canAcknowledgeDispatch?'Acknowledge current dispatch instructions':w.canArrive?'Record actual arrival or handback':w.canHandBack?'Review planned visit or report blocker':w.status==='proof_submitted'?'Awaiting independent review':'Awaiting manager follow-up';
+const stage=(w:Work)=>w.canSubmit&&w.proofRecheckReason?'Correct returned repair documentation: '+w.proofRecheckReason:w.canSubmit?'Record actual repair proof':w.canReportMissedWindow?'Check missed window or actual late arrival':w.canAcknowledgeDispatch?'Acknowledge current dispatch instructions':w.canArrive?'Record actual arrival or handback':w.canHandBack?'Review planned visit or report blocker':w.status==='proof_submitted'?'Awaiting independent review':'Awaiting manager follow-up';
 export function ConstructionMyWarrantyService({tenantId,canWrite,openJob}:{tenantId:string;canWrite:boolean;openJob:(job:string,claim:string)=>void}){
  const [rows,setRows]=useState<Work[]>(),[selected,setSelected]=useState<string>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[truncated,setTruncated]=useState(false),[withheld,setWithheld]=useState(0);
  const controller=useRef<AbortController|null>(null);

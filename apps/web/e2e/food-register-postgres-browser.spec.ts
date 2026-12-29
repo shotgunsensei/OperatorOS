@@ -162,6 +162,17 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(draftItem('Plain biscuit').getByLabel('Marker icon')).toHaveValue('drink');
   await layout.getByLabel('Program marker').selectOption('icon:meal');
   await layout.getByRole('button',{name:'Apply draft quick pick'}).click();
+  await layout.getByText('Program several quick picks together',{exact:true}).click();
+  const series=layout.getByRole('region',{name:'Program several quick picks together'});
+  await series.getByRole('button',{name:'Sweet tea · 7',exact:true}).click();
+  await series.getByRole('button',{name:'Plain biscuit · Meal',exact:true}).click();
+  await series.getByLabel('First available marker').selectOption('7');
+  await expect(series.getByRole('group',{name:'Reviewed batch marker assignments'})).toContainText('8Plain biscuit');
+  await series.getByRole('button',{name:'Apply reviewed marker series to draft'}).click();
+  await expect(draftItem('Plain biscuit').getByLabel('Marker number')).toHaveValue('8');
+  await layout.getByLabel('Menu item to program').selectOption({label:'Plain biscuit - 8'});
+  await layout.getByLabel('Program marker').selectOption('icon:meal');
+  await layout.getByRole('button',{name:'Apply draft quick pick'}).click();
   await editor.getByText('Program quick-pick layout',{exact:true}).first().click();
 
   await expect(draftItem('Taco combo').getByLabel('Marker letter')).toHaveValue('T');

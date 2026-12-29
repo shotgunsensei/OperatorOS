@@ -474,6 +474,15 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(currentWork.dueAt,dueAt);assert.equal(currentWork.priority,'urgent');
   assert.equal((await scheduleRequest(schedule)).statusCode,409);
 
+  const returnReview=await readDispatch();assert.equal(returnReview.currentAssigneeId,assignedOperator.id);
+  const returnRequest={reviewDigest:returnReview.reviewDigest,assigneeId:null,reason:'operator-unavailable',confirmed:true};
+  assert.equal((await doDispatch(returnRequest,operatorHeaders)).statusCode,403);
+  const releasedByManager=await doDispatch(returnRequest);assert.equal(releasedByManager.statusCode,200,releasedByManager.body);
+  assert.equal(releasedByManager.json().status,'open');assert.equal(releasedByManager.json().assignedUserId,null);
+  assert.equal((await doDispatch(returnRequest)).statusCode,409);
+  const afterReturn=(await loadCallerQueue()).find(r=>r.taskId===callerTask.id);assert.equal(afterReturn?.unassigned,true);assert.equal(afterReturn?.priority,'urgent');assert.equal(afterReturn?.dueAt,dueAt);
+  const returnedReview=await readDispatch();assert.equal(returnedReview.currentAssigneeId,null);
+  const dispatchAgain=await doDispatch({reviewDigest:returnedReview.reviewDigest,assigneeId:assignedOperator.id,reason:'initial-dispatch',confirmed:true});assert.equal(dispatchAgain.statusCode,200,dispatchAgain.body);
   const replacement=await readDispatch();assert.equal(replacement.currentAssigneeId,assignedOperator.id);
   const reassigned=await doDispatch({reviewDigest:replacement.reviewDigest,assigneeId:owner.id,reason:'responsibility-changed',confirmed:true});assert.equal(reassigned.statusCode,200,reassigned.body);
   const ownerAssigned=(await app.inject({method:'GET',url:callerPath,headers})).json().tasks[0];assert.equal(ownerAssigned.assignedToMe,true);
@@ -502,6 +511,9 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   await db.execute(sql`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,status,title,data)
    VALUES(${owner.currentTenantId},${owner.id},'callcommand-ticket-routing-private','ticket_route_v1','recorded','Preferred reviewed ticket route',
     ${JSON.stringify({flowId,flowVersion:1,destination:'techdeck',email:null,endpointId:null,endpointVersion:null})}::jsonb)`);
+  const destinationReview=await readDispatch();assert.equal(destinationReview.nativeDestination,'techdeck');
+  assert.equal(destinationReview.candidates.find((m:Row)=>m.id===owner.id)?.canRouteCurrentDestination,true);
+  assert.equal(destinationReview.candidates.find((m:Row)=>m.id===assignedOperator.id)?.canRouteCurrentDestination,false);
   const review=await app.inject({method:'GET',url:callerPath,headers});assert.equal(review.statusCode,200,review.body);
   assert.equal(review.json().nativeRoute.matchedIdentity,null);
   // Persist an isolated synthetic successful Security Confirmation result
