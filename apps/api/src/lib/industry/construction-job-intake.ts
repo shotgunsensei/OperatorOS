@@ -3,6 +3,8 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {constructionContract} from './construction.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const leadType='construction_job_lead_v1';
@@ -99,8 +101,8 @@ export async function reviewIntake(s:Scope,id:string){
 export async function convertIntake(s:Scope,id:string,c:Conversion){
  return db.transaction(async tx=>{await locked(tx,s);return convertIntakeLocked(tx,s,id,c);});
 }
-async function convertIntakeLocked(tx:Tx,s:Scope,id:string,c:Conversion){
- const convertedDigest=digest({id,...c});
+async function convertIntakeLocked(tx:Tx,s:Scope,id:string,c:Conversion,kickoffBinding?:string){
+ const convertedDigest=kickoffBinding?digest({id,...c,kickoffBinding}):digest({id,...c});
     const lead=await findLead(tx,s,id);
     if(lead.status!=='pending'){
       if(lead.data.conversionRequestId===c.requestId&&lead.data.conversionDigest===convertedDigest&&lead.data.receiptBy===s.userId)
@@ -317,4 +319,40 @@ export async function applyIntakeCaptureBatch(s:Scope,input:IntakeCaptureBatch,e
  const leads=[];for(const c of input.leads){const saved=await createIntakeLocked(tx,s,c,binding);if(saved.replayed)throw conflict('An existing lead request cannot be reused by another group.');leads.push({requestId:c.requestId,id:saved.lead.id,version:saved.lead.version,status:saved.lead.status,title:saved.lead.title,site:saved.lead.site,contact:saved.lead.contact,targetDate:saved.lead.targetDate,scopeNote:saved.lead.scopeNote});}
  const receipt={requestId:input.requestId,binding,expectedSha256,leads},payload=JSON.stringify(receipt);
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:intakeBatchType,title:'Actual pending lead intake group',status:'recorded',createdByUserId:s.userId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:saved.id},replayed:false};
+});}
+
+// A reviewed accepted intake can establish the new native job and its explicit
+// initial work/turnover plan in one transaction. Nothing is dispatched or signed.
+const kickoffType='construction_job_intake_kickoff_v1';
+const kickoffId=z.string().uuid();
+const kickoffDay=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+const initialMilestone=z.object({title:z.string().trim().min(2).max(160),crew:z.string().trim().min(1).max(120),workArea:z.string().trim().min(1).max(180),start:kickoffDay,due:kickoffDay}).strict();
+const initialTurnover=z.object({title:z.string().trim().min(2).max(160),due:kickoffDay,note:z.string().trim().max(550)}).strict();
+export const intakeKickoffCommand=z.object({requestId:kickoffId,reviewToken:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().max(750),milestones:z.array(initialMilestone).min(1).max(8),turnover:z.array(initialTurnover).min(1).max(8),confirmedActualInternalPlan:z.literal(true)}).strict();
+type KickoffCommand=z.infer<typeof intakeKickoffCommand>;
+const kickoffRows=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,kickoffType),sql`${items.data}->>'leadId'=${id}`);
+function kickoffReceipt(row:Lead,s:Scope,id:string){const raw=row.data.payload;if(typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==row.data.sha256||row.createdByUserId!==s.userId||row.version!==1)throw conflict('The original kickoff receipt could not be verified.');let p;try{p=JSON.parse(raw);}catch{throw conflict('The original kickoff receipt could not be verified.');}
+ if(p?.leadId!==id||p.actorId!==s.userId||p.requestId!==row.data.requestId||p.jobId!==row.data.jobId||p.projectStatus!=='active'||!Array.isArray(p.milestones)||p.milestones.length<1||p.milestones.length>8||!Array.isArray(p.turnover)||p.turnover.length<1||p.turnover.length>8||p.milestones.some((x:{status:string})=>x.status!=='scheduled')||p.turnover.some((x:{status:string})=>x.status!=='open'))throw conflict('The original kickoff receipt could not be verified.');return {id:row.id,...p};}
+async function readKickoffLocked(tx:Tx,s:Scope,id:string,requestId:string){const lead=await findLead(tx,s,id),rows=await tx.select().from(items).where(and(kickoffRows(s,id),eq(items.createdByUserId,s.userId),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length!==1)throw unknown();const receipt=kickoffReceipt(rows[0],s,id);
+ if(lead.status!=='converted'||lead.data.jobId!==receipt.jobId||lead.data.conversionRequestId!==requestId||lead.data.receiptBy!==s.userId||lead.version!==receipt.convertedLeadVersion||lead.data.conversionDigest!==receipt.conversionDigest)throw conflict('The exact original lead conversion receipt changed.');
+ const [job]=await tx.select({id:items.id}).from(items).where(and(scoped(s),eq(items.itemType,jobType),eq(items.id,receipt.jobId))).limit(1);if(!job)throw unknown();return {lead:represent(lead),receipt};}
+export async function readIntakeKickoff(s:Scope,id:string,requestId:string){return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);return readKickoffLocked(tx,s,id,requestId);});}
+export async function convertIntakeWithKickoff(s:Scope,id:string,c:KickoffCommand){return db.transaction(async tx=>{
+ await locked(tx,s);await verifyDispositionManager(tx,s);const lead=await findLead(tx,s,id),binding=digest(c);
+ const prior=await tx.select().from(items).where(and(kickoffRows(s,id),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==s.userId||prior[0].data.commandDigest!==binding)throw conflict('This kickoff request is already used.');return {...await readKickoffLocked(tx,s,id,c.requestId),replayed:true};}
+ if(lead.status!=='pending')throw conflict('This accepted lead has already been processed.');
+ const norm=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '),target=str(lead.data,'targetDate'),today=new Date().toISOString().slice(0,10);
+ if(target<today||new Set(c.milestones.map(x=>norm(x.title))).size!==c.milestones.length||new Set(c.turnover.map(x=>norm(x.title))).size!==c.turnover.length||c.milestones.some(x=>x.start<today||x.due<x.start||x.due>target)||c.turnover.some(x=>x.due<today||x.due>target))throw conflict('Use distinct explicitly planned milestones and turnover requirements dated from today through the accepted lead target. Correct intake first if the target changed.');
+ const conversion:Conversion={requestId:c.requestId,reviewToken:c.reviewToken,disposition:'new_job',reason:c.reason};
+ const result=await convertIntakeLocked(tx,s,id,conversion,binding),jobId=result.lead.receipt?.jobId;
+ if(result.replayed||typeof jobId!=='string')throw conflict('The exact new native job was not created.');
+ const milestones=[],turnover=[];
+ for(const m of c.milestones){const data=constructionContract.crew_milestone.parse({projectId:jobId,crew:m.crew,workArea:m.workArea,start:m.start,due:m.due,completed:'',completionNote:'',proofRef:'',blocker:''});constructionContract.crew_milestone.validateState({status:'scheduled',data});
+  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:crew_milestone',title:m.title,status:'scheduled',createdByUserId:s.userId,data}).returning();await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:saved.itemType,entityId:saved.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'scheduled'}});milestones.push({id:saved.id,version:saved.version,status:saved.status,...m});}
+ for(const r of c.turnover){const data=constructionContract.closeout.parse({projectId:jobId,due:r.due,signedBy:'',note:r.note});constructionContract.closeout.validateState({status:'open',data});
+  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:closeout',title:r.title,status:'open',createdByUserId:s.userId,data}).returning();await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:saved.itemType,entityId:saved.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'open'}});turnover.push({id:saved.id,version:saved.version,status:saved.status,...r});}
+ const payload={leadId:id,actorId:s.userId,requestId:c.requestId,jobId,projectStatus:'active',projectTitle:lead.title,projectTargetDate:target,convertedLeadVersion:lead.version+1,conversionDigest:digest({id,...conversion,kickoffBinding:binding}),reviewToken:c.reviewToken,reason:c.reason,milestones,turnover};
+ const raw=JSON.stringify(payload),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kickoffType,title:'Accepted intake native job kickoff plan',status:'recorded',createdByUserId:s.userId,data:{leadId:id,jobId,requestId:c.requestId,commandDigest:binding,payload:raw,sha256:createHash('sha256').update(raw).digest('hex')}}).returning();await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:kickoffType,entityId:saved.id,action:'permit_job_kickoff_recorded',metadata:{jobId,leadId:id}});
+ return {...await readKickoffLocked(tx,s,id,c.requestId),replayed:false};
 });}
