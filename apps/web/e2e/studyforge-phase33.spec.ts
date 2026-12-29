@@ -94,10 +94,11 @@ test.describe('Phase 33 StudyForge complete learning product', () => {
     const planButton = active.getByRole('button', { name: 'plan', exact: true });
     await planButton.click();
     await expect(planButton).toHaveAttribute('aria-pressed', 'true');
-    const firstSession = active.getByRole('article').first();
-    const label = await firstSession.locator('strong').textContent();
+    const firstSession = active.getByRole('article',{name:/Study session/});
+    const label = await firstSession.locator('h4').textContent();
     expect(label).toBeTruthy();
     const complete = firstSession.getByRole('button', { name: 'Complete', exact: true });
+    await firstSession.getByLabel('I completed the work described in this exact session.').check();
     await expect(complete).toBeEnabled();
     const exportUrl = await active.getByRole('link', { name: 'JSON', exact: true }).getAttribute('href');
     const setId = exportUrl?.match(/\/study-sets\/([0-9a-f-]{36})\/export/i)?.[1];
@@ -109,18 +110,21 @@ test.describe('Phase 33 StudyForge complete learning product', () => {
       complete.click(),
     ]);
     expect(result.status(), await result.text()).toBe(200);
-    expect(result.request().postDataJSON()).toEqual({ completed: true });
+    expect(result.request().postDataJSON()).toEqual({ completed: true, expectedVersion: expect.any(Number) });
     const receipt = await result.json();
     expect(new URL(result.url()).pathname).toContain('/plan-sessions/' + receipt.id + '/complete');
     expect(receipt.completedAt).toEqual(expect.any(String));
-    await expect(firstSession.getByRole('button', { name: 'Reopen', exact: true })).toBeEnabled();
+    await expect(firstSession.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
 
     // Reload the page, reopen the same saved set and confirm the exact session
     // still shows Reopen based on durable data, not an optimistic browser value.
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: new RegExp(title) }).click();
     await planButton.click();
+    await active.getByRole('navigation',{name:'Saved study sessions'}).getByRole('button').filter({hasText:label!}).click();
     const persisted = active.getByRole('article').filter({ has: page.getByText(label!, { exact: true }) });
+    await expect(persisted.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+    await persisted.getByLabel('I want to reopen this exact session for further study.').check();
     await expect(persisted.getByRole('button', { name: 'Reopen', exact: true })).toBeEnabled();
     await noUnlabelledControls(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);

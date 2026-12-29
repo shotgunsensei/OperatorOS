@@ -256,6 +256,20 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal(Number(daily.rows[0].quiz_attempts), 1);
   assert.equal(Number(daily.rows[0].sessions_completed), 3);
   assert.equal(Number(daily.rows[0].study_seconds), 120 + Number(detail.studyPlan[0].estimatedMinutes) * 60);
+  const planPath=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${detail.studyPlan[0].id}`,own=headers(ownerA,ownerA.currentTenantId);
+  const planRead=await app.inject({method:'GET',url:planPath,headers:own});
+  assert.equal(planRead.statusCode,200,planRead.body);assert.equal(planRead.headers['cache-control'],'no-store');
+  const saved=planRead.json().session;assert.equal(planRead.json().studySetId,setId);assert.equal(saved.completedByUserId,ownerA.id);
+  assert.equal((await app.inject({method:'GET',url:planPath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:planPath+'/complete',headers:own,payload:{completed:false,expectedVersion:saved.version-1}})).statusCode,409);
+  const reopened=await app.inject({method:'PATCH',url:planPath+'/complete',headers:own,payload:{completed:false,expectedVersion:saved.version}});
+  assert.equal(reopened.statusCode,200,reopened.body);assert.equal(reopened.json().completedAt,null);assert.equal(reopened.json().version,saved.version+1);
+  assert.equal((await app.inject({method:'PATCH',url:planPath+'/complete',headers:own,payload:{completed:true,expectedVersion:saved.version}})).statusCode,409);
+  const reclosed=await app.inject({method:'PATCH',url:planPath+'/complete',headers:own,payload:{completed:true,expectedVersion:saved.version+1}});
+  assert.equal(reclosed.statusCode,200,reclosed.body);assert.equal(reclosed.json().version,saved.version+2);
+  const same=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.equal(Number(same.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(same.rows[0].sessions_completed),3);
+
 });
 
 test('user/tenant isolation, plan projection, countdown, and export gates are enforced', async () => {

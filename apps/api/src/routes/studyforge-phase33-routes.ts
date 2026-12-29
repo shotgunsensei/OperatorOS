@@ -824,14 +824,31 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/study-sets/:setId/plan-sessions/:sessionId`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      reply.header('Cache-Control','no-store');
+      const tenantId=tenant(request),userId=actor(request),set=await loadStudySet(tenantId,userId,identifier(request,'setId'));
+      const rows=await db.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${identifier(request,'sessionId')}`);
+      if(!rows.rows[0])throw new InputError('Plan session not found','STUDYFORGE_PLAN_SESSION_NOT_FOUND',404);
+      return {studySetId:set.id,session:camel(rows.rows[0])};
+    }catch(error){return failure(reply,error);}
+  });
   app.patch(`${base}/study-sets/:setId/plan-sessions/:sessionId/complete`, { preHandler: writeGuards }, async (request, reply) => {
     try {
-      const tenantId = tenant(request), userId = actor(request), set = await loadStudySet(tenantId, userId, identifier(request, 'setId'));
+      const tenantId = tenant(request), userId = actor(request), setId=identifier(request,'setId');
       const sessionId = identifier(request, 'sessionId'), input = body(request), completed = input.completed !== false;
+      const expected=input.expectedVersion===undefined?undefined:integer(input.expectedVersion,'expectedVersion',1,2147483646);
+      if(expected!==undefined&&typeof input.completed!=='boolean')throw new InputError('An explicit completion decision is required');
       const result = await db.transaction(async (tx) => {
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
         const locked = await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`);
         if (!locked.rows[0]) throw new InputError('Plan session not found', 'STUDYFORGE_PLAN_SESSION_NOT_FOUND', 404);
-        const countActivity = completed && (locked.rows[0] as Row).activity_counted_at === null;
+        const prior=locked.rows[0] as Row;
+        if(expected!==undefined){
+          if(Number(prior.version)!==expected)throw new InputError('Plan session changed. Review the current session.','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+          if(Boolean(prior.completed_at)===completed)return prior;
+        }
+        const countActivity = completed && prior.activity_counted_at === null;
         const changed = await tx.execute(sql`UPDATE studyforge_plan_sessions SET completed_at=CASE WHEN ${completed} THEN COALESCE(completed_at,NOW()) ELSE NULL END,completed_by_user_id=CASE WHEN ${completed} THEN ${userId} ELSE NULL END,activity_counted_at=CASE WHEN ${countActivity} THEN NOW() ELSE activity_counted_at END,version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} RETURNING *`);
         if (countActivity) await recordDaily({ tenantId, userId, executor: tx, studySeconds: Number((changed.rows[0] as Row).estimated_minutes) * 60, sessionsCompleted: 1 });
         return changed.rows[0];
