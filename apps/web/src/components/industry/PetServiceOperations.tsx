@@ -1,6 +1,6 @@
 'use client';
 
-import {PetOwnerReportRelease} from './PetOwnerReports';
+import {PetOwnerReportRelease,PetReportFollowupQueue} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
@@ -769,6 +769,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <div style={css.grid}>
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
+        {canWrite&&store.canManage&&<PetReportFollowupQueue tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error&&!editingVisible&&!adding&&!guide&&!editingProfile}/>}
         {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} exceptionRevision={exceptionRevision} onOpen={openWorkdayVisit}/>}
         <div style={css.fields}>
           <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}

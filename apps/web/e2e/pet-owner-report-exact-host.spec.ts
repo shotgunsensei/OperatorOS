@@ -165,6 +165,28 @@ test('Pet household receives and acknowledges only its released completed report
   expect(count.rows[0].n).toBe(1);expect(await snapshot()).toEqual(before);
   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
+  const follow=card.getByRole('region',{name:'Household report follow-up',exact:true});
+  await follow.getByRole('button',{name:'Check report follow-up'}).click();
+  await follow.getByLabel('Follow-up topic').selectOption('report_clarification');
+  await follow.getByRole('checkbox').check();
+  await follow.getByRole('button',{name:'Request report follow-up'}).click();
+  await expect(follow.getByText('Waiting for manager review',{exact:true})).toBeVisible();
+  await page.goto(app+workspace);
+  const queue=page.getByRole('region',{name:'Private household report follow-up queue'});
+  await queue.getByRole('button',{name:'Load current household follow-ups'}).click();
+  await expect(queue.getByText('1 current pending requests',{exact:true})).toBeVisible();
+  await queue.getByRole('button',{name:'Open exact follow-up'}).click();
+  const managerFollow=queue.getByRole('region',{name:'Household report follow-up',exact:true});
+  await managerFollow.getByRole('button',{name:'Check report follow-up'}).click();
+  await managerFollow.getByRole('checkbox').check();
+  await managerFollow.getByRole('button',{name:'Record manager review'}).click();
+  await expect(managerFollow.getByText('Manager reviewed; no resolution or contact confirmed',{exact:true})).toBeVisible();
+  await queue.getByRole('button',{name:'Load current household follow-ups'}).click();
+  await expect(queue.getByText('0 current pending requests',{exact:true})).toBeVisible();
+  await customer.getByRole('button',{name:'Load my reports'}).click();
+  await follow.getByRole('button',{name:'Check report follow-up'}).click();
+  await expect(follow.getByText('Manager reviewed; no resolution or contact confirmed',{exact:true})).toBeVisible();
+  expect(await snapshot()).toEqual(before);
   // Removing/rejoining the same account never resurrects a prior release.
   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
   expect((await sameOrigin(customer,tenant,reports)).status).toBe(404);
