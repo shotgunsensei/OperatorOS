@@ -211,7 +211,7 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen,tr
         ...(recurrence&&recurrenceReceipt?{recurrenceReference:recurrence.reportReference,recurrenceDate:recurrence.reportDate,
           priorResolutionReceiptId:recurrenceReceipt.id,recurrenceFromClaimVersion:source.version,recurrenceClaimVersion:source.version+1}: {})}}).returning();
     if(triage&&reviewedTriage){
-      const data=constructionContract.warranty.parse(source.data);constructionContract.warranty.validateState({status:'scheduled',data},undefined);
+      const data=constructionContract.warranty.parse(source.data);constructionContract.warranty.validateState({status:'scheduled',data});
       const [scheduled]=await tx.update(items).set({data,status:'scheduled',version:source.version+1,updatedAt:new Date()}).where(and(rootScope(s),eq(items.id,source.id),eq(items.itemType,'industry_v1:warranty'),eq(items.version,source.version),eq(items.status,'reported'))).returning();
       if(!scheduled)throw blocked('The reported native callback changed before dispatch.');
       await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:scheduled.itemType,entityId:scheduled.id,action:slug+'_industry_updated',metadata:{moduleSlug:slug,status:'scheduled'}});
