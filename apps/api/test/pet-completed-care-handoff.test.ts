@@ -291,6 +291,17 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     check(await req('POST',timeline+'/tasks',workerAccount,{...group,entries:[group.entries[0],{...group.entries[1],outcome:'unable_to_complete'},group.entries[2]]}),409);
     check(await req('POST',timeline+'/tasks',workerAccount,{...group,batchId:randomUUID(),previousId:observedGroup.events.at(-1).id,entries:[{commandId:randomUUID(),task:'water_supply',outcome:'performed_as_instructed'},{commandId:randomUUID(),task:'meal',outcome:'performed_as_instructed'}]}),409); // no partial new water entry
     assert.equal(check(await req('GET',homeURL,workerAccount),200).events.length,3);
+    const later={...homeKey,commandId:randomUUID(),previousId:observedGroup.events[2].id,milestone:'service_task_completed_later',taskPriorId:observedGroup.events[2].id,serviceTask:{task:'toilet_break',outcome:'performed_as_instructed'},confirmed:true};
+    check(await req('POST',timeline,manager,later),404);
+    check(await req('POST',timeline,workerAccount,{...later,taskPriorId:observedGroup.events[1].id}),409);
+    check(await req('POST',timeline,workerAccount,{...later,previousId:observedGroup.events[1].id}),409);
+    const recoveredTask=check(await req('POST',timeline,workerAccount,later),200);
+    assert.deepEqual(recoveredTask.events.slice(0,3),observedGroup.events);
+    assert.equal(recoveredTask.events[3].taskPriorId,later.taskPriorId);
+    assert.equal(recoveredTask.events[3].serviceTask.outcome,'performed_as_instructed');
+    assert.deepEqual(check(await req('POST',timeline,workerAccount,later),200),recoveredTask);
+    check(await req('POST',timeline,workerAccount,{...later,commandId:randomUUID(),previousId:recoveredTask.events[3].id}),409);
+    assert.equal(check(await req('GET',homeURL,workerAccount),200).events.length,4);
     const [unchangedHome]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,homeArrived.id));assert.deepEqual(unchangedHome.data,homeArrived.data);assert.equal(unchangedHome.version,homeArrived.version);
     await patch(worker,manager,{status:'revoked'});
     check(await req('GET',url(),workerAccount),404);
