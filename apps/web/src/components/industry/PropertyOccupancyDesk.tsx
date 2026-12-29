@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {PropertyOccupancyMove} from './PropertyOccupancyMove';
+import PropertyHouseholdMove from './PropertyHouseholdMove';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Event={id:string;accountId:string;kind:'start'|'end';effectiveOn:string;priorId:string|null;recordedAt:string};
@@ -57,6 +58,7 @@ export default function PropertyOccupancyDesk({tenantId,unitId,principals,units=
    <button style={{...buttonStyles.primary,minHeight:44}} disabled={busy||disabled||cohortAccounts.length<2}>Record {cohortAccounts.length} exact same-date changes</button>
  </form>}
  {!pending&&!cohortPending&&<PropertyOccupancyMove tenantId={tenantId} unitId={unitId} units={units.filter(u=>u.id!==unitId)} accounts={view.latest.filter(e=>e.kind==='start'&&principals.some(p=>p.id===e.accountId)).map(e=>({id:e.accountId,name:name(e.accountId),priorId:e.id,firstDate:e.effectiveOn}))} disabled={disabled||busy} onChanged={load}/>}
+ {!pending&&!cohortPending&&<PropertyHouseholdMove tenantId={tenantId} unitId={unitId} units={units.filter(u=>u.id!==unitId)} accounts={view.latest.filter(e=>e.kind==='start'&&principals.some(p=>p.id===e.accountId)).map(e=>({id:e.accountId,name:name(e.accountId),priorId:e.id,firstDate:e.effectiveOn}))} disabled={disabled||busy} onChanged={load}/>}
  <section aria-label="Immutable occupancy designation history" style={card}><h4 style={{margin:0}}>Immutable relationship history</h4>{view.events.length?view.events.map(e=><p key={e.id} style={{margin:0}}>{name(e.accountId)} · {e.kind==='start'?'Started':'Ended (exclusive)'} {e.effectiveOn} / {e.id}</p>):<p>No events recorded.</p>}</section></>}
  </section>;
 }
