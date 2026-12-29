@@ -403,7 +403,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
       {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={exactIdentity(ticket)}
-        tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
+        tenant={tenant} active={active} ticket={ticket} canManage={canManage} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}

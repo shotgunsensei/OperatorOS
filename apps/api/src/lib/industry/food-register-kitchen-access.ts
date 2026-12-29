@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import { databasePool, db } from '../../db.js';
-import {kitchenDelayJoin,projectKitchenDelay} from './food-kitchen-delay.js';
+import {kitchenDelayJoin,kitchenDelayReviewJoin,projectKitchenDelay,projectKitchenDelayReview} from './food-kitchen-delay.js';
 import {isKitchenExpedited,kitchenExpediteJoin} from './food-kitchen-expedite.js';
 import {kitchenPickupWindowJoin,projectKitchenPickupWindow} from './food-kitchen-pickup-window.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
@@ -75,7 +75,7 @@ export async function readKitchenLanes(s:KitchenScope, after?:string,station?:st
 }
 
 export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string},ticketSuffix?:string) {
-  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown;delayEvidence:unknown}>(sql`
+  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown;delayEvidence:unknown;delayReviewEvidence:unknown}>(sql`
     WITH allowed AS (
       SELECT st.tenant_id,st.id FROM food_register_stations st
       JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actorId}
@@ -100,16 +100,18 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id LIMIT 26
     )
     SELECT q.order_id AS "orderId",q.drawer_id AS "drawerId",q.queued_at AS "queuedAt",q.lines,q.ready_at AS "readyAt",q.revision,
-      (q.priority_position=0) AS expedited,q."cursorOk",handoff.evidence AS "pickupEvidence",delay.data AS "delayEvidence"
+      (q.priority_position=0) AS expedited,q."cursorOk",handoff.evidence AS "pickupEvidence",delay.data AS "delayEvidence",delay_review.data AS "delayReviewEvidence"
     FROM page q
     ${kitchenPickupWindowJoin}
     ${kitchenDelayJoin}
+    ${kitchenDelayReviewJoin}
     ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id`);
   if (!result.rows[0]?.cursorOk) throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
-  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited,pickupEvidence,delayEvidence})=>{
+  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited,pickupEvidence,delayEvidence,delayReviewEvidence})=>{
     const pickupWindow=projectKitchenPickupWindow(pickupEvidence),delay=state==='active'?projectKitchenDelay(delayEvidence):null;
+    const review=delay?.action==='report'?projectKitchenDelayReview(delayReviewEvidence,delay.id):null;
     return {orderId,drawerId,queuedAt:new Date(queuedAt).toISOString(),lines,readyAt:readyAt?new Date(readyAt).toISOString():null,
-      revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{}),...(delay?{delay}:{})};
+      revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{}),...(delay?{delay:{...delay,...(review?{review}:{})}}:{})};
   });
   const last=tickets.at(-1);
   return {tickets,next:!ticketSuffix && result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
