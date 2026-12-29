@@ -793,6 +793,52 @@ async function reviewTicketResolution(request:FastifyRequest,reply:FastifyReply,
  return result.body;
 }
 
+// Assigned agent accepts actual work or escalates a specific operational blocker.
+// Assignment, priority, SLA, provider status and requester communications stay unchanged.
+const assignmentAction='assigned_operator_work_decision';
+const assignmentReason=z.enum(['ready_to_work','missing_access','requires_specialist','capacity_conflict','missing_operational_information']);
+const assignmentDecision=z.enum(['start','escalate']);
+const assignmentExpected=z.number().int().min(1).max(2147483646);
+const assignmentCommand=z.object({expectedVersion:assignmentExpected,commandId:z.string().uuid(),decision:assignmentDecision,reason:assignmentReason,confirmed:z.literal(true)}).strict().refine(p=>(p.decision==='start')===(p.reason==='ready_to_work'));
+const assignmentEvidence=z.object({action:z.literal(assignmentAction),expectedVersion:assignmentExpected,reviewedVersion:z.number().int().positive(),commandId:z.string().uuid(),decision:assignmentDecision,reason:assignmentReason}).strict();
+const assignmentChoices=(status:string)=>({canStart:['assigned','triage'].includes(status),canEscalate:['assigned','triage','in_progress'].includes(status)});
+async function assignedOperatorDecision(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request),parsed=write?assignmentCommand.safeParse(request.body):null;
+ if(!z.string().uuid().safeParse(id).success||Object.keys(request.query as object).length||parsed&&!parsed.success)return reply.code(400).send({error:'Review the exact assigned operational ticket and choose the actual outcome.'});
+ const result=await db.transaction(async tx=>{
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+  if(!ticket||ticket.assignedToUserId!==actor&&!capabilities(request).canManage)return {state:'missing' as const};
+  const scope=and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'status_changed'),eq(pulsedeskRequestEvents.visibility,'internal'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${assignmentAction}`);
+  const render=(r:typeof pulsedeskRequestEvents.$inferSelect)=>{
+   const e=assignmentEvidence.safeParse(r.metadata);
+   if(!e.success||e.data.reviewedVersion!==e.data.expectedVersion+1||(e.data.decision==='start')!==(e.data.reason==='ready_to_work')||r.toStatus!==(e.data.decision==='start'?'in_progress':'escalated')||
+      !assignmentChoices(r.fromStatus??'')[e.data.decision==='start'?'canStart':'canEscalate'])throw new PulseDeskServiceDeskError('Exact assigned operator evidence changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+   return {id:r.id,expectedVersion:e.data.expectedVersion,reviewedVersion:e.data.reviewedVersion,decision:e.data.decision,reason:e.data.reason,recordedAt:r.createdAt,commandId:r.actorUserId===actor?e.data.commandId:null};
+  };
+  const output=(status:string,version:number,review:ReturnType<typeof render>|null)=>({state:'ok' as const,body:{tenantId:t,ticketId:id,currentVersion:version,currentStatus:status,canStart:ticket.assignedToUserId===actor&&assignmentChoices(status).canStart,canEscalate:ticket.assignedToUserId===actor&&assignmentChoices(status).canEscalate,review}});
+  if(!parsed){const [last]=await tx.select().from(pulsedeskRequestEvents).where(scope).orderBy(desc(pulsedeskRequestEvents.createdAt),desc(pulsedeskRequestEvents.id)).limit(1);return output(ticket.status,ticket.version,last?render(last):null);}
+  if(!parsed.success||ticket.assignedToUserId!==actor)return {state:'changed' as const};
+  const p=parsed.data,existing=await tx.select().from(pulsedeskRequestEvents).where(and(scope,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${p.commandId}`)).limit(2);
+  if(existing.length){
+   const review=render(existing[0]);if(existing.length!==1||review.commandId!==p.commandId||review.expectedVersion!==p.expectedVersion||review.decision!==p.decision||review.reason!==p.reason)return {state:'changed' as const};
+   return output(ticket.status,ticket.version,review);
+  }
+  if(ticket.version!==p.expectedVersion||!assignmentChoices(ticket.status)[p.decision==='start'?'canStart':'canEscalate'])return {state:'changed' as const};
+  const to=p.decision==='start'?'in_progress':'escalated';
+  assertPulseDeskTicketTransition(ticket.status,to);
+  const [updated]=await tx.update(pulsedeskRequests).set({status:to,updatedByUserId:actor,updatedAt:new Date(),version:ticket.version+1}).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),eq(pulsedeskRequests.assignedToUserId,actor),eq(pulsedeskRequests.version,p.expectedVersion),isNull(pulsedeskRequests.archivedAt))).returning();
+  if(!updated)return {state:'changed' as const};
+  await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'status_changed',visibility:'requester',fromStatus:ticket.status,toStatus:to,metadata:{action:to}});
+  const [saved]=await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'status_changed',visibility:'internal',fromStatus:ticket.status,toStatus:to,metadata:assignmentEvidence.parse({action:assignmentAction,expectedVersion:p.expectedVersion,reviewedVersion:updated.version,commandId:p.commandId,decision:p.decision,reason:p.reason})}).returning();
+  await audit(tx,{tenantId:t,userId:actor,action:assignmentAction,entityType:'ticket',entityId:id,metadata:{reviewId:saved.id,fromStatus:ticket.status,toStatus:to}});
+  return output(updated.status,updated.version,render(saved));
+ });
+ if(result.state==='missing')return notFound(reply,'ticket');
+ if(result.state==='changed')return reply.code(409).send({code:'PULSEDESK_VERSION_CONFLICT',error:'Exact assignment or ticket changed. Refresh before deciding.'});
+ return result.body;
+}
+
 async function evaluateSla(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
   const ticket = await ticketRow(tenant(request), id);
@@ -1502,6 +1548,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
   app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
+  app.get('/v1/modules/pulsedesk/tickets/:id/assigned-decision',{preHandler:internalGuards},async(req,reply)=>{try{return await assignedOperatorDecision(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/tickets/:id/assigned-decision',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await assignedOperatorDecision(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/tickets/:id/resolution-review',{preHandler:internalGuards},async(req,reply)=>{try{return await reviewTicketResolution(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/resolution-review',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await reviewTicketResolution(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/tickets/:id/transitions', { preHandler: internalGuards }, transitionTicket);
