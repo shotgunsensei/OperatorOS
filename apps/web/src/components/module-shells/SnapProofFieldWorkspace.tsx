@@ -16,6 +16,7 @@ import {
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
+import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
 import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
@@ -418,6 +419,7 @@ export default function SnapProofFieldWorkspace({
           onSelect={onSelectJob}
           saving={saving}
           bindCapture={bindCapture}
+          bindDownload={(jobId)=>{const binding=bindCapture();return ()=>Boolean(binding?.current()&&reportView.current.tab==='capture'&&reportView.current.selectedJobId===jobId);}}
           reconcile={reconcile}
           mutate={mutate}
           canWrite={canWrite && Boolean(captureScope)}
@@ -973,6 +975,7 @@ function Capture({
   onSelect,
   saving,
   bindCapture,
+  bindDownload,
   reconcile,
   mutate,
   canWrite,
@@ -983,6 +986,7 @@ function Capture({
   onSelect: (id: string) => void;
   saving: boolean;
   bindCapture: () => CaptureBinding | null;
+  bindDownload:(jobId:string)=>()=>boolean;
   reconcile: () => Promise<void>;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
@@ -1185,18 +1189,7 @@ function Capture({
                 Order {item.sortOrder} · {Math.ceil(Number(item.sizeBytes || 0) / 1024)} KB
               </small>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-                <button
-                  style={quiet}
-                  disabled={item.scanStatus !== 'clean'}
-                  onClick={() =>
-                    void moduleShellApi.snapproofos
-                      .downloadJobFile(item.id)
-                      .then((blob) => saveBlob(blob, item.originalName || item.title))
-                  }
-                >
-                  <Download size={14} />
-                  Download
-                </button>
+                <SnapProofEvidenceDownload file={item} jobId={captureJobId!} bindOwner={()=>bindDownload(captureJobId!)} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/>
                 {canWrite && <button
                   style={quiet}
                   disabled={saving}
