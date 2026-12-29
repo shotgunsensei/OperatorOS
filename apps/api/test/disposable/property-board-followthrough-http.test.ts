@@ -352,7 +352,7 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
       else{const evidenceReceipt=await call('PUT','/'+followId+'/completion',performer,body);assert.equal(evidenceReceipt.statusCode,201,evidenceReceipt.body);digest=evidenceReceipt.json().evidenceDigest;}
       reviewPins.push({followId,sourceDigest:body.sourceDigest,evidenceDigest:digest,evidenceReviewedConfirmed:true});
     }
-    const correctionPins=reviewPins.slice(0,2).map(({followId,sourceDigest,evidenceDigest},index)=>({followId,sourceDigest,evidenceDigest,
+    const correctionPins=reviewPins.filter(p=>managerCompletion.items.some(item=>item.followId===p.followId)).map(({followId,sourceDigest,evidenceDigest},index)=>({followId,sourceDigest,evidenceDigest,
       reason:index?'Attach the dated work record.':'Clarify the actual completion detail.',evidenceReturnConfirmed:true}));
     const correctionGroup={items:correctionPins};
     assert.equal((await call('PUT','/return-cohort',observer,{items:[correctionPins[0],{...correctionPins[1],evidenceDigest:'0'.repeat(64)}]})).statusCode,409);
@@ -368,13 +368,25 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(checkedCorrections.statusCode,200,checkedCorrections.body);
     assert.deepEqual(checkedCorrections.json(),{...correctionRound.json(),created:false});
     assert.equal((await call('POST','/return-cohort/recover',manager,correctionGroup)).statusCode,404);
-    for(const receipt of correctionRound.json().receipts){
-      const {performer,input}=completionInputs.find(x=>x.input.followId===receipt.followId)!;
-      const {followId,...body}=input;
-      const corrected=await call('PUT','/'+followId+'/completion',performer,{...body,evidenceReference:body.evidenceReference+'-CORRECTED',completionSummary:'Performed the assigned action; corrected evidence now records date and exact completion.',supersedesReturnDigest:receipt.returnDigest});
-      assert.equal(corrected.statusCode,201,corrected.body);
-      reviewPins.find(p=>p.followId===receipt.followId)!.evidenceDigest=corrected.json().evidenceDigest;
-    }
+    const correctedItems=correctionRound.json().receipts.map((receipt:any)=>{
+      const {input}=completionInputs.find(x=>x.input.followId===receipt.followId)!;
+      return {...input,evidenceReference:input.evidenceReference+'-CORRECTED',completionSummary:'Performed the assigned action; corrected evidence now records date and exact completion.',supersedesReturnDigest:receipt.returnDigest};
+    });
+    assert.equal(correctedItems.length,2);
+    const correctionSubmission={items:correctedItems};
+    assert.equal((await call('PUT','/correction-cohort',reviewer,correctionSubmission)).statusCode,404);
+    assert.equal((await call('PUT','/correction-cohort',manager,{items:[correctedItems[0],{...correctedItems[1],supersedesReturnDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET',assignedPath,observer)).json().current.length,1);
+    const correctedRound=await call('PUT','/correction-cohort',manager,correctionSubmission);
+    assert.equal(correctedRound.statusCode,201,correctedRound.body);
+    assert.equal(correctedRound.json().receipts.length,2);
+    assert.equal(new Set(correctedRound.json().receipts.map((r:any)=>r.correctedAt)).size,1);
+    assert.equal((await call('PUT','/correction-cohort',manager,correctionSubmission)).statusCode,409);
+    const recoveredCorrectionRound=await call('POST','/correction-cohort/recover',manager,correctionSubmission);
+    assert.equal(recoveredCorrectionRound.statusCode,200,recoveredCorrectionRound.body);
+    assert.deepEqual(recoveredCorrectionRound.json(),{...correctedRound.json(),created:false});
+    assert.equal((await call('POST','/correction-cohort/recover',reviewer,correctionSubmission)).statusCode,404);
+    for(const receipt of correctedRound.json().receipts)reviewPins.find(p=>p.followId===receipt.followId)!.evidenceDigest=receipt.evidenceDigest;
     assert.equal((await call('POST','/return-cohort/recover',observer,correctionGroup)).statusCode,409);
     const reviewGroup={items:reviewPins};
     const assignedReviews=async()=> (await call('GET',assignedPath,observer)).json().current;
