@@ -76,6 +76,18 @@ test('signed manager registers and retires a verified shared-area asset after ac
     const imported=batchRace[0].json().assets;assert.deepEqual(imported.map((r:any)=>r.assetTag),['BATCH-01','BATCH-02']);
     const actual=(await call('GET','',manager)).json().records;assert.ok(imported.every((r:any)=>actual.some((saved:any)=>saved.id===r.id&&saved.kind==='property_asset'&&saved.data.unitId===area.id&&saved.version===1)));
     assert.equal((await call('POST','/asset-intake',manager,{...batch,rows:[batchRow,{...batchRow,assetTag:'BATCH-03'}]})).statusCode,409);
+    const correctedAsset=(await call('POST','',manager,{...payload,title:'Separate verified asset',data:{...payload.data,assetTag:'CORRECTION-01',serialNumber:null}})).json();
+    const correction={expectedVersion:correctedAsset.version,data:{manufacturer:'Verified Maker',model:'Corrected model',serialNumber:'SYNTHETIC-NEW',installedOn:'2026-12-01'},propertyAssetCorrectionReason:'Verified original equipment label and installation record.'};
+    assert.equal((await call('PATCH','/'+correctedAsset.id,staff,correction)).statusCode,404);
+    assert.equal((await call('PATCH','/'+correctedAsset.id,manager,{expectedVersion:correctedAsset.version,data:correction.data})).statusCode,409);
+    assert.equal((await call('PATCH','/'+correctedAsset.id,manager,{...correction,data:{...correction.data,condition:'good'}})).statusCode,409);
+    const corrected=await call('PATCH','/'+correctedAsset.id,manager,correction);
+    assert.equal(corrected.statusCode,200,corrected.body);
+    assert.equal(corrected.json().data.serialNumber,'SYNTHETIC-NEW');assert.equal(corrected.json().data.assetTag,'CORRECTION-01');
+    assert.equal((await call('PATCH','/'+correctedAsset.id,manager,correction)).statusCode,409);
+    const evidence=await databasePool.query<{data:Record<string,string>}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_asset_metadata_correction_v1' AND data->>'assetId'=$2`,[tenant,correctedAsset.id]);
+    assert.equal(evidence.rows.length,1);assert.equal(JSON.parse(evidence.rows[0].data.before).serialNumber,null);
+    assert.equal(JSON.parse(evidence.rows[0].data.after).serialNumber,'SYNTHETIC-NEW');
     const inspected={requestId:randomUUID(),unitId:area.id,unitVersion:area.version,observationsConfirmed:true,rows:[{assetId:imported[0].id,assetVersion:1,condition:'good',note:'Verified stable pump operation.',work:null},{assetId:imported[1].id,assetVersion:1,condition:'attention',note:'Observed fictional pressure discrepancy.',work:{title:'Check filter pressure',description:'Inspect pressure discrepancy before next pool cycle.',priority:'planned',dueDate:'2026-12-30'}}]};
     assert.equal((await call('POST','/asset-intake/inspection',staff,inspected)).statusCode,403);
     assert.equal((await call('POST','/asset-intake/inspection',manager,{...inspected,rows:[inspected.rows[0],{...inspected.rows[1],assetVersion:2}]})).statusCode,409);
@@ -99,6 +111,7 @@ test('signed manager registers and retires a verified shared-area asset after ac
     const record=await call('POST','',manager,exact);
     assert.equal(record.statusCode,201,record.body);let order=record.json();
     assert.equal(order.data.assetVersion,updated.version);
+    assert.equal((await call('PATCH','/'+asset.id,manager,{...correction,expectedVersion:updated.version})).statusCode,409);
     const ordinary=(await call('POST','',manager,{kind:'maintenance',title:'Review unstarted repair priority',data:{unitId:unit.id,category:'other',priority:'standard',description:'Original internal repair report.',dueDate:'2026-12-30',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}})).json();
     const triage={expectedVersion:ordinary.version,status:'reported',data:{category:'electrical',priority:'urgent',dueDate:'2026-12-29'},propertyTriageReason:'Manager verified the operational urgency.'};
     assert.equal((await call('PATCH','/'+ordinary.id,staff,triage)).statusCode,403);

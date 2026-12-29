@@ -197,7 +197,7 @@ const dataSchema = z.record(z.string().regex(/^[a-z][a-zA-Z0-9_]{0,49}$/), z.uni
 ])).refine(data => Object.keys(data).length <= 30 && JSON.stringify(data).length <= 12000);
 const createSchema = z.object({ kind: z.string().min(1).max(40), title: titleSchema, status: z.string().max(40).optional(), data: dataSchema }).strict();
 const patchSchema = z.object({ expectedVersion: z.number().int().positive(),
-  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(), propertyTriageReason:z.string().trim().min(8).max(500).optional(),
+  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(), propertyTriageReason:z.string().trim().min(8).max(500).optional(), propertyAssetCorrectionReason:z.string().trim().min(8).max(500).optional(),
 }).strict().refine(body => body.title !== undefined || body.status !== undefined || body.data !== undefined);
 const querySchema = z.object({ after: idSchema.optional() }).strict();
 const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
@@ -1213,6 +1213,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&status==='on_floor')
             await assertConsignmentIntakeCanMoveToFloor(tx,tenantId,current,badState);
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          const assetCorrectionFields=['manufacturer','model','serialNumber','installedOn'];
+          const assetMetadataChanged=slug==='hoa-property-management'&&kind==='property_asset'&&assetCorrectionFields.some(key=>data[key]!==current.data[key]);
+          if(assetMetadataChanged||input.propertyAssetCorrectionReason){
+            if(!input.propertyAssetCorrectionReason||slug!=='hoa-property-management'||kind!=='property_asset'||!assetMetadataChanged||
+              current.status!=='active'||status!=='active'||input.title!==undefined||!input.data||
+              Object.keys(input.data).some(key=>!assetCorrectionFields.includes(key)))throw badState('Use a verified same-asset transcription correction with a reason.');
+            if(!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A manager must review this asset correction.');
+            const [open]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,typeName('maintenance')),sql`${items.data}->>'assetId'=${id}`,sql`${items.status}<>'accepted'`)).limit(1);
+            if(open)throw badState('Resolve the linked open work before correcting asset identification details.');
+          }
           if(input.propertyTriageReason){
             if(slug!=='hoa-property-management'||kind!=='maintenance')throw invalid('Property triage is only available for native maintenance.');
             if(!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A manager must review current maintenance triage.');
@@ -1295,6 +1306,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
                 replacement: String(updated.data.assignment ?? ''), previousVolunteerId: current.data.volunteerId || null,
                 replacementVolunteerId: updated.data.volunteerId || null, version: updated.version },
             });
+          }
+          if(input.propertyAssetCorrectionReason){
+            await tx.insert(items).values({tenantId,createdByUserId:userId,moduleSlug:slug,itemType:'private_hoa_asset_metadata_correction_v1',title:'Verified asset identification correction',status:'recorded',
+              data:{assetId:id,unitId:String(current.data.unitId),beforeVersion:current.version,afterVersion:updated.version,reason:input.propertyAssetCorrectionReason,
+                before:JSON.stringify(Object.fromEntries(assetCorrectionFields.map(k=>[k,current.data[k]??null]))),
+                after:JSON.stringify(Object.fromEntries(assetCorrectionFields.map(k=>[k,updated.data[k]??null])))}});
           }
           if(input.propertyTriageReason){
             const fields=['category','priority','dueDate','assignee'];
