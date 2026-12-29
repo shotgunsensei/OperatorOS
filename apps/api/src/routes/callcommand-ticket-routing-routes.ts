@@ -155,6 +155,30 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  // No new forwarding number, recording preference, SMS, or billing is changed.
  const editableLive=['ai_receptionist','ai_screen_then_transfer'] as const;
  const editableAfter=['voicemail','ai_intake','hangup'] as const;
+ const days=['mon','tue','wed','thu','fri','sat','sun'] as const;
+ type Schedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
+ function schedule(value:unknown):Schedule|null{
+  if(!exact(value,['always','timezone','weekly'])||typeof value.always!=='boolean'||typeof value.timezone!=='string'||value.timezone.length>100||!exact(value.weekly,[...days]))return null;
+  try{new Intl.DateTimeFormat('en-US',{timeZone:value.timezone});}catch{return null;}
+  const weekly:Schedule['weekly']={};
+  for(const day of days){
+   const intervals=value.weekly[day];if(!Array.isArray(intervals)||intervals.length>4)return null;
+   let previous='';weekly[day]=[];
+   for(const interval of intervals){
+    if(!exact(interval,['open','close'])||typeof interval.open!=='string'||typeof interval.close!=='string'||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(interval.open)||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(interval.close)||interval.open>=interval.close||interval.open<previous)return null;
+    previous=interval.close;weekly[day].push({open:interval.open,close:interval.close});
+   }
+  }
+  if(value.always&&days.some(day=>weekly[day].length))return null;
+  return {always:value.always,timezone:value.timezone,weekly};
+ }
+ function savedSchedule(hours:Record<string,unknown>|null,timezone:string):Schedule|null{
+  if(!hours||Object.keys(hours).some(k=>!['always','timezone','weekly'].includes(k))||hours.always!==undefined&&typeof hours.always!=='boolean'||hours.timezone!==undefined&&typeof hours.timezone!=='string')return null;
+  const weekly=hours.weekly??{};
+  if(!weekly||typeof weekly!=='object'||Array.isArray(weekly)||Object.keys(weekly).some(k=>!days.includes(k as typeof days[number])))return null;
+  const filled=Object.fromEntries(days.map(day=>[day,(weekly as Record<string,unknown>)[day]??[]]));
+  return schedule({always:hours.always===true,timezone:hours.timezone??timezone,weekly:filled});
+ }
  async function answeringPolicy(tx:Tx,tenant:string,lineId:string,write=false){
   const r=await tx.execute(sql`
    SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,ch.timezone,ch.business_hours,ch.live_behavior,ch.after_hours_behavior,
@@ -178,7 +202,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,
     verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
   const {businessHours:_ordinaryHours,...visible}=basis;
-  return {...visible,digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,new Date(),basis.timezone)};
+  return {...visible,digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,new Date(),basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
  }
  app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
@@ -205,6 +229,27 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     return answeringPolicy(tx,tenant,params.id);
   });return saved??reply.code(409).send({error:'Line, workflow, verified targets or unfinished call changed, or a verified transfer target is required. Refresh and review.'});}
   catch{return reply.code(409).send({error:'The exact saved answering policy could not be confirmed. Refresh before retrying.'});}
+ });
+ // Schedule-only edit: identical current line/profile/workflow digest and open-call guard.
+ app.patch(root+'/lines/:id/business-hours',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','schedule','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest))
+    return reply.code(400).send({error:'Review the exact selected number and weekly schedule.'});
+  const next=schedule(raw.schedule);if(!next)return reply.code(400).send({error:'Choose a valid timezone and up to four ordered, non-overlapping daytime intervals per day.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await answeringPolicy(tx,tenant,params.id,true);
+    if(!before||before.digest!==raw.digest||JSON.stringify(before.schedule)===JSON.stringify(next))return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
+      AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    if(open.rows[0])return null;
+    const changed=await tx.execute(sql`UPDATE callcommand_channels SET business_hours=${JSON.stringify(next)}::jsonb,version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
+    if(!changed.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.business_hours.updated',entityType:'channel',entityId:params.id,
+      metadata:{lineVersion:before.lineVersion+1,alwaysOpen:next.always,timezone:next.timezone}});
+    return answeringPolicy(tx,tenant,params.id);
+  });return saved??reply.code(409).send({error:'Saved line, workflow or unfinished call changed, or schedule is unchanged. Reload and review.'});}
+  catch{return reply.code(409).send({error:'The exact weekly schedule could not be confirmed. Refresh before retrying.'});}
  });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});

@@ -101,44 +101,67 @@ function ReceptionistBehavior({tenant,line,profileId,disabled,onRefresh}:{tenant
 }
 
 
+const scheduleDays=[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]] as const;
+type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
+const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
 type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
  liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
- recordingEnabled:boolean;recordingConsentRequired:boolean;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string}[]};
+ schedule?:WeeklySchedule|null;recordingEnabled:boolean;recordingConsentRequired:boolean;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
 function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
  tenant:string;line:Row;profileId:string;flowId:string;flowVersion:number;disabled:boolean;onRefresh?:()=>Promise<unknown>;onHumanHelp:()=>void;
 }){
  const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [hours,setHours]=useState<WeeklySchedule|null>(null),[hoursReviewed,setHoursReviewed]=useState(false);
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
  const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/answering-policy';
  function valid(v:AnsweringView,expected:number){return !!v&&v.lineId===line.id&&v.lineVersion===expected&&v.profileId===profileId&&v.flowId===flowId&&v.flowVersion===flowVersion&&Number.isSafeInteger(v.profileVersion)&&
   /^[a-f0-9]{64}$/.test(v.digest)&&typeof v.timezone==='string'&&typeof v.liveBehavior==='string'&&typeof v.afterHoursBehavior==='string'&&typeof v.fallbackBehavior==='string'&&
   typeof v.alwaysOpen==='boolean'&&typeof v.businessHoursOpen==='boolean'&&typeof v.recordingEnabled==='boolean'&&typeof v.recordingConsentRequired==='boolean'&&
   Array.isArray(v.verifiedTargets)&&v.verifiedTargets.length<=20&&v.verifiedTargets.every(t=>typeof t.id==='string'&&typeof t.label==='string'&&Number.isFinite(Date.parse(t.verifiedAt))&&Number.isFinite(Date.parse(t.updatedAt)));}
- async function act(save=false){
-  if(active.current||disabled||getActiveTenantId()!==tenant||save&&(!confirmed||!view))return;
+ async function act(save=false,saveHours=false){
+  if(active.current||disabled||getActiveTenantId()!==tenant||save&&(!view||(!saveHours&&!confirmed)||(saveHours&&(!hours||!hoursReviewed))))return;
   const c=new AbortController();active.current=c;setBusy(true);setNote('');const prior=view;
   try{
-   const r=await fetch(path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
-     ...(save?{body:JSON.stringify({digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true})}:{})});
+   const r=await fetch(saveHours?path.replace(/answering-policy$/,'business-hours'):path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
+     ...(save?{body:JSON.stringify(saveHours?{digest:prior!.digest,schedule:hours,confirmed:true}:{digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true})}:{})});
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    const v=await r.json();
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Exact saved answering policy unavailable.');
-   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&(v.liveBehavior!==live||v.afterHoursBehavior!==after||v.profileVersion!==prior!.profileVersion||
+   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&((saveHours?(JSON.stringify(v.schedule)!==JSON.stringify(hours)||v.liveBehavior!==prior!.liveBehavior||v.afterHoursBehavior!==prior!.afterHoursBehavior):(v.liveBehavior!==live||v.afterHoursBehavior!==after))||v.profileVersion!==prior!.profileVersion||
       v.recordingEnabled!==prior!.recordingEnabled||v.recordingConsentRequired!==prior!.recordingConsentRequired))throw Error('Exact saved line change could not be verified. Refresh before another change.');
-   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);
-   if(save){setNote('Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
+   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);
+   if(save){setNote(saveHours?'Saved exact weekly business hours. No call, activation, or message was performed.':'Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
   }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Answering policy unconfirmed.');}}
   finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
  }
+ const updateHours=(next:WeeklySchedule)=>{setHours(next);setHoursReviewed(false);};
+ const validHours=!!hours&&!!hours.timezone.trim()&&scheduleDays.every(([day])=>hours.weekly[day].every((r,i,list)=>/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.open)&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.close)&&r.open<r.close&&(!i||list[i-1].close<=r.open)));
  const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0);
  return <section aria-label="Selected number answering policy" style={{display:'grid',gap:8,minWidth:0}}>
-  <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent, business hours or any provider settings.</p>
+  <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent or any provider settings. Weekly business hours have a separate reviewed save.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act()}>Load exact answering policy</button>
   {view&&<>
    <strong>Saved line v{view.lineVersion} / workflow revision {view.flowVersion}</strong>
-   <p>{view.alwaysOpen?'Always-open schedule':'Business hours '+(view.businessHoursOpen?'open':'closed')+' at last check'} ({view.timezone}). Existing receptionist fallback: {view.fallbackBehavior.replaceAll('_',' ')}.</p>
+   <p>{view.alwaysOpen?'Always-open schedule':'Business hours '+(view.businessHoursOpen?'open':'closed')+' at last check'} ({view.schedule?.timezone??view.timezone}). Existing receptionist fallback: {view.fallbackBehavior.replaceAll('_',' ')}.</p>
+   {view.schedule!==undefined&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Weekly business hours for this number</legend>
+    {view.schedule&&!view.schedule.always&&<ul style={{margin:0,paddingInlineStart:20}}>{scheduleDays.map(([day,label])=><li key={day}>{label}: {view.schedule!.weekly[day].map(r=>r.open+' - '+r.close).join(', ')||'Closed'}</li>)}</ul>}
+    {view.schedule===null&&<p>Existing schedule cannot be edited in place. Review and explicitly replace it instead.</p>}
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours(view.schedule?JSON.parse(JSON.stringify(view.schedule)) as WeeklySchedule:blankSchedule(view.timezone))}>{view.schedule===null?'Review replacement business hours':'Edit weekly business hours'}</button>
+    {hours&&<>
+    <label>Schedule timezone (IANA name)<input style={field} value={hours.timezone} onChange={e=>updateHours({...hours,timezone:e.target.value})} disabled={busy||disabled} placeholder="America/New_York"/></label>
+    <label><input type="checkbox" checked={hours.always} disabled={busy||disabled} onChange={e=>updateHours({...blankSchedule(hours.timezone),always:e.target.checked})}/> Open 24 hours every day (clears weekly intervals)</label>
+    {!hours.always&&<><p>Enter up to four separate same-day shifts per day, in time order. Empty days are closed; overnight intervals cannot be entered here.</p>
+    {scheduleDays.map(([day,label])=><section key={day} style={{display:'grid',gap:4}}><strong>{label}</strong>{hours.weekly[day].map((interval,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:4}}>
+     {(['open','close'] as const).map(type=><label key={type}>{label} {type} {i+1}<input type="time" style={field} value={interval[type]} disabled={busy||disabled} onChange={e=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].map((r,j)=>j===i?{...r,[type]:e.target.value}:r)}})}/></label>)}
+     <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].filter((_,j)=>j!==i)}})}>Remove {label} shift {i+1}</button></div>)}
+     <button type="button" style={button} disabled={busy||disabled||hours.weekly[day].length>=4} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:[...hours.weekly[day],{open:'09:00',close:'17:00'}]}})}>Add {label} shift</button></section>)}</>}
+    <label><input type="checkbox" checked={hoursReviewed} disabled={busy||disabled} onChange={e=>setHoursReviewed(e.target.checked)}/> I reviewed all days and the timezone for this selected number. Outside these hours its saved after-hours policy applies.</label>
+    <button type="button" style={button} disabled={busy||disabled||!hoursReviewed||!validHours||JSON.stringify(hours)===JSON.stringify(view.schedule)} onClick={()=>void act(true,true)}>Save reviewed weekly business hours</button>
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>{setHours(null);setHoursReviewed(false);}}>Cancel schedule edit</button>
+    </>}
+   </fieldset>}
    <p>Recording {view.recordingEnabled?'enabled':'disabled'}; recording consent {view.recordingConsentRequired?'required':'not required'} (unchanged). Security Confirmation is a separate optional caller-routing step, not account authentication.</p>
    <label>During business hours<select style={field} value={live} disabled={busy||disabled} onChange={e=>{setLive(e.target.value);setConfirmed(false);}}>
     {!liveChoices.some(([id])=>id===live)&&<option value={live}>Current saved mode: {live.replaceAll('_',' ')}</option>}
