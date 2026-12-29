@@ -11,9 +11,10 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Kitchen from './src/components/industry/FoodTruckKitchen';
     import Packing from './src/components/industry/FoodTruckPackingInstructions';
+    import CashierHandoff from './src/components/industry/FoodTruckCashierWalkUpHandoff';
     import {setActiveTenantId} from '@/lib/auth';
     const {tenant,manager,station,drawer,order,receipt}=document.documentElement.dataset;setActiveTenantId(tenant);
-    createRoot(document.getElementById('root')).render(<>{manager!=='yes'&&<Packing tenant={tenant} station={station} drawer={drawer} order={order} receipt={receipt}/>}<Kitchen tenant={tenant} canManage={manager==='yes'}/></>);
+    createRoot(document.getElementById('root')).render(<>{manager!=='yes'&&<><Packing tenant={tenant} station={station} drawer={drawer} order={order} receipt={receipt}/><CashierHandoff tenant={tenant} station={station} drawer={drawer} order={order} receipt={receipt} disabled={false}/></>}<Kitchen tenant={tenant} canManage={manager==='yes'}/></>);
   `},bundle:true,write:false,outfile:'food-kitchen-expo.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
   const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--pickup-disposition'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
@@ -53,6 +54,11 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
       });await p.goto(origin);await p.addScriptTag({content:bundle.outputFiles[0].text});return p;
     }
     const manager=await phone(true),prep=await phone(false);
+    await prep.getByText('Serve assembled walk-up order',{exact:true}).click();
+    const cashierHandoff=prep.getByRole('region',{name:'Cashier walk-up handoff for paid receipt'});
+    await cashierHandoff.getByRole('button',{name:'Check current assembled order'}).click();
+    await expect(cashierHandoff).toContainText('Still preparing');
+    await expect(cashierHandoff.getByRole('button',{name:'Record cashier physical handoff'})).toHaveCount(0);
     const packingPath=station+'/drawers/'+drawer+'/receipts/'+paid.wire.receiptId+'/packing';
     expect((await call('GET',packingPath)).status).toBe(404);
     expect((await call('GET',packingPath,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
@@ -116,6 +122,8 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     expect((await call('GET',handoffPath,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
     expect(await call('PUT',handoffPath,handoffInput)).toEqual({status:200,wire:handoffWire});
     expect((await call('PUT',expo+'/'+drawer+'/'+order+'/'+randomUUID()+'/walk-up-handoff',handoffInput)).status).toBe(409);
+    await cashierHandoff.getByRole('button',{name:'Check current assembled order'}).click();await expect(cashierHandoff).toContainText('Already physically handed off');
+    await expect(cashierHandoff.getByRole('button',{name:'Record cashier physical handoff'})).toHaveCount(0);
 
     await cold.getByRole('button',{name:'Ready tickets'}).click();await cold.getByRole('button',{name:'Recall to prep'}).click();await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
     await board.getByRole('button',{name:'Refresh expo orders'}).click();await expect(card).toContainText('Earlier assembly retained');await expect(card).toContainText('Preparing');await expect(card).toContainText('Physical walk-up handoff recorded');
@@ -157,6 +165,15 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     const recoveredResponse=await recovered;expect(recoveredResponse.status()).toBe(200);expect(await recoveredResponse.json()).toEqual(lostWire);
     expect(lostUrl).toContain('/expo/batches/');
     await expect(board.getByText('Original assembly batch recorded: 2 tickets.',{exact:false})).toBeVisible();
+    const secondAssembly=(await call('GET',expo)).wire.orders.find((o:{orderId:string})=>o.orderId===second);
+    const cashierPath=station+'/drawers/'+drawer+'/receipts/'+secondAssembly.receiptId+'/walk-up-handoff';
+    const cashierDesk=await call('GET',cashierPath,undefined,f.session);expect(cashierDesk.status).toBe(200);expect(cashierDesk.wire).toMatchObject({state:'assembled',currentActorId:f.cashierId,assemblyId:secondAssembly.previous.id,basis:secondAssembly.basis});
+    expect((await call('GET',cashierPath)).status).toBe(404);expect((await call('GET',cashierPath,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    const cashierCommand=cashierPath+'/'+randomUUID(),cashierInput={basis:cashierDesk.wire.basis,assemblyId:cashierDesk.wire.assemblyId,expectedActorId:f.cashierId,observedHandoff:true};
+    const cashierRecorded=await call('PUT',cashierCommand,cashierInput,f.session);expect(cashierRecorded.status).toBe(201);expect(cashierRecorded.wire).toMatchObject({actorId:f.cashierId,receiptId:secondAssembly.receiptId,assemblyId:secondAssembly.previous.id});
+    expect(await call('GET',cashierCommand,undefined,f.session)).toEqual({status:200,wire:cashierRecorded.wire});
+    expect(await call('PUT',cashierCommand,cashierInput,f.session)).toEqual({status:200,wire:cashierRecorded.wire});
+    expect((await call('PUT',cashierPath+'/'+randomUUID(),cashierInput,f.session)).status).toBe(409);
     // Crew physically completes two tickets in the same native lane before
     // the next expo: stale second revision rejects the entire ready batch.
     const nextA=randomUUID(),nextB=randomUUID();

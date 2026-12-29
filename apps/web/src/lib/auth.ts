@@ -3628,6 +3628,7 @@ export type FoodExpoAssembly={id:string;stationId:string;drawerId:string;orderId
   lanes:{lane:FoodRegisterPrepLane;revision:number;readyAt:string}[]};
 export type FoodExpoBatchEntry={drawerId:string;orderId:string;commandId:string;basis:string;observed:true};
 export type FoodExpoWalkUpHandoff={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;assemblyId:string;basis:string;actorId:string;handedOffAt:string};
+export type FoodCashierWalkUpDesk={stationId:string;drawerId:string;receiptId:string;orderId:string;currentActorId:string;state:'handed-off'|'assembled'|'preparing'|'unavailable';basis:string|null;assemblyId:string|null;handedOffAt:string|null};
 export type FoodExpoWalkUpInput={basis:string;assemblyId:string;expectedActorId:string;observedHandoff:true};
 export type FoodExpoOrder={stationId:string;drawerId:string;orderId:string;receiptId:string;paidAt:string;channel:string;basis:string|null;
   status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;packing?:FoodPackingState;walkUpHandoff:FoodExpoWalkUpHandoff|null;canWalkUpHandoff:boolean;
@@ -3776,6 +3777,9 @@ export const foodRegisterApi = {
   assembleExpo:(tenant:string,station:string,drawer:string,order:string,commandId:string,basis:string)=>
     foodRegisterFetch<FoodExpoAssembly>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(commandId),
       'PUT',{basis,observed:true}),
+  cashierWalkUpDesk:(tenant:string,station:string,drawer:string,receipt:string)=>foodRegisterFetch<FoodCashierWalkUpDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/walk-up-handoff'),
+  cashierWalkUpReceipt:(tenant:string,station:string,drawer:string,receipt:string,id:string)=>foodRegisterFetch<FoodExpoWalkUpHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/walk-up-handoff/'+encodeURIComponent(id)),
+  recordCashierWalkUp:(tenant:string,station:string,drawer:string,receipt:string,id:string,input:FoodExpoWalkUpInput)=>foodRegisterFetch<FoodExpoWalkUpHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/walk-up-handoff/'+encodeURIComponent(id),'PUT',input),
   expoWalkUpHandoff:(tenant:string,station:string,drawer:string,order:string,command:string,signal?:AbortSignal)=>
     foodRegisterFetch<FoodExpoWalkUpHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(command)+'/walk-up-handoff','GET',undefined,signal),
   recordExpoWalkUpHandoff:(tenant:string,station:string,drawer:string,order:string,command:string,input:FoodExpoWalkUpInput)=>
