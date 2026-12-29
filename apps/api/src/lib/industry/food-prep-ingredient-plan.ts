@@ -5,6 +5,8 @@ import {db} from '../../db.js';
 import {registerMenuDefinition} from './food-register-menu.js';
 import {authorizeFoodStockManager,recipeKey,RegisterStockError} from './food-register-stock.js';
 import {fixedRequirements} from './food-register-sale-usage.js';
+import {prepDeliveryCostSources} from './food-stock-reorder.js';
+import {estimateComponentCost} from './food-register-cost-estimate.js';
 import {readModifierRecipe} from './food-modifier-recipe-evidence.js';
 import {quoteRegisterMenuSelection} from '@operatoros/sdk/food-register-pricing';
 
@@ -106,4 +108,21 @@ export function prepPlanBasis(plan:Awaited<ReturnType<typeof readFoodPrepPlanInT
 export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput){
   return db.transaction(async tx=>{const plan=await readFoodPrepPlanInTransaction(tx,s,menuId,input);return {...plan,basis:prepPlanBasis(plan)};},
     {isolationLevel:'repeatable read',accessMode:'read only'});
+}
+
+export const prepCostInput=prepPlanInput.extend({basis:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+/** A replacement-price planning comparison, not FIFO, inventory valuation or actual COGS. */
+export async function readPrepCostSources(s:Scope,menuId:string,input:z.infer<typeof prepCostInput>){
+ return db.transaction(async tx=>{
+  const plan=await readFoodPrepPlanInTransaction(tx,s,menuId,{lines:input.lines});
+  const basis=prepPlanBasis(plan);if(basis!==input.basis)throw new RegisterStockError('REGISTER_RECIPE_CHANGED');
+  const common={stationId:s.station,menuId,basis,observedAt:plan.observedAt};
+  if(plan.status==='coverage_unknown'||plan.ingredients.length>25)return {...common,status:'unavailable' as const,ingredients:[]};
+  const ingredients=[];
+  for(const item of plan.ingredients){
+   const sources=await prepDeliveryCostSources(tx,{...s,ingredient:item.ingredientId},item.unit);
+   ingredients.push({ingredientId:item.ingredientId,name:item.name,unit:item.unit,required:item.required,sources:sources.map(source=>({...source,estimatedCents:estimateComponentCost({...source,quantity:item.required}).toString()}))});
+  }
+  return {...common,status:ingredients.every(row=>row.sources.length>0)?'available' as const:'missing_sources' as const,ingredients};
+ },{isolationLevel:'repeatable read',accessMode:'read only'});
 }
