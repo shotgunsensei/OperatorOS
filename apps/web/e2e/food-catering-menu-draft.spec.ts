@@ -38,6 +38,27 @@ test('390px manager uses actual menu choices in a reviewed catering quote and fr
     await expect(recovery.getByRole('button',{name:'Retry exact saved quote approval'})).toBeDisabled();
     await recovery.getByRole('button',{name:'Recover recorded original quote'}).click();
     await expect(page.getByText(/Quote subtotal \$88\.20 before tax or fees/)).toBeVisible();const prep=page.getByRole('region',{name:'Catering prep brief'});await expect(prep.getByText('Hot prep: 12 × Taco combo / Regular / Choose a side: Beans')).toBeVisible();await expect(prep.getByText('Cold prep: 12 × Synthetic tea / Regular')).toBeVisible();expect(writes).toHaveLength(2);
+    // A separate inquiry may reuse reviewed historical item/price evidence,
+    // but different guest count requires actual new planned quantities.
+    await inquiry.getByLabel('Internal reference').fill('SYN-REPEAT-QUOTE');
+    await inquiry.getByLabel('Service date and time (UTC)').fill('2090-01-19T15:00');
+    await inquiry.getByLabel('Headcount').fill('14');
+    await inquiry.getByRole('button',{name:'Save catering inquiry'}).click();
+    await quote.getByText('Reuse a prior approved catering quote',{exact:true}).click();
+    const reuse=quote.getByRole('region',{name:'Reuse prior catering quote'});
+    await reuse.getByLabel('Prior approved inquiry').selectOption({label:'SYN-MENU-QUOTE'});
+    await reuse.getByRole('button',{name:'Review original approved quote'}).click();
+    await expect(reuse).toContainText('$88.20 historical subtotal');
+    await expect(reuse.getByRole('button',{name:'Reuse historical prices as editable draft'})).toBeDisabled();
+    await reuse.getByLabel(/I reviewed this historical quote/).check();
+    await reuse.getByRole('button',{name:'Reuse historical prices as editable draft'}).click();
+    await expect(line1.getByLabel('Prep item')).toHaveValue('Taco combo / Regular / Choose a side: Beans');
+    await expect(line1.getByLabel('Quantity')).toHaveValue('');
+    await expect(line1.getByLabel('Price each (cents)')).toHaveValue('525');
+    await expect(line2.getByLabel('Price each (cents)')).toHaveValue('210');
+    await expect(quote.getByLabel('Prep deadline (UTC)')).toHaveValue('');
+    await expect(quote.getByRole('button',{name:'Approve quote and freeze prep brief'})).toBeDisabled();
+    expect(writes).toHaveLength(3);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}}
 });

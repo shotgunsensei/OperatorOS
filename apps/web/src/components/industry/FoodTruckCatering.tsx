@@ -55,6 +55,9 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [selected,setSelected]=useState<FoodCateringCase|null>(null);
   const [rows,setRows]=useState<QuoteDraft[]>([blankQuote()]),[approved,setApproved]=useState(false);
   const rowCount=rows.length;
+  const [sourceId,setSourceId]=useState(''),[sourceQuote,setSourceQuote]=useState<FoodCateringCase|null>(null),[sourceReviewed,setSourceReviewed]=useState(false);
+  const emptyDraft=rows.length===1&&!rows[0].item&&!rows[0].quantity&&!rows[0].unitCents;
+
   function editRow(index:number,changes:Partial<QuoteDraft>){setRows(old=>old.map((row,i)=>i===index?{...row,...changes}:row));setApproved(false);}
   const [pending,setPending]=useState<Save|null>(null);
   const [busy,setBusy]=useState(false);
@@ -71,7 +74,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     const next=await api.cateringInquiries(tenant,after);
     setPage(old=>({...next,entries:after?[...(old?.entries??[]),...next.entries]:next.entries}));
   };
-  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRows([blankQuote()]);setApproved(false);};
+  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRows([blankQuote()]);setApproved(false);setSourceId('');setSourceQuote(null);setSourceReviewed(false);};
   const run=async(task:Save)=>{
     if(lock.current)return;
     lock.current=true;setBusy(true);setError('');
@@ -86,6 +89,27 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     setPending(()=>retry);
     await retry();
   });
+  async function reviewPriorQuote(){
+    if(disabled||!selected||selected.quote||selected.closure||!emptyDraft||!sourceId||sourceId===selected.inquiry.id)return;
+    const destination=selected.inquiry.id,source=sourceId;
+    await run(async()=>{
+      setSourceQuote(null);setSourceReviewed(false);
+      const [prior,current]=await Promise.all([api.cateringInquiry(tenant,source),api.cateringInquiry(tenant,destination)]);
+      if(getActiveTenantId()!==tenant||prior.inquiry.id!==source||current.inquiry.id!==destination||current.quote||current.closure||
+        !current.currentManagerId||prior.currentManagerId!==current.currentManagerId||!prior.quote||prior.withdrawal||prior.closure||
+        !validLines(prior.quote.lines)||prior.quote.subtotalCents!==subtotal(prior.quote.lines))
+        throw Error('Original approved quote or current inquiry could not be verified.');
+      setSourceQuote(prior);
+    });
+  }
+  function applyPriorQuote(reuse:boolean){
+    if(disabled||lock.current||!selected||selected.quote||selected.closure||!emptyDraft||!sourceQuote?.quote||!sourceReviewed||
+      sourceQuote.inquiry.id!==sourceId||sourceQuote.currentManagerId!==selected.currentManagerId||getActiveTenantId()!==tenant)return;
+    const sameCount=sourceQuote.inquiry.headcount===selected.inquiry.headcount;
+    setRows(sourceQuote.quote.lines.map(line=>({item:line.item,lane:line.lane,quantity:reuse&&sameCount?String(line.quantity):'',
+      unitCents:reuse?String(line.unitCents):''})));
+    setApproved(false);setSourceQuote(null);setSourceId('');setSourceReviewed(false);
+  }
   function newInquiry(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(disabled)return;
     try{
@@ -231,6 +255,19 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <button style={button} disabled={disabled}>Record closed inquiry</button>
       </form></details>}
       {!selected.quote&&!selected.closure&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
+        {emptyDraft&&page?.entries.some(e=>e.id!==selected.inquiry.id&&e.approved&&!e.withdrawn&&!e.closed)&&<details><summary>Reuse a prior approved catering quote</summary><section style={panel} aria-label="Reuse prior catering quote">
+          <p>Load the exact earlier private quote. Use item names and lanes only, or explicitly reuse historical unit prices and quantities as an editable starting point. Different guest counts require new quantities; no old acceptance, payment, deadline or prep state is copied.</p>
+          <label style={label}>Prior approved inquiry<select style={field} value={sourceId} disabled={disabled} onChange={e=>{setSourceId(e.target.value);setSourceQuote(null);setSourceReviewed(false);}}>
+            <option value="">Choose an approved inquiry</option>{page.entries.filter(e=>e.id!==selected.inquiry.id&&e.approved&&!e.withdrawn&&!e.closed).map(e=><option key={e.id} value={e.id}>{e.reference}</option>)}
+          </select></label>
+          <button type="button" style={button} disabled={disabled||!sourceId} onClick={()=>void reviewPriorQuote()}>Review original approved quote</button>
+          {sourceQuote?.quote&&<><p>Original {sourceQuote.inquiry.reference} · {sourceQuote.inquiry.headcount} guests · {money(sourceQuote.quote.subtotalCents)} historical subtotal.</p>
+            {sourceQuote.quote.lines.map((line,index)=><p key={index}>{line.quantity} × {line.item} · {money(line.unitCents)} each · {laneName[line.lane]}</p>)}
+            <label><input type="checkbox" checked={sourceReviewed} disabled={disabled} onChange={e=>setSourceReviewed(e.target.checked)}/> I reviewed this historical quote; the new inquiry requires its own current approval.</label>
+            <button type="button" style={button} disabled={disabled||!sourceReviewed} onClick={()=>applyPriorQuote(false)}>Use item names and prep lanes only</button>
+            <button type="button" style={button} disabled={disabled||!sourceReviewed} onClick={()=>applyPriorQuote(true)}>Reuse historical prices as editable draft</button>
+          </>}
+        </section></details>}
         <FoodTruckCateringMenuDraft key={selected.inquiry.id} tenant={tenant} headcount={selected.inquiry.headcount} disabled={disabled} addLines={lines=>{
           if(disabled||lock.current)return false;
           const onlyBlank=rows.length===1&&!rows[0].item&&!rows[0].quantity&&!rows[0].unitCents;
