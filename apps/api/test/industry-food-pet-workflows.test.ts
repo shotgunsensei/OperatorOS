@@ -243,7 +243,19 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual(check(await replace(altered),200).receipt,replacementReceipt);check(await replace({...altered,closes:'19:00'}),409);
     const currentSchedule=check(await list(pet),200).records.find((r:{id:string})=>r.id===replacementReceipt.replacementId);assert.equal(currentSchedule.status,'active');assert.equal(currentSchedule.data.closes,'18:00');
     const [stillCovered]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,coveredVisit.id));assert.equal(stillCovered.version,coveredVisit.version);assert.equal(stillCovered.status,'booked');
-    check(await patch(pet,coveredVisit,{status:'cancelled'}),200);check(await patch(pet,currentSchedule,{status:'released'}),200);
+    const dayVisit=check(await post(pet,linked('2027-06-09','09:00')),201);
+    const adjustment={sourceId:currentSchedule.id,sourceVersion:currentSchedule.version,commandId:'91f0de1f-0402-4675-bdbc-4ee721a2b508',date:'2027-06-09',opens:'10:00',closes:'16:00',confirmed:true};
+    const adjust=(payload:typeof adjustment,u=owner)=>app.inject({method:'POST',url:replacementPath+'/day',headers:headers(u),payload});
+    check(await adjust(adjustment,staff),404);check(await adjust(adjustment),409);
+    const [untouchedPattern]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,currentSchedule.id));assert.equal(untouchedPattern.status,'active');
+    check(await patch(pet,dayVisit,{status:'cancelled'}),200);
+    const split=check(await adjust(adjustment),200).receipt;assert.deepEqual(split.segments.map((x:any)=>[x.from,x.through,x.weekdayMask,x.opens,x.closes]),[['2027-06-07','2027-06-08',62,'08:00','18:00'],['2027-06-09','2027-06-09',8,'10:00','16:00'],['2027-06-10','2027-06-13',62,'08:00','18:00']]);
+    assert.deepEqual(check(await adjust(adjustment),200).receipt,split);check(await adjust({...adjustment,opens:'11:00'}),409);
+    check(await post(pet,linked('2027-06-09','09:00')),409);
+    const adjacentVisit=check(await post(pet,linked('2027-06-10','09:00')),201);check(await patch(pet,adjacentVisit,{status:'cancelled'}),200);
+    check(await patch(pet,coveredVisit,{status:'cancelled'}),200);
+    for(const segment of split.segments){const pattern=check(await list(pet),200).records.find((r:{id:string})=>r.id===segment.id);check(await patch(pet,pattern,{status:'released'}),200);}
+
     check(await post(pet,linked('2027-06-04','10:00'),staff),409);
     check(await post(pet,linked('2027-06-16','10:00')),409);
     const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);
