@@ -26,6 +26,9 @@ type TransferReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRe
  officerId:string;reason:string;purpose:string;transferredAt:string;closedEventId?:string};
 type SourceReplacementCommand={expectedVersion:number;documentDigest:string;latestRevision:number;latestDigest:string;reason:string;replacementConfirmed:true};
 type SourceReplacementReceipt={oldRequestId:string;oldVersion:number;eventId:string;newRequestId:string;documentId:string;previousRevision:number;previousDigest:string;revision:number;digest:string;purpose:string;reason:string;replacedAt:string};
+type ClosureEntry={requestId:string;eventId:string;expectedVersion:number;documentDigest:string;note:string;responseRef:string};
+type ClosureCommand={entries:ClosureEntry[];eachPreparationConfirmed:true};
+type ClosureReceipt={requestId:string;eventId:string;documentId:string;documentDigest:string;version:number;closedAt:string};
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
 type Draft={path:string;body:PolicyVersionInput;type:'save';id:string;versionId:string;target:'document'}|
  {path:string;body:PolicyRequestInput;type:'request';id:string;target:'request'}|
@@ -63,6 +66,8 @@ function Desk({tenantId}:{tenantId:string}){
   const [selectedVersion,setSelectedVersion]=useState('');
   const [batchSelection,setBatchSelection]=useState<Doc[]>([]);
   const [batchFormKey,setBatchFormKey]=useState(0);
+  const [closureSelection,setClosureSelection]=useState<Detail[]>([]);
+  const [pendingClosure,setPendingClosure]=useState<ClosureCommand|null>(null);
   const [drafting,setDrafting]=useState<'new'|'supersede'|null>(null);
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
@@ -80,7 +85,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof RecordError&&[401,403].includes(cause.status)){
-          setOverview(null);setDoc(null);setDetail(null);setDrafting(null);setBatchSelection([]);pending.current=null;setRetry(null);
+          setOverview(null);setDoc(null);setDetail(null);setDrafting(null);setBatchSelection([]);setClosureSelection([]);setPendingClosure(null);pending.current=null;setRetry(null);
         }
         setError(cause instanceof RecordError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -90,6 +95,7 @@ function Desk({tenantId}:{tenantId:string}){
     const next=await request<Overview>(tenantId,'',signal);
     if(!signal.aborted){
       setOverview(next);
+      setClosureSelection(prior=>prior.filter(d=>next.preparationQueue?.some(row=>row.id===d.request.id&&row.version===d.request.version&&row.requestedDigest===d.request.requestedDigest&&row.state==='working')));
       setDetail(prior=>prior&&next.requests.some(row=>row.id===prior.request.id&&row.version===prior.request.version)?prior:null);
     }
   },[tenantId]);
@@ -132,6 +138,33 @@ function Desk({tenantId}:{tenantId:string}){
         return;
       }
       focusPrepared.current=true;setDetail(exact);
+    });
+  }
+  function reviewClosure(row:QueueRow){
+    if(active.current||pending.current||pendingClosure||row.state!=='working')return;
+    if(closureSelection.some(d=>d.request.id===row.id)){setClosureSelection(prev=>prev.filter(d=>d.request.id!==row.id));return;}
+    if(closureSelection.length>=5)return;
+    void run(async signal=>{const d=await request<Detail>(tenantId,'/requests'+ref(row.id),signal);
+      if(signal.aborted)return;
+      if(!d.canClose||d.request.state!=='working'||d.request.id!==row.id||d.request.version!==row.version||
+        d.request.requestedDigest!==row.requestedDigest||d.request.documentId!==row.documentId||d.document.id!==row.documentId||
+        d.document.revision!==row.requestedRevision||d.document.digest!==row.requestedDigest)throw new RecordError(409);
+      setClosureSelection(prev=>[...prev,d]);
+    });
+  }
+  function closeCohort(command:ClosureCommand,recover=false){
+    if(active.current||pending.current)return;
+    if(!recover)setPendingClosure(command);
+    void run(async signal=>{
+      try{
+        const result=await request<{receipts:ClosureReceipt[]}>(tenantId,'/preparation-closure-cohort'+(recover?'/recover':''),signal,command,recover?'POST':'PUT');
+        if(signal.aborted)return;
+        if(!Array.isArray(result?.receipts)||result.receipts.length!==command.entries.length||
+           command.entries.some((entry,i)=>{const r=result.receipts[i],d=closureSelection.find(d=>d.request.id===entry.requestId);return !r||!d||
+             r.requestId!==entry.requestId||r.eventId!==entry.eventId||r.documentId!==d.request.documentId||r.documentDigest!==entry.documentDigest||
+             r.version!==entry.expectedVersion+1||!Number.isFinite(Date.parse(r.closedAt));}))throw Error('Unconfirmed exact closure');
+        setPendingClosure(null);setClosureSelection([]);await load(signal);setNote('Separate internal preparations closed and verified. Nothing was released or sent.');
+      }catch(e){if(!recover&&e instanceof RecordError&&[400,401,403,404,409].includes(e.status)){setPendingClosure(null);setClosureSelection([]);}throw e;}
     });
   }
   function downloadPreparationReceipt(){
@@ -325,7 +358,7 @@ function Desk({tenantId}:{tenantId:string}){
       await load(signal);
     });
   }
-  const locked=busy||Boolean(retry);
+  const locked=busy||Boolean(retry)||Boolean(pendingClosure);
   const latest=doc?.versions[0];
   const version=doc?.versions.find(item=>String(item.revision)===selectedVersion);
   function write(event:FormEvent<HTMLFormElement>){
@@ -417,13 +450,26 @@ function Desk({tenantId}:{tenantId:string}){
         return rows.length>0&&<div key={state}><h4>{state==='working'?'Continue preparation':'Ready to prepare'}</h4>
           <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · Requested version {row.requestedRevision}{row.superseded?' (superseded)':''}
            <div><button style={buttonStyles.secondary} type="button" disabled={locked}
-            onClick={()=>openAssigned(row)}>Open assigned request: {row.title}</button></div>
+            onClick={()=>openAssigned(row)}>Open assigned request: {row.title}</button>
+            {row.state==='working'&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!closureSelection.some(d=>d.request.id===row.id)&&closureSelection.length>=5)} onClick={()=>reviewClosure(row)}>{closureSelection.some(d=>d.request.id===row.id)?'Remove from preparation cohort':'Review for preparation cohort'}: {row.title}</button>}</div>
           </li>)}</ul>
         </div>;
       })}
       {overview.queueWithheld&&<p>At least one assigned request was withheld because its exact indexed source could not be verified.</p>}
       {overview.moreAssigned&&<p>Showing at most 100 assigned requests.</p>}
     </section>}
+    {pendingClosure&&<section aria-label="Unconfirmed internal preparation cohort" style={card}><p>Retained original preparation decisions. Check without another closure or retry the exact group.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>closeCohort(pendingClosure,true)}>Check saved preparation cohort</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>closeCohort(pendingClosure)}>Retry exact preparation cohort</button></section>}
+    {!pendingClosure&&closureSelection.length>0&&<form aria-label="Close separately prepared internal records" style={card} onSubmit={event=>{event.preventDefault();const fields=new FormData(event.currentTarget);if(closureSelection.length<2||fields.get('allPrepared')!=='on'||closureSelection.some(d=>fields.get('verified-'+d.request.id)!=='on'))return;
+      closeCohort({eachPreparationConfirmed:true,entries:closureSelection.map(d=>({requestId:d.request.id,eventId:crypto.randomUUID(),expectedVersion:d.request.version,documentDigest:d.request.requestedDigest,note:String(fields.get('note-'+d.request.id)??'').trim(),responseRef:String(fields.get('ref-'+d.request.id)??'').trim()}))});}}>
+      <h3>Finish separately prepared internal records ({closureSelection.length})</h3><p>Confirm each actual preparation against its frozen source; this records internal references only, not release authority.</p>
+      {closureSelection.map(d=><fieldset key={d.request.id} style={{...field,gridTemplateColumns:'minmax(0,1fr)',margin:0,border:'1px solid #64748b',padding:8,overflowWrap:'anywhere'}}><legend>{d.document.title}</legend><p style={wrap}>Revision {d.document.revision} / {d.document.sourceRef}</p><p style={wrap}>{d.request.purpose}</p><p style={wrap}>{d.document.note}</p>
+        <label style={field}>Separate preparation note<textarea name={'note-'+d.request.id} required minLength={5} maxLength={600} disabled={locked} style={{maxWidth:'100%',boxSizing:'border-box',minWidth:0}}/></label>
+        <label style={field}>Separate prepared internal reference<input name={'ref-'+d.request.id} required minLength={4} maxLength={100} disabled={locked} style={{maxWidth:'100%',boxSizing:'border-box',minWidth:0}}/></label>
+        <label><input name={'verified-'+d.request.id} type="checkbox" required disabled={locked}/> I independently prepared and checked this exact source.</label>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setClosureSelection(prev=>prev.filter(row=>row.request.id!==d.request.id))}>Remove this preparation</button></fieldset>)}
+      <label><input name="allPrepared" type="checkbox" required disabled={locked}/> All selected internal preparations are complete.</label>
+      <button style={buttonStyles.primary} disabled={locked||closureSelection.length<2}>Close selected internal preparations</button>
+    </form>}
     {!!withdrawable.length&&<section aria-label="Withdraw my pending requests" style={card}>
       <h3>Withdraw my pending requests</h3>
       <p>Withdrawal ends the assigned officer’s access to the request. It preserves the history and leaves the indexed record unchanged.</p>
