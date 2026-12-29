@@ -76,3 +76,22 @@ export function consignmentLabelBatchDocument(lines:ReadonlyArray<{title:string;
   }
   return labelEnvelope(lines.map(line=>labelArticle(line.title,line.sku,line.price)).join(''),format,true);
 }
+
+// Standard Code 128 symbol widths (indices are symbol values 0–106).
+// Set B preserves the printable original SKU; no transformation or alias.
+const code128Widths='212222,222122,222221,121223,121322,131222,122213,122312,132212,221213,221312,231212,112232,122132,122231,113222,123122,123221,223211,221132,221231,213212,223112,312131,311222,321122,321221,312212,322112,322211,212123,212321,232121,111323,131123,131321,112313,132113,132311,211313,231113,231311,112133,112331,132131,113123,113321,133121,313121,211331,231131,213113,213311,213131,311123,311321,331121,312113,312311,332111,314111,221411,431111,111224,111422,121124,121421,141122,141221,112214,112412,122114,122411,142112,142211,241211,221114,413111,241112,134111,111242,121142,121241,114212,124112,124211,411212,421112,421211,212141,214121,412121,111143,111341,131141,114113,114311,411113,411311,113141,114131,311141,411131,211412,211214,211232,2331112'.split(',');
+export function stockTagCode128(sku:string){
+ if(!/^[\x20-\x7e]{1,48}$/.test(sku)||sku.trim()!==sku)return null;
+ const data=Array.from(sku,ch=>ch.charCodeAt(0)-32),start=104;
+ const checksum=(start+data.reduce((sum,value,i)=>sum+value*(i+1),0))%103;
+ const symbols=[start,...data,checksum,106],bars:Array<{x:number;width:number}>=[];let width=10;
+ for(const value of symbols){const pattern=code128Widths[value];if(!pattern)return null;for(const [i,n] of Array.from(pattern).entries()){const size=Number(n);if(i%2===0)bars.push({x:width,width:size});width+=size;}}
+ return {value:sku,width:width+10,bars,checksum};
+}
+/** Wide paper label only. Preserve .25mm modules plus quiet zones; do not
+ * shrink to fit narrow media, and do not claim printer/reader acceptance. */
+export function consignmentWideCode128LabelDocument(name:string,sku:string,price:string){
+ const barcode=stockTagCode128(sku);if(!barcode||barcode.width/4>180)return null;
+ const image='<svg role="img" aria-label="Code 128 barcode" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+barcode.width+' 64" width="'+barcode.width/4+'mm" height="16mm" shape-rendering="crispEdges">'+barcode.bars.map(b=>'<rect x="'+b.x+'" y="0" width="'+b.width+'" height="64"/>').join('')+'</svg>';
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>Wide stock barcode label</title><style>@page{size:letter;margin:10mm}body{margin:0;font:14px system-ui;color:#000;background:#fff}article{width:180mm;max-width:100%;box-sizing:border-box;border:1px solid;padding:3mm;display:grid;gap:2mm;justify-items:start;overflow-wrap:anywhere}svg{display:block} @media print{p{display:none}article{break-inside:avoid}}</style></head><body><p>Wide Code 128 label: print at 100% actual size on full sheet (not 4 × 2-inch stock). Verify scanner acceptance before attaching to the physical item.</p><article><strong>'+html(name)+'</strong><span>SKU '+html(sku)+'</span>'+image+'<strong>'+html(price)+'</strong></article></body></html>';
+}

@@ -3,7 +3,7 @@ import {useState,useRef,useEffect,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
-import {canPrintThermalStockTag,consignmentLabelDocument,matchConsignmentTag,stockTagBarcode} from './consignment-label';
+import {canPrintThermalStockTag,consignmentLabelDocument,matchConsignmentTag,stockTagBarcode,stockTagCode128,consignmentWideCode128LabelDocument} from './consignment-label';
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const snapshot=(r:IndustryRecord)=>JSON.stringify([r.id,r.version,r.data.sku,r.status,r.title,r.data.binCode,r.data.condition]);
 export default function ConsignmentOwnedTagDesk({tenantId,records,canEdit}:{tenantId:string;records:IndustryRecord[];canEdit:boolean}){
@@ -18,7 +18,7 @@ export default function ConsignmentOwnedTagDesk({tenantId,records,canEdit}:{tena
   if(found.length!==1||found[0].kind!=='owned_stock_item'){setError('No unique shop-owned tag. Verify this barcode in the correct inventory; no label can be printed.');return;}
   setPin({tag:key,basis:snapshot(found[0])});
  }
- async function print(format:'standard'|'thermal'){
+ async function print(format:'standard'|'thermal'|'wide128'){
   if(!eligible||!item||ctl.current)return;const controller=new AbortController();ctl.current=controller;setBusy(true);setError('');const timeout=setTimeout(()=>controller.abort(),8000);
   try{
    const sku=String(item.data.sku),res=await fetch('/api/modules/consignment/industry-operations/owned-tag-reprint',{method:'POST',cache:'no-store',credentials:'same-origin',signal:controller.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify({id:item.id,version:item.version,sku})});
@@ -26,9 +26,9 @@ export default function ConsignmentOwnedTagDesk({tenantId,records,canEdit}:{tena
    if(controller.signal.aborted||getActiveTenantId()!==tenantId)return;
    if(!res.ok)throw new Error('Could not verify the exact current owned tag. Refresh inventory.');
    if(value.id!==item.id||value.version!==item.version||value.sku!==sku||value.title!==item.title||value.bin!==item.data.binCode||value.condition!==item.data.condition||value.ownership!=='shop_owned'||value.checkoutAllowed!==false)throw new Error('Returned custody tag does not match this exact item.');
-   const html=consignmentLabelDocument(value.title,value.sku,'SHOP-OWNED / CUSTODY ONLY / NO CHECKOUT',format);
+   const caption='SHOP-OWNED / CUSTODY ONLY / NO CHECKOUT',html=format==='wide128'?consignmentWideCode128LabelDocument(value.title,value.sku,caption):consignmentLabelDocument(value.title,value.sku,caption,format);
    if(!html)throw new Error('This tag does not fit the selected label format.');
-   const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=format==='thermal'?'shop-owned-custody-4x2.html':'shop-owned-custody-tag.html';document.body.append(a);
+   const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=format==='thermal'?'shop-owned-custody-4x2.html':format==='wide128'?'shop-owned-custody-wide-code128.html':'shop-owned-custody-tag.html';document.body.append(a);
    try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   }catch(e){if(getActiveTenantId()===tenantId)setError(controller.signal.aborted?'Tag verification timed out. Try again with a connection.':e instanceof Error?e.message:'Could not verify this tag.');}
   finally{clearTimeout(timeout);ctl.current=null;setBusy(false);}
@@ -41,6 +41,7 @@ export default function ConsignmentOwnedTagDesk({tenantId,records,canEdit}:{tena
   {item&&<section style={panel} aria-label="Exact owned tag"><strong>{item.title}</strong><span>{String(item.data.sku)}; {String(item.data.binCode)}; {String(item.data.condition)}; {item.status}</span>
     {item.status!=='received'?<p>This item is not eligible for a new custody label.</p>:<>
       <button type="button" style={buttonStyles.secondary} disabled={!eligible} onClick={()=>void print('standard')}>{stockTagBarcode(String(item.data.sku))?'Download owned barcode tag':'Download text-only owned custody tag'}</button>
+      {!canPrintThermalStockTag(String(item.data.sku))&&stockTagCode128(String(item.data.sku))&&<button type="button" style={buttonStyles.secondary} disabled={!eligible} onClick={()=>void print('wide128')}>Download wide Code 128 custody tag</button>}
       {canPrintThermalStockTag(String(item.data.sku))&&<button type="button" style={buttonStyles.secondary} disabled={!eligible} onClick={()=>void print('thermal')}>Download owned 4 x 2-inch custody tag</button>}
     </>}
   </section>}
