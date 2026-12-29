@@ -4014,6 +4014,7 @@ export const foodRegisterApi = {
   reviewedPickupRemoval:(tenant:string,station:string,code:string,commandId:string,input:Pick<import('./food-pickup-staff-queue').FoodPickupRemovalInput,'expectedActorId'|'expectedState'>)=>foodRegisterFetch<{tenantId:string;stationId:string;actorId:string;code:string;commandId:string;state:'recorded'|'not_recorded';retryAllowed:boolean;receipt:import('./food-pickup-staff-queue').FoodPickupRemovalReceipt|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId)+'?'+new URLSearchParams(input).toString(),'GET'),
   removeReviewedPickup:(tenant:string,station:string,code:string,commandId:string,input:import('./food-pickup-staff-queue').FoodPickupRemovalInput)=>
     foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupRemovalReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code)+'/reviewed-removal/'+encodeURIComponent(commandId),'PUT',input),
+  unadmittedPaidPickups:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<{stationId:string;entries:{receiptId:string;orderId:string;paidAt:string;ready:boolean}[];truncated:boolean}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/unadmitted-paid','GET',undefined,signal),
   pickupStaffQueue:(tenant:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('./food-pickup-staff-queue').FoodPickupStaffQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/staff-queue','GET',undefined,signal),
   pickupBoard:(tenant:string,station:string,signal?:AbortSignal)=>
@@ -4198,7 +4199,7 @@ export const foodRegisterApi = {
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
-  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[];pendingRefundRequests?:number}>(tenant,registerDrawer(drawer)+'/close/review'),
+  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[];unadmittedPickupCount?:number;pendingRefundRequests?:number}>(tenant,registerDrawer(drawer)+'/close/review'),
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),

@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
+import {HEADER,MAX_BYTES,previewPos,consignedPosSkus,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
 import PosSourceReplacement from './PosSourceReplacement';
 import PosImportReconciliation,{PosRefundAssociation} from './PosImportReconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
@@ -52,7 +52,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
         <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
         {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit&&!superseded}/>}
-        {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
+        {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit&&!superseded}/>}
         {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
         {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
       </li>)}
@@ -90,7 +90,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   function acceptMapped(bytes:Uint8Array,proof:MappedProof,rowRefusals:Array<string|null>){
     if(saving.current||!ops.canManage)return;
     ++attempt.current;setErr('');setNotice('');setResumeId('');setPage(0);setFilter('all');setBusy(false);
-    const p=previewPos(bytes,ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
+    const p=previewPos(bytes,consignedPosSkus(ops.records));
     setState({p,hash:proof.sourceSha256,mapping:proof,rowRefusals});
   }
   async function load(file?:File){
@@ -99,7 +99,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     if(!file)return;
     try{
       if(file.size>MAX_BYTES||file.size===0)throw new Error('Select a nonempty normalized CSV no larger than 1,000,000 bytes.');
-      const bytes=await file.arrayBuffer(),p=previewPos(new Uint8Array(bytes),ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
+      const bytes=await file.arrayBuffer(),p=previewPos(new Uint8Array(bytes),consignedPosSkus(ops.records));
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
       if(version===attempt.current)setState({p,hash});
     }catch(e){if(version===attempt.current)setErr(e instanceof Error?e.message:'Could not review this file.');}
@@ -125,7 +125,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   const allocation=p&&estimatePosAllocation(p,ops.records.filter(r=>r.kind==='stock_item').map(r=>({sku:String(r.data.sku),shareBps:r.data.consignorShareBps})));
   return <section className={styles.register} style={box} aria-label="POS reconciliation review">
     <header className={styles.registerHero}><small>BACK OFFICE / RECONCILIATION</small><h2>Review a register export</h2><p>Match sales and refunds to shop inventory before reconciling the register. No sale, refund, tax entry, or settlement will be posted.</p></header>
-    <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single inventory tag exactly.</p></details></div>
+    <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single consigned inventory tag exactly. Native tags with spaces or slashes require separate transaction and line IDs; shop-owned items remain outside the consigned register reconciliation.</p></details></div>
     <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
     <div style={box}><strong>3. Save a review receipt</strong><p>Save the confirmed standard mapping, file fingerprint, row numbers, classifications, and matched amounts. Managers can reopen that evidence without uploading the raw file.</p></div></div>
     <PosHeaderMapping disabled={!canEdit||ops.working} onReset={clearMappedReview} onPreview={acceptMapped}/>

@@ -304,6 +304,46 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         return {vendorId,...saved};
       });
     },
+    intakeDirectoryBatch(actor:PropertyActor,requestId:string,entries:{vendorId:string;profile:VendorProfile}[],recover=false){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);
+        const membership=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];
+        if(!membership)throw missing();
+        const ordered=[...entries].sort((a,b)=>a.vendorId.localeCompare(b.vendorId));
+        if(ordered.length<2||ordered.length>10||new Set(ordered.map(x=>x.vendorId)).size!==ordered.length)throw conflict();
+        const kind='private_hoa_vendor_directory_intake_batch_v1';
+        const key=createHash('sha256').update(JSON.stringify([kind,actor.tenantId,actor.userId,membership.id,requestId])).digest('hex');
+        const marker=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        const commandDigest=createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+        const cards=ordered.map(x=>({vendorId:x.vendorId,version:1,profileDigest:createHash('sha256').update(JSON.stringify(x.profile)).digest('hex')}));
+        const receiptDigest=createHash('sha256').update(JSON.stringify(cards)).digest('hex');
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[kind+':'+marker]);
+        const prior=(await db.query<{created_by_user_id:string|null;version:number;status:string;data:{commandDigest?:string;receiptDigest?:string}}>(`SELECT created_by_user_id,version,status,data FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4 AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,propertyModuleSlug,kind,marker])).rows[0];
+        if(prior){if(prior.created_by_user_id!==actor.userId||prior.version!==1||prior.status!=='recorded'||prior.data.commandDigest!==commandDigest||prior.data.receiptDigest!==receiptDigest)throw conflict();return {created:false,requestId,cards};}
+        if(recover)throw missing();
+        // Lock the same per-vendor rows as individual contact edits. Never
+        // overwrite an existing card or confer vendor/work access here.
+        for(const entry of ordered){
+          await vendor(db,actor.tenantId,entry.vendorId);
+          const access=await resolveTenantModuleAccess(entry.vendorId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+          if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+          const id=profileKey(actor.tenantId,entry.vendorId);await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[directoryKind+':'+id]);
+          if(await directoryCard(db,actor.tenantId,entry.vendorId,true))throw conflict();
+        }
+        for(const entry of ordered){
+          const id=profileKey(actor.tenantId,entry.vendorId);
+          const created=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES($1,$2,$3,$4,$5,'Private vendor directory contact','recorded',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
+            [id,actor.tenantId,actor.userId,propertyModuleSlug,directoryKind,JSON.stringify(entry.profile)]);
+          if(created.rowCount!==1)throw conflict();
+        }
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Reviewed vendor contact intake batch','recorded',$6::jsonb)`,
+          [marker,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({commandDigest,receiptDigest})]);
+        return {created:true,requestId,cards};
+      });
+    },
     dispatchCohort(actor:PropertyActor,requestId:string,input:{vendorId:string;instructions:string;units:{unitId:string;jobId:string}[]},recover=false){
       return inTenant(actor,async db=>{
         await manager(db,actor);

@@ -36,10 +36,10 @@ export function RoutingAssignments({lines,profiles,flows,canAdmin,busy,onSave,on
  </section>;
 }
 type PreservedAssignmentReview={lineId:string;lineName:string;lineVersion:number;oldFlowId:string;oldFlowName:string;oldFlowVersion:number;flowId:string;flowName:string;flowVersion:number;profileId:string;profileName:string;profileVersion:number;policyRevision:number;activeAssociations:number;eligible:boolean;reason:string|null;digest:string};
-export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave,onRefresh}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;onRefresh?:()=>Promise<unknown>}){
+export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave,onRefresh,requestedProfileId,requestedFlowId}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;onRefresh?:()=>Promise<unknown>;requestedProfileId?:string;requestedFlowId?:string}){
  const availableProfiles=profiles.filter(x=>x.status==='active');
- const publishedFlows=flows.filter(x=>x.status==='active');
- const [profile,setProfile]=useState(String(line.profileId??'')),[flow,setFlow]=useState(String(line.activeFlowId??'')),[review,setReview]=useState<PreservedAssignmentReview|null>(null),[confirmed,setConfirmed]=useState(false),[checking,setChecking]=useState(false),[note,setNote]=useState('');
+ const publishedFlows=flows.filter(x=>x.status==='active'&&Number.isSafeInteger(x.activeVersion)&&x.activeVersion>0);
+ const [profile,setProfile]=useState(availableProfiles.some(x=>x.id===requestedProfileId)?requestedProfileId!:String(line.profileId??'')),[flow,setFlow]=useState(publishedFlows.some(x=>x.id===requestedFlowId)?requestedFlowId!:String(line.activeFlowId??'')),[review,setReview]=useState<PreservedAssignmentReview|null>(null),[confirmed,setConfirmed]=useState(false),[checking,setChecking]=useState(false),[note,setNote]=useState('');
  const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null);useEffect(()=>()=>controller.current?.abort(),[tenant]);
  const changed=profile!==String(line.profileId??'')||flow!==String(line.activeFlowId??'');
  const valid=availableProfiles.some(x=>x.id===profile)&&publishedFlows.some(x=>x.id===flow)&&Number.isSafeInteger(line.version);
@@ -66,6 +66,7 @@ export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave,onRef
   finally{if(controller.current===c){controller.current=null;setChecking(false);}}
  }
  return <div style={{display:'grid',gap:8}}>
+  {(requestedProfileId||requestedFlowId)&&<p role="status" style={{margin:0}}>Requested selection is a draft only. The existing number still uses its saved default until you explicitly save this assignment.</p>}
   <label>Receptionist for this number<select style={field} disabled={blocked} value={availableProfiles.some(x=>x.id===profile)?profile:''} onChange={e=>choose('profile',e.target.value)}><option value="">Choose an available receptionist</option>{availableProfiles.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.profileId?' (current default)':''}</option>)}</select></label>
   <label>Workflow for this number<select style={field} disabled={blocked} value={publishedFlows.some(x=>x.id===flow)?flow:''} onChange={e=>choose('flow',e.target.value)}><option value="">Choose a published workflow</option>{publishedFlows.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.activeFlowId?' (current default)':''}</option>)}</select></label>
   <small>Saving changes the routing assignment for the next calls after any unfinished live call is reconciled. It does not buy a number, change provider configuration, activate live calling, or create a ticket.</small>

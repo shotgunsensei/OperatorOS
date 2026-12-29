@@ -1,4 +1,6 @@
 'use client';
+import {PetMyMileageDay} from './PetMyMileageDay';
+
 import {PetUnlinkedVisitAssignment} from './PetUnlinkedVisitAssignment';
 
 import {PetWorkerQualificationRenewal} from './PetWorkerQualificationRenewal';
@@ -980,6 +982,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {onlyUnlinkedStaff && 'Name-only, unverified and unassigned visits are shown. This does not confirm staffing.'}
         </p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
+        {canWrite&&!store.canManage&&!editingVisible&&<PetMyMileageDay key={'my-mileage:'+tenantId+':'+day} tenantId={tenantId} defaultDay={day} ready={ready&&!store.refreshRequired&&!store.error}/>}
         {canWrite&&!store.canManage&&!editingVisible&&agendaRange==='day'&&agendaMode==='ordinary'&&(()=>{const dayHandoffs=agenda.filter(row=>row.data.date===day&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&typeof row.data.instruction==='string'&&row.data.instruction.trim());return <PetDailyHandoff key={JSON.stringify([tenantId,day,dayHandoffs.map(v=>[v.id,v.version])])} tenantId={tenantId} date={day} visits={dayHandoffs} ready={ready&&!store.refreshRequired}/>;})()}
         {days.map(date => <div style={css.day} key={date}><header className="pet-day-heading"><h3 style={{margin:0}}>{date}</h3><span style={css.quiet}>{agenda.filter(row=>row.data.date===date).length} displayed visits</span></header>
           {agenda.filter(row => row.data.date === date).map(row => {

@@ -617,6 +617,16 @@ test('commercial alerts are channel-scoped, destination-validated, and repeat-sa
   });
   assert.equal(disabled.statusCode, 200, disabled.body);
   assert.equal(disabled.json().rule.enabled, false);
+  const reviewedVersion=Number(disabled.json().rule.version);
+  const lineVersion=Number((await db.execute(sql`SELECT version FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${channelId}`)).rows[0].version);
+  const reviewed={actions:payload.actions,expectedChannelVersion:lineVersion,expectedRuleVersion:reviewedVersion,confirmed:true};
+  const writeReviewed=(body:object)=>app.inject({method:'PUT',url:`/v1/modules/callcommand-ai/product/commercial/channels/${channelId}/alert-rule`,headers:authHeaders(),payload:body});
+  assert.equal((await writeReviewed({...reviewed,expectedChannelVersion:lineVersion+1})).statusCode,409);
+  assert.equal((await writeReviewed({...reviewed,expectedRuleVersion:reviewedVersion-1})).statusCode,409);
+  assert.equal((await writeReviewed({...reviewed,confirmed:false})).statusCode,400);
+  const savedReviewed=await writeReviewed(reviewed);assert.equal(savedReviewed.statusCode,200,savedReviewed.body);
+  assert.equal(savedReviewed.json().rule.version,reviewedVersion+1);assert.equal(savedReviewed.json().rule.conditionsJson.channelId,channelId);
+  assert.equal((await writeReviewed(reviewed)).statusCode,409);
 });
 
 test('workspace capabilities fail closed for an explicit module viewer grant', async () => {

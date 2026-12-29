@@ -1,5 +1,5 @@
 import {posSourceIsSuperseded} from './consignment-pos-source-replacement.js';
-import {and,eq,isNull,or,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -79,6 +79,10 @@ export async function recordConsignmentPosAssociation(tx:Tx,{tenantId,actorId}:A
   if(!stock)throw notFound();
   if(!matchesExistingPosSale(stock,data,basis))
     throw badState('The recorded sale version, SKU, original date, exact cents or checkout reference did not match.');
+  // New source associations must identify one physical inventory tag across
+  // both ownership ledgers. Original actor-bound replay above stays readable.
+  const exactTags=await tx.select({id:items.id}).from(items).where(and(...lane,inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=upper(btrim(${String(stock.data.sku)}))`)).limit(2);
+  if(exactTags.length!==1||exactTags[0].id!==stockId)throw badState('The original physical stock tag is ambiguous. No association was recorded.');
   const checkoutId=String(stock.data.checkoutReceiptId);
   const [receipt]=await tx.select({data:items.data}).from(items)
     .where(and(...lane,eq(items.itemType,checkoutType),eq(items.status,'recorded'),eq(items.id,checkoutId))).limit(1);

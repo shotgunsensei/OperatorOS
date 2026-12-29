@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyVendorDirectoryIntake from './PropertyVendorDirectoryIntake';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Profile={company:string;trades:string;contact:string;phone:string;email:string;privateNote:string;sourceConfirmed:true};
@@ -84,6 +85,7 @@ export default function PropertyVendorDirectory({tenantId,vendors,onChoose,onAva
   }
   return <details style={{...cardStyle,minWidth:0,padding:space.md}}><summary>Vendor directory and workload</summary>
     <p>Private business contact cards help select an already-authorized vendor. They do not grant access, send notices, or book visits.</p>
+    <PropertyVendorDirectoryIntake tenantId={tenantId} vendors={vendors}/>
     <label style={field}>Directory vendor<select value={visible?selected:''} disabled={busy||!!pendingHold} onChange={e=>open(e.currentTarget.value)}>
       <option value="">Select an authorized vendor</option>{vendors.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
     {busy&&<p role="status">Checking vendor directory.</p>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}

@@ -1,4 +1,4 @@
-import {HEADER,MAX_BYTES,MAX_ROWS} from './pos-reconciliation';
+import {HEADER,MAX_BYTES,MAX_ROWS,validPosSku} from './pos-reconciliation';
 export type PosHeaderMap={profile:'item_detail'|'item_lines';transaction:number|null;line:number|null;sku:number|null;
   date:number|null;amount:number|null;tax:number|null;quantity:number|null;event:number|null;
   dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol'|'integer_cents';amountBasis:'gross'|'net';saleEvent:string;refundEvent?:string;originalTransaction?:number|null;originalLine?:number|null};
@@ -128,10 +128,10 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
       amountCents===null?'Item amount is not in the selected unsigned USD format. Check the source amount column.':
       taxCents===null?'Tax is not in the selected unsigned USD format. Check the source tax column.':
       gross===null||gross>100_000_000||gross<=taxCents?'Item total is out of range or does not exceed tax. Verify the amount and tax basis.':
-      !key.test(tx)||!key.test(line)||!key.test(sku)?'Transaction, line or SKU is missing or not an exact supported reference.':null;
+      !key.test(tx)||!key.test(line)||!validPosSku(sku)?'Transaction, line or SKU is missing or not an exact supported reference.':null;
     rowRefusals.push(refusal);
     const valid=refusal===null;
-    return [key.test(tx)?tx:'',key.test(line)?line:'',valid?(isRefund?'refund':'sale'):'unsupported',day??'',key.test(sku)?sku:'',
+    return [key.test(tx)?tx:'',key.test(line)?line:'',valid?(isRefund?'refund':'sale'):'unsupported',day??'',validPosSku(sku)?sku:'',
       valid?dollars(gross!):'',valid?dollars(taxCents!):'','USD',valid&&isRefund?originalTx:'',valid&&isRefund?originalLine:''].join(',');
   });
   const bytes=new TextEncoder().encode([HEADER,...normalized].join('\n'));

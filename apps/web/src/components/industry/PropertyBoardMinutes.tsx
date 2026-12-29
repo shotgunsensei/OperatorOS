@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyBoardCloseBundle from './PropertyBoardCloseBundle';
 import {getActiveTenantId} from '@/lib/auth';
+import {useAuth} from '@/components/AuthProvider';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/board-minutes';
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
@@ -9,6 +10,9 @@ const field={display:'grid',gap:4,minWidth:0} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Person={id:string;name:string};
+type AgendaSource={workId:string;workVersion:number;unitId:string;unitVersion:number;title:string;unitCode:string;status:string;dueDate:string;topic:string};
+type AgendaPreview={tenantId:string;more:boolean;works:AgendaSource[]};
+const exactAgenda=(r:AgendaPreview,tenant:string)=>r.tenantId===tenant&&typeof r.more==='boolean'&&Array.isArray(r.works)&&r.works.length<=50&&r.works.every(w=>/^[a-f0-9-]{36}$/i.test(w.workId)&&/^[a-f0-9-]{36}$/i.test(w.unitId)&&Number.isInteger(w.workVersion)&&w.workVersion>0&&Number.isInteger(w.unitVersion)&&w.unitVersion>0&&[w.title,w.unitCode,w.dueDate,w.topic].every(s=>typeof s==='string')&&w.topic===('Maintenance review: '+w.unitCode+' · reference '+w.workId+' v'+w.workVersion).slice(0,150)&&['reported','assigned','scheduled','awaiting_acceptance'].includes(w.status))&&new Set(r.works.map(w=>w.workId)).size===r.works.length;
 type Meeting={id:string;meetingOn:string;title:string};
 type Item={id:string;topic:string;minutes:string|null;decision:'none'|'recorded'|'deferred';
   action:{ownerId:string;description:string;dueOn:string}|null};
@@ -38,13 +42,22 @@ export default function PropertyBoardMinutes({tenantId}:{tenantId:string}){
   return <Desk key={tenantId} tenantId={tenantId}/>;
 }
 function Desk({tenantId}:{tenantId:string}){
+  const {user,captureIdentity}=useAuth();
+  const agendaEpoch=useRef(0),agendaDraft=useRef(false);
   const [directory,setDirectory]=useState<Person[]>([]);
   const [meetings,setMeetings]=useState<Meeting[]>([]);
   const [status,setStatus]=useState<Status|null>(null);
   const [historic,setHistoric]=useState<Version|null>(null);
   const [editing,setEditing]=useState(false);
   const [items,setItems]=useState<Item[]>([]);
+  const [agendaSources,setAgendaSources]=useState<AgendaSource[]>([]),[agendaSelected,setAgendaSelected]=useState<string[]>([]),[agendaMore,setAgendaMore]=useState(false),[agendaLoaded,setAgendaLoaded]=useState(false);
   const [deferredSelection,setDeferredSelection]=useState<string[]>([]);
+  useEffect(()=>{
+    const clear=()=>{agendaEpoch.current++;setAgendaSources([]);setAgendaSelected([]);setAgendaLoaded(false);setAgendaMore(false);
+      if(agendaDraft.current){agendaDraft.current=false;setEditing(false);setItems([]);}};
+    clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hidden);
+    return()=>{agendaEpoch.current++;window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hidden);};
+  },[tenantId,user]);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
@@ -59,7 +72,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof BoardError&&[401,403].includes(cause.status)){
-          setDirectory([]);setMeetings([]);setStatus(null);setHistoric(null);setEditing(false);setItems([]);
+          setDirectory([]);setMeetings([]);setStatus(null);setHistoric(null);setEditing(false);setItems([]);setAgendaSources([]);setAgendaSelected([]);setAgendaLoaded(false);
         }
         setError(cause instanceof BoardError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -76,10 +89,12 @@ function Desk({tenantId}:{tenantId:string}){
   }
   function choose(id:string){
     if(pending.current)return;
+    agendaDraft.current=false;
     setStatus(null);setHistoric(null);setEditing(false);setItems([]);
     void run(signal=>read(id,signal));
   }
   function begin(){
+    agendaDraft.current=false;
     setHistoric(null);setStale(null);setStatus(null);setItems([]);setEditing(true);
   }
   function prepareDeferred(version:Version){
@@ -97,12 +112,38 @@ function Desk({tenantId}:{tenantId:string}){
         setDeferredSelection([]);setStale(version.meetingId);throw new BoardError(409);
       }
       // This is only a new editable agenda, not a new signed record or carried assignment.
-      setStatus(null);setHistoric(null);setStale(null);setDeferredSelection([]);
+      agendaDraft.current=false;setStatus(null);setHistoric(null);setStale(null);setDeferredSelection([]);
       setItems(reviewed.map(item=>({id:crypto.randomUUID(),topic:item.topic,minutes:null,decision:'none',action:null})));
       setEditing(true);setMessage('Selected deferred topics copied into a new unsaved agenda. Enter a new meeting date and title.');
     });
   }
+  function loadMaintenanceAgenda(){
+    if(pending.current||editing||!user||!navigator.onLine)return;
+    const epoch=agendaEpoch.current,identity=captureIdentity(user);
+    setAgendaSources([]);setAgendaSelected([]);setAgendaLoaded(false);
+    void run(async signal=>{
+      const r=await request<AgendaPreview>(tenantId,'/maintenance-agenda-sources',signal);
+      if(!exactAgenda(r,tenantId))throw new Error('Unverified maintenance sources');
+      if(!signal.aborted&&identity()&&agendaEpoch.current===epoch&&document.visibilityState==='visible'){setAgendaSources(r.works);setAgendaMore(r.more);setAgendaLoaded(true);}
+    });
+  }
+  function prepareMaintenanceAgenda(){
+    if(pending.current||editing||!agendaSelected.length||!user||!navigator.onLine)return;
+    const epoch=agendaEpoch.current,identity=captureIdentity(user);
+    const selected=agendaSources.filter(w=>agendaSelected.includes(w.workId));
+    if(selected.length!==agendaSelected.length||selected.length>20)return;
+    void run(async signal=>{
+      const sources=selected.map(({workId,workVersion,unitId,unitVersion})=>({workId,workVersion,unitId,unitVersion}));
+      const r=await request<AgendaPreview>(tenantId,'/maintenance-agenda-preview',signal,{works:sources});
+      if(signal.aborted||!identity()||agendaEpoch.current!==epoch||document.visibilityState!=='visible')return;
+      if(!exactAgenda(r,tenantId)||r.works.length!==sources.length||!sources.every(w=>r.works.some(row=>row.workId===w.workId&&row.workVersion===w.workVersion&&row.unitId===w.unitId&&row.unitVersion===w.unitVersion)))throw new BoardError(409);
+      setStatus(null);setHistoric(null);setStale(null);setDeferredSelection([]);setAgendaSources([]);setAgendaSelected([]);setAgendaLoaded(false);
+      agendaDraft.current=true;setItems(r.works.map(w=>({id:crypto.randomUUID(),topic:w.topic,minutes:null,decision:'none',action:null})));
+      setEditing(true);setMessage('Prepared separate unsaved discussion topics from current maintenance references. Enter a meeting date/title and review before saving. No decisions or minutes copied.');
+    });
+  }
   function revise(version:Version){
+    agendaDraft.current=false;
     setHistoric(null);setItems(version.items);setEditing(true);
   }
   function mutateItem(id:string,patch:Partial<Item>){setItems(list=>list.map(item=>item.id===id?{...item,...patch}:item));}
@@ -116,7 +157,7 @@ function Desk({tenantId}:{tenantId:string}){
         if(draft.kind==='sign'&&(!result||result.meetingId!==draft.id||result.meetingOn!==draft.meetingOn||
           result.revision!==draft.revision||result.draftId!==draft.draftId||result.digest!==draft.body.digest||
           typeof result.signedAt!=='string'||!Number.isFinite(Date.parse(result.signedAt))))throw new Error('Unverified minutes signature');
-        pending.current=null;setRetry(null);setEditing(false);setItems([]);setHistoric(null);setStatus(null);setStale(null);
+        agendaDraft.current=false;pending.current=null;setRetry(null);setEditing(false);setItems([]);setHistoric(null);setStatus(null);setStale(null);
         setMeetings(list=>list.some(m=>m.id===result.meetingId)?list:[{id:result.meetingId,title:result.title,meetingOn:result.meetingOn},...list]);
         setMessage(draft.kind==='sign'?'Minutes signed. Prior versions are preserved.':'Frozen draft version '+result.revision+' saved.');
       }catch(cause){
@@ -173,6 +214,14 @@ function Desk({tenantId}:{tenantId:string}){
         {meetings.map(m=><option key={m.id} value={m.id}>{m.meetingOn} · {m.title}</option>)}
       </select></label>
     </div>
+    {!editing&&<details style={field}><summary>Prepare a meeting agenda from open maintenance work</summary>
+      <p>Select exact current work references for neutral discussion topics, not decisions, assignments or recorded minutes. Work descriptions and resident information are not copied.</p>
+      <button type="button" disabled={locked} style={buttonStyles.secondary} onClick={loadMaintenanceAgenda}>Load open maintenance references</button>
+      {agendaLoaded&&!agendaSources.length&&<p>No current open maintenance references found.</p>}{agendaMore&&<p>First 50 open work references by due date.</p>}
+      {agendaSources.map(w=><label key={w.workId} style={wrap}><input type="checkbox" checked={agendaSelected.includes(w.workId)} disabled={locked||(!agendaSelected.includes(w.workId)&&agendaSelected.length>=20)}
+        onChange={e=>setAgendaSelected(prior=>e.target.checked?[...prior,w.workId]:prior.filter(id=>id!==w.workId))}/> {w.title} · {w.unitCode} · {w.status} · due {w.dueDate}</label>)}
+      <button type="button" disabled={locked||!agendaSelected.length} style={buttonStyles.secondary} onClick={prepareMaintenanceAgenda}>Start separate agenda with selected work references</button>
+    </details>}
     {editing&&<form key={current?.draftId??'new'} style={card} onSubmit={save}>
       <h3>{current?'Prepare a new draft version':'New meeting draft'}</h3>
       {!current&&<>

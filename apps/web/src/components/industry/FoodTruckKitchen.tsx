@@ -5,6 +5,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type F
 import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import FoodTruckKitchenPrepSlip from './FoodTruckKitchenPrepSlip';
 import FoodTruckKitchenDelay from './FoodTruckKitchenDelay';
 import FoodTruckKitchenDelayBatch from './FoodTruckKitchenDelayBatch';
 import FoodTruckKitchenStaffSwap from './FoodTruckKitchenStaffSwap';
@@ -406,6 +407,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
+      {state==='active'&&currentView&&!offline&&!pending&&!storageBlocked&&!readyBatchBlocked&&<FoodTruckKitchenPrepSlip key={'prep-slip:'+exactIdentity(ticket)} tenant={tenant} active={active} ticket={ticket} disabled={busy||!currentView} isCurrent={isCurrent}/>}
       {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={'delay:'+exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} canManage={canManage} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}

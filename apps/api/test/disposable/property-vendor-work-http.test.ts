@@ -33,19 +33,19 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<5;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider]=users;
+    for(let index=0;index<7;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,intakeVendorA,intakeVendorB]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,intakeVendorA,intakeVendorB].map(user=>({
       tenantId:tenant,userId:user.id,role:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,intakeVendorA,intakeVendorB].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -71,6 +71,7 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
       headers:signed(manager),payload:{}});
     assert.equal((await limit(vendor)).statusCode,200);
     assert.equal((await limit(reviewer)).statusCode,200);
+    assert.equal((await limit(intakeVendorA)).statusCode,200);assert.equal((await limit(intakeVendorB)).statusCode,200);
     const markResident=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/residency/'+unit.id+'/'+resident.id,
       headers:signed(manager),payload:{active:true}});
     assert.equal(markResident.statusCode,200,markResident.body);
@@ -86,6 +87,16 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await apiCall('GET','/directory/'+resident.id,manager)).statusCode,404);
     assert.equal((await apiCall('GET',directoryPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
     assert.equal((await apiCall('GET',directoryPath,manager)).json().version,0);
+    const intakePath='/directory-intake-batches/'+randomUUID();
+    const intake={entries:[{vendorId:intakeVendorA.id,profile:{...profile,company:'Synthetic first vendor'}},{vendorId:intakeVendorB.id,profile:{...profile,company:'Synthetic second vendor'}}],verifiedEachContact:true};
+    assert.equal((await apiCall('PUT',intakePath,vendor,intake)).statusCode,403);
+    assert.equal((await apiCall('PUT',intakePath,manager,{...intake,entries:[intake.entries[0],{...intake.entries[1],vendorId:resident.id}]})).statusCode,404);
+    assert.equal((await apiCall('GET','/directory/'+intakeVendorA.id,manager)).json().version,0);
+    const batchIntake=await apiCall('PUT',intakePath,manager,intake);assert.equal(batchIntake.statusCode,201,batchIntake.body);
+    assert.equal(batchIntake.json().cards.length,2);assert.deepEqual((await apiCall('POST',intakePath+'/recover',manager,intake)).json(),batchIntake.json());
+    assert.equal((await apiCall('PUT','/directory-intake-batches/'+randomUUID(),manager,intake)).statusCode,409);
+    for(const e of intake.entries)assert.deepEqual((await apiCall('GET','/directory/'+e.vendorId,manager)).json().profile,e.profile);
+    assert.equal((await apiCall('POST',intakePath+'/recover',vendor,intake)).statusCode,403);
     const saved=await apiCall('PUT',directoryPath,manager,{expectedVersion:0,profile});
     assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().version,1);
     assert.deepEqual((await apiCall('PUT',directoryPath,manager,{expectedVersion:0,profile})).json(),saved.json());

@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionInstalledAssetGroup} from './ConstructionInstalledAssetGroup';
 import {ConstructionInstalledAsset} from './ConstructionInstalledAsset';
 import {ConstructionEquipmentMaintenance} from './ConstructionEquipmentMaintenance';
 
@@ -157,6 +158,7 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
       </li>)}</ul>
     </section>}
     {ready&&sourceReview?.state==='unavailable'&&<p role="status">This exact asset edition or its current turnover source could not be confirmed. Review the equipment history before relying on the recorded date.</p>}
+    {ready&&latest.size>=2&&<ConstructionInstalledAssetGroup key={'asset-observation-group:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} canWrite={canWrite}/>}
     {ready&&latest.size===0&&<p>No equipment warranty dates recorded for this job.</p>}
     {ready&&[...latest.values()].map(entry=><article key={entry.data.assetTag}>
       <h4 id={'permit-equipment-date-'+entry.id} tabIndex={-1}>{entry.data.assetTag} · {entry.data.equipment}</h4>
