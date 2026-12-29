@@ -110,6 +110,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
         {records.filter(row=>row.kind==='church_small_group_member'&&row.data.groupId===group.id&&row.status==='assigned').map(row=>
           <p key={row.id}>{people.find(person=>person.id===row.data.volunteerId)?.title??'Adult roster entry'}{' '}
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'removed'}))}>Remove from group</button></p>)}
+        <ChurchGroupRosterEnd key={group.id+':'+group.version+':roster-end'} group={group} people={people} records={records} disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
         <ChurchRecurringGroupMeetings group={group} disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
         <h5>Saved group meetings</h5>
         <ul aria-label="Saved group meetings">{records.filter(row=>row.kind==='church_group_meeting'&&row.tenantId===group.tenantId&&
@@ -154,6 +155,35 @@ function ChurchGroupRosterBatch({group,people,records,disabled,onChanged}:{group
   <button type="button" disabled={disabled||busy||!!pending||!adult||plan.people.length<2} onClick={()=>void run()}>Review selected adult group assignments</button>
   {review&&!pending&&<section aria-label="Review exact adult group assignments"><strong>{review.facts.title}</strong><p>{review.facts.currentMembers} current roster entries; {review.facts.people.length} new assignments.</p><ul>{review.facts.people.map(p=><li key={p.volunteerId}>{p.name}</li>)}</ul><button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Assign reviewed adults to group</button></section>}
   {pending&&<button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Check or retry original roster batch</button>}{note&&<p role="status">{note}</p>}
+ </details>;
+}
+
+function ChurchGroupRosterEnd({group,people,records,disabled,onChanged}:{group:IndustryRecord;people:IndustryRecord[];records:IndustryRecord[];disabled:boolean;onChanged:()=>void}){
+ const members=records.filter(r=>r.kind==='church_small_group_member'&&r.status==='assigned'&&r.tenantId===group.tenantId&&r.data.groupId===group.id);
+ const [chosen,setChosen]=useState<string[]>([]),[reason,setReason]=useState(''),[adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ type Plan={groupId:string;groupVersion:number;members:{memberId:string;version:number}[];reason:string;confirmedAdultRoster:true};
+ const [review,setReview]=useState<{digest:string;facts:{groupId:string;groupVersion:number;title:string;members:{memberId:string;version:number;name:string}[];remainingMembers:number}}|null>(null);
+ const [pending,setPending]=useState<{plan:Plan;digest:string;requestId:string;confirmed:true}|null>(null);
+ const lock=useRef(false);
+ const plan:Plan={groupId:group.id,groupVersion:group.version,members:members.filter(r=>chosen.includes(r.id)).map(r=>({memberId:r.id,version:r.version})),reason,confirmedAdultRoster:true};
+ async function run(confirm=false){if(lock.current||disabled||!confirm&&(!adult||!reason||plan.members.length<2)||confirm&&!review&&!pending)return;lock.current=true;setBusy(true);setNote('');
+  try{if(!confirm){const v=await api<NonNullable<typeof review>>(group.tenantId,'/coordinator/roster-end/review',plan);
+    if(v.facts?.groupId!==group.id||v.facts.groupVersion!==group.version||!Array.isArray(v.facts.members)||v.facts.members.length!==plan.members.length||plan.members.some(p=>!v.facts.members.some(r=>r.memberId===p.memberId&&r.version===p.version))||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact roster closure review unavailable.');setReview(v);return;}
+    const command=pending??{plan,digest:review!.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);
+    const v=await api<{requestId:string;groupId:string;groupVersion:number;ended:{memberId:string;version:number}[];remainingMembers:number}>(group.tenantId,'/coordinator/roster-end/confirm',command);
+    if(v.requestId!==command.requestId||v.groupId!==group.id||v.groupVersion!==group.version||!Array.isArray(v.ended)||v.ended.length!==command.plan.members.length||command.plan.members.some(p=>!v.ended.some(r=>r.memberId===p.memberId&&r.version===p.version+1)))throw Error('Original assignment closure unconfirmed. Retry only this exact review.');
+    setPending(null);setReview(null);setChosen([]);setAdult(false);setReason('');setNote('Closed '+v.ended.length+' exact group roster assignments; prior attendance records retained.');onChanged();
+  }catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setReview(null);}setNote(e instanceof Error?e.message:'Roster closure unconfirmed.');}
+  finally{lock.current=false;setBusy(false);}
+ }
+ if(members.length<2&&!pending&&!note)return null;
+ return <details><summary>Close multiple group roster assignments</summary><p>Choose exact existing group memberships that have ended. This removes them only from the active group roster, not the people directory or prior attendance. Nothing is sent.</p>
+  <fieldset disabled={disabled||busy||!!pending}><legend>Current assigned adults</legend>{members.map(row=><label key={row.id} style={{display:'block'}}><input type="checkbox" checked={chosen.includes(row.id)} disabled={!chosen.includes(row.id)&&chosen.length>=12} onChange={e=>{setChosen(e.target.checked?[...chosen,row.id]:chosen.filter(v=>v!==row.id));setReview(null);setAdult(false);}}/>{people.find(p=>p.id===row.data.volunteerId)?.title??'Former roster entry'}</label>)}
+  <label>Reason for ending assignments<select value={reason} onChange={e=>{setReason(e.target.value);setAdult(false);setReview(null);}}><option value="">Choose reason</option><option value="assignment-ended">Assignments ended</option><option value="member-request">Members requested removal</option><option value="roster-correction">Correct current roster</option></select></label>
+  <label><input type="checkbox" checked={adult} onChange={e=>{setAdult(e.target.checked);setReview(null);}}/> I verified the selected adults' exact group assignments should end.</label></fieldset>
+  <button type="button" disabled={disabled||busy||!!pending||!adult||!reason||plan.members.length<2} onClick={()=>void run()}>Review selected assignment closures</button>
+  {review&&!pending&&<section aria-label="Review group roster closures"><strong>{review.facts.title}</strong><ul>{review.facts.members.map(r=><li key={r.memberId}>{r.name}</li>)}</ul><p>{review.facts.remainingMembers} active roster entries after this action.</p><button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Close reviewed group assignments</button></section>}
+  {pending&&<button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Check or retry original closure</button>}{note&&<p role="status">{note}</p>}
  </details>;
 }
 

@@ -177,6 +177,48 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
       return result;
     });
   }catch(e){return fail(reply,e);}});
+  // Close several existing roster assignments after an exact coordinator review.
+  // Existing attendance, member approvals, identity, and group leader are untouched.
+  const endPlan=z.object({groupId:id,groupVersion:version,members:z.array(z.object({memberId:id,version}).strict()).min(2).max(12),
+    reason:z.enum(['assignment-ended','member-request','roster-correction']),confirmedAdultRoster:z.literal(true)}).strict().refine(p=>new Set(p.members.map(r=>r.memberId)).size===p.members.length);
+  const endConfirm=z.object({plan:endPlan,digest:z.string().regex(/^[0-9a-f]{64}$/),requestId:id,confirmed:z.literal(true)}).strict();
+  const endKind='church_small_group_roster_end_batch';
+  async function endReview(tx:Tx,a:Actor,plan:z.infer<typeof endPlan>,membershipId:string){
+    const [group]=await tx.select().from(items).where(and(...scope(a.tenantId,'church_small_group'),eq(items.id,plan.groupId),eq(items.status,'active'))).limit(1);
+    if(!group)throw missing();if(group.version!==plan.groupVersion)throw conflict('The exact group changed.');
+    const rows=await tx.select().from(items).where(and(...scope(a.tenantId,'church_small_group_member'),eq(field('groupId'),group.id),eq(items.status,'assigned'))).orderBy(items.id).limit(201);
+    if(rows.length>200)throw conflict('This group exceeds its exact roster review limit.');
+    const selected=[];
+    for(const choice of plan.members){
+      const row=rows.find(r=>r.id===choice.memberId&&r.version===choice.version);if(!row)throw conflict('A selected assignment changed.');
+      const [person]=await tx.select({title:items.title}).from(items).where(and(...scope(a.tenantId,'volunteer'),eq(items.id,String(row.data.volunteerId)))).limit(1);
+      selected.push({memberId:row.id,version:row.version,name:person?.title??'Former roster entry'});
+    }
+    const facts={groupId:group.id,groupVersion:group.version,title:group.title,members:selected,currentMembers:rows.length,remainingMembers:rows.length-selected.length};
+    return {facts,digest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,membershipId,plan,facts,rows.map(row=>[row.id,row.version,row.data.volunteerId])])).digest('hex')};
+  }
+  app.post(base+'/coordinator/roster-end/review',managerOpts,async(req,reply)=>{try{
+    const a=rosterActor(req),plan=endPlan.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const membershipId=await rosterMembership(tx,a);return endReview(tx,a,plan,membershipId);});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/coordinator/roster-end/confirm',managerOpts,async(req,reply)=>{try{
+    const a=rosterActor(req),input=endConfirm.parse(req.body);
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const membershipId=await rosterMembership(tx,a),commandHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      const prior=await tx.select().from(items).where(and(...scope(a.tenantId,endKind),eq(field('requestId'),input.requestId))).limit(2);
+      if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==a.userId||prior[0].data.membershipId!==membershipId||prior[0].data.commandHash!==commandHash)throw conflict('Original roster review reference unavailable.');return JSON.parse(String(prior[0].data.result));}
+      const checked=await endReview(tx,a,input.plan,membershipId);if(checked.digest!==input.digest)throw conflict('Current group roster changed; review again.');
+      const ended=[];
+      for(const row of checked.facts.members){
+        const [saved]=await tx.update(items).set({status:'removed',version:row.version+1,updatedAt:new Date()}).where(and(...scope(a.tenantId,'church_small_group_member'),eq(field('groupId'),input.plan.groupId),eq(items.id,row.memberId),eq(items.version,row.version),eq(items.status,'assigned'))).returning();
+        if(!saved)throw conflict('Exact assignment changed; no partial removal.');ended.push({memberId:saved.id,version:saved.version});
+      }
+      const result={requestId:input.requestId,groupId:input.plan.groupId,groupVersion:input.plan.groupVersion,ended,remainingMembers:checked.facts.remainingMembers};
+      await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+endKind,title:'Reviewed group roster assignment closure',status:'recorded',createdByUserId:a.userId,data:{requestId:input.requestId,groupId:input.plan.groupId,membershipId,commandHash,result:JSON.stringify(result),reason:input.plan.reason}});
+      await tx.insert(activityFeed).values(ended.map(row=>({tenantId:a.tenantId,userId:a.userId,action:'church_small_group_roster_assignment_ended',entityType:'industry_v1:church_small_group_member',entityId:row.memberId,metadata:{moduleSlug:slug,groupId:input.plan.groupId,reason:input.plan.reason}})));
+      return result;
+    });
+  }catch(e){return fail(reply,e);}});
   app.get(base,opts,async(request,reply)=>{
     try {
       const actor=auth(request);
