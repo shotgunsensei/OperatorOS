@@ -505,7 +505,7 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
     builds: 1,
     diagnostics: 1,
     reminders: 1,
-    serviceCostMinor: '8399',
+    serviceCostMinor: '8899',
   });
 
   await app.close();
