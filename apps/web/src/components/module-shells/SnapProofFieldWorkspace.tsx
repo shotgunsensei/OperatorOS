@@ -10,6 +10,7 @@ import {
   queueSnapProofCapture,
   reconcileSnapProofCaptures,
   sameSnapProofCaptureScope,
+  exactSnapProofGuidePin, recoverableSnapProofGuidePin, prepareSnapProofGuideRecovery,
   type SnapProofCaptureScope,
 } from '@/lib/snapproof-offline-queue';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -272,6 +273,7 @@ export default function SnapProofFieldWorkspace({
       }, async item => {
         const response = await moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
           ...item.payload,
+          ...(item.guideRecovery?{guideStep:item.guideRecovery.reviewed,guideRecovery:{originalGuide:item.guideRecovery.original,confirmed:true}}:{}),
           expectedCaptureIdentity: item.scope,
         }).catch(reason=>{if(reason?.code==='SNAPPROOF_CAPTURE_GUIDE_CHANGED')guideChanged=true;throw reason;});
         const file = response?.file;
@@ -280,7 +282,10 @@ export default function SnapProofFieldWorkspace({
         if (typeof file?.id !== 'string' || !file.id || typeof file.attachmentId !== 'string' || !file.attachmentId ||
           file.caseId !== item.jobId || file.createdByUserId !== binding.scope.userId ||
           file.clientMutationId !== item.id || file.clientMutationId !== item.payload.clientMutationId ||
-          (item.payload.guideStep&&!matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.payload.guideStep))||
+          (item.payload.guideStep&&!(item.guideRecovery?
+            (matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.reviewed)&&matchingCaptureGuide(file.privacyMetadata?.captureGuideRecovery,item.guideRecovery.original))||
+            (response.replayed===true&&matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.original)&&!file.privacyMetadata?.captureGuideRecovery):
+            matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.payload.guideStep)))||
           file.deletedAt !== null || typeof file.attachmentSha256 !== 'string' ||
           !/^[0-9a-f]{64}$/i.test(file.attachmentSha256)) {
           receiptMismatch = true;
@@ -956,6 +961,26 @@ function Capture({
   const currentPins=pins?.scope===guideScope?pins.values:[];
   const currentPin=selectedStep?.scope===guideScope?currentPins.find(pin=>pin.stepKey===stepKey):undefined;
   const currentFiles=exactJob&&Array.isArray(detail?.files)?detail!.files:[];
+  type HeldGuide={id:string;title:string;createdAt:string;filename:string;mime:string;bytes:number;original:CaptureGuidePin;reviewed?:CaptureGuidePin};
+  const [heldReview,setHeldReview]=useState<{scope:string;items:HeldGuide[]}|null>(null),[heldSelection,setHeldSelection]=useState(''),[heldConfirm,setHeldConfirm]=useState(false),[heldBusy,setHeldBusy]=useState(false);
+  const heldItems=heldReview?.scope===guideScope?heldReview.items:[];
+  async function reviewHeld(){
+    const binding=bindCapture();if(!canWrite||!captureJobId||!exactJob||!binding?.current()||heldBusy)return;
+    setHeldBusy(true);setHeldConfirm(false);setHeldSelection('');setHeldReview(null);setCaptureError(null);
+    try{const q=await listSnapProofCaptures(binding.scope);if(!binding.current()||currentGuide.current!==guideScope)return;
+      const items:HeldGuide[]=q.items.filter(x=>x.jobId===captureJobId&&typeof x.payload.title==='string'&&x.payload.guideStep).map(x=>({id:x.id,title:String(x.payload.title),createdAt:x.createdAt,filename:String(x.payload.originalName??'Original file'),mime:String(x.payload.declaredMimeType??'Unknown type'),bytes:typeof x.payload.contentBase64==='string'?Math.floor(x.payload.contentBase64.length*3/4)-(x.payload.contentBase64.endsWith('==')?2:x.payload.contentBase64.endsWith('=')?1:0):0,original:x.payload.guideStep as CaptureGuidePin,reviewed:x.guideRecovery?.reviewed}));
+      setHeldReview({scope:guideScope,items});
+    }catch{if(binding.current())setCaptureError('Could not review the owned capture queue. Original files remain held.');}finally{setHeldBusy(false);}
+  }
+  async function recoverHeld(){
+    const binding=bindCapture(),item=heldItems.find(x=>x.id===heldSelection),reviewed=item&&currentPins.find(pin=>recoverableSnapProofGuidePin(item.original,pin));
+    if(!canWrite||!navigator.onLine||!captureJobId||!binding?.current()||currentGuide.current!==guideScope||!heldConfirm||heldBusy||!item||!reviewed||item.reviewed&&!exactSnapProofGuidePin(item.reviewed,reviewed))return;
+    setHeldBusy(true);setHeldConfirm(false);setCaptureError(null);
+    try{await prepareSnapProofGuideRecovery(item.id,captureJobId,binding.scope,item.original,reviewed);
+      if(!binding.current()||currentGuide.current!==guideScope)return;
+      setHeldReview(null);setHeldSelection('');await reconcile();
+    }catch{if(binding.current())setCaptureError('Exact held capture recovery could not be confirmed. Original file and replay key remain on this device.');}finally{setHeldBusy(false);}
+  }
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canWrite || capturing || !file || !captureJobId || !exactJob || draftJobId!==captureJobId || (stepKey&&!currentPin)) return;
@@ -1022,6 +1047,19 @@ function Capture({
               {linked.map((f:Row)=><span key={f.id}>{f.title} — {String(f.scanStatus||'not verified')}</span>)}
               {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>{setSelectedStep({scope:guideScope,key:step.key});if(!title.trim())setTitle(step.label);}}>Capture for {step.label}</button>}
             </div>;})}
+          </section>}
+          {canWrite&&currentPins.length>0&&<section aria-label="Held guide capture recovery" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+            <h4 style={{margin:0}}>Recover a capture after guide revision</h4>
+            <p>Only this job's original captured file, the same guide, and an exactly unchanged step may be reviewed against a newer revision. No automatic reassignment or proof approval.</p>
+            <button type="button" style={{...quiet,minHeight:44}} disabled={heldBusy||capturing||saving} onClick={()=>void reviewHeld()}>Check held captures for this job</button>
+            {heldReview?.scope===guideScope&&<p>{heldItems.length} locally held guided captures for this job.</p>}
+            {heldItems.map(x=>{const target=currentPins.find(pin=>recoverableSnapProofGuidePin(x.original,pin)),sameExisting=!x.reviewed||target&&exactSnapProofGuidePin(x.reviewed,target);return <article key={x.id} style={{...card,display:'grid',gap:5}}>
+              <strong>{x.title}</strong><span>Originally captured {x.createdAt}; guide revision {x.original.templateVersion}</span><span>{x.filename} · {x.mime} · {x.bytes} bytes retained locally</span>
+              {target&&sameExisting?<><span>Same exact step: {steps.find(s=>s.key===target.stepKey)?.label} — current revision {target.templateVersion}</span>
+              <label><input type="radio" name="heldCapture" checked={heldSelection===x.id} onChange={()=>{setHeldSelection(x.id);setHeldConfirm(false);}}/> Review this original capture</label></>:<p>Not eligible for reassignment here. Keep the original capture; changed instructions or another pending recovery need separate review.</p>}
+            </article>;})}
+            {heldSelection&&<><label><input type="checkbox" checked={heldConfirm} onChange={e=>setHeldConfirm(e.target.checked)}/> I reviewed the original recorded capture and confirm it belongs to this unchanged step in the newer revision.</label>
+            <button type="button" style={{...button,minHeight:44}} disabled={!heldConfirm||heldBusy||!navigator.onLine||capturing||saving} onClick={()=>void recoverHeld()}>Recover reviewed original capture</button></>}
           </section>}
         </details>
       )}

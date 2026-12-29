@@ -35,7 +35,7 @@ test.beforeAll(async () => {
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
         if (args.path.endsWith('AuthProvider')) return { contents: 'const user={id:"fixture-user"},captureIdentity=()=>()=>true; export const useAuth=()=>({user,loading:false,captureIdentity})' };
         if (args.path.endsWith('TenantProvider')) return { contents: 'export const useTenant=()=>({activeTenant:{id:"fixture-tenant"},loading:false})' };
-        if (args.path.endsWith('snapproof-offline-queue')) return { contents: 'export const listSnapProofCaptures=async()=>({items:[]}), queueSnapProofCapture=async item=>{window.guidedQueued=item}, reconcileSnapProofCaptures=async()=>({completed:0}), sameSnapProofCaptureScope=()=>true;' };
+        if (args.path.endsWith('snapproof-offline-queue')) return { contents: 'export const listSnapProofCaptures=async()=>({items:[]}), queueSnapProofCapture=async item=>{window.guidedQueued=item}, reconcileSnapProofCaptures=async()=>({completed:0}), sameSnapProofCaptureScope=()=>true,exactSnapProofGuidePin=(a,b)=>JSON.stringify(a)===JSON.stringify(b),recoverableSnapProofGuidePin=()=>false,prepareSnapProofGuideRecovery=async()=>{};' };
         if (args.path === './OutcomeWorkflowAction') return { resolveDir: web, loader: 'jsx', contents: `
           export default function Preview({actionLabel, aggregateId, payload}) {
             return <button data-report={aggregateId} data-job={payload.tradeFlowJobId}>{actionLabel}</button>;

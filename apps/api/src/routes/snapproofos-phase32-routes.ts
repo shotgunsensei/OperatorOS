@@ -995,18 +995,26 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
                 sourceSha256: createHash('sha256').update(parsed.content!).digest('hex'),
               };
         const suppliedPrivacy=sanitizeContext(input.privacyMetadata,'privacyMetadata');
-        if('captureGuide' in suppliedPrivacy)throw new InputError('Capture guide linkage is verified by the server.');
-        const guideInput=input.guideStep;
-        let captureGuide:{templateId:string;templateVersion:number;stepKey:string;stepDigest:string}|undefined;
-        if(guideInput!==undefined){
+        if('captureGuide' in suppliedPrivacy||'captureGuideRecovery' in suppliedPrivacy)throw new InputError('Capture guide linkage is verified by the server.');
+        function parseCaptureGuide(guideInput:unknown){
           if(!guideInput||typeof guideInput!=='object'||Array.isArray(guideInput)||Object.keys(guideInput).sort().join(',')!=='stepDigest,stepKey,templateId,templateVersion')throw new InputError('Choose the exact capture guide step.');
-          const templateId=text(guideInput.templateId,'templateId',36,true)!,stepKey=text(guideInput.stepKey,'stepKey',64,true)!,stepDigest=text(guideInput.stepDigest,'stepDigest',64,true)!;
-          if(typeof guideInput.templateVersion!=='number'||!Number.isSafeInteger(guideInput.templateVersion)||guideInput.templateVersion<1||!/^[a-z0-9_-]+$/i.test(stepKey)||!/^[a-f0-9]{64}$/.test(stepDigest))throw new InputError('Choose the exact capture guide step.');
-          captureGuide={templateId,templateVersion:guideInput.templateVersion,stepKey,stepDigest};
+          const g=guideInput as Row,templateId=text(g.templateId,'templateId',36,true)!,stepKey=text(g.stepKey,'stepKey',64,true)!,stepDigest=text(g.stepDigest,'stepDigest',64,true)!;
+          if(typeof g.templateVersion!=='number'||!Number.isSafeInteger(g.templateVersion)||g.templateVersion<1||!/^[a-z0-9_-]+$/i.test(stepKey)||!/^[a-f0-9]{64}$/.test(stepDigest))throw new InputError('Choose the exact capture guide step.');
+          return {templateId,templateVersion:g.templateVersion as number,stepKey,stepDigest};
+        }
+        const captureGuide=input.guideStep===undefined?undefined:parseCaptureGuide(input.guideStep);
+        const recovery=input.guideRecovery;
+        let originalGuide:ReturnType<typeof parseCaptureGuide>|undefined;
+        if(recovery!==undefined){
+          if(!recovery||typeof recovery!=='object'||Array.isArray(recovery)||Object.keys(recovery).sort().join(',')!=='confirmed,originalGuide'||recovery.confirmed!==true||!captureGuide||!mutation||typeof input.capturedAt!=='string')throw new InputError('Review the exact held capture before recovery.');
+          originalGuide=parseCaptureGuide(recovery.originalGuide);
+          if(originalGuide.templateId!==captureGuide.templateId||originalGuide.stepKey!==captureGuide.stepKey||originalGuide.stepDigest!==captureGuide.stepDigest||originalGuide.templateVersion>=captureGuide.templateVersion)
+            throw new InputError('Only an unchanged step in a newer revision of the same job guide may be recovered.','SNAPPROOF_CAPTURE_GUIDE_CHANGED',409);
         }
         const privacy = {
           ...suppliedPrivacy,
           ...(captureGuide?{captureGuide}:{}),
+          ...(originalGuide?{captureGuideRecovery:originalGuide}:{}),
           exifPolicy:
             parsed.evidenceType === 'photo' ? 'strip-app1-before-storage' : 'not-applicable',
           exifStripped: scrubbed.stripped,
@@ -1014,14 +1022,17 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         };
         const caption = text(input.caption, 'caption', 500);
         const sortOrder = integer(input.sortOrder, 'sortOrder', 0, 100000, 0);
-        const captureIntentSha256 = sha256Json({
+        const captureIntent = {
           jobId, title: parsed.title, evidenceType: parsed.evidenceType,
           description: parsed.description, sourceType: parsed.sourceType,
           sourceReference: parsed.sourceReference, captureContext: parsed.captureContext,
           capturedAt: input.capturedAt === undefined ? null : parsed.capturedAt.toISOString(),
           originalName: parsed.originalName, declaredMimeType: parsed.declaredMimeType,
           caption, sortOrder, privacy,
-        });
+        };
+        const captureIntentSha256=sha256Json(captureIntent);
+        let originalIntentSha256:string|undefined;
+        if(originalGuide){const {captureGuideRecovery:_recovery,...oldPrivacy}=privacy;void _recovery;originalIntentSha256=sha256Json({...captureIntent,privacy:{...oldPrivacy,captureGuide:originalGuide}});}
         const moduleId = await snapModuleId();
         const saved = await db.transaction(async (tx) => {
           // Serialize with proof approval/archive before storing a new file.
@@ -1046,7 +1057,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
               const previous = replay.rows[0] as Row;
               const previousPrivacy = previous.privacy_metadata ?? {};
               const sameIntent = previousPrivacy.clientMutationIntentSha256
-                ? previousPrivacy.clientMutationIntentSha256 === captureIntentSha256
+                ? (previousPrivacy.clientMutationIntentSha256 === captureIntentSha256||!!originalIntentSha256&&previousPrivacy.clientMutationIntentSha256===originalIntentSha256)
                 : previous.attachment_sha256 === createHash('sha256').update(scrubbed.content).digest('hex')
                   && previous.title === parsed.title && previous.evidence_type === parsed.evidenceType
                   && previous.description === parsed.description && previous.source_type === parsed.sourceType
@@ -1087,7 +1098,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           await appendCustody({
             tenantId: tenant(request), caseId: jobId, evidenceId: String(result.rows[0]!.id),
             actorUserId: actor(request), eventType: 'evidence_captured',
-            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256, ...(captureGuide?{captureGuide}:{}) },
+            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256, ...(captureGuide?{captureGuide}:{}),...(originalGuide?{captureGuideRecovery:originalGuide}:{}) },
           }, tx);
           return { row: result.rows[0]!, attachment, replayed: false };
         });
