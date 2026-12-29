@@ -80,6 +80,11 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
       return await service.returnDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest,input.reason);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/drafts/:pollId/withdraw',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(500),withdrawalConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.withdrawDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest,input.reason);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/drafts/:pollId/freeze',write,async(request,reply)=>{
     try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest:z.string().regex(/^[a-f0-9]{64}$/),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
       return await service.freezeDraft(actor(request),pollPath.parse(request.params).pollId,input.expectedVersion,input.digest);}
