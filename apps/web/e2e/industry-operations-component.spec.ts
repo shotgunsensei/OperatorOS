@@ -661,6 +661,16 @@ test('390px Church service day joins exact native desks and keeps the completed 
   await page.goto('http://industry.invalid/app/apps/'+slug);
   await page.addStyleTag({content:css});await page.addScriptTag({content:js});
   const desk=page.getByRole('region',{name:'Service day desk'}),schedule=page.getByRole('region',{name:'Service schedule'});
+  const workday=page.getByRole('region',{name:'Service operations workday'});
+  await workday.getByLabel('Choose service for workday').selectOption('north');
+  await expect(workday).toContainText('North Hall');
+  await workday.getByRole('button',{name:'Review current service readiness'}).click();
+  await expect(page.locator('#church-day-north-readiness')).toBeFocused();
+  await workday.getByLabel('Choose service for workday').selectOption('south');
+  await expect(workday).toContainText('South Hall');
+  await workday.getByRole('button',{name:'Open selected service desk'}).click();
+  await expect(page.locator('#church-selected-service-south')).toBeFocused();
+  expect(writes).toEqual([]);
   const select=page.getByRole('combobox',{name:'Service location',exact:true});
   await select.selectOption('North Hall');
   await expect(desk.getByRole('button',{name:'Record service held',exact:true})).toBeDisabled();
