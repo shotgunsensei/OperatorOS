@@ -14,7 +14,7 @@ export function lineLabel(line:Row){return `${line.name??line.friendlyName??'Bus
 export function assignedLines(lines:Row[],id:string,kind:'profile'|'flow'){
  return lines.filter(line=>line.status!=='archived'&&line.lifecycleState!=='RELEASED'&&String(line[kind==='profile'?'profileId':'activeFlowId']??'')===id);
 }
-export function RoutingAssignments({lines,profiles,flows,canAdmin,busy,onSave}:{lines:Row[];profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>}){
+export function RoutingAssignments({lines,profiles,flows,canAdmin,busy,onSave,onRefresh}:{lines:Row[];profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;onRefresh?:()=>Promise<unknown>}){
  const eligible=lines.filter(assignableLine);
  const [selected,setSelected]=useState('');
  const line=eligible.find(x=>x.id===selected)??(eligible.length===1?eligible[0]:undefined);
@@ -23,20 +23,50 @@ export function RoutingAssignments({lines,profiles,flows,canAdmin,busy,onSave}:{
   <p style={{margin:0}}>Each phone number has its own receptionist and published workflow. The assignment saved on the number is its default; available configurations do not answer by themselves.</p>
   {!eligible.length?<p>No saved phone line is available to assign.</p>:<div style={{display:'grid',gap:6}}>{eligible.map(x=><div key={x.id} style={{border:'1px solid #315579',padding:10,borderRadius:8}}><strong>{lineLabel(x)}</strong><div>Receptionist: {profiles.find(p=>p.id===x.profileId)?.name??'Unassigned'}</div><div>Workflow: {flows.find(f=>f.id===x.activeFlowId)?.name??'Unassigned'}</div><small>Saved assignment, not confirmation of a successful conversation.</small></div>)}</div>}
   {eligible.length>0&&<label>Choose phone line to change<select style={field} disabled={!canAdmin||busy} value={line?.id??''} onChange={e=>setSelected(e.target.value)}><option value="">Select phone line</option>{eligible.map(x=><option key={x.id} value={x.id}>{lineLabel(x)}</option>)}</select></label>}
-  {line&&<AssignmentEditor key={`${line.id}:${line.version}:${line.profileId}:${line.activeFlowId}`} line={line} profiles={profiles} flows={flows} canAdmin={canAdmin} busy={busy} onSave={onSave}/>}
+  {line&&<AssignmentEditor key={`${line.id}:${line.version}:${line.profileId}:${line.activeFlowId}`} line={line} profiles={profiles} flows={flows} canAdmin={canAdmin} busy={busy} onSave={onSave} onRefresh={onRefresh}/>}
  </section>;
 }
-export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>}){
+type PreservedAssignmentReview={lineId:string;lineName:string;lineVersion:number;oldFlowId:string;oldFlowName:string;oldFlowVersion:number;flowId:string;flowName:string;flowVersion:number;profileId:string;profileName:string;profileVersion:number;policyRevision:number;activeAssociations:number;eligible:boolean;reason:string|null;digest:string};
+export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave,onRefresh}:{line:Row;profiles:Row[];flows:Row[];canAdmin:boolean;busy:boolean;onSave:(line:Row,profileId:string,flowId:string)=>Promise<unknown>;onRefresh?:()=>Promise<unknown>}){
  const availableProfiles=profiles.filter(x=>x.status==='active');
  const publishedFlows=flows.filter(x=>x.status==='active');
- const [profile,setProfile]=useState(String(line.profileId??'')),[flow,setFlow]=useState(String(line.activeFlowId??''));
+ const [profile,setProfile]=useState(String(line.profileId??'')),[flow,setFlow]=useState(String(line.activeFlowId??'')),[review,setReview]=useState<PreservedAssignmentReview|null>(null),[confirmed,setConfirmed]=useState(false),[checking,setChecking]=useState(false),[note,setNote]=useState('');
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null);useEffect(()=>()=>controller.current?.abort(),[tenant]);
  const changed=profile!==String(line.profileId??'')||flow!==String(line.activeFlowId??'');
  const valid=availableProfiles.some(x=>x.id===profile)&&publishedFlows.some(x=>x.id===flow)&&Number.isSafeInteger(line.version);
+ const carry=line.callerConfirmationEnabled===true&&flow!==String(line.activeFlowId??'');
+ const blocked=!canAdmin||busy||checking;
+ function choose(k:'profile'|'flow',value:string){if(k==='profile')setProfile(value);else setFlow(value);setReview(null);setConfirmed(false);setNote('');}
+ async function preserve(save=false){
+  if(blocked||controller.current||!tenant||getActiveTenantId()!==tenant||!carry||!valid||save&&(!review?.eligible||!confirmed))return;
+  const c=new AbortController();controller.current=c;setChecking(true);setNote('');
+  const path='/api/modules/callcommand-ai/product/security-confirmation/lines/'+encodeURIComponent(String(line.id))+'/preserve-assignment';
+  try{
+   const r=await fetch(path+(save?'':'?'+new URLSearchParams({profileId:profile,flowId:flow})),{method:save?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},...(save?{body:JSON.stringify({profileId:profile,flowId:flow,digest:review!.digest,confirmed:true,keepCallerConfirmation:true})}:{})}),v=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Could not verify current caller policy and assignment.');
+   if(save){
+    if(!review||v.lineId!==line.id||v.lineVersion!==line.version+1||v.profileId!==profile||v.flowId!==flow||v.flowVersion!==review.flowVersion||v.policyRevision!==review.policyRevision+1||v.enabled!==true)throw Error('Exact saved assignment and caller policy unconfirmed. Refresh saved settings.');
+    setReview(null);setConfirmed(false);setNote('Saved the new workflow and retained enabled caller confirmation on this number. Review its ticket destination separately.');
+    try{await onRefresh?.();}catch{setNote('New assignment and retained caller confirmation were verified. Refresh the workspace to update its saved numbers.');}
+   }else{
+    if(v.lineId!==line.id||v.lineVersion!==line.version||v.profileId!==profile||v.flowId!==flow||v.oldFlowId!==line.activeFlowId||typeof v.profileName!=='string'||typeof v.oldFlowName!=='string'||typeof v.flowName!=='string'||![v.oldFlowVersion,v.flowVersion,v.profileVersion,v.policyRevision].every((n:unknown)=>Number.isSafeInteger(n)&&Number(n)>0)||!Number.isSafeInteger(v.activeAssociations)||v.activeAssociations<0||v.activeAssociations>501||typeof v.eligible!=='boolean'||!/^[a-f0-9]{64}$/.test(v.digest)||v.reason!==null&&typeof v.reason!=='string')throw Error('Exact assignment review could not be verified.');
+    setReview(v);setConfirmed(false);
+   }
+  }catch(e){if(!c.signal.aborted){setReview(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Exact change unconfirmed. Refresh saved line settings.');}}
+  finally{if(controller.current===c){controller.current=null;setChecking(false);}}
+ }
  return <div style={{display:'grid',gap:8}}>
-  <label>Receptionist for this number<select style={field} disabled={!canAdmin||busy} value={availableProfiles.some(x=>x.id===profile)?profile:''} onChange={e=>setProfile(e.target.value)}><option value="">Choose an available receptionist</option>{availableProfiles.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.profileId?' (current default)':''}</option>)}</select></label>
-  <label>Workflow for this number<select style={field} disabled={!canAdmin||busy} value={publishedFlows.some(x=>x.id===flow)?flow:''} onChange={e=>setFlow(e.target.value)}><option value="">Choose a published workflow</option>{publishedFlows.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.activeFlowId?' (current default)':''}</option>)}</select></label>
+  <label>Receptionist for this number<select style={field} disabled={blocked} value={availableProfiles.some(x=>x.id===profile)?profile:''} onChange={e=>choose('profile',e.target.value)}><option value="">Choose an available receptionist</option>{availableProfiles.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.profileId?' (current default)':''}</option>)}</select></label>
+  <label>Workflow for this number<select style={field} disabled={blocked} value={publishedFlows.some(x=>x.id===flow)?flow:''} onChange={e=>choose('flow',e.target.value)}><option value="">Choose a published workflow</option>{publishedFlows.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.activeFlowId?' (current default)':''}</option>)}</select></label>
   <small>Saving changes the routing assignment for the next calls after any unfinished live call is reconciled. It does not buy a number, change provider configuration, activate live calling, or create a ticket.</small>
-  {canAdmin?<button style={button} disabled={busy||!valid||!changed} onClick={()=>void onSave(line,profile,flow)}>Save selected phone line assignment</button>:<small>An organization administrator can change this assignment.</small>}
+  {carry&&<div style={{...cardStyle,padding:9,display:'grid',gap:8}}><strong>Keep existing caller code matching on this number</strong><p style={{margin:0}}>Changing a published workflow normally requires a separate caller policy review. Review the exact current and new revision here to keep matching enabled without changing callers or codes. If the current policy is already stale, review its Security Confirmation settings in line setup before changing the workflow.</p>
+    <button type="button" style={button} disabled={blocked||!valid||!changed} onClick={()=>void preserve()}>Review new workflow and existing caller confirmation</button>
+    {review&&<><p>{review.oldFlowName} / revision {review.oldFlowVersion} → {review.flowName} / revision {review.flowVersion}. Receptionist: {review.profileName}. {review.activeAssociations} active caller associations, unchanged.</p>{review.reason&&<p role="status">{review.reason}</p>}
+    {review.eligible&&<><label><input type="checkbox" checked={confirmed} disabled={blocked} onChange={e=>setConfirmed(e.target.checked)}/> Keep this number's existing caller confirmation enabled on the exact new published revision. No caller code changes.</label><button type="button" style={button} disabled={blocked||!confirmed} onClick={()=>void preserve(true)}>Save selected assignment and retain caller confirmation</button></>}</>}
+  </div>}
+  {canAdmin&&!carry?<button style={button} disabled={blocked||!valid||!changed} onClick={()=>void onSave(line,profile,flow)}>Save selected phone line assignment</button>:!canAdmin?<small>An organization administrator can change this assignment.</small>:null}
+  {note&&<p role="status">{note}</p>}
  </div>;
 }
 export function ArchiveRouteButton({kind,item,canAdmin,busy,bound,onArchive}:{kind:'receptionist'|'workflow';item:Row;canAdmin:boolean;busy:boolean;bound:boolean;onArchive:()=>Promise<unknown>}){

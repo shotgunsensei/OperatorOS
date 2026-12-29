@@ -757,7 +757,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     />}
 
     {view === 'agents' && <div style={{ display: 'grid', gap: space.lg }}>
-      <RoutingAssignments lines={generalChannels} profiles={generalProfiles} flows={generalFlows} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} onSave={saveLineAssignment}/>
+      <RoutingAssignments lines={generalChannels} profiles={generalProfiles} flows={generalFlows} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} onSave={saveLineAssignment} onRefresh={refreshVisibleWorkspace}/>
       <section style={panel}><Heading icon={<Bot/>} title="Saved receptionists" subtitle="Assigned receptionists are the defaults for their listed numbers. Available receptionists are not answering those calls."/>
         <div style={{display:'grid',gap:8}}>{generalProfiles.length?generalProfiles.map(item=>{const attached=assignedLines(generalChannels,String(item.id),'profile');return <article key={item.id} style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap',padding:11,border:'1px solid rgba(94,234,212,.14)',borderRadius:9}}>
           <div style={{flex:'1 1 200px',minWidth:0,overflowWrap:'anywhere'}}><strong>{item.name}</strong><div style={{color:semantic.textMuted,fontSize:12}}>{item.greeting}</div>{attached.map(number=><div key={number.id}>Default for {lineLabel(number)}</div>)}{!attached.length&&<small>No incoming number uses this receptionist.</small>}</div>
@@ -770,7 +770,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     </div>}
 
     {view === 'workflows' && <div style={{display:'grid',gap:space.lg}}>
-      <RoutingAssignments lines={generalChannels} profiles={generalProfiles} flows={generalFlows} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} onSave={saveLineAssignment}/>
+      <RoutingAssignments lines={generalChannels} profiles={generalProfiles} flows={generalFlows} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} onSave={saveLineAssignment} onRefresh={refreshVisibleWorkspace}/>
       <section style={panel}><Heading icon={<GitBranch/>} title="Published workflows" subtitle="A published workflow is available to assign. Incoming calls use only the workflow linked to their exact number."/>
         <div style={{display:'grid',gap:8}}>{generalFlows.length?generalFlows.map(item=>{const attached=assignedLines(generalChannels,String(item.id),'flow');return <article key={item.id} style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap',padding:11,border:'1px solid rgba(94,234,212,.14)',borderRadius:9}}>
           <div style={{flex:'1 1 200px',minWidth:0,overflowWrap:'anywhere'}}><strong>{item.name}</strong><div style={{color:semantic.textMuted,fontSize:12}}>{item.status==='active'?`Published revision ${item.activeVersion??item.version}`:'Draft'} · {attached.length} assigned number(s)</div>{attached.map(number=>{const health=displayedNumbers.find(x=>x.id===number.id)??number;return <div key={number.id} style={{color:semantic.textMuted,fontSize:12,marginTop:4}}>{lineLabel(number)}: {savedInboundRouteReady(health)?'Assigned; saved line checks ready':'Assigned; line checks not ready'}</div>;})}{!attached.length&&<small>Unassigned — no incoming number uses this workflow</small>}</div>

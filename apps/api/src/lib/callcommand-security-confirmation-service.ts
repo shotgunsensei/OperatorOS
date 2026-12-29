@@ -236,6 +236,63 @@ export async function setSecurityLine(tenant:string,actor:string,id:string,raw:u
   });
 }
 
+// Explicit same-line reassignment for an already enabled, current policy.
+ // The old and new published revisions, exact existing directory versions and
+ // idle inbound admission are bound into one local transaction. No codes,
+ // identity data or provider settings are copied or returned.
+ async function callerPolicyAssignmentView(tx:Tx,tenant:string,lineId:string,profileId:string,flowId:string,write=false){
+   const line=(await tx.execute(sql`SELECT c.id,c.name,c.version,c.profile_id,c.active_flow_id,oldf.name AS old_name,oldf.active_version AS old_revision,
+     newf.name AS new_name,newf.active_version AS new_revision,p.name AS profile_name,p.version AS profile_version
+     FROM callcommand_channels c JOIN callcommand_flows oldf ON oldf.tenant_id=c.tenant_id AND oldf.id=c.active_flow_id
+     JOIN callcommand_flows newf ON newf.tenant_id=c.tenant_id AND newf.id=${flowId}
+     JOIN callcommand_profiles p ON p.tenant_id=c.tenant_id AND p.id=${profileId}
+     WHERE c.tenant_id=${tenant} AND c.id=${lineId} AND c.deleted_at IS NULL AND c.status<>'archived' AND c.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING')
+     AND c.product_mode='general' AND c.routing_mode<>'msp' AND oldf.product_mode='general' AND newf.product_mode='general' AND p.product_mode='general'
+     AND oldf.status='active' AND newf.status='active' AND p.status='active' AND oldf.deleted_at IS NULL AND newf.deleted_at IS NULL AND p.deleted_at IS NULL
+     AND oldf.id<>newf.id LIMIT 1 ${write?sql`FOR UPDATE OF c FOR SHARE OF oldf,newf,p`:sql`FOR SHARE OF c,oldf,newf,p`}`)).rows[0];
+   if(!line||!securityUuid(line.active_flow_id)||!Number.isSafeInteger(line.version)||!Number.isSafeInteger(line.old_revision)||Number(line.old_revision)<1||
+      !Number.isSafeInteger(line.new_revision)||Number(line.new_revision)<1||!Number.isSafeInteger(line.profile_version))return null;
+   const config=await one(tx,tenant,configKind,'channelId',lineId);
+   if(!config||config.status!=='recorded'||config.data.enabled!==true||config.data.flowId!==line.active_flow_id||config.data.flowVersion!==line.old_revision)return null;
+   const activeLimit=500,active=await tx.select({id:items.id,version:items.version}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).orderBy(items.id).limit(activeLimit+1);
+   const assignmentOpen=await tx.execute(sql`SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${lineId} AND c.provider='twilio' AND c.direction IN ('inbound','outbound')
+     AND (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')) LIMIT 1`);
+   const idle=assignmentOpen.rows.length===0;
+   const facts={lineId,lineName:String(line.name),lineVersion:Number(line.version),oldFlowId:String(line.active_flow_id),oldFlowName:String(line.old_name),oldFlowVersion:Number(line.old_revision),
+     flowId,flowName:String(line.new_name),flowVersion:Number(line.new_revision),profileId,profileName:String(line.profile_name),profileVersion:Number(line.profile_version),
+     policyRevision:config.version,activeAssociations:active.length,eligible:idle&&active.length>0&&active.length<=activeLimit,
+     reason:!idle?'This number has an unfinished live call or admission.':!active.length?'No active caller codes remain.':active.length>activeLimit?'The active caller directory exceeds this reviewed setup limit.':null};
+   return {facts,config,digest:sha(JSON.stringify([tenant,facts,config.id,active]))};
+ }
+ export async function reviewSecurityPreservingAssignment(tenant:string,lineId:string,profileId:string,flowId:string){
+   return withCallCommandRoutingLock(tenant,async tx=>{
+    await lock(tx,tenant);await lockCallerPolicyAdmission(tx,tenant);
+    const current=await callerPolicyAssignmentView(tx,tenant,lineId,profileId,flowId);
+    return current?{...current.facts,digest:current.digest}:null;
+   });
+ }
+ export async function saveSecurityPreservingAssignment(tenant:string,actor:string,lineId:string,raw:unknown){
+   if(!exact(raw,['profileId','flowId','digest','confirmed','keepCallerConfirmation'])||!securityUuid(raw.profileId)||!securityUuid(raw.flowId)||
+      typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true||raw.keepCallerConfirmation!==true)return null;
+   const profileId=raw.profileId,flowId=raw.flowId;
+   return withCallCommandRoutingLock(tenant,async tx=>{
+    await lock(tx,tenant);await lockCallerPolicyAdmission(tx,tenant);
+    const current=await callerPolicyAssignmentView(tx,tenant,lineId,profileId,flowId,true);
+    if(!current?.facts.eligible||current.digest!==raw.digest)return null;
+    securityCodeDigest(tenant,'000000'); // refuse to promise matching absent current secure indexing
+    const {facts,config}=current;
+    const updated=(await tx.execute(sql`UPDATE callcommand_channels SET profile_id=${profileId},active_flow_id=${flowId},version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant} AND id=${lineId} AND version=${facts.lineVersion} RETURNING id,version,profile_id,active_flow_id`)).rows[0];
+    if(!updated||updated.version!==facts.lineVersion+1||updated.profile_id!==profileId||updated.active_flow_id!==flowId)throw Error('Exact assignment unconfirmed.');
+    const data={channelId:lineId,enabled:true,flowId,flowVersion:facts.flowVersion};
+    const [saved]=await tx.update(items).set({data,version:config.version+1,updatedAt:new Date()}).where(and(...scope(tenant,configKind),eq(items.id,config.id),eq(items.version,config.version))).returning();
+    if(!saved||saved.version!==config.version+1)throw Error('Exact caller policy carry-forward unconfirmed.');
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.security_confirmation.assignment_preserved',entityType:'channel',entityId:lineId,
+      metadata:{oldFlowId:facts.oldFlowId,oldFlowVersion:facts.oldFlowVersion,flowId,flowVersion:facts.flowVersion,profileId,policyRevision:saved.version,callerMatchingEnabled:true}});
+    return {lineId,lineVersion:Number(updated.version),profileId,flowId,flowVersion:facts.flowVersion,policyRevision:saved.version,enabled:true};
+   });
+ }
+
 // Apply caller matching to individually reviewed current business lines in
 // one local configuration transaction. Existing enabled lines are not
 // modified unless their old policy is pinned to a different revision.
