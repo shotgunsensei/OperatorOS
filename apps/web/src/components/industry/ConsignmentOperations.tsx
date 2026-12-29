@@ -31,6 +31,7 @@ import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './Consig
 import {checkoutMarkerKey,makeCheckoutMarker,readCheckoutMarker,type CheckoutRecoveryMarker} from './consignment-checkout-reload-marker';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentReturnCounter from './ConsignmentReturnCounter';
+import ConsignmentReceiptCopy from './ConsignmentReceiptCopy';
 import ConsignmentFutureTermsCohort from './ConsignmentFutureTermsCohort';
 import ConsignmentAgreementBatch from './ConsignmentAgreementBatch';
 import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBatch';
@@ -877,6 +878,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {typeof r.data.pricingReview==='string'&&receiptLines(r.data.receiptLines).map(line=><span key={'pricing:'+line.id}>{line.sku}: original {money(line.askingCents??line.proceedsCents)}, discount {money(line.discountCents??0)}, final proceeds {money(line.proceedsCents)}</span>)}
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
+            <ConsignmentReceiptCopy key={tenantId+':'+r.id} receipt={r} tenantId={tenantId} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding}/>
             {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate} initialStockId={returnCounterLine?.tenantId===tenantId&&returnCounterLine.receiptId===r.id?returnCounterLine.stockId:undefined}
               onReturned={()=>{setSavedReceipt(r.id);ops.reload();}}/>}
           </div>
