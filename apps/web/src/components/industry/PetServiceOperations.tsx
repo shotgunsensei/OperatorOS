@@ -128,20 +128,36 @@ function downloadHomework(petName: string, visitDate: string, instructions: stri
 function VisitReportFields({goals,materials,assigned,recovered}:{goals:Row[];materials:Row[];assigned:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
   const [enabled, setEnabled] = useState(false);
   const [goalId,setGoalId]=useState('');
+  const [attempts,setAttempts]=useState(''),[successes,setSuccesses]=useState('');
+  const a=Number(attempts),b=Number(successes),validTally=(attempts===''&&successes===''||attempts!==''&&successes!=='')&&Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<=100&&b>=0&&b<=a;
+  function recordAttempt(success:boolean){
+    if(!validTally||a>=100)return;
+    setAttempts(String(a+1));setSuccesses(String(b+(success?1:0)));
+  }
   return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
     <legend>Visit report</legend>
-    {goals.length>0&&<Field label="Record progress on a training goal"><select name="trainingGoalId" value={goalId} style={css.input} onChange={event=>setGoalId(event.target.value)}>
+    {goals.length>0&&<Field label="Record progress on a training goal"><select name="trainingGoalId" value={goalId} style={css.input} onChange={event=>{setGoalId(event.target.value);setAttempts('');setSuccesses('');}}>
       <option value="">No measurement this visit</option>{goals.map(goal=><option key={goal.id} value={goal.id}>{s(goal,'goalLabel')}</option>)}
     </select></Field>}
-    {goalId&&<div style={css.fields}>
-      <Field label="Observed attempts"><input name="observedAttempts" type="number" min={1} max={100} step={1} required style={css.input}/></Field>
-      <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={100} step={1} required style={css.input}/></Field>
-    </div>}
+    {goalId&&<section aria-label="Actual training attempt tally" style={css.day}>
+      <p style={css.quiet}>Tap once for each actual observed attempt. Nothing is saved until you complete this visit; counters can also be corrected manually.</p>
+      <div role="group" aria-label="Record actual observed attempt" style={css.fields}>
+        <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!validTally||a>=100} onClick={()=>recordAttempt(true)}>+ Successful attempt</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!validTally||a>=100} onClick={()=>recordAttempt(false)}>+ Unsuccessful attempt</button>
+      </div>
+      <div style={css.fields}>
+        <Field label="Observed attempts"><input name="observedAttempts" type="number" min={1} max={100} step={1} required style={css.input} value={attempts} onChange={event=>setAttempts(event.target.value)}/></Field>
+        <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={attempts!==''&&Number.isInteger(a)&&a>=0&&a<=100?a:100} step={1} required style={css.input} value={successes} onChange={event=>setSuccesses(event.target.value)}/></Field>
+      </div>
+      {validTally&&attempts!==''&&successes!==''&&<p role="status" style={css.quiet}>{b} of {a} attempts successful (unsaved)</p>}
+      {!validTally&&<p role="alert">Fill both counts and ensure successful attempts do not exceed observed attempts.</p>}
+      <button type="button" style={buttonStyles.secondary} onClick={()=>{setAttempts('');setSuccesses('');}}>Clear unsaved attempt tally</button>
+    </section>}
     <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
     {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values}/>}
     {enabled && <>
       <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-      {goalId&&<label style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
+      {goalId&&<label key={goalId} style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
       {materials.length>0&&<Field label="Include approved practice"><select name="homeworkEditionId" style={css.input}>
         <option value="">No approved practice on this report</option>{materials.map(item=><option key={item.id} value={item.id}>
           {item.data.label} · edition {item.data.revision}</option>)}</select></Field>}
