@@ -30,6 +30,13 @@ const verifyKind='church_service_staffing_followup_verification';
 const verifyTask=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),
   expectedCompletedAt:z.string().datetime(),archiveId:id,closeoutId:id,requestId:id,
   sourceReviewed:z.literal(true),outcomeVerified:z.literal(true)}).strict();
+const operationalReviewKind='church_service_operational_completion_review';
+const operationalReviewBase=z.object({expectedVersion:z.number().int().positive().max(2147483646),expectedCompletedAt:z.string().datetime(),
+ archiveId:id,ownerId:id,requestId:id,sourceReviewed:z.literal(true)});
+const operationalReview=z.discriminatedUnion('decision',[
+ operationalReviewBase.extend({decision:z.literal('verify'),outcomeVerified:z.literal(true)}).strict(),
+ operationalReviewBase.extend({decision:z.literal('return'),reason:z.enum(['required-step-unverified','wrong-source-reviewed','operational-clarification-needed'])}).strict()
+]);
 const dueKind='church_service_followup_due_revision';
 const civilDate=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>churchFollowupDue(value,null,Date.now()).dueDate===value);
 const reviseDue=z.object({expectedVersion:z.number().int().positive().max(2147483646),expectedOwnerId:id,
@@ -62,9 +69,9 @@ function task(row:typeof items.$inferSelect) {
       previousStage:row.data.followupPriorOwnerStage,reason:row.data.followupOwnerTransferReason}}:{}),
     ...(row.data.followupDueRevisionId?{dueRevision:{receiptId:row.data.followupDueRevisionId,previousDue:row.data.followupPreviousDue,
       reason:row.data.followupDueReason}}:{}),
-    ...(row.data.staffingVerificationReceiptId?{verifiedReceiptId:row.data.staffingVerificationReceiptId}:{}),
-    ...(row.data.staffingReturnReceiptId?{returned:{receiptId:row.data.staffingReturnReceiptId,reason:row.data.staffingReturnReason,
-      priorCompletedAt:row.data.staffingPriorCompletedAt}}:{})};
+    ...((row.data.staffingVerificationReceiptId||row.data.operationalVerificationReceiptId)?{verifiedReceiptId:row.data.staffingVerificationReceiptId||row.data.operationalVerificationReceiptId}:{}),
+    ...((row.data.staffingReturnReceiptId||row.data.operationalReturnReceiptId)?{returned:{receiptId:row.data.staffingReturnReceiptId||row.data.operationalReturnReceiptId,reason:row.data.staffingReturnReason||row.data.operationalReturnReason,
+      priorCompletedAt:row.data.staffingPriorCompletedAt||row.data.operationalPriorCompletedAt}}:{})};
 }
 function projection(row:NonNullable<Awaited<ReturnType<typeof getChurchArchive>>>) {
   return {id:row.id,title:row.title,serviceVersion:row.data.serviceVersion,date:row.data.date,time:row.data.time,
@@ -423,6 +430,54 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
     }catch(e){return fail(reply,e);}
   });
 
+  // Operational after-action work has its own independent sign-off, separate
+  // from sealed staffing closeouts. Never convert an owner report into proof.
+  const operationalScope=(actor:Actor)=>[...churchScope(actor.tenantId,operationalReviewKind),eq(items.status,'recorded'),eq(items.createdByUserId,actor.userId)];
+  function operationalActor(request:unknown){
+    const r=request as {tenantContext?:{status?:string;membershipRole?:string;viaPlatformRole?:boolean};authTokenFingerprint?:string};
+    if(!r.tenantContext||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!r.authTokenFingerprint||
+      !['owner','admin','member'].includes(r.tenantContext.membershipRole??'')||!hasManagerAccess(request))throw missing();
+    return auth(request);
+  }
+  const operationalReceipt=(row:typeof items.$inferSelect)=>({id:row.id,taskId:row.data.taskId,requestId:row.data.requestId,archiveId:row.data.archiveId,
+    completionVersion:row.data.expectedVersion,completedAt:row.data.expectedCompletedAt,resultVersion:row.data.resultVersion,
+    ownerId:row.data.ownerId,decision:row.data.decision,reason:row.data.reason??null,recordedAt:row.createdAt.toISOString()});
+  app.get(base+'/manager/task/:id/operational-review',managers,async(request,reply)=>{
+    try{const actor=operationalActor(request),{id}=keys.parse(request.params),{requestId}=z.object({requestId:z.string().uuid()}).strict().parse(request.query);
+      return await db.transaction(async tx=>{await lock(tx,actor.tenantId);await member(tx,actor);
+        const rows=await tx.select().from(items).where(and(...operationalScope(actor),sql`${items.data}->>'taskId'=${id}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+        if(rows.length!==1)throw missing();return {receipt:operationalReceipt(rows[0])};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/manager/task/:id/operational-review',managers,async(request,reply)=>{
+    try{const actor=operationalActor(request),{id}=keys.parse(request.params),input=operationalReview.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const prior=await tx.select().from(items).where(and(...operationalScope(actor),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+        if(prior.length){if(prior.length!==1||prior[0].data.taskId!==id||Object.entries(input).some(([k,v])=>prior[0].data[k]!==v))throw stale();
+          return {created:false,receipt:operationalReceipt(prior[0])};}
+        const [row]=await tx.select().from(items).where(and(...churchScope(actor.tenantId,'church_service_followup'),eq(items.id,id))).limit(1);
+        if(!row||row.data.staffingCloseoutId||row.data.staffingArchiveId)throw missing();
+        if(row.data.ownerUserId!==input.ownerId||input.ownerId===actor.userId||row.status!=='completed'||row.version!==input.expectedVersion||
+          row.data.completedAt!==input.expectedCompletedAt||!row.data.acknowledgedAt||row.data.operationalVerificationReceiptId||
+          input.decision==='return'&&row.data.operationalReturnReceiptId)throw stale();
+        if(input.decision==='return')await member(tx,{tenantId:actor.tenantId,userId:input.ownerId});
+        const archive=await getChurchArchive(tx,actor.tenantId,String(row.data.serviceId));
+        if(!archive||archive.id!==input.archiveId)throw stale();
+        const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+operationalReviewKind,status:'recorded',title:'Private operational after-action completion review',
+          data:{taskId:id,...input,serviceId:row.data.serviceId,serviceVersion:archive.data.serviceVersion,originalAcknowledgedAt:row.data.acknowledgedAt,resultVersion:row.version+1}}).returning();
+        const data=input.decision==='verify'?{...row.data,operationalVerificationReceiptId:receipt.id}:
+          {...row.data,acknowledgedAt:'',completedAt:'',operationalReturnReceiptId:receipt.id,operationalReturnReason:input.reason,operationalPriorCompletedAt:input.expectedCompletedAt};
+        const [saved]=await tx.update(items).set({status:input.decision==='verify'?'completed':'assigned',version:row.version+1,data,updatedAt:new Date()})
+          .where(and(...churchScope(actor.tenantId,'church_service_followup'),eq(items.id,id),eq(items.version,row.version),eq(items.status,'completed'))).returning();
+        if(!saved)throw stale();
+        return {created:true,receipt:operationalReceipt(receipt)};
+      });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
+    }catch(e){return fail(reply,e);}
+  });
   app.post(base+'/:id/action',opts,async(request,reply)=>{
     try {
       const actor=auth(request),{id}=keys.parse(request.params),input=mutation.parse(request.body);
