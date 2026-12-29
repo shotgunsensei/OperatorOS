@@ -5,6 +5,7 @@ import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-un
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
 import {registerMixedShelfCount} from '../lib/industry/consignment-mixed-shelf-count.js';
+import {registerConsignmentExpiryWorklist} from '../lib/industry/consignment-expiry-worklist.js';
 import {registerConsignmentManualFloorRelease} from '../lib/industry/consignment-manual-floor-release.js';
 import {registerConsignmentPrivateIntakePhoto} from '../lib/industry/consignment-private-intake-photo.js';
 import {registerConsignmentReceivedCatalogCorrection} from '../lib/industry/consignment-received-catalog-correction.js';
@@ -412,6 +413,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentOwnedBinCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerMixedShelfCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentExpiryWorklist(app,hasManagerAccess);
   registerConsignmentOwnedMissing(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
   registerConsignmentBatchIntakePreparation(app,hasManagerAccess);

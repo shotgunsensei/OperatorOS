@@ -8,7 +8,8 @@ import ConsignmentPickupRetrieval,{type RetrievalPartyPin} from './ConsignmentPi
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import ConsignmentPickupFollowupBatch from './ConsignmentPickupFollowupBatch';
 import ConsignmentPickupBatch,{type PickupStageHandle} from './ConsignmentPickupBatch';
-import ConsignmentWithdrawToPickupBin from './ConsignmentWithdrawToPickupBin';
+import ConsignmentWithdrawToPickupBin,{type ExpiryWithdrawalHandle} from './ConsignmentWithdrawToPickupBin';
+import ConsignmentExpiryWorklist from './ConsignmentExpiryWorklist';
 import ConsignmentPickupRelocation from './ConsignmentPickupRelocation';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -93,7 +94,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen,initi
   const [tag,setTag]=useState('');
   const [lookup,setLookup]=useState<{query:string;result:'missing'|'ambiguous'|'not_custody'}|
     {query:string;result:'found';id:string;version:number;stage:string}|null>(null);
-  const scanner=useRef<HTMLInputElement>(null),stageRef=useRef<PickupStageHandle>(null);
+  const scanner=useRef<HTMLInputElement>(null),stageRef=useRef<PickupStageHandle>(null),expiryRef=useRef<ExpiryWithdrawalHandle>(null);
   const recordsCurrent=()=>ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
   const current=recordsCurrent();
   const stock=ops.records.filter(row=>row.tenantId===tenantId&&row.kind==='stock_item');
@@ -182,7 +183,8 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen,initi
     <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen} initialParty={initialParty} onInitialConsumed={onInitialConsumed} onStage={canEdit?(...args)=>stageRef.current?.stage(...args)??false:undefined}/>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     {canEdit&&<ConsignmentPickupFollowupBatch key={'pickup-followup-batch:'+tenantId} tenantId={tenantId} stock={stock} reviews={ops.records} canEdit={current&&!ops.working} onRecorded={ops.reload}/>}
-    {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
+    <ConsignmentExpiryWorklist key={'expiry-worklist:'+tenantId} tenantId={tenantId} canEdit={canEdit&&current&&!ops.working} onStage={pins=>expiryRef.current?.stage(pins)??false}/>
+    {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} stageRef={expiryRef} onReload={ops.reload}/>}
     {canEdit&&<ConsignmentPickupRelocation key={'pickup-relocation:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}
     {canEdit&&<ConsignmentPickupBatch key={'pickup-batch:'+tenantId} tenantId={tenantId} stock={ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind))} stageRef={stageRef} donationEnabled={ops.consignmentDonationBatch} disabled={!current||ops.working} onReload={ops.reload}/>}
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
